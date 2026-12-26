@@ -1,7 +1,7 @@
 // One little-endian 32-bit PIPE word per lane and per PCLK.
 // The alternative x1 test starts at the post-descrambler boundary.
 module tb_peer #(
-    parameter bit ROOT_PORT=0, PIPE=0, PRECODE=0, REVERSE=0,
+    parameter bit ROOT_PORT=0, PIPE=0, PRECODE=0, REVERSE=0, DYNAMIC=0,
     parameter int LANES=1
 );
     timeunit 1ps;
@@ -73,7 +73,7 @@ module tb_peer #(
         wire [32*LANES-1:0] rx_data;
         wire [4*LANES-1:0] rx_k;
         wire [2*LANES-1:0] headers;
-        wire [LANES-1:0] idle, step, start, detecting, invert, clock_ack;
+        wire [LANES-1:0] idle, step, start, detecting, invert, clock_ack, limits_ready;
         assign tx_header=headers[1:0];
         assign tx_idle=idle[0];
         assign tx_step=step[0];
@@ -103,7 +103,7 @@ module tb_peer #(
             if (!rst_n || (phy_status && pclk_change_ack)) pclk_change_ok<=0;
             else if (rate!=previous_rate) pclk_change_ok<=1;
             phy_status<=!rst_n || previous_power!=power_down || (detect && !prev_detect) ||
-                        (pclk_change_ok && pclk_change_ack && !phy_status);
+                        (pclk_change_ok && pclk_change_ack && !phy_status && &limits_ready);
             rx_status<=detect ? 3'b011 : 0;
             if (rst_n) begin
                 if (rate>=gen || pclk_rate!=rate || (detect && power_down!=2))
@@ -124,20 +124,23 @@ module tb_peer #(
             localparam int J=REVERSE ? LANES-1-i : i;
             assign {rx_k[4*i+:4],rx_data[32*i+:32]}=stimulus[164+36*J+:36];
             assign output_lanes[36*J+:36]={tx_k[4*i+:4],tx_data[32*i+:32]};
-            pipe_sideband bus(.clk,.rst_n,.link_up,.gen(trained_gen),
+            pipe_sideband #(.PIN(i),.DYNAMIC_PRESETS(DYNAMIC)) bus(
+                .clk,.rst_n,.link_up,.gen(clock_code+3'd1),.limits_ready(limits_ready[i]),
                 .m2p(m2p[8*i+:8]),.p2m(p2m[8*i+:8]),.polarity(invert[i]));
             always @(posedge clk) if (rst_n) begin
                 if ({idle[i],step[i],start[i],detecting[i],invert[i],clock_ack[i]}!==
                     {tx_idle,tx_step,tx_start_block,detect,polarity,pclk_change_ack})
                     $fatal(1,"inconsistent lane %0d PIPE signals",J);
                 if (tx_start_block && headers[2*i+:2]!==tx_header) $fatal(1,"lane %0d header",J);
+                if (DYNAMIC && !tx_idle && trained_gen>=3 && bus.queries!=11)
+                    $fatal(1,"lane %d incomplete PHY table",J);
                 if (dl_active && trained_gen>=3 &&
-                    (bus.taps!=={6'd0,6'd35,6'd5} || bus.evaluations[trained_gen]!=1))
+                    (bus.taps!==(DYNAMIC ? bus.preset(6,bus.fs,bus.lf) : {6'd0,6'd35,6'd5}) || bus.evaluations[trained_gen]!=1))
                     $fatal(1,"P6 or evaluation missing on lane %0d, taps=%h",J,bus.taps);
             end
         end
         pcie_controller #(.LANES(LANES),.MAX_PAYLOAD(512),.ROOT_PORT(ROOT_PORT),
-            .REQUEST_PRECODE(PRECODE),.ROOT_ID(16'h0008)) dut(
+            .DYNAMIC_PRESETS(DYNAMIC),.MIN_FOM(8'd160),.REQUEST_PRECODE(PRECODE),.ROOT_ID(16'h0008)) dut(
             .clk,.rst_n,.enable(1'b1),.wake(1'b0),.phy_status({LANES{phy_status}}),.rx_status({LANES{rx_status}}),
             .rx_elec_idle({LANES{stimulus[160]}}),.rx_valid({LANES{!stimulus[160] && power_down==0}}),
             .rx_data_valid({LANES{!stimulus[161]}}),.rx_start_block({LANES{|stimulus[163:162]}}),

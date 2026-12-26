@@ -308,9 +308,9 @@ class PipeLink(Link):
         self.record(ts)
         self.rx.reset(15)
 
-    def record(self, ts):
+    def record(self, ts, other_lanes=b""):
         key = ts[10], ts[1], ts[2], ts[4] >> 7
-        identity = ts[4:10]
+        identity = ts[4:10] + other_lanes
         same = self.last == key and self.identity == identity
         self.consecutive = self.consecutive+1 if same else 1
         self.identity = identity
@@ -829,17 +829,23 @@ class BlockLink(PipeLink):
             ts = decoded[0]
             assert ts[1] == self.number and ts[3] and ts[4] & 2
             for lane, row in enumerate(decoded):
-                assert row == ts[:2] + bytes([lane]) + ts[3:], (lane, row.hex(), ts.hex())
+                assert row[:3] == ts[:2]+bytes([lane]) and row[3:7] == ts[3:7], (lane, row.hex())
+                if raw[0] == 0x2d:
+                    assert row[7:] == ts[7:]
+                    continue
+                assert row[10:] == bytes([self.TS1])*6
+                assert int.from_bytes(row[6:10], "little").bit_count() % 2 == 0
+                assert bool(row[7] & 0x40) == self.decoder.precode, row.hex()
+                fs, lf = self.profile(lane)
+                values = row[7] & 63, row[8], row[9] & 0x7f
+                if row[6] & 3 == 0 and not self.phase_count[1]:
+                    assert row[6] == 0x20 and values == (0, fs, 0), (lane, row.hex(), fs)
+                if row[6] & 3 == 1:
+                    assert row[6] == 0x21 and values == (fs, lf, 0), (lane, row.hex(), fs, lf)
             if raw[0] == 0x1e:
-                assert ts[10:] == bytes([self.TS1])*6
-                assert int.from_bytes(ts[6:10], "little").bit_count() % 2 == 0
-                assert bool(ts[7] & 0x40) == self.decoder.precode, ts.hex()
+                self.last_ts1 = decoded
                 ec = ts[6] & 3
                 self.phase_count[ec] += 1
-                if ec == 0 and not self.phase_count[1]:
-                    assert (ts[6], ts[7] & 63, ts[8], ts[9] & 0x7f) == (0x20, 0, 40, 0), ts.hex()
-                if ec == 1:
-                    assert (ts[6], ts[7] & 63, ts[8], ts[9] & 0x7f) == (0x21, 40, 12, 0), ts.hex()
                 if ec == (3 if self.root else 2) and ts[6] & 0x80:
                     assert ts[6] >> 3 & 15 == 4
                     self.saw_request = True
@@ -848,7 +854,7 @@ class BlockLink(PipeLink):
                 assert ts[6] == 0 and ts[7] == preset and ts[8:] == bytes([self.TS2])*8, ts.hex()
                 if self.sending_cfg and not self.best_ts2:
                     self.ts_interval = 0
-            self.record(ts)
+            self.record(ts, b"".join(row[6:10] for row in decoded[1:]))
             if raw[0] == 0x1e and ts[6] & 4 and self.consecutive >= 2:
                 self.ts_interval = 0
 
@@ -926,14 +932,26 @@ class BlockLink(PipeLink):
             self.ts(self.TS1, self.number, 0, 0, ec=sent)
         raise TimeoutError(f"Expected EC={expected}, received {self.phase_count}, last={self.identity.hex()}")
 
+    def profile(self, lane):
+        if not self.dynamic:
+            return 40, 12
+        pin = self.lanes-1-lane if self.reverse else lane
+        # The PHY model uses different full swing and low frequency
+        # limits per rate and physical pair, independent of logical ID.
+        return (((32, 10), (36, 12)), ((40, 12), (44, 14)),
+                ((48, 14), (52, 16)))[self.speed-3][pin % 2]
+
     def request_preset(self, phase):
         # Send a continuous request for at least one microsecond, including
         # 500 ns of settling and the PIPE round trip before evaluating it.
         for _ in range(64 << (self.speed-3)):
             self.ts(self.TS1, self.number, 0, 0, ec=phase, request=True)
         assert self.consecutive >= 2 and self.identity[2] & 3 == phase
-        assert self.identity[2] >> 3 & 15 == 6 and (self.identity[3] & 63, self.identity[4]) == (5, 35)
-        assert self.identity[5] & 0x7f == 0
+        for lane, ts in enumerate(self.last_ts1):
+            fs, _ = self.profile(lane)
+            pre = (fs+4)//8
+            assert ts[6] >> 3 & 15 == 6
+            assert (ts[7] & 63, ts[8], ts[9] & 0x7f) == (pre, fs-pre, 0), (lane, ts.hex())
 
     def reset_blocks(self):
         self.in_count = self.exits = 0
@@ -1167,6 +1185,7 @@ if __name__ == "__main__":
                         help="Gen5 precoding, specified from the DUT's viewpoint (default both)")
     parser.add_argument("--timing", choices=("normal", "extended"),
                         help="Measure ACK and replay delay at the PIPE boundary")
+    parser.add_argument("--dynamic", action="store_true", help="Exercise per-lane PHY preset discovery")
     args = parser.parse_args()
     if args.timing and not args.pipe:
         parser.error("--timing requires --pipe")
@@ -1176,6 +1195,8 @@ if __name__ == "__main__":
         parser.error("--reverse requires a multi-lane PIPE Endpoint")
     lanes, reverse = args.lanes, int(args.reverse)
     gen, root, pipe = args.gen or (1 if args.pipe else 5), int(args.root_port), int(args.pipe)
+    if args.dynamic and not (pipe and gen >= 3):
+        parser.error("--dynamic requires --pipe at Gen3 or higher")
     if (args.direct or args.precode) and not (pipe and gen == 5):
         parser.error("--direct and --precode require --pipe --gen 5")
     mode = args.precode or ("both" if pipe and gen == 5 else "off")
@@ -1184,11 +1205,12 @@ if __name__ == "__main__":
     if os.name == "nt":
         subprocess.run(["pwsh", "-NoProfile", "-Command",
                         f"./sim/run.ps1 peer -CompileOnly -Parameters @{{ROOT_PORT={root}; PIPE={pipe}; "
-                        f"PRECODE={pre_rx}; LANES={lanes}; REVERSE={reverse}}}"], check=True)
+                        f"PRECODE={pre_rx}; LANES={lanes}; REVERSE={reverse}; DYNAMIC={int(args.dynamic)}}}"], check=True)
     else:
         Path("build").mkdir(exist_ok=True)
         subprocess.run(["iverilog", "-g2012", "-s", "tb_peer", f"-Ptb_peer.ROOT_PORT={root}",
                         f"-Ptb_peer.PIPE={pipe}", f"-Ptb_peer.PRECODE={pre_rx}",
+                        f"-Ptb_peer.DYNAMIC={int(args.dynamic)}",
                         f"-Ptb_peer.LANES={lanes}", f"-Ptb_peer.REVERSE={reverse}", "-o", "build/tb_peer.vvp",
                         "-f", "rtl/files.f", "sim/pipe_sideband.sv", "sim/tb_peer.sv"], check=True)
     with subprocess.Popen(["vvp", "-i", "build/tb_peer.vvp", f"+gen={gen}"], text=True,
@@ -1199,6 +1221,7 @@ if __name__ == "__main__":
             partner = Link if not pipe else PipeLink if gen < 3 else BlockLink
             link = partner(proc, gen)
             if pipe:
+                link.dynamic, link.reverse = args.dynamic, args.reverse
                 link.train(root, args.invert, args.direct, pre_tx, pre_rx, lanes)
                 for goal in range(5 if args.direct else 3, gen+1):
                     link.high_speed(goal)

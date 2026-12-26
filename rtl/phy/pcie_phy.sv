@@ -4,7 +4,7 @@ module pcie_phy #(
     parameter int LANES=4, PIPE_WIDTH=32, MAX_GEN=5, PCLK_MIN_KHZ=62500,
     parameter int PCLK_GEN1_KHZ=0, PCLK_GEN2_KHZ=0, PCLK_GEN3_KHZ=0, PCLK_GEN4_KHZ=0,
     parameter bit HANDSHAKE_ALL_RATES=0,
-    parameter bit ROOT_PORT=0, REQUEST_PRECODE=0,
+    parameter bit ROOT_PORT=0, REQUEST_PRECODE=0, DYNAMIC_PRESETS=0,
     parameter logic [7:0] LINK_NUMBER=0, N_FTS=32,
     parameter logic [3*LANES-1:0] GEN3_RX_HINTS='0
 ) (
@@ -44,6 +44,10 @@ module pcie_phy #(
     output logic [LANES*12-1:0] peer_limits,
     output logic [LANES-1:0] eval_req,
     input  logic [LANES-1:0] eval_done, eval_good,
+    output logic rate_ready,
+    input  logic [LANES-1:0] presets_ready,
+    input  logic [198*LANES-1:0] preset_taps,
+    input  logic [12*LANES-1:0] local_limits,
     input  logic [LANES*15-1:0] tx_margin_cmd,
     output logic [LANES*15-1:0] rx_margin_cmd,
     output logic [LANES-1:0] rx_margin_valid, parity_error, lane_error,
@@ -108,7 +112,8 @@ module pcie_phy #(
         .PCLK_GEN1_KHZ(PCLK_GEN1_KHZ),.PCLK_GEN2_KHZ(PCLK_GEN2_KHZ),
         .PCLK_GEN3_KHZ(PCLK_GEN3_KHZ),.PCLK_GEN4_KHZ(PCLK_GEN4_KHZ),
         .HANDSHAKE_ALL_RATES(HANDSHAKE_ALL_RATES)) pipe_ctl(
-        .*,.tx_detect_rx(detect_pins),.ready(pipe_ready),.block_start());
+        .*,.tx_detect_rx(detect_pins),.ready(rate_ready),.block_start());
+    assign pipe_ready=rate_ready && (!DYNAMIC_PRESETS || &presets_ready);
     pcie_ltssm #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.MAX_GEN(MAX_GEN),
         .ROOT_PORT(ROOT_PORT),.LINK_NUMBER(LINK_NUMBER)) training(
         .*,.pclk_rate(timer_pclk),.packet_start(data_valid && |packet_mark),
@@ -119,7 +124,8 @@ module pcie_phy #(
         else assign lane_error[i]=local_error[i] ||
             (active[i] && framing_lane[lane_id[8*i+:$clog2(LANES)]]);
         pcie_equalizer #(.ROOT_PORT(ROOT_PORT),.REQUEST_PRECODE(REQUEST_PRECODE),
-            .GEN3_RX_HINT(GEN3_RX_HINTS[3*i+:3])) tuner(
+            .GEN3_RX_HINT(GEN3_RX_HINTS[3*i+:3]),.DYNAMIC_PRESETS(DYNAMIC_PRESETS)) tuner(
+            .preset_taps(preset_taps[198*i+:198]),.local_limits(local_limits[12*i+:12]),
             .clk,.rst_n,.state,.gen,.proposed_gen,.preset_valid(rates[7] && fresh_preset[i]),.active(active[i]),
             .select_deemphasis(gen2_deemphasis),.test_preset(test_preset[4*i+:4]),
             .setting_error(setting_error[i]),.request_eq,.preset_exchange,.restore_eq,.restart_eq,

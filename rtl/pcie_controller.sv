@@ -8,7 +8,8 @@ module pcie_controller #(
     parameter logic [23:0] CLASS_CODE=24'hff0000,
     parameter int PIPE_WIDTH=32, PCLK_MIN_KHZ=62500, RETRY_DEPTH=16, RX_DEPTH=8,
     parameter int PCLK_GEN1_KHZ=0, PCLK_GEN2_KHZ=0, PCLK_GEN3_KHZ=0, PCLK_GEN4_KHZ=0,
-    parameter bit HANDSHAKE_ALL_RATES=0,
+    parameter bit HANDSHAKE_ALL_RATES=0, DYNAMIC_PRESETS=0,
+    parameter logic [7:0] MIN_FOM=1,
     parameter logic [3*LANES-1:0] GEN3_RX_HINTS='0,
     localparam int W=MAX_PAYLOAD*8, TLP_W=W+160, D=LANES*PIPE_WIDTH
 ) (
@@ -85,7 +86,10 @@ module pcie_controller #(
     wire [LANES-1:0] framing_lane;
     wire [LANES-1:0] first_parity_error, second_parity_error;
     wire [18*LANES-1:0] tx_deemph;
-    wire [12*LANES-1:0] peer_limits;
+    wire [12*LANES-1:0] peer_limits, local_limits;
+    wire [198*LANES-1:0] preset_taps;
+    wire [LANES-1:0] presets_ready;
+    wire rate_ready;
     wire [15*LANES-1:0] trained_presets;
     wire [15*LANES-1:0] tx_margin_cmd, rx_margin_cmd;
     wire [16*LANES-1:0] margin_control, margin_status;
@@ -143,7 +147,7 @@ module pcie_controller #(
     end
 
     pcie_phy #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.MAX_GEN(MAX_GEN),
-        .GEN3_RX_HINTS(GEN3_RX_HINTS),
+        .GEN3_RX_HINTS(GEN3_RX_HINTS),.DYNAMIC_PRESETS(DYNAMIC_PRESETS),
         .PCLK_GEN1_KHZ(PCLK_GEN1_KHZ),.PCLK_GEN2_KHZ(PCLK_GEN2_KHZ),
         .PCLK_GEN3_KHZ(PCLK_GEN3_KHZ),.PCLK_GEN4_KHZ(PCLK_GEN4_KHZ),
         .HANDSHAKE_ALL_RATES(HANDSHAKE_ALL_RATES),
@@ -156,7 +160,9 @@ module pcie_controller #(
         wire [6:0] samples;
         wire [5:0] error_count;
         wire clear_done, margin_idle;
-        pcie_pipe_bus bus(
+        pcie_pipe_bus #(.DYNAMIC_PRESETS(DYNAMIC_PRESETS),.MIN_FOM(MIN_FOM)) bus(
+            .gen,.rate_ready,.pclk_rate(timer_pclk),.presets_ready(presets_ready[i]),
+            .preset_taps(preset_taps[198*i+:198]),.local_limits(local_limits[12*i+:12]),
             .clk,.rst_n,.phy_status(phy_status[i]),.m2p(m2p[8*i+:8]),.p2m(p2m[8*i+:8]),
             .polarity(rx_polarity[i]),.align_blocks(block_align_control[i]),
             .eval_req(eval_req[i]),.eval_phase(ROOT_PORT ? state==EQ3 : state==EQ2),

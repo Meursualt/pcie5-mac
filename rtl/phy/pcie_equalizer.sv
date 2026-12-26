@@ -1,9 +1,8 @@
-// One lane of the Recovery.Equalization handshake. Static full-swing PHY
-// profile: FS=40, LF=12, P4 as the initial setting. A receiver may reject
-// a candidate via its PIPE evaluation result and try the next preset.
+// One lane of Recovery.Equalization. The full-swing profile defaults
+// to FS=40, LF=12, P4. A configurable PHY can supply its own table.
 module pcie_equalizer #(
     parameter bit ROOT_PORT=0,
-    parameter bit REQUEST_PRECODE=0,
+    parameter bit REQUEST_PRECODE=0, DYNAMIC_PRESETS=0,
     parameter int ROUND_TRIP_NS=500,
     parameter logic [2:0] GEN3_RX_HINT=0
 ) (
@@ -13,6 +12,8 @@ module pcie_equalizer #(
     input  logic [4:0] pclk_rate,
     input  logic preset_valid, tx_precode, select_deemphasis,
     input  logic [3:0] test_preset,
+    input  logic [197:0] preset_taps,
+    input  logic [11:0] local_limits,
     output logic [14:0] trained_presets,
     input  logic [79:0] ts,
     input  logic ts2,
@@ -26,8 +27,9 @@ module pcie_equalizer #(
 );
     import pcie_pkg::*;
     if (ROOT_PORT && GEN3_RX_HINT==7) initial $fatal(1,"Reserved Gen3 Rx preset hint");
-    localparam logic [5:0] FS=40, LF=12;
-    function automatic logic [17:0] coeff(input logic [3:0] preset);
+    wire [5:0] FS=DYNAMIC_PRESETS ? local_limits[5:0] : 6'd40;
+    wire [5:0] LF=DYNAMIC_PRESETS ? local_limits[11:6] : 6'd12;
+    function automatic logic [17:0] fixed_taps(input logic [3:0] preset);
         logic [5:0] pre, post;
         pre=0; post=0;
         case (preset)
@@ -43,8 +45,13 @@ module pcie_equalizer #(
             10: post=14;
             default: ;
         endcase
-        return {post,FS-pre-post,pre};
+        return {post,6'd40-pre-post,pre};
     endfunction
+    wire [17:0] coeff[0:15];
+    for (genvar p=0;p<16;p++) begin : map
+        localparam int INDEX=p<=10 ? p : 4;
+        assign coeff[p]=DYNAMIC_PRESETS ? preset_taps[18*INDEX+:18] : fixed_taps(4'(INDEX));
+    end
     wire [1:0] phase=state==EQ1 ? 1 : state==EQ2 ? 2 : state==EQ3 ? 3 : 0;
     wire requester=active && (ROOT_PORT ? state==EQ3 : state==EQ2);
     wire responder=active && (ROOT_PORT ? state==EQ2 : state==EQ3);
@@ -74,7 +81,7 @@ module pcie_equalizer #(
 
     wire testing=state==POLL_COMPLIANCE || state==POLL_CHANGE || state==POLL_DRAIN;
     wire loop_setting=state==LB_CHANGE || state==LB_ENTRY || state==LB_ACTIVE;
-    assign deemph=gen>=3 ? (testing ? coeff(test_preset) : setting) :
+    assign deemph=gen>=3 ? (testing ? coeff[test_preset] : setting) :
                   gen==2 ? 18'(testing ? test_preset[0] :
                       loop_setting ? loop_deemphasis : select_deemphasis) : 18'd1;
     always @* begin
@@ -112,7 +119,7 @@ module pcie_equalizer #(
     end
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            preset<=4; initial_preset<=4; trial<=4; setting<=coeff(4);
+            preset<=4; initial_preset<=4; trial<=4; setting<=fixed_taps(4);
             loop_deemphasis<=0; compare_preset<=0; accepted_preset<=0; was_equalizing<=0;
             trained_presets<={ROOT_PORT ? GEN3_RX_HINT : 3'b111,12'hfff};
             eval_req<=0; accepted<=0; age<=0; reject<=0; peer_limits<=0;
@@ -125,10 +132,10 @@ module pcie_equalizer #(
             if (state==EQ1) start_preset[gen-3]<=preset;
             if (restart_eq) begin
                 preset<=start_preset[gen-3];
-                setting<=coeff(start_preset[gen-3]);
+                setting<=coeff[start_preset[gen-3]];
             end
             if (state==DET_QUIET) begin
-                initial_preset<=4; preset<=4; setting<=coeff(4);
+                initial_preset<=4; preset<=4; setting<=fixed_taps(4);
             end
             if (state==DET_QUIET || state==RC_CONFIG || state==RC_SPEED || state==EQ0)
                 compare_preset<=0;
@@ -136,12 +143,12 @@ module pcie_equalizer #(
             if (state==CFG_WIDTH_START && !ts2 && run>=2 && ts[42]) begin
                 loop_deemphasis<=ts[38];
                 if (ts[55]) begin
-                    preset<=requested; setting<=coeff(requested);
+                    preset<=requested; setting<=coeff[requested];
                 end
             end
             if (state==LB_ENTRY && gen>=3 && !ts2 && run>=2 &&
                 ts[49:48]==(ROOT_PORT ? 2 : 3) && supported)
-                setting<=ts[55] ? coeff(requested) : {post,main,pre};
+                setting<=ts[55] ? coeff[requested] : {post,main,pre};
             if (state==RC_LOCK) initial_preset<=4;
             if (state==RC_CONFIG && preset_valid && proposed_gen>=3 && (!ROOT_PORT || proposed_gen>3)) begin
                 // Reserved presets use P4 coefficients but keep the
@@ -154,7 +161,7 @@ module pcie_equalizer #(
                 if (restore_eq) {preset,setting}<=saved[gen-3];
                 else begin
                     preset<=initial_preset;
-                    setting<=coeff(initial_preset);
+                    setting<=coeff[initial_preset];
                 end
             end
             if ((state==EQ0 || state==EQ1) && !ts2 && run>=2 && ts[49:48]==1)
@@ -164,7 +171,7 @@ module pcie_equalizer #(
                 reject<=!supported;
                 if (supported) begin
                     if (ts[55]) preset<=requested;
-                    setting<=ts[55] ? coeff(requested) : {post,main,pre};
+                    setting<=ts[55] ? coeff[requested] : {post,main,pre};
                 end
             end
             if (!requester) begin

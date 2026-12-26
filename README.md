@@ -23,6 +23,8 @@
 | `PCLK_MIN_KHZ` | PHY 输入 PCLK 的最低频率，单位 kHz | 从 62500 开始按 2 倍递增。8、16、32 位模式的上限依次为 4000000、500000、250000 |
 | `PCLK_GEN1_KHZ` 至 `PCLK_GEN4_KHZ` | 各代际独立指定 PCLK，单位 kHz | 默认 0，按下限自动选频。非零值须满足下表和时钟下限 |
 | `HANDSHAKE_ALL_RATES` | 依 PHY 手册选择切速时的 PclkChangeOk/Ack | 0 仅在 PCLK 改变时握手，1 每次切速均握手 |
+| `DYNAMIC_PRESETS` | Gen3 至 Gen5 的发送均衡系数来源 | 0 用固定全摆幅表，1 通过 PIPE 分速率、分通道读取 P0 至 P10 |
+| `MIN_FOM` | 接受当前接收评估结果的最低分 | 8 位，默认 1。按 PHY 对目标误码率给出的分值配置 |
 
 下表列出 Original PIPE 支持的 PCLK，单位为 MHz。每个单元格的首项为原生节拍。以 32 位 Gen1 为例，下限选为 125 MHz 时，PCLK 实际选为 250 MHz，每 4 拍传一次数据。Gen5 的时钟由每通道位宽唯一确定。
 

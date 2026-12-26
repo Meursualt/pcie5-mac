@@ -114,6 +114,15 @@ python sim/peer.py --pipe --gen 5 --direct --lanes 16 --reverse --invert
 
 Gen5 ×16 的基本场景在所有 16 条通道上完成 P6 评估，独立端向设备端发出 28 个新 TLP，收到 26 个，核对两种方向的重发、配置空间、BAR、MSI 和 DMA。
 
+### 动态 PHY 预设
+
+```sh
+python sim/peer.py --pipe --gen 5 --lanes 4 --reverse --invert --dynamic
+python sim/peer.py --pipe --gen 5 --root-port --lanes 2 --dynamic --invert --precode rx --timing normal
+```
+
+测试 PHY 对奇偶物理通道提供不同的全摆幅、低频摆幅和预设系数。参考端按布线顺序还原物理通道号，逐一核对 Phase 0、Phase 1 和 P6 反馈。上述两种角色实测在 Gen3、Gen4、Gen5 分别共同空闲 1172、804、802 ns。测试 PHY 在 Gen3 的查询耗时增加了空闲时间。
+
 ### 连续帧和作废包
 
 ×8 和 ×16 会继续执行一组连续传输。先单独发送 EDB 和取反后的 LCRC，等待 256 个符号时间，核对没有 ACK、NAK 或内存写入。再只改变一个 LCRC 位，确认控制器返回上一正确序号的 NAK 并报告 Bad TLP。

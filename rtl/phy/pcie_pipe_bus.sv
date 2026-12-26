@@ -1,13 +1,20 @@
 // PIPE 5.1 sections 6.1.4 and 7. One independent message bus per lane.
-// This PHY profile uses the static preset table and Figure of Merit feedback.
+// Figure of Merit feedback and optional per-rate PHY preset discovery.
 module pcie_pipe_bus #(
-    parameter logic [7:0] MIN_FOM=1
+    parameter logic [7:0] MIN_FOM=1,
+    parameter bit DYNAMIC_PRESETS=0
 ) (
     input  logic clk, rst_n, phy_status,
     input  logic [7:0] p2m,
     output logic [7:0] m2p,
     input  logic polarity, align_blocks, eval_req, eval_phase,
     input  logic [17:0] deemph,
+    input  logic [2:0] gen,
+    input  logic [4:0] pclk_rate,
+    input  logic rate_ready,
+    output logic presets_ready,
+    output logic [197:0] preset_taps,
+    output logic [11:0] local_limits,
     input  logic [11:0] peer_limits,
     input  logic [2:0] tx_margin,
     input  logic [11:0] margin_control,
@@ -34,8 +41,8 @@ module pcie_pipe_bus #(
     logic [159:0] shadow, live;
     logic [19:0] dirty;
     logic ack_pending, read_pending, waiting, bus_ready;
-    localparam logic [1:0] NONE=0, FOM=1, MARGIN=2, CLEAR=3;
-    logic [1:0] posted;
+    localparam logic [2:0] NONE=0, FOM=1, MARGIN=2, CLEAR=3, PRESET=4;
+    logic [2:0] posted;
     logic [1:0] prev_eval;
     logic clear_eval;
     wire evaluating=eval_req && !clear_eval;
@@ -64,9 +71,9 @@ module pcie_pipe_bus #(
             rx_state<=CMD; shadow<=0; live<=0; dirty<=0; opcode<=0; address<=0;
             ack_pending<=0; read_pending<=0; read_byte<=0;
             eval_done<=0; margin_status<=0; clear_done<=0; bus_ready<=0;
-        end else if (!bus_ready) begin
-            if (!phy_status) bus_ready<=1;
-        end else begin
+        end else if (bus_ready || !phy_status) begin
+            // The first legal beat after PhyStatus drops can be a command.
+            bus_ready<=1;
             ack_pending<=commit_in || (ack_pending && !ack_out);
             read_pending<=read_in || (read_pending && !read_out);
             eval_done<=0; margin_status<=0; clear_done<=cleared;
@@ -117,13 +124,63 @@ module pcie_pipe_bus #(
     logic [1:0] left, length;
     logic [23:0] payload, data;
     logic [7:0] saved_read;
+    // PIPE 5.1 §§7.1.15 and 8.28. One committed 405h request yields
+    // one atomic 400h..402h coefficient triplet. Read all eleven presets
+    // during electrical idle, so changing a preset in EQ needs no query.
+    wire [5:0] preset_index;
+    wire query, block_taps;
+    wire preset_reply=commit_in && posted==PRESET && &written[16:14];
+    if (DYNAMIC_PRESETS) begin : preset_bank
+        logic [2:0] loaded_gen, requested_gen;
+        logic [3:0] slot;
+        logic [10:0] settle;
+        logic loaded, stable;
+        wire high=gen>=3;
+        wire current=gen==loaded_gen;
+        assign local_limits=gen==3 ? {live[61:56],live[53:48]} :
+                            gen==4 ? {live[77:72],live[69:64]} : {live[109:104],live[101:96]};
+        assign preset_index=(gen==3 ? 6'd0 : gen==4 ? 6'd11 : 6'd22)+6'(slot);
+        assign query=high && current && rate_ready && slot<11;
+        assign block_taps=high && (!current || !loaded);
+        assign presets_ready=!high || (current && stable);
+        always_ff @(posedge clk or negedge rst_n)
+            if (!rst_n) begin
+                loaded_gen<=0; requested_gen<=0; slot<=0; settle<=0; loaded<=0; stable<=0;
+            end else begin
+                if (tx_state==WRITE_CMD && addr==12'h405) requested_gen<=loaded_gen;
+                if (!current) begin
+                    loaded_gen<=gen; slot<=0; settle<=0; loaded<=0; stable<=0;
+                end else if (high && !stable) begin
+                    if (preset_reply && requested_gen==gen) slot<=slot+1'b1;
+                    // Allow the equalizer to register the last entry before
+                    // sending TxDeemph. Wait the full 256 ns of PIPE §8.8.
+                    loaded<=slot==11 && local_limits[5:0]!=0;
+                    if (!loaded || tx_state!=IDLE || waiting || prev_deemph!=deemph) settle<=0;
+                    else if (settle>=(11'd16<<pclk_rate)-1'b1) stable<=1;
+                    else settle<=settle+1'b1;
+                end
+            end
+        always_ff @(posedge clk)
+            if (preset_reply && current && requested_gen==gen)
+                preset_taps[18*slot+:18]<={updated[133:128],updated[125:120],updated[117:112]};
+    end else begin : static_profile
+        assign local_limits=0;
+        assign preset_taps=0;
+        assign presets_ready=1;
+        assign query=0;
+        assign preset_index=0;
+        assign block_taps=0;
+    end
+
     always @* begin
         dest=0; data=0; length=1;
         if (prev_align!=align_blocks || reset_pending) begin
             dest=12'h008; data[1:0]={reset_pending,align_blocks};
         end else if (prev_polarity!=polarity) begin
             dest=12'h003; data[1]=polarity;
-        end else if (prev_deemph!=deemph) begin
+        end else if (query && posted==NONE) begin
+            dest=12'h405; data[7:0]={2'b10,preset_index};
+        end else if (prev_deemph!=deemph && !block_taps) begin
             dest=12'h402; length=3;
             data={2'b0,deemph[17:12],2'b0,deemph[11:6],2'b0,deemph[5:0]};
         end else if (prev_limits!=peer_limits) begin
@@ -163,7 +220,7 @@ module pcie_pipe_bus #(
             count_reset<=0; prev_deemph<=1; prev_limits<=0; prev_margin<=0; prev_tx_margin<=0;
             prev_align<=0; prev_polarity<=0; prev_eval<=0;
         end else if (bus_ready) begin
-            if (cleared || (commit_in && ((posted==FOM && written[10]) ||
+            if (preset_reply || cleared || (commit_in && ((posted==FOM && written[10]) ||
                 (posted==MARGIN && written[0] && |updated[1:0])))) posted<=NONE;
             progress<=eq_control[1];
             // A cancelled evaluation still returns a posted result.
@@ -187,6 +244,7 @@ module pcie_pipe_bus #(
                         12'h008: begin prev_align<=align_blocks; reset_pending<=0; end
                         12'h003: prev_polarity<=polarity;
                         12'h402: prev_deemph<=deemph;
+                        12'h405: posted<=PRESET;
                         12'h406: prev_limits<=peer_limits;
                         12'h006: begin
                             prev_eval<=eq_control;

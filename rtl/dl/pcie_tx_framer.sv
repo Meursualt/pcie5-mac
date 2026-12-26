@@ -42,9 +42,10 @@ module pcie_tx_framer #(
     assign paused=link_up && step && pause_req &&
                   (legacy ? (!busy || last) : (emit_eds && block_left==9'(beat_bytes)));
 
+    wire [15:0] check;
+    pcie_crc #(.WIDTH(16),.SEED_ONES(1)) crc16(.data(packet[31:0]),.value(check));
+    wire [47:0] dl={~check,packet[31:0]};
     always @* begin : pack
-        logic [47:0] dl;
-        dl={dllp_crc(packet[31:0]),packet[31:0]};
         frame=0;
         if (is_dllp) frame[63:0]=legacy ? {END_K,dl,SDP} : {dl,SDP_TOKEN};
         else if (legacy) begin

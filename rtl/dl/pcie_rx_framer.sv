@@ -254,7 +254,7 @@ module pcie_rx_framer #(
     for (genvar i=0;i<ND;i++) begin : control_crc
         wire [47:0] frame=dl_window[8*dl_pos[P*i+:P]+:48];
         wire [15:0] check;
-        pcie_crc #(.WIDTH(16)) crc16(.data(frame[31:0]^32'hffff),.value(check));
+        pcie_crc #(.WIDTH(16),.SEED_ONES(1)) crc16(.data(frame[31:0]),.value(check));
         assign dl_data[32*i+:32]=frame[31:0];
         assign dl_emit[i]=dl_done[i] && ~check==frame[47:32];
     end
@@ -270,7 +270,11 @@ module pcie_rx_framer #(
         wire [P-1:0] first=starts[P*i+:P];
         wire [P-1:0] last=ends[P*i+:P];
         wire [P-1:0] pad=P'(BYTES)-last;
-        wire [31:0] seed=first==0 ? carry : legacy ? '1 : seq_crc(seeds[12*i+:12]);
+        wire [11:0] number=seeds[12*i+:12];
+        wire [31:0] prefix;
+        pcie_crc #(.BITS(16),.SEED_ONES(1)) sequence_crc(
+            .data({number[7:0],4'b0,number[11:8]}),.value(prefix));
+        wire [31:0] seed=first==0 ? carry : legacy ? '1 : prefix;
         wire [8*BYTES-1:0] body;
         for (genvar j=0;j<BYTES;j++)
             assign body[8*j+:8]=first<=j ? data[8*j+:8] : 0;

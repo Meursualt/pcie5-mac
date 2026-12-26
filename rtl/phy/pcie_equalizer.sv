@@ -125,7 +125,7 @@ module pcie_equalizer #(
             preset<=4; initial_preset<=4; trial<=4; setting<=fixed_taps(4);
             loop_deemphasis<=0; compare_preset<=0; accepted_preset<=0; was_equalizing<=0;
             trained_presets<={ROOT_PORT ? GEN3_RX_HINT : 3'b111,12'hfff};
-            eval_req<=0; accepted<=0; age<=0; reject<=0; peer_limits<=0;
+            eval_req<=0; accepted<=0; age<=0; reject<=0; rejected<=0; peer_limits<=0;
         end else begin
             was_equalizing<=state>=EQ0 && state<=EQ3;
             if (state==RC_LOCK && was_equalizing && gen>=3)

@@ -9,10 +9,12 @@ module pcie_lcrc #(
     input  logic [11:0] seq,
     output logic [31:0] lcrc
 );
-    import pcie_dl_pkg::*;
-    wire [TLP_W-1:0] seeded={packet[TLP_W-1:32],packet[31:0]^seq_crc(seq)};
-    wire [TLP_W-1:0] aligned=seeded<<(TLP_W-32*dwords);
+    // Prepend the two sequence bytes and invert the first 32 input bits
+    // to inject the all-ones seed before alignment. Leading pad stays 0.
+    wire [TLP_W+15:0] seeded={packet[TLP_W-1:16],~packet[15:0],
+                              ~seq[7:0],4'hf,~seq[11:8]};
+    wire [TLP_W+15:0] aligned=seeded<<(TLP_W-32*dwords);
     wire [31:0] result;
-    pcie_crc #(.BITS(TLP_W)) update_crc(.data(aligned),.value(result));
+    pcie_crc #(.BITS(TLP_W+16)) update_crc(.data(aligned),.value(result));
     assign lcrc=~result;
 endmodule

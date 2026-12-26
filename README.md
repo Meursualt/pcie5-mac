@@ -8,6 +8,7 @@
 | --- | --- | --- |
 | v0.1.0 | PIPE 接收检测、功耗和速率切换、并行接口节拍 | [tb_pipe](sim/tb_pipe.sv) |
 | v0.2.0 | 逐通道加扰、解扰、Gen5 预编码、直流平衡、训练序列、时钟补偿序列编解码 | [tb_codec](sim/tb_codec.sv)、[tb_os](sim/tb_os.sv) |
+| v0.3.0 | 端口间训练、通道反转与对齐、升降速、均衡 | [tb_link](sim/tb_link.sv)、[tb_detect](sim/tb_detect.sv)、[tb_equalizer](sim/tb_equalizer.sv) |
 
 ## PIPE 参数
 
@@ -37,6 +38,15 @@
 iverilog -g2012 -s tb_pipe -o tb_pipe.vvp -f rtl/files.f sim/tb_pipe.sv
 vvp tb_pipe.vvp
 ```
+
+双端测试还需加入数字 PHY 模型。例如验证反向接线的 Gen5 ×16 时运行
+
+```sh
+iverilog -g2012 -s tb_link -Ptb_link.N=16 -Ptb_link.REVERSE=1 -o link.vvp -f rtl/files.f sim/pipe_channel.sv sim/tb_link.sv
+vvp link.vvp
+```
+
+[链路层次与验证记录](docs/phy.md)说明测试覆盖、接口约定和 PHY 假设。
 
 ## 规范依据
 

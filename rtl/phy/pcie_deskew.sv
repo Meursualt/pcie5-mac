@@ -1,0 +1,75 @@
+// All active lanes retire the same number of symbols. Per-lane buffering
+// absorbs lane skew, PIPE gaps, and variable-length clock compensation sets.
+module pcie_deskew #(
+    parameter int LANES=4,
+    parameter int PIPE_WIDTH=32,
+    parameter int DEPTH=64
+) (
+    input  logic clk, rst_n, clear,
+    input  logic [LANES-1:0] active, start_block,
+    input  logic [4:0] link_width,
+    input  logic [3:0] lane_base,
+    input  logic reversed,
+    input  logic [LANES*PIPE_WIDTH-1:0] data_in,
+    input  logic [LANES*PIPE_WIDTH/8-1:0] data_k, keep,
+    output logic valid, block_start, error,
+    output logic [LANES*PIPE_WIDTH-1:0] data_out,
+    output logic [LANES*PIPE_WIDTH/8-1:0] k_out
+);
+    localparam int B=PIPE_WIDTH/8;
+    localparam int A=$clog2(DEPTH);
+    wire [LANES-1:0] available, head, overflow;
+    wire [LANES*PIPE_WIDTH-1:0] lanes;
+    wire [LANES*B-1:0] codes;
+    wire pop = !clear && |active && &(available | ~active);
+    wire mismatch = |(head & active) && |(~head & active);
+    assign error = |overflow || (pop && mismatch);
+    assign valid = pop && !error;
+    assign block_start = valid && |(head & active);
+
+    for (genvar lane=0;lane<LANES;lane++) begin : fifo
+        logic [9:0] mem [0:DEPTH-1];
+        logic [A-1:0] wp, rp;
+        logic [A:0] level;
+        wire [B-1:0] mask=keep[B*lane+:B];
+        wire [A:0] n= $countones(mask);
+        wire [A:0] used=level+n-(pop ? (A+1)'(B) : 0);
+        assign overflow[lane]=!clear && active[lane] && used>DEPTH;
+        assign available[lane]=level>=B;
+        assign head[lane]=mem[rp][9];
+        for (genvar i=0;i<B;i++) begin : queue
+            wire [A-1:0] index=rp+A'(i);
+            wire [A-1:0] dest=wp+A'($countones(mask & B'((1<<i)-1)));
+            localparam int J=lane*B+i;
+            assign lanes[8*J+:8]=mem[index][7:0];
+            assign codes[J]=mem[index][8];
+            always_ff @(posedge clk)
+                if (active[lane] && mask[i])
+                    mem[dest]<={i==0 && start_block[lane],data_k[J],data_in[8*J+:8]};
+        end
+        always_ff @(posedge clk or negedge rst_n) begin
+            if (!rst_n) begin wp<=0; rp<=0; level<=0; end
+            else if (!active[lane] || clear || error) begin wp<=0; rp<=0; level<=0; end
+            else begin
+                wp<=wp+n[A-1:0];
+                if (pop) rp<=rp+A'(B);
+                level<=used;
+            end
+        end
+    end
+
+    // Physical order is lane-major. The DL stream is symbol-time-major.
+    always @* begin : unstripe
+        int p;
+        data_out=0; k_out=0; p=0;
+        for (int i=0;i<LANES;i++) begin
+            if (i<link_width) begin
+                p=lane_base+(reversed ? link_width-1-i : i);
+                for (int j=0;j<B;j++) begin
+                    data_out[8*(j*link_width+i)+:8]=lanes[8*(p*B+j)+:8];
+                    k_out[j*link_width+i]=codes[p*B+j];
+                end
+            end
+        end
+    end
+endmodule

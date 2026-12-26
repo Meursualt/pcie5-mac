@@ -1,0 +1,99 @@
+// Link-side stream is in wire byte order, logical lane 0 first. PHY-side
+// vectors are lane-major, low slices correspond to physical lane 0.
+module pcie_phy #(
+    parameter int LANES=4, PIPE_WIDTH=32, MAX_GEN=5, PCLK_MIN_KHZ=62500,
+    parameter bit ROOT_PORT=0, REQUEST_PRECODE=0,
+    parameter logic [7:0] LINK_NUMBER=0, N_FTS=32
+) (
+    input  logic clk, rst_n, enable,
+    input  logic [2:0] target_speed,
+    input  logic retrain, link_disable, hot_reset, dl_active, recovery_req,
+    input  logic [LANES-1:0] phy_status, rx_valid, rx_data_valid, rx_start_block, rx_elec_idle,
+    input  logic [LANES*2-1:0] rx_header,
+    input  logic [LANES*3-1:0] rx_status,
+    input  logic [LANES*PIPE_WIDTH-1:0] rx_data,
+    input  logic [LANES*PIPE_WIDTH/8-1:0] rx_k,
+    output logic [LANES*PIPE_WIDTH-1:0] tx_data,
+    output logic [LANES*PIPE_WIDTH/8-1:0] tx_k,
+    output logic [LANES*2-1:0] tx_header,
+    output logic [LANES-1:0] tx_detect_rx, tx_elec_idle, rx_standby, rx_polarity,
+    output logic [LANES-1:0] tx_data_valid, tx_start_block, block_align_control,
+    output logic [3:0] rate, power_down,
+    output logic [1:0] width,
+    output logic [4:0] pclk_rate,
+    output logic [LANES*18-1:0] tx_deemph,
+    output logic [LANES*12-1:0] peer_limits,
+    output logic [LANES-1:0] eval_req,
+    input  logic [LANES-1:0] eval_done, eval_good,
+    input  logic [LANES*15-1:0] tx_margin_cmd,
+    output logic [LANES*15-1:0] rx_margin_cmd,
+    output logic [LANES-1:0] rx_margin_valid, parity_error,
+    input  logic [LANES*PIPE_WIDTH-1:0] data_in,
+    input  logic [LANES*PIPE_WIDTH/8-1:0] k_in,
+    input  logic stream_paused,
+    output logic tx_take, tx_last, pause_req,
+    output logic [LANES*PIPE_WIDTH-1:0] data_out,
+    output logic [LANES*PIPE_WIDTH/8-1:0] k_out,
+    output logic data_valid, block_start, rx_error,
+    output logic [5:0] state,
+    output logic [2:0] gen, eq_done,
+    output logic [4:0] link_width,
+    output logic link_up, in_l0, reversed, tx_precode
+);
+    import pcie_pkg::*;
+    localparam int B=PIPE_WIDTH/8;
+    wire [2:0] target_gen, proposed_gen;
+    wire [3:0] target_power, lane_base, request, sent;
+    wire detect, detect_done, pipe_ready, tx_step, finished, stream_step;
+    wire [LANES-1:0] detected, tx_enable, active, os_valid, inverted, ts2;
+    wire [LANES-1:0] link_pad, lane_pad, pad_link, pad_lane, eq_accepted;
+    wire [LANES*4-1:0] os_kind, run, idles;
+    wire [LANES*80-1:0] last_ts;
+    wire [LANES*3-1:0] seed_index;
+    wire [LANES*31-1:0] eq;
+    wire [7:0] link_id, rates, control;
+    wire [LANES*8-1:0] lane_id;
+    wire force_exit, reset_interval, stop_stream, capture_data, clear_runs, disable_scramble;
+    wire in_stream=in_l0 || stop_stream;
+    assign gen=rate[2:0]+1'b1;
+    assign tx_take=stream_step && in_stream;
+    assign block_align_control={LANES{gen>=3 && !in_stream}};
+
+    pcie_pipe #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.PCLK_MIN_KHZ(PCLK_MIN_KHZ)) pipe_ctl(
+        .*,.ready(pipe_ready),.block_start());
+    pcie_ltssm #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.MAX_GEN(MAX_GEN),
+        .ROOT_PORT(ROOT_PORT),.LINK_NUMBER(LINK_NUMBER)) training(
+        .*,.recovery_req(recovery_req || rx_error || |(active & ~rx_valid & ~rx_elec_idle)));
+
+    for (genvar i=0;i<LANES;i++) begin : adapt
+        pcie_equalizer #(.ROOT_PORT(ROOT_PORT),.REQUEST_PRECODE(REQUEST_PRECODE)) tuner(
+            .clk,.rst_n,.state,.gen,.proposed_gen,.speed_change(rates[7]),.active(active[i]),
+            .pclk_rate,.tx_precode,.ts(last_ts[80*i+:80]),.ts2(ts2[i]),.run(run[4*i+:4]),
+            .eval_done(eval_done[i]),.eval_good(eval_good[i]),.eval_req(eval_req[i]),
+            .accepted(eq_accepted[i]),.deemph(tx_deemph[18*i+:18]),
+            .peer_limits(peer_limits[12*i+:12]),.eq(eq[31*i+:31]));
+    end
+
+    logic [LANES*PIPE_WIDTH-1:0] striped;
+    logic [LANES*B-1:0] striped_k;
+    always @* begin : stripe
+        int p;
+        striped=0; striped_k=0; p=0;
+        for (int i=0;i<LANES;i++) begin
+            if (in_stream && i<link_width) begin
+                p=lane_base+(reversed ? link_width-1-i : i);
+                for (int j=0;j<B;j++) begin
+                    striped[8*(p*B+j)+:8]=data_in[8*(j*link_width+i)+:8];
+                    striped_k[p*B+j]=k_in[j*link_width+i];
+                end
+            end
+        end
+    end
+    pcie_phy_tx #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH)) transmit(
+        .*, .step(tx_step), .idle(tx_elec_idle), .n_fts(N_FTS), .precode(tx_precode),
+        .margin(tx_margin_cmd), .stream_data(striped), .stream_k(striped_k), .stream_last(tx_last));
+    pcie_phy_rx #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH)) receive_path(
+        .*, .precode(REQUEST_PRECODE && gen==5), .margin(rx_margin_cmd),
+        .margin_valid(rx_margin_valid), .stream_valid(data_valid),
+        .stream_data(data_out), .stream_k(k_out));
+endmodule

@@ -1,0 +1,120 @@
+// Orders complete sets, then serializes one symbol group per PIPE step.
+// In L0 the framer finishes its packet and terminates the data stream
+// before granting a scheduled SKP or a transition to Recovery.
+module pcie_phy_tx #(
+    parameter int LANES=4, PIPE_WIDTH=32
+) (
+    input  logic clk, rst_n, step,
+    input  logic [2:0] gen,
+    input  logic [LANES-1:0] idle,
+    input  logic [3:0] request,
+    input  logic force_exit, reset_interval, in_stream, stop_stream, stream_paused,
+    input  logic [7:0] link_id, n_fts, rates, control,
+    input  logic [LANES-1:0] pad_link, pad_lane,
+    input  logic [LANES*8-1:0] lane_id,
+    input  logic [LANES*31-1:0] eq,
+    input  logic [LANES*15-1:0] margin,
+    input  logic [LANES*3-1:0] seed_index,
+    input  logic disable_scramble, precode,
+    input  logic [LANES*PIPE_WIDTH-1:0] stream_data,
+    input  logic [LANES*PIPE_WIDTH/8-1:0] stream_k,
+    output logic stream_step, stream_last, pause_req,
+    output logic finished,
+    output logic [3:0] sent,
+    output logic [LANES*PIPE_WIDTH-1:0] tx_data,
+    output logic [LANES*PIPE_WIDTH/8-1:0] tx_k,
+    output logic [LANES*2-1:0] tx_header
+);
+    import pcie_pkg::*;
+    localparam int B=PIPE_WIDTH/8;
+    wire legacy=gen<3;
+    logic [3:0] offset, current;
+    logic [5:0] ts_count;
+    logic [12:0] symbols;
+    logic [2:0] pending_skips;
+    logic second_exit, next_control, after_data, grant_skip;
+    wire training=request==OS_TS1 || request==OS_TS2;
+    wire need_exit=gen>1 && training && (force_exit || second_exit || ts_count>=32);
+    wire skip_due=|pending_skips && !stop_stream;
+    wire first=offset==0;
+    wire [12:0] interval=legacy ? 13'd1280 : 13'd5952; // 372 blocks
+    wire schedule=step && symbols==interval-B;
+    wire send_skip=skip_due && (training || (in_stream && grant_skip));
+    wire [3:0] selected=need_exit ? OS_EIEOS :
+        send_skip ? (gen>=4 && in_stream && next_control ? OS_CTL : OS_SKP) : request;
+    wire short_set=legacy && (sent==OS_EIOS || sent==OS_FTS || sent==OS_SKP);
+    wire last_word=legacy && sent==OS_DATA ? 1'b1 :
+                   short_set ? offset==4-B : offset==16-B;
+    wire take_skip=step && first && send_skip && !need_exit;
+    assign sent=first ? selected : current;
+    assign finished=step && last_word;
+    assign stream_step=step && sent==OS_DATA;
+    assign stream_last=last_word;
+    assign pause_req=in_stream && (skip_due || stop_stream);
+
+    // The framer acknowledges on its last data beat. Select the ordered
+    // set on the *next* beat, even when PIPE inserts a header gap.
+    always_ff @(posedge clk or negedge rst_n)
+        if (!rst_n) grant_skip<=0;
+        else if (!in_stream || take_skip) grant_skip<=0;
+        else if (stream_paused && skip_due && stream_step && last_word) grant_skip<=1;
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            offset<=0; current<=0; ts_count<=0; symbols<=0;
+            pending_skips<=0; second_exit<=0; next_control<=0; after_data<=0;
+        end else if (&idle) begin
+            offset<=0; ts_count<=0; symbols<=0; pending_skips<=0;
+            second_exit<=0; next_control<=0; after_data<=0;
+        end else begin
+            if (step) begin
+                offset<=last_word ? 0 : offset+4'(B);
+                if (first) current<=sent;
+                symbols<=schedule ? 0 : symbols+13'(B);
+                case ({schedule,take_skip})
+                    2'b10: if (pending_skips!=7) pending_skips<=pending_skips+1'b1;
+                    2'b01: pending_skips<=pending_skips-1'b1;
+                    default: ;
+                endcase
+            end
+            if (finished) begin
+                after_data<=sent==OS_DATA;
+                if (sent==OS_TS1 || sent==OS_TS2) ts_count<=ts_count+1'b1;
+                if (sent==OS_EIEOS) begin
+                    ts_count<=0;
+                    second_exit<=gen==5 && !second_exit;
+                end
+                if (sent==OS_CTL || sent==OS_SDS) next_control<=0;
+                else if (sent==OS_SKP && gen>=4 && in_stream) next_control<=1;
+            end
+            if (reset_interval) ts_count<=0;
+        end
+    end
+
+    for (genvar i=0;i<LANES;i++) begin : lane
+        wire [127:0] os;
+        wire [15:0] k;
+        wire [22:0] lfsr;
+        wire parity;
+        logic [127:0] saved;
+        logic [15:0] saved_k;
+        pcie_os_tx generator(.gen, .kind(sent), .link_id, .lane_id(lane_id[8*i+:8]),
+            .n_fts, .rates, .control, .eq(eq[31*i+:31]), .pad_link(pad_link[i]),
+            .pad_lane(pad_lane[i]), .lfsr, .parity, .after_data, .margin(margin[15*i+:15]),
+            .symbols(os), .data_k(k));
+        always_ff @(posedge clk)
+            if (step && first && sent!=OS_DATA) begin saved<=os; saved_k<=k; end
+        wire [PIPE_WIDTH-1:0] raw=sent==OS_DATA ? stream_data[PIPE_WIDTH*i+:PIPE_WIDTH] :
+            first ? os[PIPE_WIDTH-1:0] : saved[8*offset+:PIPE_WIDTH];
+        wire [B-1:0] codes=sent==OS_DATA ? stream_k[B*i+:B] :
+            first ? k[B-1:0] : saved_k[offset+:B];
+        wire [1:0] hdr=sent==OS_DATA ? HDR_DATA : HDR_OS;
+        assign tx_k[B*i+:B]=legacy ? codes : '0;
+        assign tx_header[2*i+:2]=!legacy && first ? hdr : 0;
+        pcie_lane_codec #(.PIPE_WIDTH(PIPE_WIDTH)) codec(
+            .clk, .rst_n, .idle(idle[i]), .step, .gen, .seed_index(seed_index[3*i+:3]),
+            .disable_scramble, .precode, .start_block(first), .header(hdr),
+            .data_k(codes), .data_in(raw), .data_out(tx_data[PIPE_WIDTH*i+:PIPE_WIDTH]),
+            .lfsr, .parity, .parity_error());
+    end
+endmodule

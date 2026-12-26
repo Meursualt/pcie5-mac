@@ -1,0 +1,123 @@
+// One lane of the Recovery.Equalization handshake. Static full-swing PHY
+// profile: FS=40, LF=12, P4 as the initial setting. A receiver may reject
+// a candidate via its PIPE evaluation result and try the next preset.
+module pcie_equalizer #(
+    parameter bit ROOT_PORT=0,
+    parameter bit REQUEST_PRECODE=0,
+    parameter int ROUND_TRIP_NS=500
+) (
+    input  logic clk, rst_n, active,
+    input  logic [5:0] state,
+    input  logic [2:0] gen, proposed_gen,
+    input  logic [4:0] pclk_rate,
+    input  logic speed_change, tx_precode,
+    input  logic [79:0] ts,
+    input  logic ts2,
+    input  logic [3:0] run,
+    input  logic eval_done, eval_good,
+    output logic eval_req, accepted,
+    output logic [17:0] deemph,
+    output logic [11:0] peer_limits,
+    output logic [30:0] eq
+);
+    import pcie_pkg::*;
+    localparam logic [5:0] FS=40, LF=12;
+    function automatic logic [17:0] coeff(input logic [3:0] preset);
+        logic [5:0] pre, post;
+        pre=0; post=0;
+        case (preset)
+            0: post=10;
+            1: post=7;
+            2: post=8;
+            3: post=5;
+            5: pre=4;
+            6: pre=5;
+            7: begin pre=4; post=8; end
+            8: begin pre=5; post=5; end
+            9: pre=7;
+            10: post=14;
+            default: ;
+        endcase
+        return {post,FS-pre-post,pre};
+    endfunction
+    wire [1:0] phase=state==EQ1 ? 1 : state==EQ2 ? 2 : state==EQ3 ? 3 : 0;
+    wire requester=active && (ROOT_PORT ? state==EQ3 : state==EQ2);
+    wire responder=active && (ROOT_PORT ? state==EQ2 : state==EQ3);
+    wire match_phase=run>=2 && !ts2 && ts[49:48]==phase;
+    wire [3:0] requested=ts[54:51];
+    wire [5:0] pre=ts[61:56], main=ts[69:64], post=ts[77:72];
+    wire legal=pre<=FS/4 && 8'(pre)+main+post==FS && main>=8'(pre)+post+LF;
+    wire supported=ts[55] ? requested<=10 : legal;
+    wire [7:0] hint=gen<3 ? ts[55:48] : ts[63:56];
+    logic [3:0] preset, initial_preset, trial;
+    logic [17:0] setting;
+    logic reject;
+    logic [22:0] age;
+    wire [22:0] settle_cycles=23'(((500+ROUND_TRIP_NS+15)/16))<<pclk_rate;
+    wire [22:0] min_cycles=23'd63<<pclk_rate;
+    wire [22:0] retry_cycles=23'd6250<<pclk_rate;
+    wire echoed=match_phase && requested==trial;
+    wire advance=age>=min_cycles &&
+                 (age>=retry_cycles || (echoed && ts[78]) || (eval_req && eval_done && !eval_good));
+
+    assign deemph=gen>=3 ? setting : gen==2 ? 18'd0 : 18'd1;
+    always @* begin
+        eq=0;
+        if (state==RC_CONFIG && speed_change) begin
+            if (gen<3 && proposed_gen==3 && ROOT_PORT) eq[7:0]={1'b1,4'd4,3'b0};
+            if ((gen==3 && proposed_gen==4) || (gen==4 && proposed_gen==5))
+                eq[15:8]={1'b1,4'd4,2'b0,REQUEST_PRECODE && proposed_gen==5};
+        end else if (gen>=3 && (state==RC_LOCK || (state>=EQ0 && state<=EQ3))) begin
+            eq[1:0]=phase;
+            eq[6:3]=requester ? trial : preset;
+            eq[7]=requester;
+            eq[13:8]=state==EQ1 ? FS : setting[5:0];
+            eq[14]=gen==5 && tx_precode;
+            eq[21:16]=state==EQ1 ? LF : setting[11:6];
+            eq[29:24]=setting[17:12];
+            if (responder && reject) begin
+                eq[30]=1;
+                if (ts[55]) eq[6:3]=requested;
+                else begin eq[13:8]=pre; eq[21:16]=main; eq[29:24]=post; end
+            end
+        end
+    end
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            preset<=4; initial_preset<=4; trial<=4; setting<=coeff(4);
+            eval_req<=0; accepted<=0; age<=0; reject<=0; peer_limits<=0;
+        end else begin
+            if (state==DET_QUIET) begin
+                initial_preset<=4; preset<=4; setting<=coeff(4);
+            end
+            if (state==RC_CONFIG && speed_change && ts2 && run>=8)
+                initial_preset<=hint[7] && hint[6:3]<=10 ? hint[6:3] : 4;
+            if (state==RC_SPEED) begin
+                preset<=initial_preset;
+                setting<=coeff(initial_preset);
+            end
+            if ((state==EQ0 || state==EQ1) && !ts2 && run>=2 && ts[49:48]==1)
+                peer_limits<={ts[69:64],ts[61:56]};
+            if (!responder) reject<=0;
+            else if (match_phase) begin
+                reject<=!supported;
+                if (supported) begin
+                    if (ts[55]) preset<=requested;
+                    setting<=ts[55] ? coeff(requested) : {post,main,pre};
+                end
+            end
+            if (!requester) begin
+                trial<=4; age<=0; accepted<=0; eval_req<=0;
+            end else if (!accepted) begin
+                age<=age+1'b1;
+                if (age>=settle_cycles && echoed && !ts[78] && !eval_done) eval_req<=1;
+                if (advance) begin
+                    trial<=trial==10 ? 0 : trial+1'b1;
+                    age<=0; eval_req<=0;
+                end else if (eval_req && eval_done && eval_good && age>=min_cycles) begin
+                    accepted<=1; eval_req<=0;
+                end
+            end
+        end
+    end
+endmodule

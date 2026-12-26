@@ -1,0 +1,440 @@
+// Base 5.0 section 4.2.6. A single port trains one contiguous group.
+// All times are measured on the selected PHY clock, including downshift.
+module pcie_ltssm #(
+    parameter int LANES=4, PIPE_WIDTH=32, MAX_GEN=5,
+    parameter bit ROOT_PORT=0,
+    parameter logic [7:0] LINK_NUMBER=0
+) (
+    input  logic clk, rst_n, enable,
+    input  logic [2:0] target_speed,
+    input  logic retrain, link_disable, hot_reset, dl_active, recovery_req,
+    input  logic [4:0] pclk_rate,
+    input  logic [2:0] gen,
+    input  logic pipe_ready, detect_done,
+    input  logic [LANES-1:0] detected, rx_elec_idle, rx_valid,
+    input  logic [LANES-1:0] os_valid, inverted, ts2, link_pad, lane_pad,
+    input  logic [LANES*4-1:0] os_kind, run, idles,
+    input  logic [LANES*80-1:0] last_ts,
+    input  logic finished, stream_paused,
+    input  logic [3:0] sent,
+    input  logic [LANES-1:0] eq_accepted,
+    output logic [5:0] state,
+    output logic [2:0] target_gen, proposed_gen,
+    output logic [3:0] target_power,
+    output logic detect,
+    output logic [LANES-1:0] tx_enable, rx_polarity, active,
+    output logic [4:0] link_width,
+    output logic [3:0] lane_base,
+    output logic reversed, link_up, in_l0, capture_data,
+    output logic [LANES*3-1:0] seed_index,
+    output logic clear_runs, disable_scramble, tx_precode,
+    output logic [3:0] request,
+    output logic [7:0] link_id, rates, control,
+    output logic [LANES*8-1:0] lane_id,
+    output logic [LANES-1:0] pad_link, pad_lane,
+    output logic force_exit, reset_interval, stop_stream,
+    output logic [2:0] eq_done
+);
+    import pcie_pkg::*;
+    localparam int B=PIPE_WIDTH/8;
+    if (MAX_GEN<1 || MAX_GEN>5 || (MAX_GEN>=3 && ROOT_PORT && LINK_NUMBER>31))
+        initial $fatal(1,"Invalid port capability");
+
+    function automatic logic [LANES-1:0] widest(input logic [LANES-1:0] lanes);
+        logic [LANES-1:0] mask, best;
+        best='0;
+        for (int w=1;w<=LANES;w=w*2)
+            for (int i=LANES-w;i>=0;i--) begin
+                mask=({LANES{1'b1}}>>(LANES-w))<<i;
+                if ((mask & lanes)==mask) best=mask;
+            end
+        return best;
+    endfunction
+    function automatic logic [3:0] first(input logic [LANES-1:0] lanes);
+        logic [3:0] base;
+        base=0;
+        for (int i=LANES-1;i>=0;i--) if (lanes[i]) base=i[3:0];
+        return base;
+    endfunction
+
+    logic [5:0] next;
+    logic [LANES-1:0] present, exits, trained, got_idle, speed_seen, pre_seen;
+    logic [2:0] best_gen, stable_gen, change_to;
+    logic speed_change, failed, need_eq, wait_gen1, received, idle_seen, retry_blocked;
+    logic [1:0] preamble;
+    logic [10:0] count, post_count;
+    logic [21:0] ticks;
+    logic [17:0] quiet;
+    logic [5:0] prescale;
+    wire [5:0] reload=(6'd1<<pclk_rate)-1'b1;
+    wire legacy=gen<3;
+    wire in_eq=state>=EQ0 && state<=EQ3;
+    wire at_idle=state==CFG_IDLE || state==RC_IDLE;
+    wire driving=state==L0 || state==RC_EXIT;
+    wire in_detect=state<=DET_REPEAT;
+    wire sent_ts=finished && (sent==OS_TS1 || sent==OS_TS2);
+    wire sent_idle=finished && sent==OS_DATA;
+
+    // A run is qualified per lane before any cross-lane reduction. This
+    // allows the receivers to acquire symbol lock in different clock cycles.
+    logic [LANES-1:0] poll_good, poll_cfg, offer, numbered, confirmed, complete;
+    logic [LANES-1:0] lock_ok, speed_peer, speed_cfg, ts_any, any_ts2, idle_ok;
+    logic [LANES-1:0] ec0,ec1,ec2,ec3, no_extend, pre_req, disable_scr;
+    logic got_eios, got_train, peer_disable, peer_reset, compliance, saw_idle;
+    logic [4:0] shared_rates;
+    always @* begin : qualify
+        logic [79:0] t;
+        logic [3:0] n, os;
+        logic addr, both_pad, agree, ts1, change, all_eight;
+        got_eios=0; got_train=0; peer_disable=0; peer_reset=0; compliance=0;
+        saw_idle=0; shared_rates=rate_mask(MAX_GEN[2:0]);
+        for (int i=0;i<LANES;i++) begin
+            t=last_ts[80*i+:80]; n=run[4*i+:4]; os=os_kind[4*i+:4];
+            ts1=!ts2[i]; change=t[39]; both_pad=link_pad[i] && lane_pad[i];
+            addr=!link_pad[i] && t[15:8]==link_id;
+            agree=addr && !lane_pad[i] && t[23:16]==lane_id[8*i+:8];
+            all_eight=n>=8;
+            ts_any[i]=n!=0;
+            any_ts2[i]=n!=0 && ts2[i];
+            poll_good[i]=all_eight && both_pad && (ts2[i] || !t[44] || t[42]);
+            poll_cfg[i]=all_eight && both_pad && ts2[i];
+            offer[i]=n>=2 && ts1 && !link_pad[i] && lane_pad[i] &&
+                     (!ROOT_PORT || addr) && present[i];
+            numbered[i]=n>=2 && ts1 && addr && !lane_pad[i] && present[i];
+            confirmed[i]=agree && n>=2 && (ROOT_PORT ? ts1 : ts2[i]);
+            complete[i]=agree && all_eight && ts2[i];
+            speed_peer[i]=all_eight && ts1 && change;
+            speed_cfg[i]=complete[i] && change;
+            lock_ok[i]=agree && all_eight && change==speed_change &&
+                       (legacy || ts2[i] || t[49:48]==0);
+            ec0[i]=agree && ts1 && all_eight && t[49:48]==0;
+            ec1[i]=agree && ts1 && n>=2 && t[49:48]==1;
+            ec2[i]=agree && ts1 && n>=2 && t[49:48]==2;
+            ec3[i]=agree && ts1 && n>=2 && t[49:48]==3;
+            no_extend[i]=!t[63];
+            pre_req[i]=complete[i] && (legacy ? t[55] && t[48] : t[63] && t[56]);
+            disable_scr[i]=n>=2 && ts2[i] && t[43];
+            idle_ok[i]=idles[4*i+:4]>=8;
+            if (present[i] && both_pad && all_eight && ts1 && t[44] && !t[42]) compliance=1;
+            if (active[i]) begin
+                if (ts1 && n>=2 && t[41]) peer_disable=1;
+                if (ts1 && n>=2 && t[40]) peer_reset=1;
+                if (idles[4*i+:4]!=0) saw_idle=1;
+                if (os_valid[i] && os==OS_EIOS) got_eios=1;
+                if (os_valid[i] && (os==OS_TS1 || os==OS_TS2 || os==OS_EIEOS)) got_train=1;
+                shared_rates=shared_rates & t[37:33];
+            end
+        end
+    end
+
+    wire [LANES-1:0] group=widest(state==CFG_LANE_ACCEPT ?
+        (numbered & active) : (ROOT_PORT ? offer : numbered));
+    wire [3:0] base=first(group);
+    wire [4:0] width=$countones(group);
+    wire [2:0] common=max_rate(shared_rates);
+    wire [2:0] capped=best_gen<target_speed ? best_gen : target_speed;
+    wire [2:0] step_up=gen<3 ? 3 : gen+1'b1;
+    wire [2:0] goal=(capped>step_up && gen<5) ? step_up : capped;
+    wire [2:0] advertise=ROOT_PORT && speed_change ? proposed_gen : MAX_GEN[2:0];
+    wire [4:0] tx_rates=rate_mask(advertise);
+    wire [2:0] agreed=max_rate(shared_rates & tx_rates);
+    wire [LANES-1:0] needed=state==POLL_CONFIG || state==POLL_ACTIVE ? present : active;
+    wire rx_first=state==POLL_ACTIVE ? |(ts_any & present) : |(any_ts2 & needed);
+    wire all_trained= &((trained | complete) | ~active);
+    wire speed_ok= &((speed_seen | speed_cfg) | ~active);
+    wire tx_after_rx=received && finished && sent==OS_TS2;
+    wire all_idle= &((got_idle | idle_ok) | ~active);
+    wire idle_complete=all_idle && idle_seen && sent_idle &&
+                       post_count+(legacy ? B : 16)>=16 && preamble==0;
+    wire eq_ready= &(eq_accepted | ~active) && (gen==3 || &(no_extend | ~active));
+    wire role_speed=ROOT_PORT && !retry_blocked && dl_active && capped!=gen && best_gen>1;
+    wire wait_all= &(exits | ~present);
+    wire exit_timeout=ticks>=22'd1500000;
+    wire speed_abort=gen>1 && !received && !rx_first &&
+                    (got_eios || quiet>=(gen==2 ? 16 : 250000));
+    wire fallback=state!=RC_CONFIG || speed_abort;
+    wire [2:0] next_rate=change_to;
+    // Table 4-16. Round the inference windows up to a whole 16 ns tick.
+    wire [7:0] infer_wait=failed ? (gen==1 ? 50 : gen==2 ? 200 : gen==3 ? 125 :
+                                    gen==4 ? 63 : 32) :
+                          (gen==1 ? 32 : gen==2 ? 16 : gen==3 ? 37 : gen==4 ? 19 : 10);
+
+    assign in_l0=state==L0;
+    assign stop_stream=state==RC_EXIT;
+    assign capture_data=driving || at_idle || state==CFG_COMPLETE || state==RC_CONFIG ||
+                        (state==RC_LOCK && link_up);
+    assign target_power=in_detect ? 4'd2 : 4'd0;
+    assign target_gen=in_detect ? 3'd1 : state==RC_SPEED ? next_rate : gen;
+    assign detect=state==DET_ACTIVE || state==DET_REPEAT;
+    assign clear_runs=state!=next && next!=CFG_LANE_ACCEPT && next!=CFG_COMPLETE &&
+                      next!=RC_CONFIG && next!=RC_IDLE && next!=CFG_IDLE;
+    assign reset_interval=(state==RC_CONFIG || state==CFG_COMPLETE) && rx_first && !received;
+
+    // A state change that replaces a training set takes effect at its
+    // boundary. Electrical idle and PHY handshakes have their own exits.
+    always @* begin
+        next=state;
+        case (state)
+            DET_QUIET: if (enable && pipe_ready && (!wait_gen1 || ticks>=62500) &&
+                         (ticks>=750000 || !(&rx_elec_idle))) next=DET_ACTIVE;
+            DET_ACTIVE: if (detect_done) begin
+                if (&detected) next=POLL_ACTIVE;
+                else if (|detected) next=DET_WAIT;
+                else next=DET_QUIET;
+            end
+            DET_WAIT: if (ticks>=750000) next=DET_REPEAT;
+            DET_REPEAT: if (detect_done) next=detected==present ? POLL_ACTIVE : DET_QUIET;
+            POLL_ACTIVE: begin
+                if (sent_ts && count>=1023 && &(poll_good | ~present)) next=POLL_CONFIG;
+                else if (exit_timeout) begin
+                    if (wait_all && |(poll_good & present) && post_count>=1024)
+                        next=POLL_CONFIG;
+                    else if (compliance || !wait_all) next=POLL_COMPLIANCE;
+                    else next=DET_QUIET;
+                end
+            end
+            POLL_CONFIG: begin
+                if (tx_after_rx && post_count>=15 && |(poll_cfg & present)) next=CFG_WIDTH_START;
+                else if (ticks>=3000000) next=DET_QUIET;
+            end
+            CFG_WIDTH_START: begin
+                if (sent_ts && |offer) next=CFG_WIDTH_ACCEPT;
+                else if (exit_timeout) next=DET_QUIET;
+            end
+            CFG_WIDTH_ACCEPT: begin
+                if (sent_ts && |group && (group==present || ticks>=64)) next=CFG_LANE_WAIT;
+                else if (ticks>=125000) next=DET_QUIET;
+            end
+            CFG_LANE_WAIT: begin
+                if (sent_ts && (ROOT_PORT ? |(numbered & active) : |(confirmed & active)))
+                    next=CFG_LANE_ACCEPT;
+                else if (ticks>=125000) next=DET_QUIET;
+            end
+            CFG_LANE_ACCEPT: begin
+                if (sent_ts && &(confirmed | ~active)) next=CFG_COMPLETE;
+                else if (sent_ts && ticks>=64 && |group && group!=active) next=CFG_LANE_WAIT;
+                else if (ticks>=125000) next=DET_QUIET;
+            end
+            CFG_COMPLETE: begin
+                if (all_trained && tx_after_rx && post_count>=15) next=CFG_IDLE;
+                else if (ticks>=125000) next=DET_QUIET;
+            end
+            CFG_IDLE, RC_IDLE: begin
+                if (state==RC_IDLE && (peer_reset || hot_reset)) next=HOT_RESET;
+                else if (state==RC_IDLE && (peer_disable || link_disable)) next=DISABLED;
+                else if (idle_complete) next=L0;
+                else if (ticks>=125000) next=RC_LOCK;
+            end
+            L0: if (got_train || recovery_req || role_speed || retrain ||
+                    hot_reset || link_disable || got_eios) next=RC_EXIT;
+            RC_EXIT: if (stream_paused) next=RC_LOCK;
+            RC_LOCK: begin
+                if (need_eq && gen>=3) next=ROOT_PORT ? EQ1 : EQ0;
+                else if (!ROOT_PORT && gen>=3 && &(ec1 | ~active)) next=EQ0;
+                else if (sent_ts && &(lock_ok | ~active)) next=RC_CONFIG;
+                else if (exit_timeout) begin
+                    if (speed_change && |(lock_ok & active) && (gen>1 || agreed>1)) next=RC_CONFIG;
+                    else if (gen>1 || gen!=stable_gen) next=RC_EIOS;
+                    else if (|(ts_any & active)) next=CFG_WIDTH_START;
+                    else next=DET_QUIET;
+                end
+            end
+            RC_CONFIG: begin
+                if (speed_abort) next=RC_EIOS;
+                else if (speed_change && speed_ok && tx_after_rx &&
+                    post_count>=(legacy ? 31 : 127) && (gen>1 || agreed>1)) next=RC_EIOS;
+                else if (all_trained && tx_after_rx && post_count>=15 &&
+                         (!speed_change || (gen==1 && agreed==1))) next=RC_IDLE;
+                else if (ticks>=3000000) next=DET_QUIET;
+            end
+            RC_EIOS: if (finished && sent==OS_EIOS && (gen!=2 || count!=0)) next=RC_WAIT;
+            RC_WAIT: begin
+                if (idle_seen || got_eios || (gen==1 && &(rx_elec_idle | ~active)) ||
+                    quiet>=infer_wait) next=RC_SPEED;
+                else if (ticks>=3000000) next=DET_QUIET;
+            end
+            RC_SPEED: begin
+                if (pipe_ready && ticks>=(failed ? 375 : 50)) next=RC_LOCK;
+                else if (ticks>=62500) next=DET_QUIET;
+            end
+            EQ0: begin
+                if (sent_ts && &(ec1 | ~active)) next=EQ1;
+                else if (ticks>=750000) next=RC_EIOS;
+            end
+            EQ1: begin
+                if (ROOT_PORT && sent_ts && &(ec1 | ~active)) next=EQ2;
+                else if (!ROOT_PORT && sent_ts && &(ec2 | ~active)) next=EQ2;
+                else if (!ROOT_PORT && sent_ts && &(ec0 | ~active)) next=RC_LOCK;
+                else if (ticks>=(ROOT_PORT ? 1500000 : 750000)) next=RC_EIOS;
+            end
+            EQ2: begin
+                if (sent_ts && (ROOT_PORT ? &(ec3 | ~active) : eq_ready && &(ec2 | ~active)))
+                    next=EQ3;
+                else if (ticks>=(ROOT_PORT ? 2000000 : 1500000)) next=RC_EIOS;
+            end
+            EQ3: begin
+                if (sent_ts && (ROOT_PORT ? eq_ready && &(ec3 | ~active) : &(ec0 | ~active)))
+                    next=RC_LOCK;
+                else if (ticks>=(ROOT_PORT ? 1500000 : 2000000)) next=RC_EIOS;
+            end
+            HOT_RESET: if (ticks>=125000 && !hot_reset) next=DET_QUIET;
+            DISABLED: if (ticks>=125000 && !link_disable) next=DET_QUIET;
+            POLL_COMPLIANCE: if (|(present & ~rx_elec_idle)) next=DET_QUIET;
+            default: next=DET_QUIET;
+        endcase
+        if (state>=CFG_WIDTH_START && state<=CFG_COMPLETE && (link_disable || peer_disable))
+            next=DISABLED;
+        if (!enable) next=DET_QUIET;
+    end
+
+    always @* begin
+        link_width=$countones(active);
+        lane_base=first(active);
+        for (int i=0;i<LANES;i++)
+            lane_id[8*i+:8]=reversed ? 8'(lane_base+link_width-1-i) : 8'(i-lane_base);
+        tx_enable=active;
+        pad_link=~active;
+        pad_lane=~active;
+        control=0;
+        rates={speed_change && (state==RC_CONFIG || state==RC_LOCK),1'b0,tx_rates,1'b0};
+        request=OS_TS1;
+        case (state)
+            DET_QUIET,DET_ACTIVE,DET_WAIT,DET_REPEAT,RC_WAIT,RC_SPEED: tx_enable='0;
+            POLL_ACTIVE,POLL_CONFIG: begin
+                tx_enable=present;
+                pad_lane='1; pad_link='1;
+                if (state==POLL_CONFIG) request=OS_TS2;
+            end
+            CFG_WIDTH_START,CFG_WIDTH_ACCEPT: begin
+                tx_enable=present;
+                pad_lane='1;
+                if (ROOT_PORT) pad_link='0;
+                else if (state==CFG_WIDTH_START) pad_link='1;
+                else pad_link=~offer;
+            end
+            CFG_LANE_WAIT,CFG_LANE_ACCEPT: tx_enable=present;
+            CFG_COMPLETE,RC_CONFIG: request=OS_TS2;
+            CFG_IDLE,RC_IDLE: request=preamble==2 ? OS_CTL : preamble==1 ? OS_SDS : OS_DATA;
+            L0,RC_EXIT: request=OS_DATA;
+            RC_EIOS: request=OS_EIOS;
+            HOT_RESET: control[0]=1;
+            DISABLED: begin
+                control[1]=1;
+                if (count>=16) request=OS_EIOS;
+                if (count>=(gen==2 ? 18 : 17)) tx_enable='0;
+            end
+            POLL_COMPLIANCE: tx_enable=present;
+            default: ;
+        endcase
+    end
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            state<=DET_QUIET;
+            prescale<=0; ticks<=0; quiet<=0; count<=0; post_count<=0;
+            received<=0; idle_seen<=0; trained<=0; got_idle<=0; speed_seen<=0; pre_seen<=0;
+        end else begin
+            state<=next;
+            if (state!=next) begin
+                prescale<=0; ticks<=0; quiet<=0; count<=0; post_count<=0;
+                received<=0; trained<=0; got_idle<=0; speed_seen<=0; pre_seen<=0;
+                idle_seen<=(next==RC_WAIT && (idle_seen || got_eios)) ||
+                           (next==RC_EIOS && got_eios);
+            end else begin
+                if (got_train) quiet<=0;
+                else if (prescale>=reload && !(&quiet)) quiet<=quiet+1'b1;
+                if (prescale>=reload) begin
+                    prescale<=0;
+                    if (!(&ticks)) ticks<=ticks+1'b1;
+                end else prescale<=prescale+1'b1;
+                if ((sent_ts || (finished && sent==OS_EIOS)) && !(&count)) count<=count+1'b1;
+                if (at_idle) begin
+                    got_idle<=got_idle | idle_ok;
+                    if (saw_idle) idle_seen<=1;
+                    if (idle_seen && sent_idle && post_count<32)
+                        post_count<=post_count+(legacy ? 11'(B) : 11'd16);
+                end else begin
+                    if (rx_first) received<=1;
+                    if (received && sent_ts && !(&post_count)) post_count<=post_count+1'b1;
+                    if (state==RC_EIOS && got_eios) idle_seen<=1;
+                    trained<=trained | complete;
+                    speed_seen<=speed_seen | speed_cfg;
+                    pre_seen<=pre_seen | pre_req;
+                end
+            end
+        end
+    end
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            present<=0; active<=0; exits<=0; rx_polarity<=0;
+            link_id<=LINK_NUMBER; reversed<=0; seed_index<=0;
+            best_gen<=1; stable_gen<=1; proposed_gen<=1; change_to<=1;
+            wait_gen1<=0; speed_change<=0; failed<=0; need_eq<=0;
+            retry_blocked<=0; link_up<=0; disable_scramble<=0; tx_precode<=0;
+            eq_done<=0; force_exit<=0; preamble<=0;
+        end else if (next==DET_QUIET) begin
+            if (state!=DET_QUIET) wait_gen1<=gen!=1;
+            present<=0; active<=0; exits<=0; rx_polarity<=0;
+            link_id<=LINK_NUMBER; reversed<=0; seed_index<=0;
+            best_gen<=1; stable_gen<=1; proposed_gen<=1; change_to<=1;
+            speed_change<=0; failed<=0; need_eq<=0; retry_blocked<=0;
+            link_up<=0; disable_scramble<=0; tx_precode<=0;
+            eq_done<=0; force_exit<=0; preamble<=0;
+        end else begin
+            if (state==DET_ACTIVE && detect_done) begin
+                present<=detected;
+                active<=detected;
+            end
+            if (state==POLL_ACTIVE) begin
+                exits<=exits | ~rx_elec_idle;
+                rx_polarity<=rx_polarity | (os_valid & inverted & present);
+            end
+            if (state==CFG_WIDTH_START && next==CFG_WIDTH_ACCEPT && !ROOT_PORT)
+                link_id<=last_ts[80*first(offer)+8+:8];
+            if (state!=CFG_LANE_WAIT && next==CFG_LANE_WAIT) begin
+                active<=group;
+                reversed<=!ROOT_PORT && width>1 && last_ts[80*base+16+:8]==width-1;
+            end
+            if (state==CFG_COMPLETE && next==CFG_IDLE) begin
+                link_up<=1;
+                best_gen<=common;
+                disable_scramble<=legacy && &(disable_scr | ~active);
+                for (int i=0;i<LANES;i++) seed_index[3*i+:3]<=lane_id[8*i+:3];
+            end
+            if (next==HOT_RESET || next==DISABLED) link_up<=0;
+            if (next==L0) stable_gen<=gen;
+            if (state==L0 && next==RC_EXIT) begin
+                speed_change<=role_speed || (ROOT_PORT && retrain && capped!=gen && best_gen>1);
+                proposed_gen<=goal;
+                if (retrain) retry_blocked<=0;
+            end
+            if (state==RC_LOCK && |(speed_peer & active)) begin
+                speed_change<=1;
+                if (!ROOT_PORT) proposed_gen<=common;
+            end
+            if (next==RC_EIOS) begin
+                if (state!=RC_EIOS) begin
+                    failed<=fallback;
+                    change_to<=fallback ? (gen==stable_gen ? 3'd1 : stable_gen) : agreed;
+                    speed_change<=0;
+                    if (fallback) retry_blocked<=1;
+                    if (!fallback && agreed==5) tx_precode<=&((pre_seen | pre_req) | ~active);
+                end
+            end
+            if (state==RC_SPEED && next==RC_LOCK)
+                need_eq<=!failed && gen>=3 && gen>stable_gen;
+            if (in_eq) begin
+                need_eq<=0;
+                if (next==RC_LOCK) eq_done[gen-3]<=1;
+            end
+            if (state!=next && (next==RC_LOCK || next==CFG_WIDTH_START)) force_exit<=gen>1;
+            else if (finished && sent==OS_EIEOS) force_exit<=0;
+            if (state!=next && (next==CFG_IDLE || next==RC_IDLE)) begin
+                preamble<=legacy ? 0 : gen==3 ? 1 : 2;
+                speed_change<=0;
+            end else if (at_idle && finished && (sent==OS_CTL || sent==OS_SDS))
+                preamble<=preamble-1'b1;
+        end
+    end
+endmodule

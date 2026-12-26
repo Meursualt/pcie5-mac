@@ -1,0 +1,116 @@
+module tb_link #(
+    parameter int N=1, W=32, MAX_GEN=5, PEER_GEN=5, FLOOR=62500,
+    parameter bit REVERSE=0, TRACE=0
+);
+    import pcie_pkg::*;
+    localparam int D=N*W, B=D/8;
+    bit clk, rst_n, wake, retrain;
+    always #5 clk=!clk;
+    logic [2:0] target;
+    wire [N-1:0] detect[2], tx_idle[2], tx_valid[2], tx_start[2], eval_req[2];
+    wire [D-1:0] tx_data[2], dout[2];
+    wire [B-1:0] tx_k[2], kout[2];
+    wire [N*2-1:0] tx_header[2];
+    wire [3:0] rate[2], power[2];
+    wire [5:0] state[2];
+    wire [2:0] gen[2], eq_done[2];
+    wire [4:0] width[2];
+    wire [1:0] link_up, l0, tx_take, tx_last, pause_req, data_valid, rx_error, reversed, precoded;
+    logic [D-1:0] drive[2];
+    localparam int COMMON=MAX_GEN<PEER_GEN ? MAX_GEN : PEER_GEN;
+    int cycles=0, last_change=0;
+    bit [4:0] entered[2];
+    for (genvar p=0;p<2;p++) begin : port
+        localparam int R=1-p;
+        wire [N-1:0] phy_status, rx_valid, rx_data_valid, rx_start, rx_idle, eval_done;
+        wire [N*3-1:0] rx_status;
+        wire [D-1:0] rx_data;
+        wire [B-1:0] rx_k;
+        wire [N*2-1:0] rx_header;
+        pipe_channel #(.N(N),.W(W),.REVERSE(REVERSE)) channel(
+            .clk,.rst_n,.wake,.present({N{1'b1}}),.local_rate(rate[p]),.local_power(power[p]),
+            .remote_rate(rate[R]),.remote_power(power[R]),.detect(detect[p]),
+            .tx_idle(tx_idle[R]),.tx_valid(tx_valid[R]),.tx_start(tx_start[R]),
+            .tx_header(tx_header[R]),.tx_data(tx_data[R]),.tx_k(tx_k[R]),.eval_req(eval_req[p]),
+            .phy_status,.rx_valid,.rx_data_valid,.rx_start,.rx_idle,.eval_done,.rx_status,.rx_data,.rx_k,.rx_header);
+
+        pcie_phy #(.LANES(N),.PIPE_WIDTH(W),.MAX_GEN(p==0 ? MAX_GEN : PEER_GEN),
+            .PCLK_MIN_KHZ(FLOOR),.ROOT_PORT(p==0),.REQUEST_PRECODE(1)) dut(
+            .clk,.rst_n,.enable(1'b1),.target_speed(target),.retrain(retrain && p==0),
+            .link_disable(1'b0),.hot_reset(1'b0),.dl_active(&link_up),.recovery_req(1'b0),
+            .phy_status,.rx_valid,.rx_data_valid,.rx_start_block(rx_start),.rx_elec_idle(rx_idle),
+            .rx_header,.rx_data,.rx_k,.rx_status,.tx_data(tx_data[p]),.tx_k(tx_k[p]),
+            .tx_header(tx_header[p]),.tx_detect_rx(detect[p]),.tx_elec_idle(tx_idle[p]),
+            .tx_data_valid(tx_valid[p]),.tx_start_block(tx_start[p]),.power_down(power[p]),.rate(rate[p]),
+            .eval_req(eval_req[p]),.eval_done,.eval_good({N{1'b1}}),.tx_margin_cmd({15*N{1'b0}}),
+            .data_in(drive[p]),.k_in({B{1'b0}}),
+            .stream_paused(pause_req[p] && tx_last[p] && tx_take[p]),
+            .tx_take(tx_take[p]),.tx_last(tx_last[p]),.pause_req(pause_req[p]),
+            .data_out(dout[p]),.k_out(kout[p]),.data_valid(data_valid[p]),.rx_error(rx_error[p]),
+            .state(state[p]),.gen(gen[p]),.link_width(width[p]),.link_up(link_up[p]),.in_l0(l0[p]),
+            .eq_done(eq_done[p]),.reversed(reversed[p]),.tx_precode(precoded[p]));
+        always @(posedge clk) begin
+            if (state[p]==L0) entered[p][gen[p]-1]<=1;
+            if (rst_n && rx_error[p] && l0[p]) $fatal(1,"%m unexpected error in L0");
+        end
+        always @(state[p]) begin
+            last_change=cycles;
+            if (TRACE) $display("%0t p%0d state=%0d Gen%0d lanes=%0d",$time,p,state[p],gen[p],width[p]);
+        end
+    end
+
+    task automatic exchange(input int speed);
+        int sent[2], rcvd[2];
+        logic [D-1:0] value;
+        wait (&l0 && gen[0]==speed && gen[1]==speed);
+        repeat (4) @(negedge clk);
+        for (int p=0;p<2;p++) begin
+            if (width[p]!==N || !link_up[p] || (N>1 && reversed[p]!=(p && REVERSE)))
+                $fatal(1,"%m lane negotiation");
+            sent[p]=0; rcvd[p]=0;
+        end
+        for (int t=0; t<5000 && (rcvd[0]<96 || rcvd[1]<96); t++) begin
+            for (int p=0;p<2;p++) begin
+                for (int j=0;j<B;j++) drive[p][8*j+:8]=sent[p]<96 ? 8'(1+sent[p]+j+97*p) : 0;
+            end
+            @(posedge clk);
+            for (int p=0;p<2;p++) begin
+                if (tx_take[p] && sent[p]<96) sent[p]++;
+                if (data_valid[p] && (dout[p]!==0 || rcvd[p]!=0) && rcvd[p]<96) begin
+                    for (int j=0;j<B;j++) value[8*j+:8]=8'(1+rcvd[p]+j+97*(1-p));
+                    if (dout[p]!==value || kout[p]!==0)
+                        $fatal(1,"%m Gen%0d port%0d beat%0d expected %h saw %h",speed,p,rcvd[p],value,dout[p]);
+                    rcvd[p]++;
+                end
+            end
+            @(negedge clk);
+        end
+        if (rcvd[0]!=96 || rcvd[1]!=96) $fatal(1,"%m missing data");
+        drive[0]=0; drive[1]=0;
+    endtask
+    initial begin
+        target=COMMON; drive[0]=0; drive[1]=0;
+        repeat (4) @(negedge clk);
+        rst_n=1; wake=1;
+        repeat (5) @(negedge clk);
+        wake=0;
+        exchange(COMMON);
+        if (!entered[0][0] || !entered[1][0]) $fatal(1,"initial link rate");
+        if (COMMON==5 && (eq_done[0]!==7 || eq_done[1]!==7 || !(&precoded)))
+            $fatal(1,"incomplete EQ or precoding");
+        target=1; retrain=1;
+        @(negedge clk);
+        retrain=0;
+        if (COMMON>1) exchange(1);
+        $display("PASS PHY link: x%0d W%0d Gen%0d, reverse=%b, EQ=%b, bidirectional data and downshift",
+                 N,W,COMMON,REVERSE,eq_done[0]);
+        $finish;
+    end
+    always @(posedge clk) begin
+        cycles++;
+        if (cycles>240000 || cycles-last_change>20000*(32/W)*(FLOOR>62500 ? FLOOR/62500 : 1))
+            $fatal(1,"timeout: states %0d/%0d, rates %0d/%0d, TS counts %0d/%0d, runs %h/%h",
+              state[0],state[1],gen[0],gen[1],port[0].dut.training.count,port[1].dut.training.count,
+              port[0].dut.run,port[1].dut.run);
+    end
+endmodule

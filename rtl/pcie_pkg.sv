@@ -11,6 +11,24 @@ package pcie_pkg;
 
     localparam logic [3:0] OS_DATA=0, OS_TS1=1, OS_TS2=2, OS_SKP=3, OS_CTL=4,
         OS_EIEOS=5, OS_EIOS=6, OS_SDS=7, OS_FTS=8, OS_BAD=9;
+    localparam logic [5:0]
+        DET_QUIET=0, DET_ACTIVE=1, DET_WAIT=2, DET_REPEAT=3, POLL_ACTIVE=4,
+        POLL_CONFIG=5, CFG_WIDTH_START=6, CFG_WIDTH_ACCEPT=7, CFG_LANE_WAIT=8,
+        CFG_LANE_ACCEPT=9, CFG_COMPLETE=10, CFG_IDLE=11, L0=12, RC_LOCK=13,
+        RC_CONFIG=14, RC_EIOS=15, RC_WAIT=16, RC_SPEED=17, RC_IDLE=18,
+        EQ0=19, EQ1=20, EQ2=21, EQ3=22, HOT_RESET=23, DISABLED=24,
+        POLL_COMPLIANCE=25, RC_EXIT=26;
+
+    function automatic logic [4:0] rate_mask(input logic [2:0] gen);
+        return (5'b00001 << gen)-1'b1;
+    endfunction
+    function automatic logic [2:0] max_rate(input logic [4:0] supported);
+        if (supported[4]) return 5;
+        if (supported[3]) return 4;
+        if (supported[2]) return 3;
+        if (supported[1]) return 2;
+        return 1;
+    endfunction
     localparam logic [127:0] FTS_PATTERN=128'h8e8b8d80_7f88ec6e_25c9c6cc_c74e4755;
     function automatic logic [127:0] exit_pattern(input logic [2:0] gen);
         case (gen)

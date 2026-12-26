@@ -1,0 +1,55 @@
+// Per-lane runs. Intervening SKP and EIEOS ordered sets are transparent
+// to consecutive TS qualification (Base 5.0 sections 4.2.4.1 and 4.2.7).
+module pcie_ts_watch #(
+    parameter int PIPE_WIDTH=32
+) (
+    input  logic clk, rst_n, clear, legacy,
+    input  logic [5:0] state,
+    input  logic os_valid, inverted, pad_link, pad_lane,
+    input  logic [3:0] os_kind,
+    input  logic [79:0] ts,
+    input  logic [PIPE_WIDTH/8-1:0] keep, data_k,
+    input  logic [PIPE_WIDTH-1:0] data,
+    output logic [3:0] run, idles,
+    output logic ts2, link_pad, lane_pad,
+    output logic [79:0] last
+);
+    import pcie_pkg::*;
+    wire training = os_kind==OS_TS1 || os_kind==OS_TS2;
+    // The base consecutive-set rule compares symbol 6 (or 6..9).
+    // Qualify other fields only in states which depend on them.
+    wire [7:0] rate_fields=state==CFG_COMPLETE || state==RC_CONFIG ? 8'hfe :
+                            state==RC_LOCK ? 8'h80 : 8'h00;
+    wire [7:0] ctrl_fields=state==POLL_ACTIVE ? 8'h14 :
+                           state==CFG_COMPLETE ? (legacy ? 8'h3f : 8'h07) : 8'h07;
+    wire same = ts2==(os_kind==OS_TS2) && pad_link==link_pad && pad_lane==lane_pad &&
+                last[23:8]==ts[23:8] && ~|((last[39:32]^ts[39:32]) & rate_fields) &&
+                ~|((last[47:40]^ts[47:40]) & ctrl_fields) &&
+                last[55:48]==ts[55:48] && (legacy || last[79:56]==ts[79:56]);
+    logic [3:0] idle_d;
+    always @* begin
+        idle_d=idles;
+        for (int i=0;i<PIPE_WIDTH/8;i++)
+            if (keep[i]) begin
+                if ((legacy && data_k[i]) || data[8*i+:8]!=0) idle_d=0;
+                else if (idle_d<8) idle_d=idle_d+1'b1;
+            end
+    end
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            run<=0; idles<=0; ts2<=0; link_pad<=0; lane_pad<=0; last<=0;
+        end else if (clear) begin
+            run<=0; idles<=0;
+        end else begin
+            idles<=idle_d;
+            if (os_valid && training && !inverted) begin
+                ts2<=os_kind==OS_TS2; link_pad<=pad_link; lane_pad<=pad_lane; last<=ts;
+                run<=same ? (run==8 ? run : run+1'b1) : 1;
+                idles<=0;
+            end else if (os_valid && os_kind!=OS_SKP && os_kind!=OS_CTL && os_kind!=OS_EIEOS) begin
+                run<=0;
+                if (os_kind!=OS_SDS) idles<=0;
+            end else if (|keep) run<=0;
+        end
+    end
+endmodule

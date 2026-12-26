@@ -1,0 +1,76 @@
+module pcie_phy_rx #(
+    parameter int LANES=4, PIPE_WIDTH=32
+) (
+    input  logic clk, rst_n,
+    input  logic [5:0] state,
+    input  logic [2:0] gen,
+    input  logic disable_scramble, precode,
+    input  logic [LANES*3-1:0] seed_index,
+    input  logic [LANES-1:0] rx_valid, rx_data_valid, rx_start_block, rx_elec_idle,
+    input  logic [LANES*2-1:0] rx_header,
+    input  logic [LANES*3-1:0] rx_status,
+    input  logic [LANES*PIPE_WIDTH-1:0] rx_data,
+    input  logic [LANES*PIPE_WIDTH/8-1:0] rx_k,
+    input  logic [LANES-1:0] active,
+    input  logic [4:0] link_width,
+    input  logic [3:0] lane_base,
+    input  logic reversed, clear_runs, capture_data,
+    output logic [LANES-1:0] os_valid, inverted, ts2, link_pad, lane_pad, parity_error,
+    output logic [LANES*4-1:0] os_kind, run, idles,
+    output logic [LANES*80-1:0] last_ts,
+    output logic [LANES*15-1:0] margin,
+    output logic [LANES-1:0] margin_valid,
+    output logic stream_valid, block_start, rx_error,
+    output logic [LANES*PIPE_WIDTH-1:0] stream_data,
+    output logic [LANES*PIPE_WIDTH/8-1:0] stream_k
+);
+    import pcie_pkg::*;
+    localparam int B=PIPE_WIDTH/8;
+    wire [LANES*PIPE_WIDTH-1:0] data;
+    wire [LANES*B-1:0] keep, aligned;
+    wire [LANES-1:0] bad;
+    wire deskew_error;
+    wire legacy=gen<3;
+    for (genvar i=0;i<LANES;i++) begin : lane
+        wire idle=(gen==1 && rx_elec_idle[i]) || !rx_valid[i];
+        wire step=rx_data_valid[i] && !idle;
+        wire [B-1:0] keys=legacy ? rx_k[B*i+:B] : '0;
+        wire [79:0] ts;
+        wire pl,pn;
+        pcie_lane_codec #(.PIPE_WIDTH(PIPE_WIDTH),.RX(1)) codec(
+            .clk, .rst_n, .idle, .step, .gen, .seed_index(seed_index[3*i+:3]),
+            .disable_scramble, .precode, .start_block(rx_start_block[i]),
+            .header(rx_header[2*i+:2]), .data_k(keys),
+            .data_in(rx_data[i*PIPE_WIDTH+:PIPE_WIDTH]), .data_out(data[i*PIPE_WIDTH+:PIPE_WIDTH]),
+            .lfsr(), .parity(), .parity_error(parity_error[i]));
+        pcie_os_rx #(.PIPE_WIDTH(PIPE_WIDTH)) parser(
+            .clk,.rst_n,.idle,.step,.gen,.start_block(rx_start_block[i]),
+            .header(rx_header[2*i+:2]), .data_in(data[i*PIPE_WIDTH+:PIPE_WIDTH]),
+            .data_k(keys), .keep(keep[B*i+:B]), .os_valid(os_valid[i]), .os_kind(os_kind[4*i+:4]),
+            .ts, .pad_link(pl), .pad_lane(pn), .inverted(inverted[i]),
+            .margin(margin[15*i+:15]), .margin_valid(margin_valid[i]));
+        wire decode_error=step && rx_status[3*i+2];
+        assign bad[i]=decode_error || (os_valid[i] && os_kind[4*i+:4]==OS_BAD);
+        pcie_ts_watch #(.PIPE_WIDTH(PIPE_WIDTH)) watch(
+            .clk,.rst_n,.clear(clear_runs || idle || decode_error),.legacy,.state,
+            .os_valid(os_valid[i]), .inverted(inverted[i]), .pad_link(pl), .pad_lane(pn),
+            .os_kind(os_kind[4*i+:4]), .ts, .keep(keep[B*i+:B]), .data_k(keys),
+            .data(data[i*PIPE_WIDTH+:PIPE_WIDTH]), .run(run[4*i+:4]), .idles(idles[4*i+:4]),
+            .ts2(ts2[i]), .link_pad(link_pad[i]), .lane_pad(lane_pad[i]), .last(last_ts[80*i+:80]));
+        // The first data following TS2 or SDS defines symbol time zero
+        // independently on each physical lane, before removing lane skew.
+        logic started;
+        wire start=os_valid[i] && os_kind[4*i+:4]==(legacy ? OS_TS2 : OS_SDS);
+        always_ff @(posedge clk or negedge rst_n)
+            if (!rst_n) started<=0;
+            else if (!capture_data || idle || deskew_error) started<=0;
+            else if (start) started<=1;
+        assign aligned[B*i+:B]=(started || start) ? keep[B*i+:B] : 0;
+    end
+    pcie_deskew #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH)) deskew(
+        .clk,.rst_n,.clear(!capture_data),.active, .start_block(rx_start_block & {LANES{!legacy}}),
+        .link_width,.lane_base,.reversed,.data_in(data),.data_k(legacy ? rx_k : {LANES*B{1'b0}}),
+        .keep(aligned),.valid(stream_valid),.block_start,.error(deskew_error),
+        .data_out(stream_data),.k_out(stream_k));
+    assign rx_error=deskew_error || |(bad & active);
+endmodule

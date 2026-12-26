@@ -8,6 +8,7 @@ module pcie_phy #(
     input  logic clk, rst_n, enable,
     input  logic [2:0] target_speed,
     input  logic retrain, link_disable, hot_reset, dl_active, recovery_req,
+    input  logic disable_bypass, auto_speed_disable, extended_sync, force_eq, select_deemphasis,
     input  logic [LANES-1:0] phy_status, rx_valid, rx_data_valid, rx_start_block, rx_elec_idle,
     input  logic [LANES-1:0] pclk_change_ok,
     input  logic clock_switched,
@@ -42,6 +43,9 @@ module pcie_phy #(
     output logic data_valid, block_start, after_skp, rx_error,
     output logic [5:0] state,
     output logic [2:0] gen, eq_done,
+    output logic [11:0] eq_status,
+    output logic [1:0] retimers,
+    output logic [LANES*12-1:0] trained_presets,
     output logic [4:0] link_width,
     output logic link_up, in_l0, reversed, tx_precode
 );
@@ -74,6 +78,7 @@ module pcie_phy #(
     for (genvar i=0;i<LANES;i++) begin : adapt
         pcie_equalizer #(.ROOT_PORT(ROOT_PORT),.REQUEST_PRECODE(REQUEST_PRECODE)) tuner(
             .clk,.rst_n,.state,.gen,.proposed_gen,.speed_change(rates[7]),.active(active[i]),
+            .select_deemphasis,.trained_presets(trained_presets[12*i+:12]),
             .pclk_rate,.tx_precode,.ts(last_ts[80*i+:80]),.ts2(ts2[i]),.run(run[4*i+:4]),
             .eval_done(eval_done[i]),.eval_good(eval_good[i]),.eval_req(eval_req[i]),
             .accepted(eq_accepted[i]),.deemph(tx_deemph[18*i+:18]),

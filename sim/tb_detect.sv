@@ -12,6 +12,8 @@ module tb_detect;
     always #8 clk=!clk;
     pcie_ltssm #(.LANES(N),.ROOT_PORT(1)) dut(
         .clk,.rst_n,.enable(1'b1),.target_speed(3'd5),.retrain(1'b0),.link_disable(1'b0),
+        .disable_bypass(1'b0),.auto_speed_disable(1'b0),.extended_sync(1'b0),.force_eq(1'b0),
+        .select_deemphasis(1'b0),
         .hot_reset(1'b0),.dl_active(1'b0),.recovery_req(1'b0),.pclk_rate(5'd0),.gen(3'd1),
         .pipe_ready(1'b1),.detect_done,.detected,.rx_elec_idle(4'h0),.rx_valid(4'h0),
         .os_valid(4'b0),.inverted(4'b0),.ts2(4'b0),.link_pad(4'b0),.lane_pad(4'b0),

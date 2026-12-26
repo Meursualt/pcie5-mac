@@ -1,0 +1,259 @@
+// Single-function PCIe configuration space. Addresses are byte offsets,
+// writes use one enable per byte; reads return a complete little-endian DW.
+module pcie_config #(
+    parameter bit ROOT_PORT=0, REQUEST_PRECODE=0,
+    parameter int LANES=4, MAX_GEN=5, MAX_PAYLOAD=128, BAR0_BYTES=4096,
+    parameter logic [15:0] VENDOR_ID=16'h1234, DEVICE_ID=16'h0005,
+    parameter logic [23:0] CLASS_CODE=24'hff0000,
+    parameter logic [15:0] ROOT_ID=0
+) (
+    input  logic clk, rst_n, hot_reset,
+    input  logic write,
+    input  logic [11:0] addr,
+    input  logic [3:0] be,
+    input  logic [31:0] wdata,
+    input  logic [15:0] target_id,
+    output logic [31:0] rdata,
+    input  logic [5:0] state,
+    input  logic [2:0] gen,
+    input  logic [4:0] link_width,
+    input  logic link_up, dl_active, tx_precode,
+    input  logic [11:0] eq_status,
+    input  logic [1:0] retimers,
+    input  logic [LANES-1:0] lane_error, parity_error,
+    input  logic [LANES*12-1:0] trained_presets,
+    input  logic feature_valid, transactions_pending,
+    input  logic [22:0] remote_features,
+    input  logic [3:0] errors,
+    input  logic [LANES*16-1:0] margin_status,
+    input  logic [9:0] slot_power,
+    output logic [LANES*16-1:0] margin_control,
+    output logic [15:0] bdf,
+    output logic [63:0] bar0,
+    output logic [7:0] secondary_bus, subordinate_bus,
+    output logic [31:0] io_base, io_limit, mem_window, pref_window, pref_upper_base, pref_upper_limit,
+    output logic memory_enable, bus_master, io_enable, serr_enable,
+    output logic [3:0] report_enable,
+    output logic [2:0] mps, mrrs, target_speed,
+    output logic retrain, link_disable, bridge_reset, extended_sync, d3hot,
+    output logic force_eq, disable_bypass, enter_compliance, modified_compliance, compliance_sos,
+    output logic [3:0] compliance_preset,
+    output logic [2:0] tx_margin,
+    output logic select_deemphasis, auto_speed_disable, bw_irq,
+    output logic msi_enable,
+    output logic [63:0] msi_address,
+    output logic [15:0] msi_data
+);
+    import pcie_pkg::*;
+    localparam logic [2:0] MPS_CAP=3'($clog2(MAX_PAYLOAD/128));
+    localparam logic [63:0] BAR_MASK=~(64'(BAR0_BYTES)-1'b1);
+    localparam bit BW=ROOT_PORT && (LANES>1 || MAX_GEN>1);
+    if (BAR0_BYTES<128 || (BAR0_BYTES & (BAR0_BYTES-1))!=0)
+        initial $fatal(1,"BAR0_BYTES must be a power of two >= 128");
+    if (MAX_PAYLOAD<128 || MAX_PAYLOAD>4096 || (MAX_PAYLOAD & (MAX_PAYLOAD-1))!=0)
+        initial $fatal(1,"Unsupported Max Payload Size");
+
+    logic [15:0] command, dev_ctl, link_ctl, link_ctl2;
+    logic [3:0] dev_status;
+    logic [7:0] interrupt_line, primary_bus;
+    logic [1:0] bandwidth;
+    logic [LANES-1:0] lane_status, local_parity;
+    logic [2:0] last_gen;
+    logic [4:0] last_width;
+    logic was_l0, retrain_busy;
+    logic [2:0] root_control;
+    wire [31:0] mask={{8{be[3]}},{8{be[2]}},{8{be[1]}},{8{be[0]}}};
+    wire [31:0] merged=(rdata & ~mask) | (wdata & mask);
+    wire [31:0] clear_bits=write ? wdata & mask : 0;
+    wire [11:0] offset={addr[11:2],2'b0};
+    wire trained=state==L0 && !was_l0;
+    wire training=(state>=CFG_WIDTH_START && state<=CFG_IDLE) ||
+                  (state>=RC_LOCK && state<=EQ3) || state==RC_EXIT || retrain;
+    wire [15:0] link_status={bandwidth,ROOT_PORT && dl_active,1'b1,ROOT_PORT && training,
+                             1'b0,1'b0,link_width,1'b0,gen};
+    wire [15:0] link_status2={8'b0,retimers,1'b0,eq_status[3:0],gen==2 && select_deemphasis};
+    wire [15:0] cmd_mask=ROOT_PORT ? 16'h0547 : 16'h0546;
+    wire [15:0] lnk_mask=(ROOT_PORT ? 16'h00d0 : 16'h00c8) | (BW ? 16'h0c00 : 0);
+    assign io_enable=command[0] && !d3hot;
+    assign memory_enable=command[1] && !d3hot;
+    assign bus_master=command[2] && !d3hot;
+    assign serr_enable=command[8];
+    assign report_enable=dev_ctl[3:0];
+    assign mps=dev_ctl[7:5];
+    assign mrrs=dev_ctl[14:12];
+    assign extended_sync=link_ctl[7];
+    assign link_disable=link_ctl[4];
+    assign target_speed=link_ctl2[2:0];
+    assign auto_speed_disable=link_ctl2[5];
+    assign enter_compliance=link_ctl2[4];
+    assign select_deemphasis=link_ctl2[6];
+    assign tx_margin=link_ctl2[9:7];
+    assign modified_compliance=link_ctl2[10];
+    assign compliance_sos=link_ctl2[11];
+    assign compliance_preset=link_ctl2[15:12];
+    assign bw_irq=|(bandwidth & link_ctl[11:10]);
+
+    always @* begin
+        rdata=0;
+        case (offset)
+            12'h000: rdata={DEVICE_ID,VENDOR_ID};
+            12'h004: rdata={16'h0010,command};
+            12'h008: rdata={ROOT_PORT ? 24'h060400 : CLASS_CODE,8'h01};
+            12'h00c: rdata=ROOT_PORT ? 32'h00010000 : 0;
+            12'h010: if (!ROOT_PORT) rdata=bar0[31:0] | 32'hc;
+            12'h014: if (!ROOT_PORT) rdata=bar0[63:32];
+            12'h018: if (ROOT_PORT) rdata={8'h00,subordinate_bus,secondary_bus,primary_bus};
+            12'h01c: if (ROOT_PORT) rdata={16'b0,io_limit[15:12],4'h1,io_base[15:12],4'h1};
+            12'h030: if (ROOT_PORT) rdata={io_limit[31:16],io_base[31:16]};
+            12'h020: if (ROOT_PORT) rdata=mem_window;
+            12'h024: if (ROOT_PORT) rdata=pref_window;
+            12'h028: if (ROOT_PORT) rdata=pref_upper_base;
+            12'h02c: rdata=ROOT_PORT ? pref_upper_limit : {DEVICE_ID,VENDOR_ID};
+            12'h034: rdata=32'h40;
+            12'h03c: rdata={9'b0,bridge_reset,14'b0,interrupt_line};
+            // PCI Power Management v3, D0 and D3hot, No_Soft_Reset.
+            12'h040: rdata=32'h00035001;
+            12'h044: rdata={28'b0,1'b1,1'b0,{2{d3hot}}};
+            // MSI, one 64-bit message address and one vector.
+            12'h050: rdata={15'h0040,msi_enable,16'h6005};
+            12'h054: rdata=msi_address[31:0];
+            12'h058: rdata=msi_address[63:32];
+            12'h05c: rdata={16'b0,msi_data};
+            // PCI Express Capability v2.
+            12'h060: rdata={8'b0,ROOT_PORT ? 4'h4 : 4'h0,4'h2,16'h0010};
+            12'h064: rdata={4'b0,ROOT_PORT ? 10'b0 : slot_power,2'b0,1'b1,
+                             3'b0,ROOT_PORT ? 6'b0 : 6'h3f,3'b0,MPS_CAP};
+            12'h068: rdata={10'b0,transactions_pending,1'b0,dev_status,dev_ctl};
+            12'h06c: rdata={8'b0,1'b0,1'b1,BW,ROOT_PORT,10'b0,6'(LANES),4'(MAX_GEN)};
+            12'h070: rdata={link_status,link_ctl};
+            12'h07c: if (ROOT_PORT) rdata={29'b0,root_control};
+            12'h084: rdata=32'h00010000; // ten-bit Tag completer
+            12'h08c: rdata={7'b0,{2{MAX_GEN>=4}},17'b0,rate_mask(MAX_GEN[2:0]),1'b0};
+            12'h090: rdata={link_status2,link_ctl2};
+            // The extended capability chain terminates at the last supported generation.
+            12'h100: rdata={MAX_GEN>=3 ? 12'h120 : 12'h000,4'h1,16'h0025};
+            12'h104: rdata=32'h80000001;
+            12'h108: rdata={feature_valid,8'd0,remote_features};
+            12'h120: if (MAX_GEN>=3) rdata={MAX_GEN>=4 ? 12'h160 : 12'h000,4'h1,16'h0019};
+            12'h124: if (MAX_GEN>=3) rdata={31'b0,force_eq};
+            12'h128: if (MAX_GEN>=3) rdata=32'(lane_status);
+            12'h160: if (MAX_GEN>=4) rdata={MAX_GEN==5 ? 12'h1a0 : 12'h1e0,4'h1,16'h0026};
+            12'h16c: if (MAX_GEN>=4) rdata={28'b0,eq_status[7:4]};
+            12'h170: if (MAX_GEN>=4) rdata=32'(local_parity);
+            12'h1a0: if (MAX_GEN==5) rdata=32'h1e01002a;
+            12'h1a4: if (MAX_GEN==5) rdata=32'h00000101;
+            12'h1a8: if (MAX_GEN==5) rdata={31'b0,disable_bypass};
+            12'h1ac: if (MAX_GEN==5)
+                rdata={22'b0,REQUEST_PRECODE,tx_precode,4'b0,eq_status[11:8]};
+            12'h1e0: if (MAX_GEN>=4) rdata=32'h00010027;
+            12'h1e4: if (MAX_GEN>=4) rdata={15'b0,dl_active && gen>=4,16'b0};
+            default: begin
+                for (int i=0;i<LANES;i++) begin
+                    if (MAX_GEN>=3 && offset==12'h12c+4*(i/2))
+                        rdata[(i%2)*16+:16]=ROOT_PORT ? 16'h0404 :
+                            {4'b0,trained_presets[12*i+:4],8'b0};
+                    if (MAX_GEN>=4 && offset==12'h180+4*(i/4))
+                        rdata[(i%4)*8+:8]=ROOT_PORT ? 8'h44 : {trained_presets[12*i+4+:4],4'b0};
+                    if (MAX_GEN>=5 && offset==12'h1c0+4*(i/4))
+                        rdata[(i%4)*8+:8]=ROOT_PORT ? 8'h44 : {trained_presets[12*i+8+:4],4'b0};
+                    if (MAX_GEN>=4 && offset==12'h1e8+4*i)
+                        rdata={margin_status[i*16+:16],margin_control[i*16+:16]};
+                end
+            end
+        endcase
+    end
+
+    // Sticky Link Control 2 selections survive an in-band Hot Reset.
+    always_ff @(posedge clk) begin
+        if (!rst_n) begin link_ctl2<=16'(MAX_GEN); disable_bypass<=0; end
+        else if (write) begin
+            if (offset==12'h1a8 && MAX_GEN==5) disable_bypass<=merged[0];
+            if (offset==12'h090) begin
+                link_ctl2[15:4]<=merged[15:4];
+                if (merged[3:0]>=1 && merged[3:0]<=MAX_GEN) link_ctl2[3:0]<=merged[3:0];
+            end
+        end
+    end
+
+    always_ff @(posedge clk) begin
+        if (!rst_n || hot_reset) begin
+            bdf<=ROOT_PORT ? ROOT_ID : 0;
+            command<=0; bar0<=0; interrupt_line<=0; d3hot<=0;
+            primary_bus<=0; secondary_bus<=0; subordinate_bus<=0; bridge_reset<=0;
+            io_base<=32'h0000f000; io_limit<=32'h00000fff;
+            mem_window<=32'h0000fff0; pref_window<=32'h0001fff1;
+            pref_upper_base<=0; pref_upper_limit<=0;
+            dev_ctl<=16'h2810; dev_status<=0; root_control<=0;
+            link_ctl<=ROOT_PORT ? 16'h0008 : 0;
+            retrain<=0; retrain_busy<=0; force_eq<=0;
+            was_l0<=0; last_gen<=0; last_width<=0; bandwidth<=0;
+            msi_enable<=0; msi_address<=0; msi_data<=0;
+            lane_status<=0; local_parity<=0;
+            margin_control<={LANES{16'h9c38}};
+        end else begin
+            was_l0<=state==L0;
+            if (!dl_active) margin_control<={LANES{16'h9c38}};
+            dev_status<=(dev_status & ~(offset==12'h068 ? clear_bits[19:16] : 4'h0)) | errors;
+            lane_status<=(lane_status & ~(offset==12'h128 ? clear_bits[LANES-1:0] : '0)) |
+                         lane_error | (gen==3 ? parity_error : '0);
+            local_parity<=(local_parity & ~(offset==12'h170 ? clear_bits[LANES-1:0] : '0)) |
+                          (gen>=4 ? parity_error : '0);
+            if (retrain && state==L0) begin
+                retrain<=0;
+                retrain_busy<=1;
+            end
+            if (!link_up) begin last_gen<=0; last_width<=0; end
+            if (trained) begin
+                last_gen<=gen; last_width<=link_width;
+                retrain_busy<=0;
+            end
+            if (BW) begin
+                if (offset==12'h070) bandwidth<=bandwidth & ~clear_bits[31:30];
+                if (trained && retrain_busy) bandwidth[0]<=1;
+                else if (trained && last_gen!=0 && (last_gen!=gen || last_width!=link_width))
+                    bandwidth[1]<=1;
+            end
+            if (write) begin
+                if (!ROOT_PORT) bdf<={target_id[15:3],3'b000};
+                case (offset)
+                    12'h004: command<=merged[15:0] & cmd_mask;
+                    12'h010: if (!ROOT_PORT) bar0[31:0]<=merged & BAR_MASK[31:0];
+                    12'h014: if (!ROOT_PORT) bar0[63:32]<=merged;
+                    12'h018: if (ROOT_PORT) {subordinate_bus,secondary_bus,primary_bus}<=merged[23:0];
+                    12'h01c: if (ROOT_PORT) begin
+                        io_base[15:12]<=merged[7:4]; io_limit[15:12]<=merged[15:12];
+                    end
+                    12'h020: if (ROOT_PORT) mem_window<=merged & 32'hfff0fff0;
+                    12'h024: if (ROOT_PORT) pref_window<=(merged & 32'hfff0fff0) | 32'h00010001;
+                    12'h028: if (ROOT_PORT) pref_upper_base<=merged;
+                    12'h02c: if (ROOT_PORT) pref_upper_limit<=merged;
+                    12'h030: if (ROOT_PORT) {io_limit[31:16],io_base[31:16]}<=merged;
+                    12'h03c: begin
+                        interrupt_line<=merged[7:0];
+                        if (ROOT_PORT) bridge_reset<=merged[22];
+                    end
+                    12'h044: if (merged[1:0]==0 || merged[1:0]==3) d3hot<=merged[0];
+                    12'h050: msi_enable<=merged[16];
+                    12'h054: msi_address[31:0]<={merged[31:2],2'b0};
+                    12'h058: msi_address[63:32]<=merged;
+                    12'h05c: msi_data<=merged[15:0];
+                    12'h068: begin
+                        dev_ctl[4:0]<=merged[4:0];
+                        dev_ctl[11]<=merged[11];
+                        if (merged[7:5]<=MPS_CAP) dev_ctl[7:5]<=merged[7:5];
+                        if (merged[14:12]<=5) dev_ctl[14:12]<=merged[14:12];
+                    end
+                    12'h070: begin
+                        link_ctl<=(merged[15:0] & lnk_mask) | (ROOT_PORT ? 16'h0008 : 16'h0000);
+                        if (ROOT_PORT && clear_bits[5]) retrain<=1;
+                    end
+                    12'h07c: if (ROOT_PORT) root_control<=merged[2:0];
+                    12'h124: if (ROOT_PORT && MAX_GEN>=3) force_eq<=merged[0];
+                    default: if (MAX_GEN>=4 && gen>=4 && dl_active)
+                        for (int i=0;i<LANES;i++)
+                            if (offset==12'h1e8+4*i) margin_control[16*i+:16]<=merged[15:0] & 16'hff7f;
+                endcase
+            end
+        end
+    end
+endmodule

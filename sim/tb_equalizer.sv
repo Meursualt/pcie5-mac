@@ -6,12 +6,13 @@ module tb_equalizer;
     wire eval_req, accepted;
     wire [17:0] deemph;
     wire [11:0] peer_limits;
+    wire [11:0] trained_presets;
     wire [30:0] eq;
     always #1 clk=!clk;
 
     pcie_equalizer #(.ROOT_PORT(0)) dut(.*, .active(1'b1),.gen(3'd5),
         .proposed_gen(3'd5),.pclk_rate(5'd4),.speed_change(1'b0),
-        .tx_precode(1'b1),.run(4'd2));
+        .tx_precode(1'b1),.select_deemphasis(1'b0),.run(4'd2));
 
     initial begin
         state=DET_QUIET; ts=0;

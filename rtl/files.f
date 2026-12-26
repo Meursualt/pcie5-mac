@@ -20,3 +20,4 @@ rtl/dl/pcie_sequence_rx.sv
 rtl/dl/pcie_flow.sv
 rtl/dl/pcie_rx_queues.sv
 rtl/dl/pcie_dl.sv
+rtl/tl/pcie_config.sv

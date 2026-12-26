@@ -1,6 +1,6 @@
 module tb_link #(
     parameter int N=1, W=32, MAX_GEN=5, PEER_GEN=5, FLOOR=62500,
-    parameter bit REVERSE=0, TRACE=0
+    parameter bit REVERSE=0, TRACE=0, BYPASS=0
 );
     import pcie_pkg::*;
     localparam int D=N*W, B=D/8;
@@ -44,6 +44,8 @@ module tb_link #(
             .PCLK_MIN_KHZ(FLOOR),.ROOT_PORT(p==0),.REQUEST_PRECODE(1)) dut(
             .clk,.rst_n,.enable(1'b1),.target_speed(target),.retrain(retrain && p==0),
             .link_disable(1'b0),.hot_reset(1'b0),.dl_active(&link_up),.recovery_req(1'b0),
+            .disable_bypass(!BYPASS),.auto_speed_disable(1'b0),.extended_sync(1'b0),
+            .force_eq(1'b0),.select_deemphasis(1'b0),
             .phy_status,.rx_valid,.rx_data_valid,.rx_start_block(rx_start),.rx_elec_idle(rx_idle),
             .pclk_rate,.pclk_change_ok,.pclk_change_ack,.clock_request,.clock_switched,
             .rx_header,.rx_data,.rx_k,.rx_status,.tx_data(tx_data[p]),.tx_k(tx_k[p]),
@@ -103,8 +105,10 @@ module tb_link #(
         wake=0;
         exchange(COMMON);
         if (!entered[0][0] || !entered[1][0]) $fatal(1,"initial link rate");
-        if (COMMON==5 && (eq_done[0]!==7 || eq_done[1]!==7 || !(&precoded)))
+        if (COMMON==5 && (eq_done[0]!==(BYPASS ? 4 : 7) || eq_done[1]!==eq_done[0] || !(&precoded)))
             $fatal(1,"incomplete EQ or precoding");
+        if (BYPASS && COMMON==5 && |(entered[0][3:1] | entered[1][3:1]))
+            $fatal(1,"intermediate speed used during bypass");
         target=1; retrain=1;
         @(negedge clk);
         retrain=0;

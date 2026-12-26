@@ -10,7 +10,8 @@ module pcie_equalizer #(
     input  logic [5:0] state,
     input  logic [2:0] gen, proposed_gen,
     input  logic [4:0] pclk_rate,
-    input  logic speed_change, tx_precode,
+    input  logic speed_change, tx_precode, select_deemphasis,
+    output logic [11:0] trained_presets,
     input  logic [79:0] ts,
     input  logic ts2,
     input  logic [3:0] run,
@@ -60,11 +61,12 @@ module pcie_equalizer #(
     wire advance=age>=min_cycles &&
                  (age>=retry_cycles || (echoed && ts[78]) || (eval_req && eval_done && !eval_good));
 
-    assign deemph=gen>=3 ? setting : gen==2 ? 18'd0 : 18'd1;
+    assign deemph=gen>=3 ? setting : gen==2 ? 18'(select_deemphasis) : 18'd1;
     always @* begin
         eq=0;
         if (state==RC_CONFIG && speed_change) begin
             if (gen<3 && proposed_gen==3 && ROOT_PORT) eq[7:0]={1'b1,4'd4,3'b0};
+            if (gen<3 && proposed_gen==5) eq[7:0]={1'b1,4'd4,2'b0,REQUEST_PRECODE};
             if ((gen==3 && proposed_gen==4) || (gen==4 && proposed_gen==5))
                 eq[15:8]={1'b1,4'd4,2'b0,REQUEST_PRECODE && proposed_gen==5};
         end else if (gen>=3 && (state==RC_LOCK || (state>=EQ0 && state<=EQ3))) begin
@@ -85,13 +87,16 @@ module pcie_equalizer #(
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             preset<=4; initial_preset<=4; trial<=4; setting<=coeff(4);
+            trained_presets<='1;
             eval_req<=0; accepted<=0; age<=0; reject<=0; peer_limits<=0;
         end else begin
             if (state==DET_QUIET) begin
                 initial_preset<=4; preset<=4; setting<=coeff(4);
             end
-            if (state==RC_CONFIG && speed_change && ts2 && run>=8)
+            if (state==RC_CONFIG && speed_change && ts2 && run>=8) begin
                 initial_preset<=hint[7] && hint[6:3]<=10 ? hint[6:3] : 4;
+                if (proposed_gen>=3 && hint[7]) trained_presets[4*(proposed_gen-3)+:4]<=hint[6:3];
+            end
             if (state==RC_SPEED) begin
                 preset<=initial_preset;
                 setting<=coeff(initial_preset);

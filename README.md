@@ -47,6 +47,7 @@
 | v0.34.0 | 丢弃没有映射的流量类别，同拍保留 TC0 数据和顺序 | [tb_traffic](sim/tb_traffic.sv)、[tb_rx_limits](sim/tb_rx_limits.sv) |
 | v0.35.0 | 低功耗双向电气空闲握手、P2 停钟与恢复、保留关机准备阶段的链路状态 | [tb_pipe](sim/tb_pipe.sv)、[tb_recovery](sim/tb_recovery.sv)、[tb_controller](sim/tb_controller.sv) |
 | v0.36.0 | 低功耗确认同拍停止发新包，重训练后恢复协商并放行延迟请求 | [tb_pm](sim/tb_pm.sv)、[tb_controller](sim/tb_controller.sv) |
+| v0.37.0 | 接收队列满时保留已交付包的进度，按线序接收剩余容量内的包 | [tb_traffic](sim/tb_traffic.sv)、[tb_burst](sim/tb_burst.sv) |
 
 ## PIPE 参数
 

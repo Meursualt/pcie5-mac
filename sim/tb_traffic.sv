@@ -11,7 +11,7 @@ module tb_traffic;
     wire [3*T-1:0] data;
     wire overflow, malformed_tlp;
     always #5 clk=!clk;
-    pcie_rx_queues #(.NT(3),.DEPTH(4),.CPL_DEPTH(4)) queue(
+    pcie_rx_queues #(.NT(3),.DEPTH(2),.CPL_DEPTH(2)) queue(
         .clk,.rst_n,.link_up(rst_n),.accept,.packets,.sizes,.valid,.ready,.data,.overflow,.malformed_tlp);
     task automatic offer(input int invalid_slot);
         logic [127:0] wr,rd;
@@ -38,9 +38,45 @@ module tb_traffic;
         ready=7; @(negedge clk); ready=0;
         if (valid || malformed_tlp) $fatal(1,"phantom packet");
     endtask
+    function automatic logic [T-1:0] packet(input int cls, num);
+        logic [127:0] h;
+        h=request_header(cls==0 ? MWR : MRD,64'(4*num),0,16'h100,0,8'(num),1,15,0);
+        if (cls==0) h[127:96]=num;
+        if (cls==2) return T'(completion_header(h[63:0],16'h200,UR,0,4,0));
+        return T'(h);
+    endfunction
+    task automatic collide(input int cls);
+        int other;
+        other=(cls+1)%3;
+        packets={T'(0),packet(cls,2),packet(cls,1)};
+        sizes={11'd0,11'(cls==0 ? 4 : 3),11'(cls==0 ? 4 : 3)};
+        accept=3; @(negedge clk);
+        if (!valid[cls] || data[cls*T+:T]!==packet(cls,1)) $fatal(1,"fill %0d",cls);
+        // Retire one, accept one, reject the next. The third packet
+        // belongs to a different queue and must still make progress.
+        ready=1<<cls; accept=7;
+        packets={packet(other,8),packet(cls,4),packet(cls,3)};
+        sizes[32:22]=other==0 ? 4 : 3;
+        #1;
+        if (!overflow || malformed_tlp) $fatal(1,"missing overflow %0d",cls);
+        @(negedge clk); accept=0; ready=0;
+        for (int n=2;n<=3;n++) begin
+            #1;
+            if (overflow || !valid[cls] || data[cls*T+:T]!==packet(cls,n))
+                $fatal(1,"retirement lost at queue %0d item %0d",cls,n);
+            if (valid[other]!=(cls!=0)) $fatal(1,"Posted dependency %0d",cls);
+            ready=1<<cls; @(negedge clk);
+        end
+        if (valid!==(3'b001<<other) || data[other*T+:T]!==packet(other,8))
+            $fatal(1,"blocked neighbour of queue %0d",cls);
+        ready=7; @(negedge clk); ready=0;
+        if (valid) $fatal(1,"overflow packet was delivered");
+    endtask
     initial begin
         repeat(3) @(negedge clk); rst_n=1;
         for (int i=0;i<3;i++) offer(i);
+        for (int i=0;i<3;i++) collide(i);
+        $display("PASS overflow: exactly-once retirement, capacity and independent queues");
         $display("PASS mixed TC queue: invalid P, NP or Cpl discarded, TC0 order and 10-bit tags preserved");
         $finish;
     end

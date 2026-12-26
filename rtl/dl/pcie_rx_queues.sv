@@ -34,7 +34,7 @@ module pcie_rx_queues #(
     end
     assign malformed_tlp=|reject;
     wire [PA:0] posted_level;
-    assign overflow=|full;
+    assign overflow=link_up && |full;
     for (genvar c=0;c<3;c++) begin : queue
         localparam int N=c==COMPLETION ? CPL_DEPTH : DEPTH;
         localparam int A=$clog2(N);
@@ -43,23 +43,29 @@ module pcie_rx_queues #(
         logic [TLP_W+10:0] mem[0:N-1];
         logic [PA:0] prior[0:N-1];
         if (c==POSTED) assign posted_level=count;
-        wire [A+1:0] level=count+$countones(pushes[c])-pop[c];
-        assign full[c]=link_up && level>(A+2)'(N);
+        wire [NT-1:0] offered;
+        wire [A:0] space=(A+1)'(N)-count+pop[c];
+        wire [A:0] added=(A+1)'($countones(pushes[c]));
+        assign full[c]=|(offered & ~pushes[c]);
         assign valid[c]=link_up && count!=0 && (c==POSTED || prior[read_ptr]==0);
         assign {dwords[c*11+:11],data[c*TLP_W+:TLP_W]}=mem[read_ptr];
         assign returned[9*c+:9]=data_credits(data[c*TLP_W+:32]);
         wire [A-1:0] dest[0:NT-1];
         for (genvar i=0;i<NT;i++) begin : position
-            assign pushes[c][i]=accept[i] && category[i]==c;
-            assign dest[i]=write_ptr+A'($countones(pushes[c] & NT'((1<<i)-1)));
+            // Preserve wire order through the last vacant slot, including
+            // a slot retired this cycle. Discard only the excess TLPs.
+            wire [31:0] rank=$countones(offered & NT'((1<<i)-1));
+            assign offered[i]=accept[i] && category[i]==c;
+            assign pushes[c][i]=offered[i] && rank<32'(space);
+            assign dest[i]=write_ptr+A'(rank);
         end
         always_ff @(posedge clk) begin
             if (!rst_n || !link_up) begin
                 count<=0; read_ptr<=0; write_ptr<=0;
-            end else if (!full[c]) begin
-                count<=level[A:0];
+            end else begin
+                count<=count+added-pop[c];
                 if (pop[c]) read_ptr<=read_ptr+1'b1;
-                write_ptr<=write_ptr+A'($countones(pushes[c]));
+                write_ptr<=write_ptr+A'(added);
                 if (c!=POSTED && pop[POSTED])
                     for (int j=0;j<N;j++)
                         if (prior[j]!=0) prior[j]<=prior[j]-1'b1;
@@ -68,7 +74,7 @@ module pcie_rx_queues #(
                         mem[dest[i]]<={sizes[11*i+:11],packets[TLP_W*i+:TLP_W]};
                         if (c!=POSTED)
                             prior[dest[i]]<=posted_level-pop[POSTED]+
-                                $countones(pushes[POSTED] & NT'((1<<i)-1));
+                                (PA+1)'($countones(pushes[POSTED] & NT'((1<<i)-1)));
                     end
                 end
             end

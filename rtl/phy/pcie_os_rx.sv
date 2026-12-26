@@ -11,7 +11,7 @@ module pcie_os_rx #(
     input  logic [PIPE_WIDTH/8-1:0] data_k,
     output logic [PIPE_WIDTH/8-1:0] keep,
     output logic os_valid,
-    output logic [3:0] os_kind,
+    output logic [3:0] os_kind, os_tail,
     output logic [79:0] ts,
     output logic pad_link, pad_lane, inverted,
     output logic [14:0] margin,
@@ -22,141 +22,155 @@ module pcie_os_rx #(
     localparam logic [2:0] STREAM=0, COLLECT=1, SKIP_RUN=2, SKIP_END=3, WAIT_HDR=4, IDL_TAIL=5;
     logic [2:0] mode, mode_d;
     logic [4:0] count, count_d;
-    logic [127:0] shift, shift_d;
-    logic [15:0] ks, ks_d;
+    logic [127:0] history;
+    logic [15:0] history_k;
+    wire [127+PIPE_WIDTH:0] window={data_in,history};
+    wire [15+B:0] window_k={data_k,history_k};
+    wire [127:0] latest=window[8*B+:128];
+    wire [31:0] last_dw=latest[127:96];
     logic event_d, inverted_d, pad_link_d, pad_lane_d, margin_ok;
-    logic [3:0] kind_d;
+    logic [3:0] kind_d, tail_d;
     logic [79:0] ts_d;
     logic [14:0] margin_d;
     wire legacy=gen<3;
 
     always @* begin : extract
         logic [7:0] sym, id;
-        logic k, first, second, complement, idl1, idl2, idl3;
-        mode_d=mode; count_d=count; shift_d=shift; ks_d=ks;
+        logic [31:0] recent;
+        logic [3:0] keys, short_kind;
+        logic [127:0] collected;
+        logic [15:0] collected_k;
+        logic k, first, second, complement, idl1, idl2, idl3, full;
+        mode_d=mode; count_d=count;
         keep=0; event_d=0; kind_d=OS_BAD; ts_d=0;
         inverted_d=0; pad_link_d=0; pad_lane_d=0;
-        margin_d=0; margin_ok=0;
+        margin_d=0; margin_ok=0; tail_d=OS_DATA;
         id=0; first=0; second=0; complement=0; idl1=0; idl2=0; idl3=0;
-        if (!legacy && start_block) begin
-            if (mode!=WAIT_HDR && count!=16) event_d=1;
-            count_d=0;
-            if (header==HDR_DATA) mode_d=STREAM;
-            else if (header==HDR_OS) mode_d=data_in[7:0]==skp_id(gen) ? SKIP_RUN : COLLECT;
-            else begin
-                mode_d=WAIT_HDR;
-                event_d=1;
-            end
-        end
-        for (int i=0; i<B; i++) begin
-            sym=data_in[8*i+:8];
-            k=legacy && data_k[i];
-            if (legacy && k && sym==COM) begin
-                if (mode_d==COLLECT) event_d=1;
-                mode_d=COLLECT;
+        sym=0; recent=0; keys=0; short_kind=OS_DATA; k=0; full=0;
+        collected=latest; collected_k=window_k[B+:16];
+        if (!legacy) begin
+            // All block boundaries and all legal SKP tails are aligned
+            // to a PIPE word. Advance the entire word in one decision.
+            if (start_block) begin
+                if (mode!=WAIT_HDR && !(mode==STREAM && count==16)) event_d=1;
                 count_d=0;
-            end else if (legacy && mode_d==SKIP_RUN && !(k && sym==SKP))
-                mode_d=STREAM;
-            if (mode_d==IDL_TAIL) mode_d=STREAM;
-            else if (mode_d==STREAM) begin
-                if (legacy || count_d<16) keep[i]=step && !idle;
-                else begin event_d=1; mode_d=WAIT_HDR; end
-                if (!legacy) count_d=count_d+1'b1;
-            end else if (mode_d!=WAIT_HDR) begin
-                shift_d={sym,shift_d[127:8]};
-                ks_d={k,ks_d[15:1]};
-                count_d=count_d+1'b1;
-                idl1=ks_d[13] && shift_d[111:104]==IDL;
-                idl2=ks_d[14] && shift_d[119:112]==IDL;
-                idl3=ks_d[15] && shift_d[127:120]==IDL;
-                if (legacy && count_d==2 && k && sym==SKP) begin
-                    mode_d=SKIP_RUN;
-                    kind_d=OS_SKP;
-                    event_d=1;
-                end else if (mode_d==SKIP_RUN) begin
-                    if (legacy) begin
-                        if (count_d>6) begin event_d=1; kind_d=OS_BAD; end
-                    end else if (sym!=skp_id(gen) || count_d>20) begin
-                        if ((sym==SKP_END || (gen>=4 && sym==SKP_CTL)) &&
-                            count_d>=5 && count_d[1:0]==1) begin
-                            mode_d=SKIP_END;
-                            count_d=1;
-                        end else begin event_d=1; mode_d=WAIT_HDR; end
-                    end
-                end else if (mode_d==SKIP_END) begin
-                    if (count_d==4) begin
-                        event_d=1;
-                        mode_d=WAIT_HDR;
-                        kind_d=shift_d[103:96]==SKP_CTL ? OS_CTL : OS_SKP;
-                        margin_d={shift_d[127:120],shift_d[118:112]};
-                        margin_ok=kind_d==OS_CTL && !(^{shift_d[127:112],shift_d[108:104]})
-                           && margin_crc(margin_d)==shift_d[108:104];
-                    end
-                end else if (legacy && count_d==3 && idl2 && idl3) begin
-                    event_d=1;
-                    mode_d=IDL_TAIL;
-                    kind_d=OS_EIOS;
-                end else if (legacy && count_d==4 && idl3 && (idl1 || idl2)) begin
-                    event_d=1;
-                    mode_d=STREAM;
-                    kind_d=OS_EIOS;
-                end else if (legacy && count_d==4 && ks_d[15:12]==4'hf &&
-                             shift_d[127:104]=={3{FTS}}) begin
-                    event_d=1;
-                    mode_d=STREAM;
-                    kind_d=OS_FTS;
-                end else if (!legacy && count_d==4 && shift_d[127:96]=={4{EIOS}}) begin
-                    // EIOS may terminate early during entry into electrical idle.
-                    event_d=1;
-                    mode_d=WAIT_HDR;
-                    kind_d=OS_EIOS;
-                end else if (count_d==16) begin
-                    event_d=1;
-                    if (legacy) mode_d=STREAM;
-                    else mode_d=WAIT_HDR;
-                    ts_d=shift_d[79:0];
-                    pad_link_d=shift_d[15:8]==PAD && (!legacy || ks_d[1]);
-                    pad_lane_d=shift_d[23:16]==PAD && (!legacy || ks_d[2]);
-                    if (legacy) begin
-                        id=shift_d[63:56];
-                        complement=id==~TS1_ID || id==~TS2_ID;
-                        first=id==TS1_ID || id==~TS1_ID;
-                        second=id==TS2_ID || id==~TS2_ID;
-                        if (ks_d==16'h7fff && shift_d[119:8]=={14{EIE}} && gen==2)
-                            kind_d=OS_EIEOS;
-                        else if ((first || second) && shift_d[127:56]=={9{id}} &&
-                                 (shift_d[55:48]==id || (shift_d[55] ^ complement)) &&
-                                 ks_d=={13'b0,pad_lane_d,pad_link_d,1'b1}) begin
-                            inverted_d=complement;
-                            kind_d=first ? OS_TS1 : OS_TS2;
-                        end
-                    end else if (shift_d[7:0]==TS1 && shift_d[111:80]=={4{TS1_ID}} &&
-                                 !(^shift_d[79:48])) kind_d=OS_TS1;
-                    else if (shift_d[7:0]==TS2 && shift_d[111:64]=={6{TS2_ID}} &&
-                             (shift_d[63] || shift_d[63:56]==TS2_ID)) kind_d=OS_TS2;
-                    else if (shift_d==exit_pattern(gen)) kind_d=OS_EIEOS;
-                    else if (shift_d==sds_pattern(gen)) kind_d=OS_SDS;
-                    else if (shift_d==FTS_PATTERN) kind_d=OS_FTS;
+                if (header==HDR_DATA) mode_d=STREAM;
+                else if (header==HDR_OS) mode_d=data_in[7:0]==skp_id(gen) ? SKIP_RUN : COLLECT;
+                else begin mode_d=WAIT_HDR; event_d=1; end
+            end
+            if (mode_d==SKIP_RUN) begin
+                if (count_d>=4 && count_d[1:0]==0 && (data_in[7:0]==SKP_END ||
+                    (gen>=4 && data_in[7:0]==SKP_CTL))) begin
+                    mode_d=SKIP_END; count_d=0;
+                end else if (data_in!={B{skp_id(gen)}} || count_d>=20) begin
+                    event_d=1; mode_d=WAIT_HDR;
                 end
             end
+            if (mode_d!=WAIT_HDR) count_d=count_d+5'(B);
+            case (mode_d)
+                STREAM: begin
+                    if (count_d<=16) keep={B{step && !idle}};
+                    else begin event_d=1; mode_d=WAIT_HDR; end
+                end
+                SKIP_END: if (count_d==4) begin
+                    event_d=1; mode_d=WAIT_HDR;
+                    kind_d=last_dw[7:0]==SKP_CTL ? OS_CTL : OS_SKP;
+                    margin_d={last_dw[31:24],last_dw[22:16]};
+                    margin_ok=kind_d==OS_CTL && !(^{last_dw[31:16],last_dw[12:8]})
+                        && margin_crc(margin_d)==last_dw[12:8];
+                end
+                COLLECT: begin
+                    if (count_d==4 && last_dw=={4{EIOS}}) begin
+                        event_d=1; kind_d=OS_EIOS; mode_d=WAIT_HDR;
+                    end else if (count_d==16) begin full=1; mode_d=WAIT_HDR; end
+                end
+                default: ;
+            endcase
+        end else for (int i=0;i<B;i++) begin
+            sym=data_in[8*i+:8]; k=data_k[i]; short_kind=OS_DATA;
+            if (k && sym==COM) begin
+                if (mode_d==COLLECT) short_kind=OS_BAD;
+                mode_d=COLLECT; count_d=0;
+            end else if (mode_d==SKIP_RUN && !(k && sym==SKP)) mode_d=STREAM;
+            if (mode_d==IDL_TAIL) mode_d=STREAM;
+            else if (mode_d==STREAM) keep[i]=step && !idle;
+            else if (mode_d!=WAIT_HDR) begin
+                recent=window[104+8*i+:32];
+                keys=window_k[13+i+:4];
+                idl1=keys[1] && recent[15:8]==IDL;
+                idl2=keys[2] && recent[23:16]==IDL;
+                idl3=k && sym==IDL;
+                count_d=count_d+1'b1;
+                if (count_d==2 && k && sym==SKP) begin
+                    mode_d=SKIP_RUN; short_kind=OS_SKP;
+                end else if (mode_d==SKIP_RUN) begin
+                    if (count_d>6) short_kind=OS_BAD;
+                end else if (count_d==3 && idl2 && idl3) begin
+                    mode_d=IDL_TAIL; short_kind=OS_EIOS;
+                end else if (count_d==4 && idl3 && (idl1 || idl2)) begin
+                    mode_d=STREAM; short_kind=OS_EIOS;
+                end else if (count_d==4 && keys==4'hf && recent[31:8]=={3{FTS}}) begin
+                    mode_d=STREAM; short_kind=OS_FTS;
+                end else if (count_d==16) begin
+                    full=1; mode_d=STREAM;
+                    collected=window[8*(i+1)+:128];
+                    collected_k=window_k[i+1+:16];
+                end
+            end
+            if (short_kind!=OS_DATA) begin
+                if (event_d) tail_d=short_kind;
+                else begin event_d=1; kind_d=short_kind; end
+            end
+        end
+        // At most one sixteen-symbol set ends in a beat. Decode it
+        // once, regardless of the byte offset of its last symbol.
+        if (full) begin
+            if (event_d) tail_d=kind_d;
+            event_d=1; kind_d=OS_BAD;
+            ts_d=collected[79:0];
+            pad_link_d=collected[15:8]==PAD && (!legacy || collected_k[1]);
+            pad_lane_d=collected[23:16]==PAD && (!legacy || collected_k[2]);
+            if (legacy) begin
+                id=collected[63:56];
+                complement=id==~TS1_ID || id==~TS2_ID;
+                first=id==TS1_ID || id==~TS1_ID;
+                second=id==TS2_ID || id==~TS2_ID;
+                if (collected_k==16'h7fff && collected[119:8]=={14{EIE}} && gen==2)
+                    kind_d=OS_EIEOS;
+                else if ((first || second) && collected[127:56]=={9{id}} &&
+                         (collected[55:48]==id || (collected[55] ^ complement)) &&
+                         collected_k=={13'b0,pad_lane_d,pad_link_d,1'b1}) begin
+                    inverted_d=complement;
+                    kind_d=first ? OS_TS1 : OS_TS2;
+                end
+            end else if (collected[7:0]==TS1 && collected[111:80]=={4{TS1_ID}} &&
+                         !(^collected[79:48])) kind_d=OS_TS1;
+            else if (collected[7:0]==TS2 && collected[111:64]=={6{TS2_ID}} &&
+                     (collected[63] || collected[63:56]==TS2_ID)) kind_d=OS_TS2;
+            else if (collected==exit_pattern(gen)) kind_d=OS_EIEOS;
+            else if (collected==sds_pattern(gen)) kind_d=OS_SDS;
+            else if (collected==FTS_PATTERN) kind_d=OS_FTS;
         end
     end
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            mode<=WAIT_HDR; count<=0; shift<=0; ks<=0;
-            os_valid<=0; os_kind<=OS_BAD; ts<=0;
+            mode<=WAIT_HDR; count<=0; history<=0; history_k<=0;
+            os_valid<=0; os_kind<=OS_BAD; ts<=0; os_tail<=OS_DATA;
             pad_link<=0; pad_lane<=0; inverted<=0; margin<=0; margin_valid<=0;
         end else begin
-            os_valid<=0; margin_valid<=0;
+            // The second event is always short. Report both in wire
+            // order, including two compressed SKP sets on one beat.
+            os_valid<=0; os_tail<=OS_DATA;
+            margin_valid<=0;
             if (idle) begin
                 mode<=legacy ? STREAM : WAIT_HDR;
                 count<=0;
             end else if (step) begin
-                mode<=mode_d; count<=count_d; shift<=shift_d; ks<=ks_d;
-                os_valid<=event_d;
+                mode<=mode_d; count<=count_d;
+                history<=latest; history_k<=window_k[B+:16];
                 if (event_d) begin
-                    os_kind<=kind_d; ts<=ts_d;
+                    os_valid<=1; os_kind<=kind_d; os_tail<=tail_d; ts<=ts_d;
                     pad_link<=pad_link_d; pad_lane<=pad_lane_d; inverted<=inverted_d;
                     margin<=margin_d; margin_valid<=margin_ok;
                 end

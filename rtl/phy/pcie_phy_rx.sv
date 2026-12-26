@@ -18,7 +18,7 @@ module pcie_phy_rx #(
     input  logic [3:0] lane_base,
     input  logic reversed, clear_runs, capture_data, framing_error,
     output logic [LANES-1:0] os_valid, inverted, ts2, link_pad, lane_pad, parity_error,
-    output logic [LANES*4-1:0] os_kind, run, idles,
+    output logic [LANES*4-1:0] os_kind, os_tail, run, idles,
     output logic [LANES*80-1:0] last_ts,
     output logic [LANES*15-1:0] margin,
     output logic [LANES-1:0] margin_valid,
@@ -58,7 +58,7 @@ module pcie_phy_rx #(
             .data_in(rx_data[i*PIPE_WIDTH+:PIPE_WIDTH]), .data_out(data[i*PIPE_WIDTH+:PIPE_WIDTH]),
             .lfsr(), .parity(), .parity_error(parity_fault),.retimer_error);
         wire raw_valid;
-        wire [3:0] kind=os_kind[4*i+:4];
+        wire [3:0] kind=os_kind[4*i+:4], tail=os_tail[4*i+:4];
         logic aligned_ts;
         // Base 5.0 4.2.2.2.1. Each receiver has to see a valid EIEOS
         // before TS traffic can qualify in Recovery. An EIEOS that
@@ -76,7 +76,8 @@ module pcie_phy_rx #(
         pcie_os_rx #(.PIPE_WIDTH(PIPE_WIDTH)) parser(
             .clk,.rst_n,.idle,.step,.gen,.start_block(rx_start_block[i]),
             .header(rx_header[2*i+:2]), .data_in(data[i*PIPE_WIDTH+:PIPE_WIDTH]),
-            .data_k(keys), .keep(keep[B*i+:B]), .os_valid(raw_valid), .os_kind(os_kind[4*i+:4]),
+            .data_k(keys), .keep(keep[B*i+:B]), .os_valid(raw_valid),
+            .os_kind(os_kind[4*i+:4]), .os_tail(os_tail[4*i+:4]),
             .ts, .pad_link(pl), .pad_lane(pn), .inverted(inverted[i]),
             .margin(margin[15*i+:15]), .margin_valid(margin_valid[i]));
         wire decode_error=step && rx_status[3*i+2];
@@ -96,11 +97,15 @@ module pcie_phy_rx #(
         // framing while processing a stream or after arrival in L0.
         wire checking=capture_data && (data_stream[i] || state==L0);
         assign bad[i]=config_decode || (checking && (decode_error || invalid_order ||
-                       (os_valid[i] && os_kind[4*i+:4]==OS_BAD)));
+                       (os_valid[i] && (kind==OS_BAD || tail==OS_BAD))));
         assign lane_error[i]=active[i] && (bad[i] ||
             (os_valid[i] && os_kind[4*i+:4]==OS_CTL && !margin_valid[i]));
+        // A trailing EIOS breaks a TS run after the leading TS has
+        // been visible to training for one clock.
+        logic break_run;
+        always_ff @(posedge clk) break_run<=rst_n && os_valid[i] && (tail==OS_EIOS || tail==OS_BAD);
         pcie_ts_watch #(.PIPE_WIDTH(PIPE_WIDTH)) watch(
-            .clk,.rst_n,.clear(clear_runs || idle || decode_error),.legacy,.state,
+            .clk,.rst_n,.clear(clear_runs || idle || decode_error || break_run),.legacy,.state,
             .os_valid(os_valid[i]), .inverted(inverted[i]), .pad_link(pl), .pad_lane(pn),
             .os_kind(os_kind[4*i+:4]), .ts, .keep(keep[B*i+:B]), .data_k(keys),
             .data(data[i*PIPE_WIDTH+:PIPE_WIDTH]), .run(run[4*i+:4]), .idles(idles[4*i+:4]),
@@ -110,8 +115,8 @@ module pcie_phy_rx #(
         logic started;
         wire start=os_valid[i] && (legacy ? kind==OS_TS2 :
                    kind==OS_SDS && (!recovery || aligned_ts));
-        wire closing=os_valid[i] && (os_kind[4*i+:4]==OS_TS1 ||
-                     os_kind[4*i+:4]==OS_EIEOS || os_kind[4*i+:4]==OS_EIOS);
+        wire closing=os_valid[i] && (kind==OS_TS1 || kind==OS_EIEOS ||
+                     kind==OS_EIOS || tail==OS_EIOS);
         always_ff @(posedge clk or negedge rst_n)
             if (!rst_n) started<=0;
             else if (!capture_data || idle || deskew_error || closing || discard) started<=0;

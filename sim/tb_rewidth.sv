@@ -48,7 +48,7 @@ module tb_rewidth #(parameter bit FOREIGN=0);
         .detect_done(detect),.detected(4'hf),.rx_elec_idle(4'd0),.rx_valid(4'hf),
         .os_valid(participants),.inverted(4'd0),.ts2({4{second}}),
         .link_pad({4{polling || resize}}),.lane_pad({4{polling || resize || offers}}),
-        .os_kind({4{second ? pcie_pkg::OS_TS2 : pcie_pkg::OS_TS1}}),.run(runs),.idles(16'h8888),
+        .os_tail(16'b0),.os_kind({4{second ? pcie_pkg::OS_TS2 : pcie_pkg::OS_TS1}}),.run(runs),.idles(16'h8888),
         .last_ts,.finished,.stream_paused(1'b1),.packet_start(1'b1),.sent(request),
         .eq_accepted(4'hf),.setting_error(4'd0),.state,.detect,.tx_enable,
         .request,.link_up,.in_l0,.active,.link_width,.lane_id,.seed_index,.bw_event);

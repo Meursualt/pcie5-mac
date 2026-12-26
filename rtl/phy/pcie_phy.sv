@@ -78,7 +78,7 @@ module pcie_phy #(
     wire detect, detect_done, pipe_ready, tx_step, finished, stream_step;
     wire [LANES-1:0] detected, tx_enable, os_valid, inverted, ts2;
     wire [LANES-1:0] link_pad, lane_pad, pad_link, pad_lane, eq_accepted;
-    wire [LANES*4-1:0] os_kind, run, idles;
+    wire [LANES*4-1:0] os_kind, os_tail, run, idles;
     wire [LANES*80-1:0] last_ts;
     wire [LANES*3-1:0] seed_index;
     wire [LANES*31-1:0] eq;

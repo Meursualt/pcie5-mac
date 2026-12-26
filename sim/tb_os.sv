@@ -16,7 +16,7 @@ module os_scenario #(parameter int W=32) (input logic clk, output logic done);
     logic [W/8-1:0] data_k;
     wire [W/8-1:0] keep;
     wire os_valid, pad_link, pad_lane, inverted, margin_valid;
-    wire [3:0] os_kind;
+    wire [3:0] os_kind, os_tail;
     wire [79:0] ts;
     wire [14:0] margin;
     pcie_os_rx #(.PIPE_WIDTH(W)) rx(.*);
@@ -37,7 +37,7 @@ module os_scenario #(parameter int W=32) (input logic clk, output logic done);
                 events++;
                 if (expected==OS_CTL && (margin_valid !== (bytes==symbols)))
                     $fatal(1,"%m bad margin validation");
-                if (os_kind!==expected)
+                if (os_tail!=OS_DATA || os_kind!==expected)
                     $fatal(1,"%m Gen%0d at %0d wanted %0d got %0d",gen,i,expected,os_kind);
             end
             step=0;

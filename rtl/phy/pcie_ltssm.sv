@@ -28,7 +28,7 @@ module pcie_ltssm #(
     input  logic pipe_ready, detect_done,
     input  logic [LANES-1:0] detected, rx_elec_idle, rx_valid,
     input  logic [LANES-1:0] os_valid, inverted, ts2, link_pad, lane_pad,
-    input  logic [LANES*4-1:0] os_kind, run, idles,
+    input  logic [LANES*4-1:0] os_kind, os_tail, run, idles,
     input  logic [LANES*80-1:0] last_ts,
     input  logic finished, stream_paused, packet_start,
     input  logic [3:0] sent,
@@ -112,7 +112,7 @@ module pcie_ltssm #(
     logic [LANES-1:0] poll_good, poll_cfg, offer, numbered, confirmed, complete;
     logic [LANES-1:0] lock_ok, speed_peer, speed_cfg, idle_cfg, ts_any, any_ts2, idle_ok;
     logic [LANES-1:0] ec0,ec1,ec2,ec3, no_extend, pre_req, disable_scr;
-    logic got_train, got_exit, got_skip, peer_disable, peer_reset, reset_pair, peer_config, saw_idle;
+    logic got_train, got_ts2, got_exit, got_skip, peer_disable, peer_reset, reset_pair, peer_config, saw_idle;
     logic lock_speed, lock_width;
     logic [LANES-1:0] change_ts2;
     logic [LANES-1:0] new_ts1;
@@ -131,14 +131,14 @@ module pcie_ltssm #(
         always_ff @(posedge clk) new_ts1[i]<=os_valid[i] && os_kind[4*i+:4]==OS_TS1;
     always @* begin : qualify
         logic [79:0] t;
-        logic [3:0] n, os;
+        logic [3:0] n, os, tail;
         logic addr, both_pad, agree, ts1, change, all_eight;
-        got_eios=0; got_train=0; got_exit=0; got_skip=0; peer_disable=0; peer_reset=0;
+        got_eios=0; got_train=0; got_ts2=0; got_exit=0; got_skip=0; peer_disable=0; peer_reset=0;
         lock_speed=0; lock_width=0; extend_training=0;
         retimer_flags=0; peer_eq_request=0;
         saw_idle=0; reset_pair=0; peer_config=0; shared_rates=rate_mask(MAX_GEN[2:0]);
         for (int i=0;i<LANES;i++) begin
-            t=last_ts[80*i+:80]; n=run[4*i+:4]; os=os_kind[4*i+:4];
+            t=last_ts[80*i+:80]; n=run[4*i+:4]; os=os_kind[4*i+:4]; tail=os_tail[4*i+:4];
             ts1=!ts2[i]; change=t[39]; both_pad=link_pad[i] && lane_pad[i];
             addr=!link_pad[i] && t[15:8]==link_id;
             agree=addr && !lane_pad[i] && t[23:16]==lane_id[8*i+:8];
@@ -198,10 +198,11 @@ module pcie_ltssm #(
                     (all_eight && !agree && (!change || (gen==1 && (!high_rate || t[37:34]==0)))) :
                     (n>=2 && lane_pad[i]))) peer_config=1;
                 if (idles[4*i+:4]!=0) saw_idle=1;
-                if (os_valid[i] && os==OS_EIOS) got_eios=1;
+                if (os_valid[i] && (os==OS_EIOS || tail==OS_EIOS)) got_eios=1;
                 if (os_valid[i] && (os==OS_TS1 || os==OS_TS2)) got_train=1;
+                if (os_valid[i] && os==OS_TS2 && !inverted[i]) got_ts2=1;
                 if (os_valid[i] && os==OS_EIEOS) got_exit=1;
-                if (os_valid[i] && (os==OS_SKP || os==OS_CTL)) got_skip=1;
+                if (os_valid[i] && (os==OS_SKP || os==OS_CTL || tail==OS_SKP)) got_skip=1;
                 shared_rates=shared_rates & t[37:33];
             end
         end
@@ -270,7 +271,10 @@ module pcie_ltssm #(
     wire exit_seen=gen==1 ? |(rx_valid & ~rx_elec_idle & active) : got_exit;
     wire activity=watch_skp ? got_skip : state==RC_WAIT && failed ? exit_seen : got_train;
     wire inferred_idle=!activity && quiet_next>=quiet_limit;
-    wire speed_abort=(gen>1 || changed_rate) && !received && !rx_first && (got_eios || inferred_idle);
+    // The first TS2 may precede EIOS on the same PIPE beat. The
+    // consecutive-run monitor reflects that TS2 one clock later.
+    wire speed_abort=(gen>1 || changed_rate) && !received && !rx_first && !got_ts2 &&
+                     (got_eios || inferred_idle);
     wire fallback=state!=RC_CONFIG || speed_abort;
     wire [2:0] negotiated_rate=fallback ? (changed_rate ? stable_gen : 3'd1) : agreed;
     wire peer_auto=last_ts[80*lane_base+38];

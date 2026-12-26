@@ -6,7 +6,7 @@ module tb_recovery #(parameter bit TIMING=0, TAIL=0, POWER=0);
     bit [2:0] target_speed=1, gen=1;
     bit [4:0] offered=7;
     bit peer_change, peer_auto, abort_cfg, recovery_req;
-    bit mute_cfg, inject_exit, inject_ts;
+    bit mute_cfg, inject_exit, inject_ts, first_pair;
     bit enter_sleep, enter_l2, wake_link, peer_idle;
     wire [3:0] target_power;
     wire pclk_stop_ok;
@@ -56,10 +56,12 @@ module tb_recovery #(parameter bit TIMING=0, TAIL=0, POWER=0);
         .rx_elec_idle((state==pcie_pkg::RC_WAIT && gen==1) || state==pcie_pkg::L1_IDLE ||
                       state==pcie_pkg::L2_IDLE),.rx_valid(1'b1),
         .os_valid(train || drop || inject_exit || inject_ts || peer_idle),.inverted(1'b0),.ts2,
-        .link_pad(both),.lane_pad,.os_kind(inject_exit ? pcie_pkg::OS_EIEOS :
-            drop || peer_idle ? pcie_pkg::OS_EIOS :
+        .link_pad(both),.lane_pad,
+        .os_tail(first_pair || (peer_idle && enter_l2) ? pcie_pkg::OS_EIOS : pcie_pkg::OS_DATA),
+        .os_kind(inject_exit ? pcie_pkg::OS_EIEOS :
+            peer_idle && enter_l2 ? pcie_pkg::OS_SKP : drop || peer_idle ? pcie_pkg::OS_EIOS :
             ts2 ? pcie_pkg::OS_TS2 : pcie_pkg::OS_TS1),
-        .run(train ? 4'd8 : 4'd0),.idles(idle_ok ? 4'd8 : 4'd0),.last_ts(ts),
+        .run(train && !first_pair ? 4'd8 : 4'd0),.idles(idle_ok ? 4'd8 : 4'd0),.last_ts(ts),
         .finished,.stream_paused(pause_grant),.packet_start(1'b0),.sent,.eq_accepted(1'b1),
         .received_dllp(1'b0),.setting_error(1'b0),.state,.target_gen,.detect,.tx_enable,
         .link_up,.in_l0,.request,.rates,.control,.stop_stream);
@@ -131,7 +133,7 @@ module tb_recovery #(parameter bit TIMING=0, TAIL=0, POWER=0);
             sleep_exchange(0,0,0); sleep_exchange(0,1,0);
             sleep_exchange(1,0,0); sleep_exchange(1,1,0);
             sleep_exchange(0,0,1);
-            $display("PASS L1 and L2/L3 Ready: early, delayed and missing peer EIOS, link retention, restore");
+            $display("PASS L1 and L2/L3 Ready: early, delayed, missing and SKP+EIOS, link retention, restore");
             $finish;
         end
         if (TAIL) begin
@@ -139,6 +141,14 @@ module tb_recovery #(parameter bit TIMING=0, TAIL=0, POWER=0);
             restart();
             target_speed=2; dl_active=1; pause_grant=1;
             wait(gen==2 && in_l0); @(negedge clk);
+            // The TS monitor latches the first TS2 a clock after the
+            // parser sees it. An EIOS can end on that same PIPE beat.
+            recovery_req=1; @(negedge clk); recovery_req=0;
+            wait(state==RC_CONFIG); @(negedge clk); first_pair=1;
+            @(negedge clk); first_pair=0;
+            if (state!=RC_CONFIG) $fatal(1,"first TS2 ignored before trailing EIOS");
+            wait(in_l0); @(negedge clk);
+            if (gen!=2) $fatal(1,"unwanted rate fallback");
             abort_cfg=1; recovery_req=1; @(negedge clk); recovery_req=0;
             wait(state==RC_EIOS); @(negedge clk); abort_cfg=0;
             while (state==RC_EIOS) begin
@@ -148,7 +158,7 @@ module tb_recovery #(parameter bit TIMING=0, TAIL=0, POWER=0);
             if (!tail_done || eios!=2 || state!=RC_WAIT) $fatal(1,"Gen2 EIOSQ %d",eios);
             wait(in_l0);
             if (gen!=1) $fatal(1,"failed speed abort");
-            $display("PASS Gen2 abort: trailing TS2 followed by two EIOS before rate switch");
+            $display("PASS Gen2 first TS2 with EIOS, then abort before any TS2 and two EIOS before switching");
             $finish;
         end
         if (TIMING) begin

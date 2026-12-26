@@ -43,6 +43,7 @@
 | v0.30.0 | 恢复前逐通道确认块对齐、错误封锁、传输中同步头损坏与数据重发 | [tb_alignment](sim/tb_alignment.sv)、[tb_stream_rules](sim/tb_stream_rules.sv)、[tb_controller](sim/tb_controller.sv) |
 | v0.31.0 | PME 溢出时继续交付配置读应答、同拍释放和接收待处理事件 | [tb_pme](sim/tb_pme.sv)、[tb_tl](sim/tb_tl.sv) |
 | v0.32.0 | Gen3 接收预设提示、分通道捕获与配置读回、区分 Gen5 直升 | [tb_controller](sim/tb_controller.sv)、[tb_eq_cache](sim/tb_eq_cache.sv) |
+| v0.33.0 | 桥接读应答的 BCM 字节数处理、配置重试期间的过期应答隔离 | [tb_requester](sim/tb_requester.sv) |
 
 ## PIPE 参数
 

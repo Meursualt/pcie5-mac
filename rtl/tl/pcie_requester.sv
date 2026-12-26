@@ -49,7 +49,7 @@ module pcie_requester #(
     if (TAGS<2 || TAGS>32 || (TAGS & (TAGS-1))!=0 || CPL_DEPTH<1024/RCB_DW ||
         (CPL_DEPTH & (CPL_DEPTH-1))!=0) initial $fatal(1,"Invalid requester capacity");
 
-    logic [TAGS-1:0] busy, retry, expired;
+    logic [TAGS-1:0] busy, retry, expired, partial;
     logic cancel_all;
     wire disconnected=ROOT_PORT && !dl_up;
     wire cancel=disconnected || cancel_all;
@@ -140,10 +140,17 @@ module pcie_requester #(
     wire final_part=status!=SC || !read_mem || words[id]==count;
     wire [6:0] next_lo={lo[6:2],2'b0}+7'(count*4);
     wire [12:0] covered={count,2'b0}-13'(lo[1:0]);
-    wire matched=tag<10'(TAGS) && busy[id] && swap16(cpl[79:64])==source[id];
+    // CRS retires the wire request. Its replacement becomes outstanding
+    // when the retry is issued, even though it uses the same local tag.
+    wire matched=tag<10'(TAGS) && busy[id] && !retry[id] && swap16(cpl[79:64])==source[id];
     wire bad_packet=malformed_packet(cpl[31:0],cpl_len,mps);
     wire bad_len=status==SC ? has_data==op[id][0] : has_data;
-    wire wrong_data=lo!=lower[id] || (!cpl[52] && remaining!=bytes_left[id]) ||
+    // A PCI-X bridge may report just the first fragment's byte count.
+    // The application sees the same remaining-count convention throughout.
+    wire bcm=cpl[52];
+    wire invalid_bcm=bcm && (!read_mem || !has_data || partial[id]);
+    wire [12:0] expected_bytes=bcm && !final_part ? covered : bytes_left[id];
+    wire wrong_data=lo!=lower[id] || invalid_bcm || remaining!=expected_bytes ||
         (has_data && (count>words[id] || (!final_part && (next_lo[RCB_BITS-1:0]!=0 || slots[id]<=1))));
     wire malformed=cpl[7:0]!=(has_data ? CPLD : CPL) || cpl[14:12]!=0 || cpl[21:20]!=0 || bad_len ||
                    wrong_data || (status==CRS && !is_cfg);
@@ -180,6 +187,7 @@ module pcie_requester #(
             cancel_all<=cancel && |busy;
             if (allocate) begin
                 busy[free_id]<=1;
+                partial[free_id]<=0;
                 cookie[free_id]<=req_cookie;
                 source[free_id]<=bdf;
                 op[free_id]<=req_op;
@@ -196,6 +204,7 @@ module pcie_requester #(
             if (retry_cfg) retry[id]<=1;
             if (retire) begin busy[finish_id]<=0; retry[finish_id]<=0; end
             else if (push) begin
+                partial[id]<=1;
                 words[id]<=words[id]-count;
                 lower[id]<=next_lo;
                 bytes_left[id]<=bytes_left[id]-covered;
@@ -214,7 +223,7 @@ module pcie_requester #(
                     responses[wp]<={cookie[timeout_id],cancel ? UR : TIMEOUT,11'b0,bytes_left[timeout_id],
                                      lower[timeout_id],1'b1,1'b0,
                                      cancel && op[timeout_id]==CFG_RD ? ABSENT : {W{1'b0}}};
-                else responses[wp]<={cookie[id],status,count,remaining,lo,final_part,
+                else responses[wp]<={cookie[id],status,count,bytes_left[id],lo,final_part,
                                      has_data && cpl[22],received_data};
             end
         end

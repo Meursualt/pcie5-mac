@@ -44,13 +44,13 @@ module tb_requester #(parameter bit ROOT=1);
         req_valid=0;
     endtask
     task automatic complete(input int tag, status, words, bytes, lo, value, input int fault,
-                            input logic [2:0] attr=0);
+                            input logic [2:0] attr=0, input bit bcm=0);
         cpl=0;
         cpl[7:0]=words ? 8'h4a : 8'h0a;
         cpl[31:24]=words;
         {cpl[10],cpl[21:20]}=attr;
         cpl[47:32]=16'h0002;
-        cpl[55:48]={status[2:0],1'b0,bytes[11:8]};
+        cpl[55:48]={status[2:0],bcm,bytes[11:8]};
         cpl[63:56]=bytes;
         cpl[79:64]=16'h1000; cpl[87:80]=tag; cpl[94:88]=lo;
         cpl[127:96]=value;
@@ -66,10 +66,29 @@ module tb_requester #(parameter bit ROOT=1);
         rsp_ready=1;
         @(negedge clk); rsp_ready=0;
     endtask
+    task automatic modified_count;
+        // A PCI-X bridge returns only 2 enabled bytes before a 128 B
+        // boundary. The application still needs the total remaining 128.
+        issue(MRD,32'h8000007c,33,8'h3c,41,0);
+        issue(MRD,32'h80000140,1,8'h05,42,0);
+        complete(0,SC,1,1,126,90,1,0,1);
+        complete(0,SC,1,2,126,91,0,0,1);
+        if (rsp_byte_count!=128 || rsp_lower!=126) $fatal(1,"modified first count");
+        complete(1,SC,1,3,64,92,0,0,1);
+        complete(0,SC,32,126,0,93,1,0,1);
+        complete(0,SC,32,126,0,94,0);
+        pop(41,1,91,0,SC);
+        if (rsp_byte_count!=3) $fatal(1,"interleaved BCM");
+        pop(42,1,92,1,SC);
+        if (rsp_byte_count!=126 || rsp_lower!=0) $fatal(1,"remaining bytes");
+        pop(41,32,94,1,SC);
+        if (transactions_pending || req.reserved!=0) $fatal(1,"BCM tag or slot leak");
+    endtask
     initial begin
         repeat(3) @(negedge clk);
         rst_n=1; dl_up=1; dl_active=1; tx_ready=3;
         @(negedge clk);
+        modified_count();
         if (!ROOT) begin
             issue(MRD,64'h10000003c,34,8'h3c,17,0);
             complete(0,SC,1,132,62,1,0);
@@ -109,9 +128,14 @@ module tb_requester #(parameter bit ROOT=1);
         req_target=16'h0200;
         issue(CFG_RD,12'h104,1,8'h0f,19,0);
         if (sent[95:64]!==32'h04010002 || sent[7:0]!=4) $fatal(1,"config type 0");
+        complete(0,SC,1,4,0,76,1,0,1);
         complete(0,CRS,0,4,0,0,0);
+        tx_ready=0;
         #1;
         if (rsp_valid || !tx_valid[1] || sent!==tx_tlp[1184+:128]) $fatal(1,"CRS retry");
+        complete(0,SC,1,4,0,76,2);
+        if (rsp_valid || !tx_valid[1]) $fatal(1,"completion accepted before CRS retry");
+        tx_ready=3;
         @(negedge clk);
         complete(0,SC,1,4,0,77,0);
         pop(19,1,77,1,SC);

@@ -1,11 +1,12 @@
 // A training partner that can withdraw a speed, withhold idle, or
 // acknowledge a directed Hot Reset. Uses the real LTSSM timeout counters.
-module tb_recovery;
+module tb_recovery #(parameter bit TIMING=0);
     import pcie_pkg::*;
     bit clk, rst_n, retrain, dl_active, hot_reset, idle_ok=1, pause_grant, acknowledge;
     bit [2:0] target_speed=1, gen=1;
     bit [4:0] offered=7;
     bit peer_change, peer_auto, abort_cfg, recovery_req;
+    bit mute_cfg, inject_exit, inject_ts;
     wire [1:0] bw_event;
     int managed, autonomous;
     wire [5:0] state;
@@ -18,7 +19,8 @@ module tb_recovery;
     wire both=state==POLL_ACTIVE || state==POLL_CONFIG;
     wire lane_pad=both || state==CFG_WIDTH_START || state==CFG_WIDTH_ACCEPT;
     wire drop=abort_cfg && state==RC_CONFIG;
-    wire train=tx_enable && state!=L0 && state!=RC_IDLE && state!=CFG_IDLE && !drop;
+    wire train=tx_enable && state!=L0 && state!=RC_IDLE && state!=CFG_IDLE &&
+               !drop && !(mute_cfg && state==RC_CONFIG);
     wire [7:0] peer_control=state==HOT_RESET && acknowledge ? 8'h01 : 8'h00;
     wire [7:0] peer_rates={rates[7] || peer_change,peer_auto,offered,1'b0};
     wire [1:0] ec=state==EQ1 ? 1 : state==EQ2 || state==EQ3 ? 3 : 0;
@@ -43,8 +45,9 @@ module tb_recovery;
         .compliance_preset(4'd0),.tx_margin(3'd0),.loop_end(1'b0),
         .enter_sleep(1'b0),.enter_l2(1'b0),.wake_link(1'b0),
         .pclk_rate,.gen,.pipe_ready(1'b1),.detect_done(detect),.detected(1'b1),
-        .rx_elec_idle(1'b0),.rx_valid(1'b1),.os_valid(train || drop),.inverted(1'b0),.ts2,
-        .link_pad(both),.lane_pad,.os_kind(drop ? pcie_pkg::OS_EIOS :
+        .rx_elec_idle(state==pcie_pkg::RC_WAIT && gen==1),.rx_valid(1'b1),
+        .os_valid(train || drop || inject_exit || inject_ts),.inverted(1'b0),.ts2,
+        .link_pad(both),.lane_pad,.os_kind(inject_exit ? pcie_pkg::OS_EIEOS : drop ? pcie_pkg::OS_EIOS :
             ts2 ? pcie_pkg::OS_TS2 : pcie_pkg::OS_TS1),
         .run(train ? 4'd8 : 4'd0),.idles(idle_ok ? 4'd8 : 4'd0),.last_ts(ts),
         .finished,.stream_paused(pause_grant),.packet_start(1'b0),.sent(request),.eq_accepted(1'b1),
@@ -60,7 +63,40 @@ module tb_recovery;
         retrain=1; @(negedge clk); retrain=0;
         pause_grant=1; @(negedge clk); pause_grant=0;
     endtask
+    // Gen3 with 32-bit PIPE. Restart an inference window three clocks
+    // into a four-clock timer tick. Check both sides of its exact boundary.
+    task automatic quiet_window(input bit failed);
+        int clocks;
+        clocks=failed ? 500 : 147;
+        restart();
+        target_speed=3; dl_active=1; pause_grant=1;
+        wait(gen==3 && in_l0); @(negedge clk);
+        if (failed) begin
+            mute_cfg=1; recovery_req=1; @(negedge clk); recovery_req=0;
+            wait(state==RC_CONFIG); @(negedge clk);
+            repeat(999999) @(negedge clk);
+            if (state!=RC_CONFIG) $fatal(1,"short 4 ms RcvrCfg timeout");
+            @(negedge clk); mute_cfg=0;
+            if (state!=RC_EIOS) $fatal(1,"RcvrCfg inference");
+        end else target_speed=1;
+        wait(state==RC_WAIT && gen==3); @(negedge clk);
+        repeat(2) @(negedge clk);
+        inject_ts=!failed; inject_exit=failed;
+        @(negedge clk); inject_exit=0; inject_ts=0;
+        repeat(clocks-1) @(negedge clk);
+        if (state!=RC_WAIT) $fatal(1,"short quiet interval %0d",clocks);
+        @(negedge clk);
+        if (state!=RC_SPEED) $fatal(1,"late speed transition %0d",clocks);
+        wait(in_l0); @(negedge clk);
+        if (gen!=1 || !link_up) $fatal(1,"lost link");
+    endtask
     initial begin
+        if (TIMING) begin
+            quiet_window(0);
+            quiet_window(1);
+            $display("PASS Gen3: 4 ms RcvrCfg, 4680 and 16000 UI speed windows at fractional tick");
+            $finish;
+        end
         restart();
         idle_ok=0; train_again();
         wait(state==RC_IDLE);
@@ -96,6 +132,16 @@ module tb_recovery;
         wait(state==RC_EIOS); @(negedge clk); abort_cfg=0;
         wait(gen==1 && in_l0); @(negedge clk);
         if (managed!=1 || autonomous!=2) $fatal(1,"reliability downshift");
+        // A negotiated downshift fails to get TS2 at Gen1. The original
+        // Gen3 rate must be restored before any further negotiation.
+        restart();
+        target_speed=3; dl_active=1; pause_grant=1;
+        wait(gen==3 && in_l0); @(negedge clk); target_speed=1;
+        wait(gen==1 && state==RC_LOCK); @(negedge clk); abort_cfg=1;
+        wait(state==RC_EIOS); @(negedge clk); abort_cfg=0;
+        wait(in_l0); @(negedge clk);
+        if (gen!=3 || managed!=1 || autonomous!=2 || !link_up)
+            $fatal(1,"failed Gen1 negotiation did not return to Gen3");
         restart();
         target_speed=3; dl_active=1; pause_grant=1;
         wait(gen==3 && in_l0); @(negedge clk);
@@ -116,5 +162,5 @@ module tb_recovery;
         $display("PASS recovery: bounded idle retry, new speed mask, late directed EDS and Hot Reset");
         $finish;
     end
-    initial #3000000 $fatal(1,"timeout state=%0d gen=%0d",state,gen);
+    initial #12000000 $fatal(1,"timeout state=%0d gen=%0d",state,gen);
 endmodule

@@ -36,6 +36,7 @@
 | v0.23.0 | 启动速率限制、带宽变化原因与通知、在线缩宽时保留通道种子 | [tb_rewidth](sim/tb_rewidth.sv)、[tb_config](sim/tb_config.sv)、[tb_recovery](sim/tb_recovery.sv)、[tb_controller](sim/tb_controller.sv) |
 | v0.24.0 | 按端口角色预留读响应、双向整页读取和小型 BAR 边界检查 | [tb_requester](sim/tb_requester.sv)、[tb_completer](sim/tb_completer.sv)、[tb_controller](sim/tb_controller.sv) |
 | v0.25.0 | 主机端口独立的 MSI 和传统中断、PME 排队、带宽与均衡事件通知 | [tb_tl](sim/tb_tl.sv)、[tb_controller](sim/tb_controller.sv) |
+| v0.26.0 | L0 静默恢复、切速失败回退、接收锁定超时与通道号核对 | [tb_link](sim/tb_link.sv)、[tb_recovery](sim/tb_recovery.sv)、[tb_rewidth](sim/tb_rewidth.sv) |
 
 ## PIPE 参数
 

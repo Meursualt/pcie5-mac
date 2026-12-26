@@ -1,10 +1,10 @@
 module tb_link #(
     parameter int N=1, W=32, MAX_GEN=5, PEER_GEN=5, FLOOR=62500,
-    parameter bit REVERSE=0, TRACE=0, BYPASS=0
+    parameter bit REVERSE=0, TRACE=0, BYPASS=0, SILENCE=0
 );
     import pcie_pkg::*;
     localparam int D=N*W, B=D/8;
-    bit clk, rst_n, wake, retrain;
+    bit clk, rst_n, wake, retrain, unplug_rx;
     always #5 clk=!clk;
     logic [2:0] target;
     wire [N-1:0] detect[2], tx_idle[2], tx_valid[2], tx_start[2], eval_req[2];
@@ -32,6 +32,7 @@ module tb_link #(
         wire [D-1:0] rx_data;
         wire [B-1:0] rx_k;
         wire [N*2-1:0] rx_header;
+        wire missing=p==0 && unplug_rx;
         pipe_channel #(.N(N),.W(W),.REVERSE(REVERSE)) channel(
             .clk,.rst_n,.wake,.present({N{1'b1}}),.local_rate(rate[p]),.local_power(power[p]),
             .pclk_rate,.pclk_change_ok,.pclk_change_ack,
@@ -50,7 +51,8 @@ module tb_link #(
             .enter_compliance(1'b0),.modified_compliance(1'b0),.compliance_sos(1'b0),
             .compliance_preset(4'd0),.tx_margin(3'd0),
             .enter_sleep(1'b0),.enter_l2(1'b0),.wake_link(1'b0),
-            .phy_status,.rx_valid,.rx_data_valid,.rx_start_block(rx_start),.rx_elec_idle(rx_idle),
+            .phy_status,.rx_valid(missing ? {N{1'b0}} : rx_valid),.rx_data_valid,
+            .rx_start_block(rx_start),.rx_elec_idle(missing ? {N{1'b1}} : rx_idle),
             .pclk_rate,.pclk_change_ok,.pclk_change_ack,.clock_request,.clock_switched,
             .rx_header,.rx_data,.rx_k,.rx_status,.tx_data(tx_data[p]),.tx_k(tx_k[p]),
             .tx_header(tx_header[p]),.tx_detect_rx(detect[p]),.tx_elec_idle(tx_idle[p]),
@@ -101,6 +103,34 @@ module tb_link #(
         if (rcvd[0]!=96 || rcvd[1]!=96) $fatal(1,"%m missing data");
         drive[0]=0; drive[1]=0;
     endtask
+    task automatic lose_signal;
+        int window, quiet;
+        window=8000<<port[0].pclk_rate;
+        // An idle stream with real SKP sets must keep L0 alive.
+        repeat(window+1) begin
+            @(negedge clk);
+            if (!(&l0)) $fatal(1,"healthy link left L0");
+        end
+        do @(negedge clk); while (!port[0].dut.training.got_skip);
+        @(negedge clk);
+        unplug_rx=1; quiet=0;
+        while (l0[0]) begin
+            if (port[0].dut.training.got_skip) quiet=0;
+            else quiet++;
+            @(negedge clk);
+        end
+        if (quiet!=window || state[0]!=RC_EXIT || !(&link_up) || !l0[1])
+            $fatal(1,"silence %0d expected %0d states %0d/%0d",quiet,window,state[0],state[1]);
+        wait(!l0[1]); @(negedge clk); unplug_rx=0;
+        while (!(&l0)) begin
+            if (!(&link_up)) $fatal(1,"lost link in silence recovery");
+            @(negedge clk);
+        end
+        if (gen[0]!=COMMON || gen[1]!=COMMON) $fatal(1,"unexpected downshift");
+        exchange(COMMON);
+        $display("PASS L0 silence: %0d PCLK, retraining without EIOS, data both ways",quiet);
+    endtask
+
     initial begin
         target=COMMON; drive[0]=0; drive[1]=0;
         repeat (4) @(negedge clk);
@@ -108,6 +138,7 @@ module tb_link #(
         repeat (5) @(negedge clk);
         wake=0;
         exchange(COMMON);
+        if (SILENCE) lose_signal();
         if (!entered[0][0] || !entered[1][0]) $fatal(1,"initial link rate");
         if (COMMON==5 && (eq_done[0]!==(BYPASS ? 4 : 7) || eq_done[1]!==eq_done[0] || !(&precoded)))
             $fatal(1,"incomplete EQ or precoding");
@@ -123,7 +154,8 @@ module tb_link #(
     end
     always @(posedge clk) begin
         cycles++;
-        if (cycles>240000 || cycles-last_change>20000*(32/W)*(FLOOR>62500 ? FLOOR/62500 : 1))
+        if (cycles>(SILENCE ? 1500000 : 240000) ||
+            cycles-last_change>(SILENCE ? 1100000 : 20000*(32/W)*(FLOOR>62500 ? FLOOR/62500 : 1)))
             $fatal(1,"timeout: states %0d/%0d, rates %0d/%0d, TS counts %0d/%0d, runs %h/%h",
               state[0],state[1],gen[0],gen[1],port[0].dut.training.count,port[1].dut.training.count,
               port[0].dut.run,port[1].dut.run);

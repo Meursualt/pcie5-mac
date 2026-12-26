@@ -1,6 +1,6 @@
 // A partner drives a live Link through Recovery into Configuration
 // twice. Higher-numbered physical lanes acquire new logical numbers.
-module tb_rewidth;
+module tb_rewidth #(parameter bit FOREIGN=0);
     import pcie_pkg::*;
     bit clk, rst_n, recovery_req, autonomous;
     bit [3:0] candidates=15;
@@ -24,14 +24,14 @@ module tb_rewidth;
     wire finished=|tx_enable && (beat==3 || request==OS_DATA);
     always #5 clk=!clk;
     for (genvar i=0;i<4;i++) begin : peer
-        assign last_ts[80*i+:80]={40'd0,1'b0,autonomous,5'b11111,1'b0,8'd32,
-                                lane_id[8*i+:8],8'b0,COM};
+        wire [7:0] number=FOREIGN && state==RC_LOCK ? 8'(i+32) : lane_id[8*i+:8];
+        assign last_ts[80*i+:80]={40'd0,1'b0,autonomous,5'b11111,1'b0,8'd32,number,8'b0,COM};
         assign runs[4*i+:4]=participants[i] ? 8 : 0;
     end
     always @(posedge clk) begin
         beat<=!tx_enable || finished ? 0 : beat+1'b1;
         if (in_l0) connected<=1;
-        if (connected && !link_up) $fatal(1,"LinkUp dropped");
+        if (connected && !link_up && !(FOREIGN && state==DET_QUIET)) $fatal(1,"LinkUp dropped");
         if (|bw_event) begin
             if (events) $fatal(1,"repeated change");
             events<=bw_event;
@@ -73,10 +73,22 @@ module tb_rewidth;
         repeat(3) @(negedge clk); rst_n=1;
         wait(in_l0); @(negedge clk);
         if (events || active!=15 || seed_index!=12'o3210) $fatal(1,"initial x4");
+        if (FOREIGN) begin
+            recovery_req=1; @(negedge clk); recovery_req=0;
+            wait(state==RC_LOCK); @(negedge clk);
+            repeat(1500000) begin
+                if (state!=RC_LOCK || !link_up) $fatal(1,"early exit %d",state);
+                @(negedge clk);
+            end
+            @(negedge clk);
+            if (state!=DET_QUIET || link_up || |events) $fatal(1,"accepted unrelated lanes");
+            $display("PASS foreign lane numbers discarded after 24 ms without a bandwidth event");
+            $finish;
+        end
         narrow(4'b1100,4'b1100,1);
         narrow(4'b1011,4'b1000,0);
         $display("PASS x4 to x2 to x1 without DL loss, original seeds, inactive lanes and bandwidth reasons");
         $finish;
     end
-    initial #120000 $fatal(1,"width change timeout state %0d",state);
+    initial #16000000 $fatal(1,"width change timeout state %0d",state);
 endmodule

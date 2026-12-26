@@ -9,7 +9,7 @@ module tb_pipe_bus;
     wire [6:0] samples;
     wire [5:0] errors;
     bit phy_status=1;
-    wire eval_done, eval_good, count_update;
+    wire eval_done, eval_good, clear_done, margin_idle;
     always #5 clk=!clk;
     pcie_pipe_bus #(.MIN_FOM(80)) dut(.*);
 

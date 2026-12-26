@@ -155,7 +155,7 @@ module pcie_controller #(
         wire [1:0] result;
         wire [6:0] samples;
         wire [5:0] error_count;
-        wire count_update;
+        wire clear_done, margin_idle;
         pcie_pipe_bus bus(
             .clk,.rst_n,.phy_status(phy_status[i]),.m2p(m2p[8*i+:8]),.p2m(p2m[8*i+:8]),
             .polarity(rx_polarity[i]),.align_blocks(block_align_control[i]),
@@ -163,14 +163,14 @@ module pcie_controller #(
             .eval_done(eval_done[i]),.eval_good(eval_good[i]),.tx_margin(drive_margin),
             .deemph(tx_deemph[18*i+:18]),.peer_limits(peer_limits[12*i+:12]),
             .margin_control(command),.margin_status(result),.samples,.errors(error_count),
-            .count_update,.elastic_reset(1'b0));
+            .clear_done,.margin_idle,.elastic_reset(1'b0));
         if (MAX_GEN>=4) begin : lmr
             pcie_margin #(.ROOT_PORT(ROOT_PORT),.LANES(LANES)) margin(
                 .clk,.rst_n,.tick_us,.dl_active,.in_l0,.in_recovery,.retimer(|retimers),.gen,
                 .control(margin_control[16*i+:16]),.status(margin_status[16*i+:16]),
                 .rx_valid(rx_margin_valid[i]),.rx_cmd(rx_margin_cmd[15*i+:15]),
                 .tx_cmd(tx_margin_cmd[15*i+:15]),.phy_control(command),.phy_status(result),
-                .count_update,.samples,.errors(error_count));
+                .clear_done,.margin_idle,.samples,.errors(error_count));
         end else begin : no_lmr
             assign command=0;
             assign margin_status[16*i+:16]=0;

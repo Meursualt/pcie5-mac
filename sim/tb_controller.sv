@@ -420,20 +420,36 @@ module tb_controller #(
         @(negedge clk); irq=0; wait(msi_seen==1); @(negedge clk);
         stage=4;
         if (COMMON>=4) begin
-            cfg(1,12'h1e8,32'h880e); // Report Capabilities, Receiver 6
-            cfg(0,12'h1e8,32'h170e880e);
-            cfg(1,12'h1e8,32'h061e);
+            localparam int EM=12'h1e8+4*(REVERSE ? EP_LANES-1 : 0);
+            localparam int RM=12'h1e8+4*(CONNECTED-1);
+            logic [15:0] speed;
+            // Base 5.0 section 4.2.13.3. Use active physical lanes and
+            // suspend autonomous speed changes during measurement.
+            csr_addr=12'h090; #1; speed=csr_rdata[0][15:0]; @(negedge clk);
+            csr(12'h090,speed|32); cfg(1,12'h090,EP_MAX|32);
+            cfg(1,EM,32'h880e); // Report Capabilities, Receiver 6
+            cfg(0,EM,32'h170e880e);
+            csr(RM,16'h0521);
+            cfg(1,EM,32'h061e);
             repeat(44) @(negedge clk);
-            cfg(0,12'h1e8,32'h801e061e);
-            cfg(1,12'h1e8,32'h081e);
+            cfg(0,EM,32'h801e061e);
+            if (csr_rdata[0]!==32'h80210521) $fatal(1,"RP voltage start");
+            csr(RM,16'h8421);
+            cfg(1,EM,32'h081e);
             repeat(44) @(negedge clk);
-            cfg(0,12'h1e8,32'h801e081e);
-            cfg(1,12'h1e8,32'h5510);
+            cfg(0,EM,32'h801e081e);
+            if (csr_rdata[0]!==32'h80218421) $fatal(1,"RP voltage reversal");
+            csr(RM,16'h5510);
+            cfg(1,EM,32'h5510);
             repeat(44) @(negedge clk);
-            cfg(0,12'h1e8,32'h55165510);
-            cfg(1,12'h1e8,32'h0f10);
+            cfg(0,EM,32'h55165510);
+            if (csr_rdata[0]!==32'h55115510) $fatal(1,"RP clear");
+            csr(RM,16'h0f10);
+            cfg(1,EM,32'h0f10);
             repeat(44) @(negedge clk);
-            cfg(0,12'h1e8,32'h0f160f10);
+            cfg(0,EM,32'h0f160f10);
+            if (csr_rdata[0]!==32'h0f110f10) $fatal(1,"RP margin stop");
+            cfg(1,12'h090,EP_MAX); csr(12'h090,speed);
         end
         if (STRESS) begin
             for (int i=0;i<32;i++) issue(0,MWR,BASE+i*128,32,pattern+i);

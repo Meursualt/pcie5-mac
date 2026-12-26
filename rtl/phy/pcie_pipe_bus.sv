@@ -14,7 +14,7 @@ module pcie_pipe_bus #(
     output logic [1:0] margin_status,
     output logic [6:0] samples,
     output logic [5:0] errors,
-    output logic eval_done, eval_good, count_update,
+    output logic eval_done, eval_good, clear_done, margin_idle,
     input  logic elastic_reset
 );
     localparam logic [3:0] WRITE=1, COMMIT=2, READ=3, RESPONSE=4, ACK=5;
@@ -34,7 +34,7 @@ module pcie_pipe_bus #(
     logic [159:0] shadow, live;
     logic [19:0] dirty;
     logic ack_pending, read_pending, waiting, bus_ready;
-    localparam logic [1:0] NONE=0, FOM=1, MARGIN=2;
+    localparam logic [1:0] NONE=0, FOM=1, MARGIN=2, CLEAR=3;
     logic [1:0] posted;
     logic [1:0] prev_eval;
     logic clear_eval;
@@ -57,18 +57,19 @@ module pcie_pipe_bus #(
     assign samples=live[14:8];
     assign errors=live[21:16];
     assign eval_good=live[87:80]>=MIN_FOM;
+    wire cleared=posted==CLEAR && commit_in && written[2] && updated[21:16]==0;
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             rx_state<=CMD; shadow<=0; live<=0; dirty<=0; opcode<=0; address<=0;
             ack_pending<=0; read_pending<=0; read_byte<=0;
-            eval_done<=0; margin_status<=0; count_update<=0; bus_ready<=0;
+            eval_done<=0; margin_status<=0; clear_done<=0; bus_ready<=0;
         end else if (!bus_ready) begin
             if (!phy_status) bus_ready<=1;
         end else begin
             ack_pending<=commit_in || (ack_pending && !ack_out);
             read_pending<=read_in || (read_pending && !read_out);
-            eval_done<=0; margin_status<=0; count_update<=commit_in && written[2];
+            eval_done<=0; margin_status<=0; clear_done<=cleared;
             live[1:0]<=0; live[24]<=0;
             case (rx_state)
                 CMD: if (p2m[7:4]==WRITE || p2m[7:4]==COMMIT || p2m[7:4]==READ) begin
@@ -103,7 +104,11 @@ module pcie_pipe_bus #(
     logic [9:0] prev_margin;
     logic [1:0] count_reset;
     wire [9:0] margin_levels={margin_control[11:4],margin_control[1:0]};
-    wire [1:0] resets=count_reset | margin_control[3:2];
+    // Discard a step's counter reset if the step was cancelled before
+    // it reached the bus. An independent error-log clear remains valid.
+    wire [1:0] requested=count_reset | margin_control[3:2];
+    wire [1:0] resets=margin_control[0] || (!prev_margin[0] && requested==1) ? requested : 0;
+    assign margin_idle=!prev_margin[0] && posted!=MARGIN;
     wire [7:0] start_control={4'b0,resets,margin_control[1:0]};
     logic [2:0] prev_tx_margin;
     logic prev_align, prev_polarity, progress, reset_pending;
@@ -158,15 +163,20 @@ module pcie_pipe_bus #(
             count_reset<=0; prev_deemph<=1; prev_limits<=0; prev_margin<=0; prev_tx_margin<=0;
             prev_align<=0; prev_polarity<=0; prev_eval<=0;
         end else if (bus_ready) begin
-            if (commit_in && ((posted==FOM && written[10]) ||
-                (posted==MARGIN && written[0] && |updated[1:0]))) posted<=NONE;
+            if (cleared || (commit_in && ((posted==FOM && written[10]) ||
+                (posted==MARGIN && written[0] && |updated[1:0])))) posted<=NONE;
             progress<=eq_control[1];
             // A cancelled evaluation still returns a posted result.
             // Preserve the falling edge even across a stalled write ACK.
             if (prev_eval[0] && !eval_req) clear_eval<=1;
-            count_reset<=count_reset | margin_control[3:2];
+            count_reset<=resets;
             if (elastic_reset) reset_pending<=1;
-            if (ack_in) waiting<=0;
+            if (ack_in) begin
+                waiting<=0;
+                // PIPE Table 8-5. Periodic counter reports can precede
+                // the PHY's Write Ack. Only the following zero confirms it.
+                if (waiting && addr==0 && payload[3:2]==1) posted<=CLEAR;
+            end
             case (tx_state)
                 IDLE: if (read_out) begin
                     saved_read<=read_byte;

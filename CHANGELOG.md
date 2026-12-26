@@ -4,6 +4,7 @@
 
 | 版本 | 已交付功能 | 对应的模块功能测试或说明 |
 | --- | --- | --- |
+| v0.39.0 | 对齐裕量测量的启动、停止和清零应答，两端同时改变测量位置 | [tb_margin](sim/tb_margin.sv)、[tb_margin_bus](sim/tb_margin_bus.sv)、[tb_controller](sim/tb_controller.sv) |
 | v0.38.1 | 规范与实现对照、主机访问时序、×16 激励按符号时间排布及 4 DW 地址边界 | [核对表](docs/requirements.md)、[接入说明](docs/integration.md)、[tb_burst](sim/tb_burst.sv)、[tb_aspm](sim/tb_aspm.sv) |
 | v0.38.0 | 主机拒绝未启用的 ASPM L1 请求，保留同拍合法的电源管理消息 | [tb_aspm](sim/tb_aspm.sv)、[tb_pm](sim/tb_pm.sv)、[tb_tl](sim/tb_tl.sv) |
 | v0.37.0 | 接收队列满时保留已交付包的进度，按线序接收剩余容量内的包 | [tb_traffic](sim/tb_traffic.sv)、[tb_burst](sim/tb_burst.sv) |

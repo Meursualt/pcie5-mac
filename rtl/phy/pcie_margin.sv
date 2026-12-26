@@ -15,7 +15,7 @@ module pcie_margin #(
     output logic [14:0] tx_cmd,
     output logic [11:0] phy_control,
     input  logic [1:0] phy_status,
-    input  logic count_update,
+    input  logic clear_done, margin_idle,
     input  logic [6:0] samples,
     input  logic [5:0] errors
 );
@@ -66,7 +66,8 @@ module pcie_margin #(
 
     always_ff @(posedge clk) begin
         if (!rst_n || !dl_active) begin
-            phase<=IDLE; execution<=SETUP; have_step<=0; clearing<=0; cleared<=0;
+            phase<=!rst_n || margin_idle ? IDLE : STOP;
+            execution<=SETUP; have_step<=0; clearing<=0; cleared<=0;
             start_gen<=0; ended<=0;
             phy_control<=0; status<=0; limit<=4; elapsed<=0; snapshot<=0; last_step<=0;
         end else if (terminate) begin
@@ -74,12 +75,12 @@ module pcie_margin #(
             // step after a sleep transition or a change of line rate.
             phy_control<=0; status<=0; have_step<=0; ended<=step && !changed;
             clearing<=0; cleared<=0; limit<=4;
-            phase<=phase==RUN || phase==START ? STOP : IDLE;
+            phase<=STOP;
         end else begin
             if (!step || last_step!={timing,offset}) ended<=0;
             phy_control[3:2]<=0;
             if (!clear || !addressed) cleared<=0;
-            if (clearing && count_update) begin clearing<=0; cleared<=1; end
+            if (clearing && clear_done) begin clearing<=0; cleared<=1; snapshot<=0; end
             if (enabled && remote) begin
                 if (rx_valid) status<={rx_cmd[14:7],1'b0,rx_cmd[6:0]};
             end else if (enabled && no_cmd) status<=16'h9c38;
@@ -116,7 +117,8 @@ module pcie_margin #(
                 if (phy_status[1] || expired) begin
                     phase<=STOP; phy_control<=0; execution<=NAK;
                 end else if (phy_status[0]) begin phase<=RUN; execution<=ACTIVE; end
-            end else if (phase==STOP && phy_status[0]) begin
+            // A delayed Start response is not the Stop acknowledgement.
+            end else if (phase==STOP && margin_idle) begin
                 phase<=IDLE;
                 if (execution==EXCEEDED && errors>snapshot) snapshot<=errors;
             end

@@ -1,0 +1,57 @@
+module tb_pm;
+    import pcie_dl_pkg::*;
+    bit clk, rst_n, dl_active, in_l0, d3hot, have_fc;
+    bit tl_pending, turn_off_seen, turn_off_ack, interrupted;
+    bit [1:0] outstanding;
+    wire [1:0] hold, send, only_ack, sleep_request, l2;
+    wire [7:0] packet[2];
+    bit eios;
+    always #5 clk=!clk;
+    for (genvar p=0;p<2;p++) begin : side
+        pcie_pm #(.ROOT_PORT(p==0)) dut(.clk,.rst_n,.tick_us(1'b1),.dl_active,.in_l0,
+            .d3hot(d3hot && p==1),.turn_off_seen,.turn_off_ack,.tl_pending,.have_fc,
+            .outstanding(outstanding[p]),.transactions_pending(1'b0),
+            .pm_received(send[1-p] && !interrupted),.pm_rx_type(packet[1-p]),
+            .got_eios(eios),.block_tlp(hold[p]),.pm_valid(send[p]),.ack_only(only_ack[p]),
+            .enter_sleep(sleep_request[p]),.enter_l2(l2[p]),.pm_type(packet[p]));
+    end
+    task automatic advance;
+        @(negedge clk);
+    endtask
+    initial begin
+        repeat(2) advance();
+        rst_n=1; dl_active=1; in_l0=1; d3hot=1; outstanding=3;
+        repeat(5) advance();
+        if (|hold || |send) $fatal(1,"credit gate");
+        have_fc=1; tl_pending=1; advance();
+        if (|hold) $fatal(1,"blocked PMCSR completion");
+        tl_pending=0; repeat(4) advance();
+        if (hold!=2 || send!=0) $fatal(1,"EP drain");
+        outstanding[1]=0; advance();
+        if (send!=2 || packet[1]!=PM_L1) $fatal(1,"enter L1");
+        repeat(4) advance();
+        if (hold!=3 || send!=2) $fatal(1,"RP drain");
+        interrupted=1; in_l0=0; advance();
+        if (|send || |hold) $fatal(1,"interrupted negotiation");
+        interrupted=0; in_l0=1;
+        repeat(6) advance();
+        if (send!=2 || hold!=3) $fatal(1,"L1 restart");
+        outstanding[0]=0; advance();
+        if (only_ack!=1 || packet[0]!=PM_ACK || sleep_request!=2) $fatal(1,"PM Ack");
+        repeat(3) advance();
+        if (send!=1 || sleep_request!=2) $fatal(1,"waiting for EIOS");
+        eios=1; advance();
+        if (sleep_request!=3 || send!=0 || |l2) $fatal(1,"L1 commit");
+        in_l0=0; eios=0; d3hot=0; advance();
+        in_l0=1; turn_off_seen=1; repeat(3) advance();
+        if (|send) $fatal(1,"no TO Ack yet");
+        turn_off_ack=1; repeat(2) advance();
+        if (packet[1]!=PM_L23 || !send[1]) $fatal(1,"L23 request");
+        repeat(2) advance();
+        if (l2!=3 || sleep_request!=2 || only_ack!=1) $fatal(1,"L23 handshake");
+        eios=1; advance();
+        if (sleep_request!=3) $fatal(1,"L23 commit");
+        $display("PASS PCI-PM: credit and retry drain, Recovery interruption, L1 and L2/L3 Ready");
+        $finish;
+    end
+endmodule

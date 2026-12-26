@@ -34,7 +34,7 @@ module pcie_phy #(
     input  logic [LANES-1:0] eval_done, eval_good,
     input  logic [LANES*15-1:0] tx_margin_cmd,
     output logic [LANES*15-1:0] rx_margin_cmd,
-    output logic [LANES-1:0] rx_margin_valid, parity_error,
+    output logic [LANES-1:0] rx_margin_valid, parity_error, lane_error,
     input  logic [LANES*PIPE_WIDTH-1:0] data_in,
     input  logic [LANES*PIPE_WIDTH/8-1:0] k_in,
     input  logic stream_paused,
@@ -69,7 +69,6 @@ module pcie_phy #(
     assign gen=rate[2:0]+1'b1;
     assign symbol_step=tx_step;
     assign tx_take=stream_step && in_stream;
-    assign block_align_control={LANES{gen>=3 && !in_stream}};
 
     pcie_pipe #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.PCLK_MIN_KHZ(PCLK_MIN_KHZ)) pipe_ctl(
         .*,.ready(pipe_ready),.block_start());

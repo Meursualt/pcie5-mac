@@ -20,6 +20,7 @@ module pcie_phy_rx #(
     output logic [LANES*80-1:0] last_ts,
     output logic [LANES*15-1:0] margin,
     output logic [LANES-1:0] margin_valid,
+    output logic [LANES-1:0] lane_error, block_align_control,
     output logic stream_valid, block_start, after_skp, rx_error,
     output logic [LANES*PIPE_WIDTH-1:0] stream_data,
     output logic [LANES*PIPE_WIDTH/8-1:0] stream_k
@@ -28,7 +29,7 @@ module pcie_phy_rx #(
     localparam int B=PIPE_WIDTH/8;
     wire [LANES*PIPE_WIDTH-1:0] data;
     wire [LANES*B-1:0] keep, aligned;
-    wire [LANES-1:0] bad, resume_marker;
+    wire [LANES-1:0] bad, resume_marker, data_stream;
     wire deskew_error;
     wire legacy=gen<3;
     for (genvar i=0;i<LANES;i++) begin : lane
@@ -51,6 +52,8 @@ module pcie_phy_rx #(
             .margin(margin[15*i+:15]), .margin_valid(margin_valid[i]));
         wire decode_error=step && rx_status[3*i+2];
         assign bad[i]=decode_error || (os_valid[i] && os_kind[4*i+:4]==OS_BAD);
+        assign lane_error[i]=active[i] && (decode_error ||
+            (os_valid[i] && os_kind[4*i+:4]==OS_CTL && !margin_valid[i]));
         pcie_ts_watch #(.PIPE_WIDTH(PIPE_WIDTH)) watch(
             .clk,.rst_n,.clear(clear_runs || idle || decode_error),.legacy,.state,
             .os_valid(os_valid[i]), .inverted(inverted[i]), .pad_link(pl), .pad_lane(pn),
@@ -63,8 +66,11 @@ module pcie_phy_rx #(
         wire start=os_valid[i] && os_kind[4*i+:4]==(legacy ? OS_TS2 : OS_SDS);
         always_ff @(posedge clk or negedge rst_n)
             if (!rst_n) started<=0;
-            else if (!capture_data || idle || deskew_error) started<=0;
+            else if (!capture_data || idle || deskew_error ||
+                     (os_valid[i] && (os_kind[4*i+:4]==OS_TS1 ||
+                     os_kind[4*i+:4]==OS_EIEOS || os_kind[4*i+:4]==OS_EIOS))) started<=0;
             else if (start) started<=1;
+        assign data_stream[i]=started || start;
         assign aligned[B*i+:B]=(started || start) ? keep[B*i+:B] : 0;
         logic skipped;
         wire skip=os_valid[i] && (os_kind[4*i+:4]==OS_SKP || os_kind[4*i+:4]==OS_CTL);
@@ -80,5 +86,6 @@ module pcie_phy_rx #(
         .keep(aligned),.after_skp(resume_marker),.resumed(after_skp),
         .valid(stream_valid),.block_start,.error(deskew_error),
         .data_out(stream_data),.k_out(stream_k));
+    assign block_align_control={LANES{!legacy && !(|(data_stream & active))}};
     assign rx_error=deskew_error || |(bad & active);
 endmodule

@@ -1,6 +1,7 @@
 rtl/pcie_pkg.sv
 rtl/phy/pcie_pipe.sv
 rtl/phy/pcie_pipe_bus.sv
+rtl/phy/pcie_margin.sv
 rtl/phy/pcie_lane_codec.sv
 rtl/phy/pcie_os_tx.sv
 rtl/phy/pcie_os_rx.sv
@@ -27,3 +28,4 @@ rtl/tl/pcie_messages.sv
 rtl/tl/pcie_requester.sv
 rtl/tl/pcie_completer.sv
 rtl/tl/pcie_tl.sv
+rtl/pcie_controller.sv

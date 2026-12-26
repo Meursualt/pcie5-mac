@@ -1,0 +1,45 @@
+# Run one module's functional simulation with the Windows OSS CAD Suite.
+# Use relative paths so the native Icarus tools can run in a Unicode workspace.
+param(
+    [Parameter(Mandatory, Position=0)]
+    [ValidatePattern('^[a-z_]+$')][string]$Module,
+    [hashtable]$Parameters=@{}
+)
+$ErrorActionPreference='Stop'
+$top="tb_$Module"
+$bench="sim/$top.sv"
+if (-not (Test-Path -LiteralPath $bench -PathType Leaf)) { throw "Missing $bench" }
+$tools=Split-Path -Parent (Split-Path -Parent (Get-Command iverilog.exe).Source)
+$library=Join-Path $tools 'lib/ivl'
+$local='build/ivl'
+New-Item -Path $local -ItemType Directory -Force | Out-Null
+$plugins='system','vhdl_sys','vhdl_textio','v2005_math','va_math','v2009'
+foreach ($file in @('ivlpp.exe','ivl.exe','vvp.tgt','vvp.conf') + ($plugins | ForEach-Object { "$_.vpi" })) {
+    if (-not (Test-Path -LiteralPath "$local/$file")) {
+        Copy-Item -LiteralPath "$library/$file" -Destination $local
+    }
+}
+$sources=@(Get-Content -LiteralPath 'rtl/files.f')
+if ($Module -in 'link','controller') { $sources+='sim/pipe_channel.sv' }
+if ($Module -eq 'controller') { $sources+='sim/pipe_sideband.sv' }
+$sources+=$bench
+$config="build/$top.cfg"
+@(
+    "root:$top"
+    "basedir:$local"
+    foreach ($plugin in $plugins) { "module:$local/$plugin.vpi" }
+    'generation:2012'
+    'generation:assertions'
+    'generation:xtypes'
+    'generation:shared-loop-index'
+    'iwidth:32'
+    'widthcap:65536'
+    "out:build/$top.vvp"
+    foreach ($entry in $Parameters.GetEnumerator()) {
+        "defparam:$top.$($entry.Key)=$([int]$entry.Value)"
+    }
+) | Set-Content -LiteralPath $config -Encoding ascii
+& "$local/ivlpp.exe" -L @sources | & "$local/ivl.exe" "-C$config" "-C$local/vvp.conf" '--' '-'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+& vvp.exe -i "build/$top.vvp"
+exit $LASTEXITCODE

@@ -20,7 +20,7 @@ module pcie_tl #(
     input  logic [LANES*16-1:0] margin_status,
     output logic [LANES*16-1:0] margin_control,
     input  logic correctable, fatal_error,
-    output logic [2:0] target_speed, tx_margin,
+    output logic [2:0] target_speed, tx_margin, mps,
     output logic retrain, link_disable, bridge_reset, extended_sync, d3hot,
     output logic force_eq, disable_bypass, enter_compliance, modified_compliance, compliance_sos,
     output logic [3:0] compliance_preset,
@@ -79,7 +79,7 @@ module pcie_tl #(
     wire [31:0] io_base, io_limit, mem_window, pref_window, pref_upper_base, pref_upper_limit;
     wire memory_enable, bus_master, io_enable, serr_enable, msi_enable;
     wire [3:0] report_enable;
-    wire [2:0] mps, mrrs;
+    wire [2:0] mrrs;
     wire [63:0] msi_address;
     wire [15:0] msi_data;
     wire [9:0] slot_power;

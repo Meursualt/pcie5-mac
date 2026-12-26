@@ -52,7 +52,7 @@ module dl_scenario #(parameter int N=1, G=1, parameter bit BOTH_FEATURES=1)
             .pause_req(1'b0),.block_offset(offset),.tx_data(line[p]),.tx_k(keys[p]),
             .rx_valid(up),.block_start(head),.after_skp(1'b0),.rx_error(1'b0),
             .rx_data(wire_d[1-p]),.rx_k(wire_k[1-p]),
-            .feature_enable(BOTH_FEATURES || p==0),.extended_sync(1'b0),
+            .feature_enable(BOTH_FEATURES || p==0),.extended_sync(1'b0),.mps(3'd0),
             .dl_up(dl_up[p]),.dl_active(dl_active[p]),.scaled(scaled[p]),
             .tx_valid(tx_valid[p]),.tx_tlp(tx_packets[p]),.tx_dwords(sizes[p]),.tx_ready(tx_ready[p]),
             .rx_tlp_valid(rx_valid[p]),.rx_tlp(rx_packets[p]),.rx_dwords(lengths[p]),.rx_ready(rx_ready[p]),

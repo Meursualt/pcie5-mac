@@ -1,0 +1,208 @@
+module tb_controller #(
+    parameter int N=1, W=32, G=5, FLOOR=62500,
+    parameter bit REVERSE=0, TRACE=0, POWER=1, STRESS=0
+);
+    import pcie_pkg::*;
+    import pcie_tlp_pkg::*;
+    localparam int D=N*W, B=D/8;
+    localparam logic [63:0] BASE=64'h1_90000000;
+    bit clk, rst_n, wake, turn_off, csr_write, irq;
+    bit [11:0] csr_addr;
+    bit [31:0] csr_wdata;
+    bit [1:0] req_valid, rsp_ready;
+    bit [2:0] req_op[2];
+    bit [63:0] req_addr[2];
+    bit [10:0] req_len[2];
+    bit [15:0] cookie[2];
+    bit [1023:0] req_data[2];
+    wire [1:0] link, l0, dl, req_ready, req_error, rsp_valid, rsp_last, irq_ready, ack, d3;
+    wire [N-1:0] detect[2], tx_idle[2], tx_valid[2], tx_start[2];
+    wire [D-1:0] tx_data[2];
+    wire [B-1:0] tx_k[2];
+    wire [N*2-1:0] tx_header[2];
+    wire [3:0] rate[2], power[2], errors[2];
+    wire [5:0] state[2];
+    wire [2:0] gen[2], rsp_status[2];
+    wire [4:0] width[2];
+    wire [10:0] rsp_len[2];
+    wire [15:0] bdf[2], rsp_cookie[2];
+    wire [31:0] csr_rdata[2];
+    wire [63:0] bar0[2];
+    wire [1023:0] rsp_data[2];
+    int cycles=0, stage=0, last_progress=0, msi_seen=0;
+    always #5 clk=!clk;
+    for (genvar p=0;p<2;p++) begin : port
+        localparam int R=1-p;
+        wire [N-1:0] phy_status, rx_valid, rx_data_valid, rx_start, rx_idle;
+        wire [N-1:0] pclk_change_ok, pclk_change_ack;
+        wire [4:0] pclk_rate;
+        wire clock_request;
+        logic clock_switched;
+        always @(posedge clk) clock_switched<=clock_request;
+        wire [N*3-1:0] rx_status;
+        wire [D-1:0] rx_data;
+        wire [B-1:0] rx_k;
+        wire [N*2-1:0] rx_header;
+        wire [N*8-1:0] m2p,p2m;
+        wire mem_valid, mem_write, mem_rsp_ready;
+        wire [10:0] mem_len;
+        wire [3:0] mem_first_be, mem_last_be;
+        wire [63:0] mem_addr;
+        wire [1023:0] mem_wdata;
+        bit mem_rsp_valid;
+        bit [1023:0] mem_rdata;
+        bit [31:0] ram[0:1023];
+        wire mem_ready=cycles%7!=1 && cycles%7!=3;
+        pipe_channel #(.N(N),.W(W),.REVERSE(REVERSE)) channel(
+            .clk,.rst_n,.wake,.present({N{1'b1}}),.local_rate(rate[p]),.local_power(power[p]),
+            .pclk_rate,.pclk_change_ok,.pclk_change_ack,
+            .remote_rate(rate[R]),.remote_power(power[R]),.detect(detect[p]),
+            .tx_idle(tx_idle[R]),.tx_valid(tx_valid[R]),.tx_start(tx_start[R]),
+            .tx_header(tx_header[R]),.tx_data(tx_data[R]),.tx_k(tx_k[R]),.eval_req({N{1'b0}}),
+            .phy_status,.rx_valid,.rx_data_valid,.rx_start,.rx_idle,.rx_status,.rx_data,.rx_k,.rx_header);
+        for (genvar j=0;j<N;j++) begin : lane
+            pipe_sideband bus(.clk,.rst_n,.m2p(m2p[j*8+:8]),.p2m(p2m[j*8+:8]));
+        end
+        pcie_controller #(.LANES(N),.PIPE_WIDTH(W),.MAX_GEN(G),.PCLK_MIN_KHZ(FLOOR),
+            .ROOT_PORT(p==0),.REQUEST_PRECODE(1)) dut(
+            .clk,.rst_n,.enable(1'b1),.wake(1'b0),
+            .phy_status,.rx_valid,.rx_data_valid,.rx_start_block(rx_start),.rx_elec_idle(rx_idle),
+            .pclk_rate,.pclk_change_ok,.pclk_change_ack,.clock_request,.clock_switched,
+            .rx_header,.rx_data,.rx_k,.rx_status,.tx_data(tx_data[p]),.tx_k(tx_k[p]),
+            .tx_header(tx_header[p]),.tx_detect_rx(detect[p]),.tx_elec_idle(tx_idle[p]),
+            .tx_data_valid(tx_valid[p]),.tx_start_block(tx_start[p]),.power_down(power[p]),.rate(rate[p]),
+            .m2p,.p2m,.state(state[p]),.gen(gen[p]),.link_width(width[p]),.link_up(link[p]),
+            .in_l0(l0[p]),.dl_active(dl[p]),.d3hot(d3[p]),
+            .csr_write(csr_write && p==0),.csr_addr,.csr_be(4'hf),.csr_wdata,.csr_rdata(csr_rdata[p]),
+            .req_valid(req_valid[p]),.req_op(req_op[p]),.req_addr(req_addr[p]),
+            .req_target(16'h0100),.req_cookie(cookie[p]),.req_len(req_len[p]),
+            .req_first_be(4'hf),.req_last_be(req_len[p]==1 ? 4'h0 : 4'hf),.req_data(req_data[p]),
+            .req_ready(req_ready[p]),.req_error(req_error[p]),.rsp_valid(rsp_valid[p]),
+            .rsp_ready(rsp_ready[p]),.rsp_cookie(rsp_cookie[p]),.rsp_status(rsp_status[p]),
+            .rsp_len(rsp_len[p]),.rsp_last(rsp_last[p]),.rsp_data(rsp_data[p]),
+            .mem_valid,.mem_write,.mem_ready,.mem_addr,.mem_len,.mem_first_be,.mem_last_be,
+            .mem_wdata,.mem_rsp_valid,.mem_abort(1'b0),.mem_rsp_ready,.mem_rdata,
+            .irq_valid(irq && p==1),.irq_ready(irq_ready[p]),.turn_off(turn_off && p==0),
+            .turn_off_ack(ack[p]),.bdf(bdf[p]),.bar0(bar0[p]),.errors(errors[p]));
+        always @(posedge clk) begin
+            if (mem_rsp_valid && mem_rsp_ready) mem_rsp_valid<=0;
+            if (mem_valid && mem_ready) begin
+                if (mem_first_be!=15 || mem_last_be!=(mem_len==1 ? 0 : 15)) $fatal(1,"byte enables");
+                if (p==0 && mem_addr==64'hfee00000 && mem_write) begin
+                    if (mem_wdata[31:0]!==32'ha55a || mem_len!=1) $fatal(1,"bad MSI");
+                    msi_seen++;
+                end else begin
+                    for (int i=0;i<mem_len;i++)
+                        if (mem_write) ram[mem_addr[11:2]+i]<=mem_wdata[i*32+:32];
+                        else mem_rdata[i*32+:32]<=ram[mem_addr[11:2]+i];
+                    if (!mem_write) mem_rsp_valid<=1;
+                end
+            end
+            if (rst_n && (|errors[p])) $fatal(1,
+                "port%0d stage%0d cycle%0d errors=%b state=%0d bad_tlp/dllp/replay/protocol/flow/overflow/frame/rx=%b",
+                p,stage,cycles,errors[p],state[p],{dut.bad_tlp,dut.bad_dllp,dut.replay_timeout,
+                dut.protocol_error,dut.fc_error,dut.overflow,dut.framing_error,dut.rx_error});
+        end
+        always @(state[p] or dl[p]) begin
+            last_progress=cycles;
+            if (TRACE) $display("cycle %0d p%0d state=%0d Gen%0d DL=%b",cycles,p,state[p],gen[p],dl[p]);
+        end
+    end
+    task automatic csr(input logic [11:0] addr, input logic [31:0] value);
+        csr_write=1; csr_addr=addr; csr_wdata=value;
+        @(negedge clk); csr_write=0;
+    endtask
+    task automatic issue(input int p, op, input logic [63:0] addr,
+                         input int size, input logic [1023:0] data);
+        req_op[p]=op; req_addr[p]=addr; req_data[p]=data; req_len[p]=size;
+        cookie[p]++; req_valid[p]=1;
+        do @(posedge clk); while (!req_ready[p]);
+        if (req_error[p]) $fatal(1,"rejected op%0d address %h",op,addr);
+        @(negedge clk); req_valid[p]=0; last_progress=cycles;
+    endtask
+    task automatic receive_data(input int p, words,input bit last,input logic [1023:0] data);
+        wait (rsp_valid[p]); repeat(2) @(negedge clk);
+        if (rsp_status[p]!==0 || rsp_len[p]!==words || rsp_last[p]!==last ||
+            rsp_cookie[p]!==cookie[p] || rsp_data[p]!==data)
+            $fatal(1,"stage%0d p%0d status %h words %0d last %b data %h expected %h",
+                   stage,p,rsp_status[p],rsp_len[p],rsp_last[p],rsp_data[p],data);
+        rsp_ready[p]=1; @(negedge clk); rsp_ready[p]=0; last_progress=cycles;
+    endtask
+    task automatic cfg(input bit wr,input logic [11:0] addr,input logic [31:0] data);
+        issue(0,wr ? CFG_WR : CFG_RD,addr,1,data);
+        receive_data(0,!wr,1,wr ? 0 : data);
+    endtask
+    initial begin
+        logic [1023:0] pattern;
+        for (int i=0;i<32;i++) pattern[32*i+:32]=32'h01020304+32'h01010101*i;
+        repeat(4) @(negedge clk); rst_n=1; wake=1;
+        repeat(5) @(negedge clk); wake=0;
+        wait (&dl && &l0 && gen[0]==G && gen[1]==G);
+        @(negedge clk);
+        if (width[0]!==N || width[1]!==N) $fatal(1,"width");
+        stage=1;
+        csr(12'h018,32'h00010100); csr(12'h024,32'h90019001);
+        csr(12'h028,1); csr(12'h02c,1); csr(4,6);
+        cfg(0,0,32'h00051234); cfg(1,12'h010,'1); cfg(0,12'h010,32'hfffff00c);
+        cfg(1,12'h010,BASE[31:0]); cfg(1,12'h014,BASE[63:32]); cfg(1,4,6);
+        if (bar0[1]!==BASE || bdf[1]!==16'h0100) $fatal(1,"BAR or BDF");
+        stage=2;
+        issue(0,MWR,BASE+124,32,pattern);
+        issue(0,MRD,BASE+124,32,0);
+        receive_data(0,1,0,pattern[31:0]); receive_data(0,31,1,pattern>>32);
+        stage=3;
+        issue(1,MWR,64'h42001000,32,~pattern);
+        issue(1,MRD,64'h42001000,32,0); receive_data(1,32,1,~pattern);
+        cfg(1,12'h054,32'hfee00000); cfg(1,12'h05c,32'ha55a); cfg(1,12'h050,32'h10000);
+        irq=1; do @(posedge clk); while (!irq_ready[1]);
+        @(negedge clk); irq=0; wait(msi_seen==1); @(negedge clk);
+        stage=4;
+        if (G>=4) begin
+            cfg(1,12'h1e8,32'h880e); // Report Capabilities, Receiver 6
+            cfg(0,12'h1e8,32'h170e880e);
+            cfg(1,12'h1e8,32'h061e);
+            repeat(44) @(negedge clk);
+            cfg(0,12'h1e8,32'h801e061e);
+            cfg(1,12'h1e8,32'h0f10);
+        end
+        if (STRESS) begin
+            for (int i=0;i<32;i++) issue(0,MWR,BASE+i*128,32,pattern+i);
+            for (int i=0;i<32;i++) begin
+                issue(0,MRD,BASE+i*128,32,0);
+                receive_data(0,32,1,pattern+i);
+            end
+        end
+        if (POWER) begin
+            stage=5;
+            cfg(1,12'h044,3);
+            wait(state[0]==L1_IDLE && state[1]==L1_IDLE);
+            repeat(75) @(negedge clk);
+            if (!(&dl) || !d3[1] || power[0]!=2 || power[1]!=2) $fatal(1,"L1 power");
+            stage=6;
+            cfg(0,12'h044,11);
+            wait(state[0]==L1_IDLE && state[1]==L1_IDLE);
+            repeat(75) @(negedge clk);
+            cfg(1,12'h044,0);
+            if (d3[1] || !(&l0)) $fatal(1,"wake");
+            cfg(0,12'h010,BASE[31:0] | 12);
+            stage=7;
+            turn_off=1; @(negedge clk); turn_off=0;
+            wait(&ack);
+            wait(state[0]==L2_IDLE && state[1]==L2_IDLE);
+            @(negedge clk);
+            if (|link || |dl) $fatal(1,"L2 retained DL");
+        end
+        if (msi_seen!=1) $fatal(1,"MSI count");
+        $display("PASS controller Gen%0d x%0d W%0d reverse=%b: enumeration, BAR, RCB, DMA, MSI, margin=%b, PM=%b stress=%b",
+                 G,N,W,REVERSE,G>=4,POWER,STRESS);
+        $finish;
+    end
+    always @(posedge clk) begin
+        cycles<=cycles+1;
+        if (cycles>350000 || cycles-last_progress>18000*(32/W)*(FLOOR>62500 ? FLOOR/62500 : 1))
+            $fatal(1,"stage=%0d, states=%0d/%0d G=%0d/%0d FC=%0d/%0d PM=%0d/%0d TLP valid=%b/%b outstanding=%b/%b",
+                stage,state[0],state[1],gen[0],gen[1],port[0].dut.dl.flow.state,port[1].dut.dl.flow.state,
+                port[0].dut.pm.phase,port[1].dut.pm.phase,port[0].dut.tx_valid,port[1].dut.tx_valid,
+                port[0].dut.outstanding,port[1].dut.outstanding);
+    end
+endmodule

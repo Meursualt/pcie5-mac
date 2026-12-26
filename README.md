@@ -4,6 +4,8 @@
 
 **当前为开发版本。** 下表只记录已有的 RTL 和功能验证。完整控制器的一致性仍需按 PCI-SIG 的规范、勘误和测试规范验收。
 
+从 [pcie_controller.sv](rtl/pcie_controller.sv) 和[接入说明](docs/integration.md)开始。综合文件清单见 [rtl/files.f](rtl/files.f)。
+
 | 版本 | 已交付功能 | 对应的模块功能测试 |
 | --- | --- | --- |
 | v0.1.0 | PIPE 接收检测、功耗和速率切换、并行接口节拍 | [tb_pipe](sim/tb_pipe.sv) |
@@ -14,6 +16,7 @@
 | v0.5.0 | VC0 流控、序号、确认与重发、按类别分队列、两端数据链路互连 | [tb_replay](sim/tb_replay.sv)、[tb_flow](sim/tb_flow.sv)、[tb_dl](sim/tb_dl.sv) |
 | v0.6.0 | Type 0/1 配置寄存器、64 位 BAR、MSI、扩展能力、直接协商 Gen5 均衡 | [tb_config](sim/tb_config.sv)、[tb_link](sim/tb_link.sv) |
 | v0.7.0 | 请求、完成、分段读、超时、消息、配置和应用接口 | [tb_requester](sim/tb_requester.sv)、[tb_completer](sim/tb_completer.sv)、[tb_tl](sim/tb_tl.sv) |
+| v0.8.0 | 四层集成、逐通道裕量测量、PCI-PM、双端枚举和内存读写 | [tb_margin](sim/tb_margin.sv)、[tb_pm](sim/tb_pm.sv)、[tb_controller](sim/tb_controller.sv) |
 
 ## PIPE 参数
 
@@ -36,6 +39,14 @@
 频率是 PHY 接口需求。目标工艺和板级时序需要另外实测。Gen5 ×16 单向扣除 128b/130b 编码后约为 63.02 GB/s，实际有效载荷还受分组开销、流控和实现吞吐量影响。
 
 ## 运行模块功能测试
+
+Windows 下使用 PowerShell 7 和已加入 PATH 的 OSS CAD Suite，可从仓库根目录运行任意一个功能测试。以下命令运行 Gen5 ×1 双端控制器，包含配置、双向数据、MSI、裕量测量和休眠唤醒。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{N=1; G=5; STRESS=1}
+```
+
+脚本用相对路径调用 Icarus 的预处理器、编译器和运行时，支持中文工作目录。切换工具版本时应使用与新版本配套的 `build/ivl`。
 
 在项目根目录用 Icarus Verilog 选择一个模块运行。下面以 `tb_pipe` 为例，替换命令中的测试名即可运行表中其他模块。
 

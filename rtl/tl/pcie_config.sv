@@ -125,7 +125,7 @@ module pcie_config #(
             12'h034: rdata=32'h40;
             12'h03c: rdata={9'b0,bridge_reset,5'b0,bridge_parity,8'b0,interrupt_line};
             // PCI Power Management v3, D0 and D3hot, No_Soft_Reset.
-            12'h040: rdata=32'h00035001;
+            12'h040: rdata=32'h00135001;
             12'h044: rdata={28'b0,1'b1,1'b0,{2{d3hot}}};
             // MSI, one 64-bit message address and one vector.
             12'h050: rdata={15'h0040,msi_enable,16'h6005};

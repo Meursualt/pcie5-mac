@@ -48,6 +48,7 @@ module pipe_channel #(
         end
         assign {rx_valid[i],rx_data_valid[i],rx_start[i],rx_header[2*i+:2],
             rx_k[i*B+:B],rx_data[i*W+:W]}= i%2 ? delayed : mid;
-        assign rx_idle[i]=!rx_valid[i] && !wake;
+        assign rx_idle[i]=!wake && (local_power==0 ? !rx_valid[i] :
+                          remote_power!=0 || !present[i] || tx_idle[J]);
     end
 endmodule

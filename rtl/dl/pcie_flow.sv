@@ -5,6 +5,7 @@ module pcie_flow #(
 ) (
     input  logic clk, rst_n, link_up, in_l0, feature_enable, extended_sync,
     input  logic [4:0] pclk_rate,
+    input  logic [2:0] mps,
     input  logic [ND-1:0] dllp_valid,
     input  logic [32*ND-1:0] dllp,
     input  logic received_tlp,
@@ -81,7 +82,7 @@ module pcie_flow #(
         wire [15:0] d_half=16'd2048<<d_shift;
         wire [11:0] h_delta=(h_limit-h_used-1'b1) & ((h_half<<1)-1'b1);
         wire [15:0] d_delta=(d_limit-d_used-16'(costs[9*i+:9])) & ((d_half<<1)-1'b1);
-        wire [15:0] required=i==NONPOSTED ? 16'd1 : 16'(MAX_PAYLOAD/16);
+        wire [15:0] required=i==NONPOSTED ? 16'd1 : 16'd8<<mps;
         wire [15:0] d_max=(d_limit-d_used-required) & ((d_half<<1)-1'b1);
         assign max_ok[i]=(inf_h || h_delta<=h_half) && (inf_d || d_max<=d_half);
         assign credit_ok[i]=dl_active && (inf_h || h_delta<=h_half) && (inf_d || d_delta<=d_half);
@@ -163,7 +164,7 @@ module pcie_flow #(
                 default: state<=DOWN;
             endcase
             for (int i=0;i<2;i++)
-                if (released[i] || (dl_active && refresh)) due[i]<=1;
+                if (released[i] || (dl_active && (refresh || !in_l0))) due[i]<=1;
         end
     end
 endmodule

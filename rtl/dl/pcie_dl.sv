@@ -4,7 +4,7 @@ module pcie_dl #(
     localparam int TLP_W=8*(MAX_PAYLOAD+20), BYTES=LANES*PIPE_WIDTH/8
 ) (
     input  logic clk, rst_n, link_up, in_l0, capture_data,
-    input  logic [2:0] gen,
+    input  logic [2:0] gen, mps,
     input  logic [4:0] link_width, pclk_rate,
     input  logic symbol_step, tx_take, pause_req,
     input  logic [3:0] block_offset,
@@ -107,7 +107,7 @@ module pcie_dl #(
         .clk,.rst_n,.link_up(dl_up),.accept,.packets,.sizes,.valid(rx_tlp_valid),
         .ready(rx_ready),.data(rx_tlp),.dwords(rx_dwords),.returned,.overflow);
     pcie_flow #(.MAX_PAYLOAD(MAX_PAYLOAD),.RX_DEPTH(RX_DEPTH),.ND(ND)) flow(
-        .clk,.rst_n,.link_up,.in_l0,.feature_enable,.extended_sync,.pclk_rate,
+        .clk,.rst_n,.link_up,.in_l0,.feature_enable,.extended_sync,.pclk_rate,.mps,
         .dllp_valid(dv),.dllp(dllps),.received_tlp(|tv),.consume(tx_ready),
         .released(rx_tlp_valid & rx_ready),.costs,.returned,.grant(fc_grant),
         .credit_ok,.valid(fc_valid),.dl_up,.dl_active,.scaled,.feature_valid,.remote_features,

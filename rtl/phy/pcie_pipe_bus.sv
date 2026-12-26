@@ -14,7 +14,7 @@ module pcie_pipe_bus #(
     output logic [1:0] margin_status,
     output logic [6:0] samples,
     output logic [5:0] errors,
-    output logic eval_done, eval_good,
+    output logic eval_done, eval_good, count_update,
     input  logic elastic_reset
 );
     localparam logic [3:0] WRITE=1, COMMIT=2, READ=3, RESPONSE=4, ACK=5;
@@ -59,13 +59,13 @@ module pcie_pipe_bus #(
         if (!rst_n) begin
             rx_state<=CMD; shadow<=0; live<=0; dirty<=0; opcode<=0; address<=0;
             ack_pending<=0; read_pending<=0; read_byte<=0;
-            eval_done<=0; margin_status<=0; bus_ready<=0;
+            eval_done<=0; margin_status<=0; count_update<=0; bus_ready<=0;
         end else if (!bus_ready) begin
             if (!phy_status) bus_ready<=1;
         end else begin
             ack_pending<=commit_in || (ack_pending && !ack_out);
             read_pending<=read_in || (read_pending && !read_out);
-            eval_done<=0; margin_status<=0;
+            eval_done<=0; margin_status<=0; count_update<=commit_in && written[2];
             live[1:0]<=0; live[24]<=0;
             case (rx_state)
                 CMD: if (p2m[7:4]==WRITE || p2m[7:4]==COMMIT || p2m[7:4]==READ) begin
@@ -99,6 +99,8 @@ module pcie_pipe_bus #(
     logic [9:0] prev_margin;
     logic [1:0] count_reset;
     wire [9:0] margin_levels={margin_control[11:4],margin_control[1:0]};
+    wire [1:0] resets=count_reset | margin_control[3:2];
+    wire [7:0] start_control={4'b0,resets,margin_control[1:0]};
     logic [2:0] prev_tx_margin;
     logic prev_align, prev_polarity, progress, reset_pending;
     logic [1:0] prev_eval;
@@ -123,9 +125,15 @@ module pcie_pipe_bus #(
             dest=12'h006; data[1:0]=eq_control;
         end else if (prev_tx_margin!=tx_margin) begin
             dest=12'h408; data[2:0]=tx_margin;
-        end else if ((prev_margin!=margin_levels || |count_reset) &&
-                     (prev_margin[0]==margin_levels[0] || posted==NONE)) begin
-            dest=0; length=2; data[15:0]={margin_control[11:4],4'b0,count_reset,margin_control[1:0]};
+        end else if ((prev_margin!=margin_levels || |resets) && posted==NONE) begin
+            // PIPE 5.1 Table 8-5. Commit Start/Stop last, offset last on
+            // an in-flight step change. Counter resets only need address 0.
+            if (prev_margin[0]!=margin_levels[0]) begin
+                dest=1; length=2; data[15:0]={start_control,margin_control[11:4]};
+            end else begin
+                length=prev_margin==margin_levels ? 1 : 2;
+                data[15:0]={margin_control[11:4],start_control};
+            end
         end else length=0;
     end
     always @* begin
@@ -169,10 +177,10 @@ module pcie_pipe_bus #(
                             if (eval_req) posted<=FOM;
                         end
                         12'h408: prev_tx_margin<=tx_margin;
-                        12'h000: begin
-                            if (prev_margin[0]!=margin_levels[0]) posted<=MARGIN;
+                        12'h000,12'h001: begin
+                            if (prev_margin!=margin_levels) posted<=MARGIN;
                             prev_margin<=margin_levels;
-                            count_reset<=margin_control[3:2];
+                            count_reset<=0;
                         end
                         default: ;
                     endcase
@@ -182,7 +190,7 @@ module pcie_pipe_bus #(
                 WRITE_DATA: begin
                     if (left==1) begin tx_state<=IDLE; waiting<=1; end
                     else begin
-                        left<=left-1'b1; addr<=addr+1'b1;
+                        left<=left-1'b1; addr<=addr==1 ? 0 : addr+1'b1;
                         payload<=payload>>8; tx_state<=WRITE_CMD;
                     end
                 end

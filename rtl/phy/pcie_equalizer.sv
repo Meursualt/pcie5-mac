@@ -53,7 +53,7 @@ module pcie_equalizer #(
     wire [7:0] hint=gen<3 ? ts[55:48] : ts[63:56];
     logic [3:0] preset, initial_preset, trial;
     logic [17:0] setting;
-    logic reject;
+    logic reject, loop_deemphasis;
     logic [22:0] age;
     wire [22:0] settle_cycles=23'(((500+ROUND_TRIP_NS+15)/16))<<pclk_rate;
     wire [22:0] min_cycles=23'd63<<pclk_rate;
@@ -63,8 +63,10 @@ module pcie_equalizer #(
                  (age>=retry_cycles || (echoed && ts[78]) || (eval_req && eval_done && !eval_good));
 
     wire testing=state==POLL_COMPLIANCE || state==POLL_CHANGE || state==POLL_DRAIN;
+    wire loop_setting=state==LB_CHANGE || state==LB_ENTRY || state==LB_ACTIVE;
     assign deemph=gen>=3 ? (testing ? coeff(test_preset) : setting) :
-                  gen==2 ? 18'(testing ? test_preset[0] : select_deemphasis) : 18'd1;
+                  gen==2 ? 18'(testing ? test_preset[0] :
+                      loop_setting ? loop_deemphasis : select_deemphasis) : 18'd1;
     always @* begin
         eq=0;
         if (state==RC_CONFIG && speed_change) begin
@@ -90,12 +92,23 @@ module pcie_equalizer #(
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             preset<=4; initial_preset<=4; trial<=4; setting<=coeff(4);
+            loop_deemphasis<=0;
             trained_presets<='1;
             eval_req<=0; accepted<=0; age<=0; reject<=0; peer_limits<=0;
         end else begin
             if (state==DET_QUIET) begin
                 initial_preset<=4; preset<=4; setting<=coeff(4);
             end
+            if (state==RC_IDLE) loop_deemphasis<=select_deemphasis;
+            if (state==CFG_WIDTH_START && !ts2 && run>=2 && ts[42]) begin
+                loop_deemphasis<=ts[38];
+                if (ts[55] && requested<=10) begin
+                    preset<=requested; setting<=coeff(requested);
+                end
+            end
+            if (state==LB_ENTRY && gen>=3 && !ts2 && run>=2 &&
+                ts[49:48]==(ROOT_PORT ? 2 : 3) && supported)
+                setting<=ts[55] ? coeff(requested) : {post,main,pre};
             if (state==RC_CONFIG && speed_change && ts2 && run>=8) begin
                 initial_preset<=hint[7] && hint[6:3]<=10 ? hint[6:3] : 4;
                 if (proposed_gen>=3 && hint[7]) trained_presets[4*(proposed_gen-3)+:4]<=hint[6:3];

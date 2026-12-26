@@ -23,6 +23,7 @@ module pcie_phy_rx #(
     output logic [LANES*15-1:0] margin,
     output logic [LANES-1:0] margin_valid,
     output logic [LANES-1:0] lane_error, block_align_control,
+    output logic [LANES-1:0] loop_end,
     output logic stream_valid, block_start, after_skp, rx_error,
     output logic [LANES*PIPE_WIDTH-1:0] stream_data,
     output logic [LANES*PIPE_WIDTH/8-1:0] stream_k
@@ -55,6 +56,10 @@ module pcie_phy_rx #(
             .ts, .pad_link(pl), .pad_lane(pn), .inverted(inverted[i]),
             .margin(margin[15*i+:15]), .margin_valid(margin_valid[i]));
         wire decode_error=step && rx_status[3*i+2];
+        pcie_loop_exit #(.PIPE_WIDTH(PIPE_WIDTH)) loop_monitor(
+            .clk,.rst_n,.enable(state==LB_ACTIVE && active[i]),.step,.gen,
+            .start_block(rx_start_block[i]),.header(rx_header[2*i+:2]),
+            .data(rx_data[i*PIPE_WIDTH+:PIPE_WIDTH]),.data_k(keys),.done(loop_end[i]));
         pcie_pattern_check #(.PIPE_WIDTH(PIPE_WIDTH)) monitor(
             .clk,.rst_n,.enable(check_pattern),.legacy,.step,.aligned(rx_valid[i]),
             .receive_error(decode_error),.raw(rx_data[i*PIPE_WIDTH+:PIPE_WIDTH]),
@@ -95,6 +100,6 @@ module pcie_phy_rx #(
         .keep(aligned),.after_skp(resume_marker),.resumed(after_skp),
         .valid(stream_valid),.block_start,.error(deskew_error),
         .data_out(stream_data),.k_out(stream_k));
-    assign block_align_control={LANES{!legacy && !(|(data_stream & active))}};
+    assign block_align_control={LANES{!legacy && state!=LB_ACTIVE && !(|(data_stream & active))}};
     assign rx_error=deskew_error || |(bad & active);
 endmodule

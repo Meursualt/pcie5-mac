@@ -35,16 +35,17 @@ module pipe_channel #(
         logic response, found;
         wire on=present[i] && local_power==0 && remote_power==0 &&
                 local_rate==remote_rate && !tx_idle[J];
+        wire detecting=detect[i] && local_power==2;
         always @(posedge clk) begin
             if (!rst_n || (phy_status[i] && pclk_change_ack[i])) pclk_change_ok[i]<=0;
             else if (pclk_q!=pclk_rate) pclk_change_ok[i]<=1;
             mid<={on,tx_valid[J],tx_start[J],tx_header[J*2+:2],tx_k[J*B+:B],tx_data[J*W+:W]};
             delayed<=mid;
-            response<=changing || (detect[i] && !detect_q[i]);
-            found<=detect[i] && present[i];
+            response<=changing || (detecting && !detect_q[i]);
+            found<=detecting && present[i];
             phy_status[i]<=!rst_n || (pclk_change_ok[i] && pclk_change_ack[i] && !phy_status[i]) ||
-                           (i%2 ? response : changing || (detect[i] && !detect_q[i]));
-            rx_status[3*i+:3]<= (i%2 ? found : detect[i] && present[i]) ? 3'b011 : 3'b000;
+                           (i%2 ? response : changing || (detecting && !detect_q[i]));
+            rx_status[3*i+:3]<= (i%2 ? found : detecting && present[i]) ? 3'b011 : 3'b000;
         end
         assign {rx_valid[i],rx_data_valid[i],rx_start[i],rx_header[2*i+:2],
             rx_k[i*B+:B],rx_data[i*W+:W]}= i%2 ? delayed : mid;

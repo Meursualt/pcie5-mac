@@ -4,6 +4,7 @@ rtl/phy/pcie_pipe_bus.sv
 rtl/phy/pcie_margin.sv
 rtl/phy/pcie_pattern.sv
 rtl/phy/pcie_compliance.sv
+rtl/phy/pcie_loop_exit.sv
 rtl/phy/pcie_lane_codec.sv
 rtl/phy/pcie_os_tx.sv
 rtl/phy/pcie_os_rx.sv

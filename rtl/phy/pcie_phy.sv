@@ -70,6 +70,8 @@ module pcie_phy #(
     wire [LANES*4-1:0] test_preset;
     wire [LANES*8-1:0] pattern_status;
     wire [LANES-1:0] jitter;
+    wire [LANES-1:0] loop_end, loop_noise, detect_pins;
+    assign tx_detect_rx=state==LB_ACTIVE ? active & ~tx_elec_idle : detect_pins;
     wire modified, sos;
     wire [7:0] link_id, rates, control;
     wire [LANES*8-1:0] lane_id;
@@ -83,7 +85,7 @@ module pcie_phy #(
     assign tx_take=stream_step && in_stream;
 
     pcie_pipe #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.PCLK_MIN_KHZ(PCLK_MIN_KHZ)) pipe_ctl(
-        .*,.ready(pipe_ready),.block_start());
+        .*,.tx_detect_rx(detect_pins),.ready(pipe_ready),.block_start());
     pcie_ltssm #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.MAX_GEN(MAX_GEN),
         .ROOT_PORT(ROOT_PORT),.LINK_NUMBER(LINK_NUMBER)) training(
         .*,.packet_start(data_valid && |packet_mark),

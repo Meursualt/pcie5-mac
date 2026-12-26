@@ -1,13 +1,13 @@
 // A Python link partner sends one little-endian x1 PIPE data word per
-// clock. This boundary is after descrambling and before TLP/DLLP parsing.
-module tb_peer #(parameter bit ROOT_PORT=0);
+// clock. Select the full controller or its post-descrambler boundary.
+module tb_peer #(parameter bit ROOT_PORT=0, PIPE=0);
     import pcie_pkg::*;
     localparam int W=4096, T=W+160;
     bit clk, rst_n;
     bit [3:0] offset;
     // Data and K flags share the command word with an application
     // request. This keeps the packet clock entirely controlled by the peer.
-    bit [159:0] stimulus;
+    bit [160:0] stimulus;
     bit [2:0] gen;
     wire [31:0] tx_data;
     wire [3:0] tx_k;
@@ -36,36 +36,75 @@ module tb_peer #(parameter bit ROOT_PORT=0);
     wire [95:0] result=rsp_valid ? {rsp_cookie,4'd0,rsp_last,rsp_status,5'd0,rsp_len,
         3'd0,rsp_byte_count,1'b0,rsp_lower,rsp_data[31:0]} : 0;
     always #5 clk=!clk;
-    pcie_dl #(.LANES(1),.MAX_PAYLOAD(512),.CPL_DEPTH(64)) dl(
-        .clk,.rst_n,.link_up(rst_n),.in_l0(rst_n),.capture_data(rst_n),
-        .gen,.mps,.link_width(5'd1),.pclk_rate(5'(gen)-5'd1),.tx_k,
-        .symbol_step(rst_n),.tx_take(rst_n),.pause_req(1'b0),.block_offset(offset),.tx_data,
-        .rx_valid(rst_n),.block_start(offset==0),.os_boundary(1'b0),.rx_error(1'b0),
-        .rx_data(stimulus[31:0]),.rx_k(stimulus[37:34]),.feature_enable(1'b1),.extended_sync,
-        .dl_up,.dl_active,.feature_valid,.remote_features,.tx_valid,.tx_ready,.tx_tlp,.tx_dwords,
-        .rx_tlp_valid,.rx_ready,.rx_tlp,.rx_dwords,.pm_valid(1'b0),.pm_type(8'd0),
-        .block_tlp(1'b0),.ack_only(1'b0),.aspm_reject(1'b0),.outstanding,.recovery_req,
-        .bad_tlp,.bad_dllp,.protocol_error,.fc_error,.overflow,.malformed_tlp,
-        .replay_timeout,.replay_rollover,.framing_error);
-    pcie_tl #(.LANES(1),.MAX_PAYLOAD(512),.ROOT_PORT(ROOT_PORT),.ROOT_ID(16'h0008)) dut(
-        .clk,.rst_n,.tick_us(1'b0),.link_up(rst_n),.dl_up,.dl_active,.outstanding,.aspm_reject(1'b0),
-        .state(pcie_pkg::L0),.gen,.link_width(5'd1),.tx_precode(1'b0),
-        .feature_valid,.remote_features,.eq_status(12'hfff),.eq_event(3'b0),.enhanced_rx(2'b0),
-        .bw_event(2'b0),.gen2_deemphasis(1'b0),.retimers(2'b0),.lane_error(1'b0),
-        .parity_error(1'b0),.first_parity_error(1'b0),.second_parity_error(1'b0),
-        .trained_presets(15'h444),.margin_status(16'h9c38),.mps,.extended_sync,
-        .correctable(bad_tlp || bad_dllp || replay_timeout || replay_rollover || framing_error),
-        .fatal_error(protocol_error || fc_error || overflow || malformed_tlp),.errors,
-        .tx_valid,.tx_ready,.tx_tlp,.tx_dwords,.rx_tlp_valid,.rx_ready,.rx_tlp,.rx_dwords,
-        .csr_write(stimulus[41]),.csr_addr(stimulus[59:48]),.csr_be(4'hf),.csr_wdata(stimulus[143:112]),
-        .req_valid(stimulus[33]),.req_ready,.req_error,.req_op(stimulus[40:38]),
-        .req_addr(stimulus[111:48]),.req_target(stimulus[159:144]),.req_cookie(stimulus[63:48]),.req_len,
-        .req_first_be(4'hf),.req_last_be(req_len==1 ? 4'h0 : 4'hf),.req_data(W'(stimulus[143:112])),
-        .rsp_cookie,.rsp_byte_count,.rsp_lower,
-        .rsp_ready(1'b1),.rsp_valid,.rsp_status,.rsp_last,.rsp_len,.rsp_data,
-        .mem_valid,.mem_ready(1'b1),.mem_addr,.mem_len,.mem_write,.mem_first_be,.mem_last_be,
-        .mem_wdata,.mem_rsp_valid,.mem_rsp_ready,.mem_rdata,.mem_abort(1'b0),
-        .irq_valid(stimulus[32]),.irq_ready,.turn_off(1'b0));
+    wire tx_idle, tx_step, detect, link_up, polarity;
+`define APP_PORTS \
+        .csr_write(stimulus[41]),.csr_addr(stimulus[59:48]),.csr_be(4'hf),.csr_wdata(stimulus[143:112]), \
+        .req_valid(stimulus[33]),.req_ready,.req_error,.req_op(stimulus[40:38]), \
+        .req_addr(stimulus[111:48]),.req_target(stimulus[159:144]),.req_cookie(stimulus[63:48]),.req_len, \
+        .req_first_be(4'hf),.req_last_be(req_len==1 ? 4'h0 : 4'hf),.req_data(W'(stimulus[143:112])), \
+        .rsp_cookie,.rsp_byte_count,.rsp_lower, \
+        .rsp_ready(1'b1),.rsp_valid,.rsp_status,.rsp_last,.rsp_len,.rsp_data, \
+        .mem_valid,.mem_ready(1'b1),.mem_addr,.mem_len,.mem_write,.mem_first_be,.mem_last_be, \
+        .mem_wdata,.mem_rsp_valid,.mem_rsp_ready,.mem_rdata,.mem_abort(1'b0), \
+        .irq_valid(stimulus[32]),.irq_ready,.turn_off(1'b0)
+
+    if (PIPE) begin : physical
+        wire [3:0] power_down, rate;
+        wire [7:0] m2p, p2m;
+        wire [2:0] trained_gen;
+        bit [3:0] previous_power;
+        bit prev_detect, phy_status;
+        bit [2:0] rx_status;
+        // The PHY acknowledges a power command or Receiver Detect on
+        // the next PCLK. A remote Gen1-only device is always attached.
+        always @(posedge clk) begin
+            previous_power<=power_down;
+            prev_detect<=detect;
+            phy_status<=!rst_n || previous_power!=power_down || (detect && !prev_detect);
+            rx_status<=detect ? 3'b011 : 0;
+            if (rst_n && (rate!=0 || (detect && power_down!=2))) $fatal(1,"Gen1 PHY command");
+        end
+        pipe_sideband bus(.clk,.rst_n,.link_up,.gen(trained_gen),.m2p,.p2m,.polarity);
+        pcie_controller #(.LANES(1),.MAX_PAYLOAD(512),.ROOT_PORT(ROOT_PORT),.ROOT_ID(16'h0008)) dut(
+            .clk,.rst_n,.enable(1'b1),.wake(1'b0),.phy_status,.rx_status,
+            .rx_elec_idle(stimulus[160]),.rx_valid(!stimulus[160] && power_down==0),
+            .rx_data_valid(1'b1),.rx_start_block(1'b0),.rx_header(2'b0),
+            .rx_data(stimulus[31:0]),.rx_k(stimulus[37:34]),
+            .tx_data,.tx_k,.tx_detect_rx(detect),.tx_elec_idle(tx_idle),.tx_data_valid(tx_step),
+            .power_down,.rate,.pclk_change_ok(1'b0),.clock_switched(1'b0),
+            .m2p,.p2m,.gen(trained_gen),.link_up,.dl_active,.errors,`APP_PORTS);
+        assign bad_tlp=dut.bad_tlp;
+        assign recovery_req=dut.recovery_req;
+    end else begin : stream
+        assign polarity=0;
+        assign tx_idle=0;
+        assign tx_step=1;
+        assign detect=0;
+        assign link_up=rst_n;
+        pcie_dl #(.LANES(1),.MAX_PAYLOAD(512),.CPL_DEPTH(64)) dl(
+            .clk,.rst_n,.link_up(rst_n),.in_l0(rst_n),.capture_data(rst_n),
+            .gen,.mps,.link_width(5'd1),.pclk_rate(5'(gen)-5'd1),.tx_k,
+            .symbol_step(rst_n),.tx_take(rst_n),.pause_req(1'b0),.block_offset(offset),.tx_data,
+            .rx_valid(rst_n),.block_start(offset==0),.os_boundary(1'b0),.rx_error(1'b0),
+            .rx_data(stimulus[31:0]),.rx_k(stimulus[37:34]),.feature_enable(1'b1),.extended_sync,
+            .dl_up,.dl_active,.feature_valid,.remote_features,.tx_valid,.tx_ready,.tx_tlp,.tx_dwords,
+            .rx_tlp_valid,.rx_ready,.rx_tlp,.rx_dwords,.pm_valid(1'b0),.pm_type(8'd0),
+            .block_tlp(1'b0),.ack_only(1'b0),.aspm_reject(1'b0),.outstanding,.recovery_req,
+            .bad_tlp,.bad_dllp,.protocol_error,.fc_error,.overflow,.malformed_tlp,
+            .replay_timeout,.replay_rollover,.framing_error);
+        pcie_tl #(.LANES(1),.MAX_PAYLOAD(512),.ROOT_PORT(ROOT_PORT),.ROOT_ID(16'h0008)) dut(
+            .clk,.rst_n,.tick_us(1'b0),.link_up(rst_n),.dl_up,.dl_active,.outstanding,.aspm_reject(1'b0),
+            .state(pcie_pkg::L0),.gen,.link_width(5'd1),.tx_precode(1'b0),
+            .feature_valid,.remote_features,.eq_status(12'hfff),.eq_event(3'b0),.enhanced_rx(2'b0),
+            .bw_event(2'b0),.gen2_deemphasis(1'b0),.retimers(2'b0),.lane_error(1'b0),
+            .parity_error(1'b0),.first_parity_error(1'b0),.second_parity_error(1'b0),
+            .trained_presets(15'h444),.margin_status(16'h9c38),.mps,.extended_sync,
+            .correctable(bad_tlp || bad_dllp || replay_timeout || replay_rollover || framing_error),
+            .fatal_error(protocol_error || fc_error || overflow || malformed_tlp),.errors,
+            .tx_valid,.tx_ready,.tx_tlp,.tx_dwords,.rx_tlp_valid,.rx_ready,.rx_tlp,.rx_dwords,
+            `APP_PORTS);
+    end
+`undef APP_PORTS
 
     always @(posedge clk) if (rst_n) begin
         offset<=offset+4;
@@ -94,7 +133,8 @@ module tb_peer #(parameter bit ROOT_PORT=0);
         repeat(4) @(negedge clk); rst_n=1;
         while ($fscanf(32'h80000000,"%h",stimulus)==1) begin
             #1;
-            $display("%09h %h %0d %h",{tx_k,tx_data},{bad_tlp,req_ready,irq_ready,dl_active},writes,result);
+            $display("%09h %h %0d %h",{tx_k,tx_data},
+                {polarity,tx_idle,tx_step,detect,link_up,bad_tlp,req_ready,irq_ready,dl_active},writes,result);
             $fflush();
             @(negedge clk);
         end

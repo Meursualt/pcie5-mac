@@ -36,7 +36,7 @@
 | §7.5.1.3、§6.12.1.1 | 32 位和 64 位窗口、命令位与单端口回指策略 | [tlp_pkg](../rtl/tl/pcie_tlp_pkg.sv)、[completer](../rtl/tl/pcie_completer.sv) | [windows](../sim/tb_windows.sv)、[controller](../sim/tb_controller.sv) |
 | §7.7.3、§7.7.5–6 | 逐通道预设、均衡请求、两级 Retimer 奇偶错误、带宽事件 | [config](../rtl/tl/pcie_config.sv)、[phy](../rtl/phy/pcie_phy.sv) | [lane_status](../sim/tb_lane_status.sv)、[eq_cache](../sim/tb_eq_cache.sv)、[controller](../sim/tb_controller.sv) |
 
-另有[独立参考端](peer.md)，从逻辑物理层与数据链路层的接口送入和接收线上字节。该场景执行 `python sim/peer.py`，由 Python 端控制流量、产生错误和核对结果。
+另有[独立参考端](peer.md)，执行 `python sim/peer.py` 从逻辑物理层与数据链路层的接口送入和接收线上字节。添加 `--pipe` 从 Gen1 ×1 的 Detect 开始，添加 `--root-port` 将受测端切到主机角色。Python 端控制流量、产生错误并核对结果。
 
 ## 应用范围
 

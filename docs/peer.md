@@ -37,4 +37,19 @@ python sim/peer.py --gen 5 --root-port
 
 两种角色均使用非对齐读验证 UR 的请求者、完成者、Tag、Byte Count 和 Lower Address。对照 Base 5.0 表 2-39，参考端直接保存原始字节偏移 17 和 41 作为预期值。实测 0.2.16 的 `get_lower_address()` 在这两个首字节偏移为 1 的例子中给出 16 和 40，因此这里独立检查该字段。
 
-本场景从已解扰的 ×1 数据流开始，侧重两类成帧、协议字段和事务行为。PHY、训练、加扰、均衡与实际协商速率见[双端 PIPE 场景](integration.md)。参考端的建模范围与正式 PCI-SIG 验收相互独立。
+## 从 PIPE 开始独立建链
+
+默认场景从已解扰的 ×1 数据流开始。加上 `--pipe` 后，Python 改为连接整个 `pcie_controller` 的 Gen1 ×1、32 位 Original PIPE 信号。测试 PHY 对接收端检测和电源命令返回 PhyStatus。参考端以自身发出的 TS1、TS2 和收到的有序集决定训练进度。PHY 通过 K 标志区分控制字符。独立加扰器使用附录 C.1 的初值和 §4.2.1.3 的输出递推关系。
+
+```sh
+python sim/peer.py --pipe
+python sim/peer.py --pipe --root-port
+python sim/peer.py --pipe --invert
+python sim/peer.py --pipe --root-port --invert
+```
+
+参考端仅通告 Gen1，RTL 仍具备 Gen5 能力。实测 EP 在 Polling 发送 1029 个 TS1 和 19 个 TS2，接受链路号 53、通道号 0。RP 发送 1024 个 TS1 和 19 个 TS2，分配链路号和通道号 0。两种角色在训练期间都观察到 13 个 SKP 有序集，后续分别执行上面的全部事务交互。
+
+`--invert` 用互补的 TS 标识模拟接收差分对接反。PHY 模型等到 RxPolarity 命令经过 20 拍才返回纠正后的符号。两个角色都在 Polling 结束前完成纠正，后续事务仍逐包核对。正常极性时也会检查误翻转。
+
+真实电气参数与互操作仍需硬件验收。本文的 Gen1 PIPE 采用 8b/10b 编解码之后的符号，其他速率的训练与均衡见[双端 PIPE 场景](integration.md)。

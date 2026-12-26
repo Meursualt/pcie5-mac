@@ -4,6 +4,7 @@
 
 | 版本 | 已交付功能 | 对应的模块功能测试或说明 |
 | --- | --- | --- |
+| v0.65.0 | 用时序归纳证明 1、2、4 个接收槽的序号、重复、损坏及累计 ACK/NAK 行为 | [形式验证](formal/sequence.sv)、[运行入口](formal/sequence.ys) |
 | v0.64.0 | 按定界符计算包边界，处理同拍好包与坏包、跨拍包头及提前作废 | [framer_cut](sim/tb_framer_cut.sv)、[数据链路层](docs/data-link.md)、[独立参考端](docs/peer.md) |
 | v0.63.0 | 独立 PIPE 对端验证两种角色的 D3hot、L1 及唤醒、反复确认间隔、关机消息和 L2/L3 Ready | [peer.py](sim/peer.py)、[tb_peer](sim/tb_peer.sv)、[使用说明](docs/peer.md) |
 | v0.62.0 | 收发共用通道映射，分开处理起始位置和反向接线，覆盖全部通道数和位宽组合 | [lane_map](sim/tb_lane_map.sv)、[逻辑物理层](docs/phy.md) |

@@ -10,6 +10,7 @@
 | v0.2.0 | 逐通道加扰、解扰、Gen5 预编码、直流平衡、训练序列、时钟补偿序列编解码 | [tb_codec](sim/tb_codec.sv)、[tb_os](sim/tb_os.sv) |
 | v0.3.0 | 端口间训练、通道反转与对齐、升降速、均衡 | [tb_link](sim/tb_link.sv)、[tb_detect](sim/tb_detect.sv)、[tb_equalizer](sim/tb_equalizer.sv) |
 | v0.3.1 | 按 PIPE 5.1 §2 修正 Gen5 时钟方向，加入多通道切频握手和逐通道消息总线模块 | [tb_pipe](sim/tb_pipe.sv)、[tb_pipe_bus](sim/tb_pipe_bus.sv)、[tb_link](sim/tb_link.sv) |
+| v0.4.0 | 两代编码的 TLP/DLLP 成帧、同拍多包接收、校验、撤销包和数据流结束 | [tb_frame](sim/tb_frame.sv) |
 
 ## PIPE 参数
 
@@ -54,4 +55,5 @@ vvp link.vvp
 - [PCI Express Base Specification 5.0 v1.0](https://pcisig.com/PCIExpress/Specs/Base/_5.0_1.0)，2019-05-22 版本。[2022-01-07 勘误](https://pcisig.com/PCIExpress/Errata/Base/_5.0)待逐项核对。
 - [Intel PIPE 5.1](https://www.intel.com/content/dam/www/public/us/en/documents/white-papers/phy-interface-pci-express-sata-usb30-architectures-3.1.pdf)，表 3-1、第 6 章、§8.2、§8.3、§8.6、§8.9、§8.19、§8.26 和第 10 章。
 - 通道编解码和有序集对应 Base 5.0 §4.2.1.3、§4.2.2.4–5、§4.2.4、§4.2.7、附录 C。
+- 包格式和数据完整性对应 Base 5.0 §3.5、§3.6、§4.2.1.2、§4.2.2.3。
 - [MIT 许可证](LICENSE)适用于本项目源码。规范文档由各发布方提供。

@@ -19,6 +19,7 @@ module pcie_phy_tx #(
     input  logic [LANES*PIPE_WIDTH-1:0] stream_data,
     input  logic [LANES*PIPE_WIDTH/8-1:0] stream_k,
     output logic stream_step, stream_last, pause_req,
+    output logic [3:0] block_offset,
     output logic finished,
     output logic [3:0] sent,
     output logic [LANES*PIPE_WIDTH-1:0] tx_data,
@@ -47,6 +48,7 @@ module pcie_phy_tx #(
                    short_set ? offset==4-B : offset==16-B;
     wire take_skip=step && first && send_skip && !need_exit;
     assign sent=first ? selected : current;
+    assign block_offset=offset;
     assign finished=step && last_word;
     assign stream_step=step && sent==OS_DATA;
     assign stream_last=last_word;

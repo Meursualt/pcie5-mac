@@ -20,7 +20,7 @@ module pcie_phy_rx #(
     output logic [LANES*80-1:0] last_ts,
     output logic [LANES*15-1:0] margin,
     output logic [LANES-1:0] margin_valid,
-    output logic stream_valid, block_start, rx_error,
+    output logic stream_valid, block_start, after_skp, rx_error,
     output logic [LANES*PIPE_WIDTH-1:0] stream_data,
     output logic [LANES*PIPE_WIDTH/8-1:0] stream_k
 );
@@ -28,7 +28,7 @@ module pcie_phy_rx #(
     localparam int B=PIPE_WIDTH/8;
     wire [LANES*PIPE_WIDTH-1:0] data;
     wire [LANES*B-1:0] keep, aligned;
-    wire [LANES-1:0] bad;
+    wire [LANES-1:0] bad, resume_marker;
     wire deskew_error;
     wire legacy=gen<3;
     for (genvar i=0;i<LANES;i++) begin : lane
@@ -66,11 +66,19 @@ module pcie_phy_rx #(
             else if (!capture_data || idle || deskew_error) started<=0;
             else if (start) started<=1;
         assign aligned[B*i+:B]=(started || start) ? keep[B*i+:B] : 0;
+        logic skipped;
+        wire skip=os_valid[i] && (os_kind[4*i+:4]==OS_SKP || os_kind[4*i+:4]==OS_CTL);
+        assign resume_marker[i]=!legacy && started && (skipped || skip);
+        always_ff @(posedge clk or negedge rst_n)
+            if (!rst_n) skipped<=0;
+            else if (!started || |keep[B*i+:B]) skipped<=0;
+            else if (skip) skipped<=1;
     end
     pcie_deskew #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH)) deskew(
         .clk,.rst_n,.clear(!capture_data),.active, .start_block(rx_start_block & {LANES{!legacy}}),
         .link_width,.lane_base,.reversed,.data_in(data),.data_k(legacy ? rx_k : {LANES*B{1'b0}}),
-        .keep(aligned),.valid(stream_valid),.block_start,.error(deskew_error),
+        .keep(aligned),.after_skp(resume_marker),.resumed(after_skp),
+        .valid(stream_valid),.block_start,.error(deskew_error),
         .data_out(stream_data),.k_out(stream_k));
     assign rx_error=deskew_error || |(bad & active);
 endmodule

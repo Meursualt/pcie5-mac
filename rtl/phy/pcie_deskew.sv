@@ -6,29 +6,31 @@ module pcie_deskew #(
     parameter int DEPTH=64
 ) (
     input  logic clk, rst_n, clear,
-    input  logic [LANES-1:0] active, start_block,
+    input  logic [LANES-1:0] active, start_block, after_skp,
     input  logic [4:0] link_width,
     input  logic [3:0] lane_base,
     input  logic reversed,
     input  logic [LANES*PIPE_WIDTH-1:0] data_in,
     input  logic [LANES*PIPE_WIDTH/8-1:0] data_k, keep,
-    output logic valid, block_start, error,
+    output logic valid, block_start, resumed, error,
     output logic [LANES*PIPE_WIDTH-1:0] data_out,
     output logic [LANES*PIPE_WIDTH/8-1:0] k_out
 );
     localparam int B=PIPE_WIDTH/8;
     localparam int A=$clog2(DEPTH);
-    wire [LANES-1:0] available, head, overflow;
+    wire [LANES-1:0] available, head, resume_marker, overflow;
     wire [LANES*PIPE_WIDTH-1:0] lanes;
     wire [LANES*B-1:0] codes;
     wire pop = !clear && |active && &(available | ~active);
-    wire mismatch = |(head & active) && |(~head & active);
+    wire mismatch = (|(head & active) && |(~head & active)) ||
+                    (|(resume_marker & active) && |(~resume_marker & active));
     assign error = |overflow || (pop && mismatch);
     assign valid = pop && !error;
     assign block_start = valid && |(head & active);
+    assign resumed = valid && |(resume_marker & active);
 
     for (genvar lane=0;lane<LANES;lane++) begin : fifo
-        logic [9:0] mem [0:DEPTH-1];
+        logic [10:0] mem [0:DEPTH-1];
         logic [A-1:0] wp, rp;
         logic [A:0] level;
         wire [B-1:0] mask=keep[B*lane+:B];
@@ -37,6 +39,7 @@ module pcie_deskew #(
         assign overflow[lane]=!clear && active[lane] && used>DEPTH;
         assign available[lane]=level>=B;
         assign head[lane]=mem[rp][9];
+        assign resume_marker[lane]=mem[rp][10];
         for (genvar i=0;i<B;i++) begin : queue
             wire [A-1:0] index=rp+A'(i);
             wire [A-1:0] dest=wp+A'($countones(mask & B'((1<<i)-1)));
@@ -45,7 +48,8 @@ module pcie_deskew #(
             assign codes[J]=mem[index][8];
             always_ff @(posedge clk)
                 if (active[lane] && mask[i])
-                    mem[dest]<={i==0 && start_block[lane],data_k[J],data_in[8*J+:8]};
+                    mem[dest]<={i==0 && after_skp[lane],i==0 && start_block[lane],
+                                data_k[J],data_in[8*J+:8]};
         end
         always_ff @(posedge clk or negedge rst_n) begin
             if (!rst_n) begin wp<=0; rp<=0; level<=0; end

@@ -85,7 +85,31 @@ module tb_pipe_bus;
         phy_write(8'ha,34,1);
         if (!eval_done || eval_good) $fatal(1,"second FOM");
         cycle(0,8'h50);
-        $display("PASS PIPE bus: atomic TX, simultaneous RX, ACK stalls, reads, FOM and reset");
+        eval_req=0;
+        cycle(0,0); cycle(0,8'h20); cycle(0,6); cycle(0,2); cycle(8'h50,0);
+        // Withdraw the first candidate while the PHY still owes an
+        // acknowledgement. Its delayed high score belongs to neither retry.
+        eval_req=1;
+        cycle(0,0); cycle(0,8'h20); cycle(0,6); cycle(0,3);
+        eval_req=0; cycle(0,0);
+        eval_req=1; cycle(0,0);
+        phy_write(8'ha,200,1);
+        if (eval_done) $fatal(1,"cancel before ACK");
+        cycle(0,8'h50); cycle(8'h50,0);
+        cycle(0,0); cycle(0,8'h20); cycle(0,6); cycle(0,2); cycle(8'h50,0);
+        cycle(0,0); cycle(0,8'h20); cycle(0,6); cycle(0,3); cycle(8'h50,0);
+        // This time issue the deassertion before the stale result arrives.
+        eval_req=0;
+        cycle(0,0); cycle(0,8'h20); cycle(0,6); cycle(0,2); cycle(8'h50,0);
+        eval_req=1;
+        repeat(3) cycle(0,0);
+        phy_write(8'ha,180,1);
+        if (eval_done) $fatal(1,"cancel after ACK");
+        cycle(0,8'h50);
+        cycle(0,0); cycle(0,8'h20); cycle(0,6); cycle(0,3); cycle(8'h50,0);
+        phy_write(8'ha,15,1);
+        if (!eval_done || eval_good) $fatal(1,"new candidate score lost");
+        $display("PASS PIPE bus: atomic TX, simultaneous RX, ACK stalls, reads, FOM abort and restart");
         $finish;
     end
 endmodule

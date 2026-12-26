@@ -1,14 +1,20 @@
 module tb_controller #(
-    parameter int N=1, CONNECTED=N, W=32, G=5, FLOOR=62500, MANAGE=0,
+    parameter int N=1, RP_LANES=N, EP_LANES=N,
+    parameter int CONNECTED=RP_LANES<EP_LANES ? RP_LANES : EP_LANES,
+    parameter int W=32, G=5, FLOOR=62500, MANAGE=0,
+    parameter int RP_MAX=G, EP_MAX=G,
     parameter int F1=0, F2=0, F3=0, F4=0,
     parameter bit ALL_RATES=0, EQ_REPAIR=0, SEQUENTIAL=0, FAULT=0, WIRE_ERRORS=0,
-    parameter bit REVERSE=0, TRACE=0, POWER=1, STRESS=0, EQ_CHANGE=0
+    parameter bit REVERSE=0, TRACE=0, POWER=1, STRESS=0, EQ_CHANGE=0,
+    parameter bit RP_PRECODE=!EQ_CHANGE, EP_PRECODE=!EQ_CHANGE, RETRY_EQ=0
 );
     import pcie_pkg::*;
     import pcie_tlp_pkg::*;
-    localparam int D=N*W, B=D/8;
+    localparam int COMMON=RP_MAX<EP_MAX ? RP_MAX : EP_MAX;
+    localparam int PINS=RP_LANES>EP_LANES ? RP_LANES : EP_LANES;
+    localparam int D=PINS*W, B=D/8;
     localparam int BAD_LANE=CONNECTED>=4 ? 2 : CONNECTED-1;
-    localparam logic [N-1:0] ATTACHED={N{1'b1}}>>(N-CONNECTED);
+    localparam logic [PINS-1:0] ATTACHED={PINS{1'b1}}>>(PINS-CONNECTED);
     localparam int SCALE=(32/W)*((F1>FLOOR ? F1 : FLOOR)/62500);
     localparam logic [63:0] BASE=64'h1_90000000;
     bit clk, rst_n, wake, turn_off, csr_write, irq;
@@ -22,10 +28,10 @@ module tb_controller #(
     bit [1023:0] req_data[2];
     wire [1:0] link, l0, dl, req_ready, req_error, rsp_valid, rsp_last, irq_ready, ack, d3;
     wire [1:0] root_irq;
-    wire [N-1:0] detect[2], tx_idle[2], tx_valid[2], tx_start[2];
+    wire [PINS-1:0] detect[2], tx_idle[2], tx_valid[2], tx_start[2];
     wire [D-1:0] tx_data[2];
     wire [B-1:0] tx_k[2];
-    wire [N*2-1:0] tx_header[2];
+    wire [PINS*2-1:0] tx_header[2];
     wire [3:0] rate[2], power[2], errors[2];
     wire [5:0] state[2];
     wire [2:0] gen[2], rsp_status[2];
@@ -45,19 +51,36 @@ module tb_controller #(
     int eq_entries[2];
     always #5 clk=!clk;
     for (genvar p=0;p<2;p++) begin : port
-        localparam int R=1-p;
-        localparam logic [N-1:0] PRESENT=p==1 && REVERSE ? ATTACHED<<(N-CONNECTED) : ATTACHED;
-        wire [N-1:0] phy_status, rx_valid, rx_data_valid, rx_start, rx_idle;
-        wire [N-1:0] pclk_change_ok, pclk_change_ack;
+        localparam int R=1-p, L=p==0 ? RP_LANES : EP_LANES;
+        // The channel is sized to the larger port. Reversed cabling
+        // starts at the highest numbered pin on the Endpoint.
+        localparam int S=p==1 && REVERSE ? PINS-L : 0;
+        localparam int K=W/8;
+        localparam logic [PINS-1:0] PRESENT=p==1 && REVERSE ? ATTACHED<<(PINS-CONNECTED) : ATTACHED;
+        localparam logic [L-1:0] LOCAL_PRESENT=PRESENT[S+:L];
+        wire [L-1:0] det, idle, send, start, clock_ack;
+        wire [L*W-1:0] data;
+        wire [L*K-1:0] keys;
+        wire [L*2-1:0] header;
+        assign detect[p]=PINS'(det)<<S;
+        assign tx_idle[p]=~(PINS'({~idle})<<S);
+        assign tx_valid[p]=PINS'(send)<<S;
+        assign tx_start[p]=PINS'(start)<<S;
+        assign tx_data[p]=D'(data)<<(S*W);
+        assign tx_k[p]=B'(keys)<<(S*K);
+        assign tx_header[p]=(2*PINS)'(header)<<(2*S);
+        wire [PINS-1:0] phy_status, rx_valid, rx_data_valid, rx_start, rx_idle;
+        wire [PINS-1:0] pclk_change_ok, pclk_change_ack;
+        assign pclk_change_ack=PINS'(clock_ack)<<S;
         wire [4:0] pclk_rate;
         wire clock_request;
         logic clock_switched;
         always @(posedge clk) clock_switched<=clock_request;
-        wire [N*3-1:0] rx_status;
+        wire [PINS*3-1:0] rx_status;
         wire [D-1:0] rx_data;
         wire [B-1:0] rx_k;
-        wire [N*2-1:0] rx_header;
-        wire [N*8-1:0] m2p,p2m;
+        wire [PINS*2-1:0] rx_header;
+        wire [L*8-1:0] m2p,p2m;
         wire [D-1:0] channel_data, training_data;
         wire [B-1:0] channel_keys;
         if (p==1 && EQ_CHANGE) begin : change_preset
@@ -69,7 +92,7 @@ module tb_controller #(
                 if (!tx_idle[R][0] && tx_valid[R][0]) begin
                     if (tx_start[R][0]) begin
                         offset<=W;
-                        change<=stage==0 && gen[R]==G && state[R]==RC_LOCK && port[0].dut.phy.eq_done[G-3] &&
+                        change<=stage==0 && gen[R]==COMMON && state[R]==RC_LOCK && port[0].dut.phy.eq_done[COMMON-3] &&
                                 tx_header[R][1:0]==HDR_OS && tx_data[R][7:0]==TS1;
                     end else offset<=offset+W;
                 end
@@ -83,7 +106,7 @@ module tb_controller #(
             // return Ack. Apply the error after scrambling and precoding.
             localparam int INDEX=p==1 ? 32 : 4;
             localparam int BEAT=INDEX/(CONNECTED*W/8);
-            localparam int PIN=p==0 && REVERSE ? N-1-INDEX%CONNECTED : INDEX%CONNECTED;
+            localparam int PIN=p==0 && REVERSE ? PINS-1-INDEX%CONNECTED : INDEX%CONNECTED;
             localparam int POS=PIN*W+8*((INDEX/CONNECTED)%(W/8));
             int left;
             wire first=p==1 ? ((stage==14 && !flipped[p]) || stage==17) && port[R].dut.dl.retry.fresh :
@@ -110,26 +133,40 @@ module tb_controller #(
         bit [1023:0] mem_rdata;
         bit [31:0] ram[0:1023];
         wire mem_ready=cycles%7!=1 && cycles%7!=3;
-        pipe_channel #(.N(N),.W(W),.REVERSE(REVERSE),.HANDSHAKE_ALL_RATES(ALL_RATES)) channel(
+        pipe_channel #(.N(PINS),.W(W),.REVERSE(REVERSE),.HANDSHAKE_ALL_RATES(ALL_RATES)) channel(
             .clk,.rst_n,.wake,.present(PRESENT),.local_rate(rate[p]),.local_power(power[p]),
             .pclk_rate,.pclk_change_ok,.pclk_change_ack,
             .remote_rate(rate[R]),.remote_power(power[R]),.detect(detect[p]),
             .tx_idle(tx_idle[R]),.tx_valid(tx_valid[R]),.tx_start(tx_start[R]),
-            .tx_header(tx_header[R]),.tx_data(channel_data),.tx_k(channel_keys),.eval_req({N{1'b0}}),
+            .tx_header(tx_header[R]),.tx_data(channel_data),.tx_k(channel_keys),.eval_req({PINS{1'b0}}),
             .phy_status,.rx_valid,.rx_data_valid,.rx_start,.rx_idle,.rx_status,.rx_data,.rx_k,.rx_header);
-        for (genvar j=0;j<N;j++) begin : lane
-            pipe_sideband bus(.clk,.rst_n,.m2p(m2p[j*8+:8]),.p2m(p2m[j*8+:8]));
+        for (genvar j=0;j<L;j++) begin : lane
+            localparam bit TUNE=j==(p==1 && REVERSE ? L-1 : 0);
+            localparam int FAILS=RETRY_EQ && TUNE ? p+1 : 0;
+            pipe_sideband #(.REJECT_EVALS(FAILS)) bus(
+                .clk,.rst_n,.m2p(m2p[j*8+:8]),.p2m(p2m[j*8+:8]));
+            if (RETRY_EQ && LOCAL_PRESENT[j]) begin : tuning
+                localparam logic [17:0] EXPECTED=!TUNE ? {6'd0,6'd40,6'd0} :
+                    p==0 ? {6'd0,6'd35,6'd5} : {6'd0,6'd36,6'd4};
+                always @(posedge clk) if (l0[p] && gen[p]==5 &&
+                    (bus.evaluations!=FAILS+1 || bus.taps!==EXPECTED))
+                    $fatal(1,"p%0d lane%0d FOM count %0d taps %h expected %h",
+                        p,j,bus.evaluations,bus.taps,EXPECTED);
+            end
         end
-        pcie_controller #(.LANES(N),.PIPE_WIDTH(W),.MAX_GEN(G),.PCLK_MIN_KHZ(FLOOR),
+        pcie_controller #(.LANES(L),.PIPE_WIDTH(W),.MAX_GEN(p==0 ? RP_MAX : EP_MAX),.PCLK_MIN_KHZ(FLOOR),
             .PCLK_GEN1_KHZ(F1),.PCLK_GEN2_KHZ(F2),.PCLK_GEN3_KHZ(F3),.PCLK_GEN4_KHZ(F4),
             .HANDSHAKE_ALL_RATES(ALL_RATES),
-            .ROOT_PORT(p==0),.REQUEST_PRECODE(!EQ_CHANGE)) dut(
+            .ROOT_PORT(p==0),.REQUEST_PRECODE(p==0 ? RP_PRECODE : EP_PRECODE)) dut(
             .clk,.rst_n,.enable(1'b1),.wake(1'b0),
-            .phy_status,.rx_valid,.rx_data_valid,.rx_start_block(rx_start),.rx_elec_idle(rx_idle),
-            .pclk_rate,.pclk_change_ok,.pclk_change_ack,.clock_request,.clock_switched,
-            .rx_header,.rx_data,.rx_k,.rx_status,.tx_data(tx_data[p]),.tx_k(tx_k[p]),
-            .tx_header(tx_header[p]),.tx_detect_rx(detect[p]),.tx_elec_idle(tx_idle[p]),
-            .tx_data_valid(tx_valid[p]),.tx_start_block(tx_start[p]),.power_down(power[p]),.rate(rate[p]),
+            .phy_status(phy_status[S+:L]),.rx_valid(rx_valid[S+:L]),.rx_data_valid(rx_data_valid[S+:L]),
+            .rx_start_block(rx_start[S+:L]),.rx_elec_idle(rx_idle[S+:L]),
+            .pclk_rate,.pclk_change_ok(pclk_change_ok[S+:L]),.pclk_change_ack(clock_ack),
+            .clock_request,.clock_switched,
+            .rx_header(rx_header[2*S+:2*L]),.rx_data(rx_data[S*W+:L*W]),.rx_k(rx_k[S*K+:L*K]),
+            .rx_status(rx_status[3*S+:3*L]),.tx_data(data),.tx_k(keys),
+            .tx_header(header),.tx_detect_rx(det),.tx_elec_idle(idle),
+            .tx_data_valid(send),.tx_start_block(start),.power_down(power[p]),.rate(rate[p]),
             .m2p,.p2m,.state(state[p]),.gen(gen[p]),.link_width(width[p]),.link_up(link[p]),
             .in_l0(l0[p]),.dl_active(dl[p]),.d3hot(d3[p]),
             .csr_write(csr_write && p==0),.csr_addr,.csr_be(4'hf),.csr_wdata,.csr_rdata(csr_rdata[p]),
@@ -145,14 +182,16 @@ module tb_controller #(
             .turn_off_ack(ack[p]),.bdf(bdf[p]),.bar0(bar0[p]),.errors(errors[p]));
         always @(posedge clk) begin
             if (dut.dl.tx_grant && dut.dl.send_control && !saw_control[p]) begin
-                if (G>=3 && gen[p]!=G) $fatal(1,"DLLP before autonomous EQ completed");
-                if (p==1 && G>=3 && !saw_control[0]) $fatal(1,"EP sent first DLLP");
+                if (COMMON>=3 && gen[p]!=COMMON) $fatal(1,"DLLP before autonomous EQ completed");
+                if (p==1 && COMMON>=3 && !saw_control[0]) $fatal(1,"EP sent first DLLP");
                 saw_control[p]<=1;
             end
             if (state[p]==EQ1 && dut.phy.training.ticks==0 && dut.phy.training.prescale==0)
                 eq_entries[p]++;
             if (l0[p]) begin
-                if (dut.phy.active!==PRESENT || (tx_idle[p] & ~PRESENT)!==~PRESENT)
+                if (gen[p]==5 && dut.tx_precode!==(p==0 ? EP_PRECODE : RP_PRECODE))
+                    $fatal(1,"p%0d transmitter precoding",p);
+                if (dut.phy.active!==LOCAL_PRESENT || (idle & ~LOCAL_PRESENT)!==~LOCAL_PRESENT)
                     $fatal(1,"active lanes p%0d mask %b idle %b",p,dut.phy.active,tx_idle[p]);
                 case (gen[p])
                     1: if (F1 && (62500<<pclk_rate)!=F1) $fatal(1,"G1 clock");
@@ -228,10 +267,10 @@ module tb_controller #(
         repeat(5) @(negedge clk); wake=0;
         if (SEQUENTIAL) csr(12'h1a8,1);
         if (EQ_CHANGE) csr(12'h124,2);
-        wait (&dl && &l0 && gen[0]==G && gen[1]==G);
+        wait (&dl && &l0 && gen[0]==COMMON && gen[1]==COMMON);
         @(negedge clk);
         if (width[0]!==CONNECTED || width[1]!==CONNECTED) $fatal(1,"width");
-        if (G>=3 && (!(&saw_control) || eq_entries[0]!=(G==5 && !SEQUENTIAL ? 1 : G-2) ||
+        if (COMMON>=3 && (!(&saw_control) || eq_entries[0]!=(COMMON==5 && !SEQUENTIAL ? 1 : COMMON-2) ||
             eq_entries[0]!=eq_entries[1])) $fatal(1,"initial EQ count %0d/%0d",eq_entries[0],eq_entries[1]);
         stage=1;
         csr(12'h018,32'h00010100); csr(12'h024,32'h90019001);
@@ -239,13 +278,13 @@ module tb_controller #(
         cfg(0,0,32'h00051234); cfg(1,12'h010,'1); cfg(0,12'h010,32'hfffff00c);
         cfg(1,12'h010,BASE[31:0]); cfg(1,12'h014,BASE[63:32]); cfg(1,4,6);
         if (bar0[1]!==BASE || bdf[1]!==16'h0100) $fatal(1,"BAR or BDF");
-        if (G==2) cfg(0,12'h090,32'h00010002);
+        if (COMMON==2) cfg(0,12'h090,32'h00010000 | EP_MAX);
         if (EQ_CHANGE) begin
-            csr_addr=G==3 ? 12'h090 : G==4 ? 12'h16c : 12'h1ac;
+            csr_addr=COMMON==3 ? 12'h090 : COMMON==4 ? 12'h16c : 12'h1ac;
             #1;
-            if (!root_irq[0] || !csr_rdata[0][G==3 ? 21 : 4])
-                $fatal(1,"missing equalization request G%0d status=%h",G,csr_rdata[0]);
-            cfg(0,csr_addr,G==3 ? 32'h003e0003 : G==4 ? 32'h1f : 32'h5f);
+            if (!root_irq[0] || !csr_rdata[0][COMMON==3 ? 21 : 4])
+                $fatal(1,"missing equalization request COMMON%0d status=%h",COMMON,csr_rdata[0]);
+            cfg(0,csr_addr,COMMON==3 ? 32'h003e0003 : COMMON==4 ? 32'h1f : 32'h5f);
             if (EQ_REPAIR) begin
                 int old_count;
                 old_count=eq_entries[0];
@@ -254,9 +293,9 @@ module tb_controller #(
                 csr_addr=12'h124; #1;
                 if (csr_rdata[0]!=2 || eq_entries[0]!=old_count+1 || eq_entries[1]!=eq_entries[0])
                     $fatal(1,"EQ redo count or command");
-                cfg(0,G==3 ? 12'h090 : G==4 ? 12'h16c : 12'h1ac,
-                    G==3 ? 32'h001e0003 : G==4 ? 32'h0f : 32'h4f);
-            end else csr(csr_addr,G==3 ? 32'h00200000 : 16);
+                cfg(0,COMMON==3 ? 12'h090 : COMMON==4 ? 12'h16c : 12'h1ac,
+                    COMMON==3 ? 32'h001e0003 : COMMON==4 ? 32'h0f : 32'h4f);
+            end else csr(csr_addr,COMMON==3 ? 32'h00200000 : 16);
             if (root_irq[0]) $fatal(1,"equalization interrupt remained");
         end
         stage=2;
@@ -270,7 +309,7 @@ module tb_controller #(
         irq=1; do @(posedge clk); while (!irq_ready[1]);
         @(negedge clk); irq=0; wait(msi_seen==1); @(negedge clk);
         stage=4;
-        if (G>=4) begin
+        if (COMMON>=4) begin
             cfg(1,12'h1e8,32'h880e); // Report Capabilities, Receiver 6
             cfg(0,12'h1e8,32'h170e880e);
             cfg(1,12'h1e8,32'h061e);
@@ -301,7 +340,7 @@ module tb_controller #(
             inject_idle=1; @(negedge clk); inject_idle=0;
             wait(!l0[1]); wait(&l0); repeat(4) @(negedge clk);
             if (frame_faults!=1 || !(&dl)) $fatal(1,"framing error recovery");
-            cfg(0,12'h128,1<<(REVERSE ? N-1-BAD_LANE : BAD_LANE));
+            cfg(0,12'h128,1<<(REVERSE ? EP_LANES-1-BAD_LANE : BAD_LANE));
             cfg(1,12'h128,'1); cfg(0,12'h128,0);
             issue(0,MWR,BASE+64,4,pattern); issue(0,MRD,BASE+64,4,0);
             receive_data(0,4,1,pattern[127:0]);
@@ -322,19 +361,19 @@ module tb_controller #(
                 receive_data(0,32,1,pattern+pass);
                 wait(!port[1].dut.outstanding); repeat(8) @(negedge clk);
             end
-            if (G>=3) begin
+            if (COMMON>=3) begin
                 // A flipped pre-coded bit changes two data bits before
                 // parity is computed. At the other rates it changes one.
                 logic [11:0] status_addr;
                 logic [31:0] ep_mask, rp_mask;
-                status_addr=G==3 ? 12'h128 : 12'h170;
-                ep_mask=G==5 && !EQ_CHANGE ? 0 : 1<<(REVERSE ? N-1 : 0);
-                rp_mask=G==5 && !EQ_CHANGE ? 0 : 1<<(4%CONNECTED);
+                status_addr=COMMON==3 ? 12'h128 : 12'h170;
+                ep_mask=COMMON==5 && EP_PRECODE ? 0 : 1<<(REVERSE ? EP_LANES-1 : 0);
+                rp_mask=COMMON==5 && RP_PRECODE ? 0 : 1<<(4%CONNECTED);
                 cfg(0,status_addr,ep_mask);
                 csr_addr=status_addr; #1;
                 if (csr_rdata[0]!==rp_mask) $fatal(1,"RP parity %h expected %h",csr_rdata[0],rp_mask);
                 @(negedge clk);
-                if (G>=4) begin
+                if (COMMON>=4) begin
                     cfg(0,12'h174,ep_mask);
                     cfg(0,12'h178,ep_mask);
                 end
@@ -357,12 +396,12 @@ module tb_controller #(
             wait(!l0[0]); wait(&l0 && &dl); repeat(2) @(negedge clk);
             if (!csr_rdata[0][30]) $fatal(1,"retrain management status");
             issue(0,MRD,BASE+128,32,0); receive_data(0,32,1,pattern);
-            if (G>1) begin
+            if (COMMON>1) begin
                 stage=9;
                 csr(12'h090,MANAGE==4 ? 33 : 1);
                 if (MANAGE==4) begin
                     repeat(20) @(negedge clk);
-                    if (!(&l0) || gen[0]!=G) $fatal(1,"ignored autonomous speed disable");
+                    if (!(&l0) || gen[0]!=COMMON) $fatal(1,"ignored autonomous speed disable");
                 end
                 csr(12'h070,32'h20);
                 wait(&l0 && gen[0]==1 && gen[1]==1); @(negedge clk);
@@ -395,13 +434,13 @@ module tb_controller #(
                 int before_return;
                 before_return=eq_entries[0];
                 stage=12;
-                csr(12'h090,MANAGE==4 ? G+32 : G);
+                csr(12'h090,MANAGE==4 ? COMMON+32 : COMMON);
                 if (MANAGE==4) begin
                     repeat(20) @(negedge clk);
                     if (!(&l0) || gen[0]!=1) $fatal(1,"uncommanded speed increase");
                 end
                 csr(12'h070,32);
-                wait(&l0 && gen[0]==G && gen[1]==G); repeat(8) @(negedge clk);
+                wait(&l0 && gen[0]==COMMON && gen[1]==COMMON); repeat(8) @(negedge clk);
                 if (eq_entries[0]!=before_return || eq_entries[1]!=before_return)
                     $fatal(1,"discarded cached settings");
                 issue(0,MRD,BASE+128,32,0); receive_data(0,32,1,pattern);
@@ -429,14 +468,14 @@ module tb_controller #(
         end
         if (msi_seen!=1) $fatal(1,"MSI count");
         $display("PASS controller Gen%0d x%0d W%0d reverse=%b: enumeration, BAR, RCB, DMA, MSI, margin=%b, PM=%b stress=%b management=%0d",
-                 G,CONNECTED,W,REVERSE,G>=4,POWER,STRESS,MANAGE);
+                 COMMON,CONNECTED,W,REVERSE,COMMON>=4,POWER,STRESS,MANAGE);
         $finish;
     end
     always @(posedge clk) begin
         cycles<=cycles+1;
         if (cycles>1800000*SCALE || cycles-last_progress>
             (state[0]==DET_WAIT || state[1]==DET_WAIT ? 760000 : stage==10 ? 140000 : 18000)*SCALE)
-            $fatal(1,"stage=%0d, states=%0d/%0d G=%0d/%0d FC=%0d/%0d PM=%0d/%0d TLP valid=%b/%b outstanding=%b/%b",
+            $fatal(1,"stage=%0d, states=%0d/%0d Gen=%0d/%0d FC=%0d/%0d PM=%0d/%0d TLP valid=%b/%b outstanding=%b/%b",
                 stage,state[0],state[1],gen[0],gen[1],port[0].dut.dl.flow.state,port[1].dut.dl.flow.state,
                 port[0].dut.pm.phase,port[1].dut.pm.phase,port[0].dut.tx_valid,port[1].dut.tx_valid,
                 port[0].dut.outstanding,port[1].dut.outstanding);

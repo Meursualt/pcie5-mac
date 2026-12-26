@@ -1,6 +1,6 @@
 // Model the PHY side of a lane's PIPE message bus. Handle committed
 // register groups, return FOM and acknowledge margin start/change/stop.
-module pipe_sideband(
+module pipe_sideband #(parameter int REJECT_EVALS=0) (
     input logic clk, rst_n,
     input logic [7:0] m2p,
     output logic [7:0] p2m
@@ -12,12 +12,15 @@ module pipe_sideband(
     bit [7:0] control0, control1, old0, old1;
     bit [3:0] left;
     bit [71:0] response;
+    int evaluations;
+    bit [17:0] taps;
+    bit evaluating;
     wire [7:0] next0=addr==0 ? m2p : control0;
     wire [7:0] next1=addr==1 ? m2p : control1;
     always @(posedge clk) begin
         if (!rst_n) begin
             phase<=0; ack<=0; fom<=0; report<=0; clear<=0; waiting<=0;
-            group<=0;
+            group<=0; evaluations<=0; taps<=1; evaluating<=0;
             left<=0; p2m<=0; control0<=0; control1<=0; old0<=0; old1<=0;
         end else begin
             case (phase)
@@ -29,11 +32,20 @@ module pipe_sideband(
                     phase<=0;
                     if (addr==0) control0<=m2p;
                     if (addr==1) control1<=m2p;
+                    if (addr==12'h402) taps[5:0]<=m2p[5:0];
+                    if (addr==12'h403) taps[11:6]<=m2p[5:0];
+                    if (addr==12'h404) taps[17:12]<=m2p[5:0];
                     if (addr<=1 && !commit) group[addr[0]]<=1;
                     if (commit) begin
                         group<=0;
                         ack<=1;
-                        if (addr==6 && m2p[0]) fom<=1;
+                        if (addr==6) begin
+                            evaluating<=m2p[0];
+                            if (m2p[0]) begin
+                                if (evaluating || !m2p[1]) $fatal(1,"missing evaluation handshake");
+                                fom<=1; evaluations<=evaluations+1;
+                            end
+                        end
                         if (addr<=1) begin
                             old0<=next0; old1<=next1;
                             if (next0[0]!=old0[0] || next1!=old1) begin
@@ -57,7 +69,8 @@ module pipe_sideband(
             else if (!waiting && (fom || clear || report)) begin
                 waiting<=1;
                 if (fom) begin
-                    response<=24'hc80a20; left<=3; fom<=0;
+                    response<=(evaluations<=REJECT_EVALS) ? 24'h000a20 : 24'hc80a20;
+                    left<=3; fom<=0;
                 end else if (report) begin
                     response<=72'h010020_000210_000110; left<=9; report<=0;
                 end else begin

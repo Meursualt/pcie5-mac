@@ -1,6 +1,9 @@
-// A Python link partner sends one little-endian x1 PIPE data word per
-// clock. Select the full controller or its post-descrambler boundary.
-module tb_peer #(parameter bit ROOT_PORT=0, PIPE=0, PRECODE=0);
+// One little-endian 32-bit PIPE word per lane and per PCLK.
+// The alternative x1 test starts at the post-descrambler boundary.
+module tb_peer #(
+    parameter bit ROOT_PORT=0, PIPE=0, PRECODE=0, REVERSE=0,
+    parameter int LANES=1
+);
     timeunit 1ps;
     timeprecision 1ps;
     import pcie_pkg::*;
@@ -9,10 +12,11 @@ module tb_peer #(parameter bit ROOT_PORT=0, PIPE=0, PRECODE=0);
     bit [3:0] offset;
     // Data and K flags share the command word with an application
     // request. This keeps the packet clock entirely controlled by the peer.
-    bit [163:0] stimulus;
+    bit [163+36*LANES:0] stimulus;
+    wire [36*LANES-1:0] output_lanes;
     bit [2:0] gen;
-    wire [31:0] tx_data;
-    wire [3:0] tx_k;
+    wire [32*LANES-1:0] tx_data;
+    wire [4*LANES-1:0] tx_k;
     wire [2:0] mps, tx_valid, tx_ready, rx_tlp_valid, rx_ready;
     wire [3*T-1:0] tx_tlp, rx_tlp;
     wire [32:0] tx_dwords, rx_dwords;
@@ -65,7 +69,18 @@ module tb_peer #(parameter bit ROOT_PORT=0, PIPE=0, PRECODE=0);
         wire clock_request, pclk_change_ack;
         bit pclk_change_ok, clock_switched;
         assign switch_now=clock_request && clock_switched;
-        wire [7:0] m2p, p2m;
+        wire [8*LANES-1:0] m2p, p2m;
+        wire [32*LANES-1:0] rx_data;
+        wire [4*LANES-1:0] rx_k;
+        wire [2*LANES-1:0] headers;
+        wire [LANES-1:0] idle, step, start, detecting, invert, clock_ack;
+        assign tx_header=headers[1:0];
+        assign tx_idle=idle[0];
+        assign tx_step=step[0];
+        assign tx_start_block=start[0];
+        assign detect=detecting[0];
+        assign polarity=invert[0];
+        assign pclk_change_ack=clock_ack[0];
         wire [2:0] trained_gen;
         bit [3:0] previous_power, previous_rate;
         bit prev_detect, phy_status;
@@ -80,7 +95,7 @@ module tb_peer #(parameter bit ROOT_PORT=0, PIPE=0, PRECODE=0);
         always @(posedge clk) begin
             if (!rst_n || stimulus[160]) eios_seen<=0;
             else if (rate>=2 && |stimulus[163:162])
-                eios_seen<=stimulus[163:162]==1 && stimulus[31:0]==32'h66666666;
+                eios_seen<=stimulus[163:162]==1 && rx_data[31:0]==32'h66666666;
             previous_power<=power_down;
             previous_rate<=rate;
             prev_detect<=detect;
@@ -105,24 +120,37 @@ module tb_peer #(parameter bit ROOT_PORT=0, PIPE=0, PRECODE=0);
                 end
             end
         end
-        pipe_sideband bus(.clk,.rst_n,.link_up,.gen(trained_gen),.m2p,.p2m,.polarity);
-        always @(posedge clk) if (dl_active && trained_gen>=3) begin
-            if (bus.taps!=={6'd0,6'd35,6'd5} || bus.evaluations[trained_gen]!=1)
-                $fatal(1,"P6 or receiver evaluation missing, taps=%h",bus.taps);
+        for (genvar i=0;i<LANES;i++) begin : lane
+            localparam int J=REVERSE ? LANES-1-i : i;
+            assign {rx_k[4*i+:4],rx_data[32*i+:32]}=stimulus[164+36*J+:36];
+            assign output_lanes[36*J+:36]={tx_k[4*i+:4],tx_data[32*i+:32]};
+            pipe_sideband bus(.clk,.rst_n,.link_up,.gen(trained_gen),
+                .m2p(m2p[8*i+:8]),.p2m(p2m[8*i+:8]),.polarity(invert[i]));
+            always @(posedge clk) if (rst_n) begin
+                if ({idle[i],step[i],start[i],detecting[i],invert[i],clock_ack[i]}!==
+                    {tx_idle,tx_step,tx_start_block,detect,polarity,pclk_change_ack})
+                    $fatal(1,"inconsistent lane %0d PIPE signals",J);
+                if (tx_start_block && headers[2*i+:2]!==tx_header) $fatal(1,"lane %0d header",J);
+                if (dl_active && trained_gen>=3 &&
+                    (bus.taps!=={6'd0,6'd35,6'd5} || bus.evaluations[trained_gen]!=1))
+                    $fatal(1,"P6 or evaluation missing on lane %0d, taps=%h",J,bus.taps);
+            end
         end
-        pcie_controller #(.LANES(1),.MAX_PAYLOAD(512),.ROOT_PORT(ROOT_PORT),
+        pcie_controller #(.LANES(LANES),.MAX_PAYLOAD(512),.ROOT_PORT(ROOT_PORT),
             .REQUEST_PRECODE(PRECODE),.ROOT_ID(16'h0008)) dut(
-            .clk,.rst_n,.enable(1'b1),.wake(1'b0),.phy_status,.rx_status,
-            .rx_elec_idle(stimulus[160]),.rx_valid(!stimulus[160] && power_down==0),
-            .rx_data_valid(!stimulus[161]),.rx_start_block(|stimulus[163:162]),.rx_header(stimulus[163:162]),
-            .rx_data(stimulus[31:0]),.rx_k(stimulus[37:34]),
-            .tx_data,.tx_k,.tx_detect_rx(detect),.tx_elec_idle(tx_idle),.tx_data_valid(tx_step),
-            .tx_start_block,.tx_header,
-            .power_down,.rate,.pclk_rate,.pclk_change_ok,.clock_switched,.clock_request,.pclk_change_ack,
+            .clk,.rst_n,.enable(1'b1),.wake(1'b0),.phy_status({LANES{phy_status}}),.rx_status({LANES{rx_status}}),
+            .rx_elec_idle({LANES{stimulus[160]}}),.rx_valid({LANES{!stimulus[160] && power_down==0}}),
+            .rx_data_valid({LANES{!stimulus[161]}}),.rx_start_block({LANES{|stimulus[163:162]}}),
+            .rx_header({LANES{stimulus[163:162]}}),.rx_data,.rx_k,
+            .tx_data,.tx_k,.tx_detect_rx(detecting),.tx_elec_idle(idle),.tx_data_valid(step),
+            .tx_start_block(start),.tx_header(headers),
+            .power_down,.rate,.pclk_rate,.pclk_change_ok({LANES{pclk_change_ok}}),
+            .clock_switched,.clock_request,.pclk_change_ack(clock_ack),
             .m2p,.p2m,.gen(trained_gen),.link_up,.dl_active,.errors,`APP_PORTS);
         assign bad_tlp=dut.bad_tlp;
         assign recovery_req=dut.recovery_req;
     end else begin : stream
+        assign output_lanes={tx_k,tx_data};
         assign tx_start_block=0;
         assign tx_header=0;
         assign polarity=0;
@@ -184,7 +212,7 @@ module tb_peer #(parameter bit ROOT_PORT=0, PIPE=0, PRECODE=0);
         repeat(4) @(negedge clk); rst_n=1;
         while ($fscanf(32'h80000000,"%h",stimulus)==1) begin
             #1;
-            $display("%09h %h %0d %h",{tx_k,tx_data},
+            $display("%h %h %0d %h",output_lanes,
                 {tx_start_block,tx_header,switch_now,rate[2:0],polarity,tx_idle,tx_step,detect,link_up,bad_tlp,
                  req_ready,irq_ready,dl_active},writes,result);
             $fflush();

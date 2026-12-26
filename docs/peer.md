@@ -1,6 +1,6 @@
 # 用独立参考端验证链路层和事务层
 
-[Python 端](../sim/peer.py)使用 [cocotbext-pcie 0.2.16](https://pypi.org/project/cocotbext-pcie/0.2.16/) 的 TLP、DLLP 对象和 DLLP CRC。Python 根据 Base 5.0 §3.6、§4.2.1.2 和 §4.2.2.3 另外构造链路序号、LCRC 和定界符。独立端与 [SystemVerilog 测试环境](../sim/tb_peer.sv) 每个周期交换一个 32 位数据字以及控制字符标志。可综合文件清单保持独立。
+[Python 端](../sim/peer.py)使用 [cocotbext-pcie 0.2.16](https://pypi.org/project/cocotbext-pcie/0.2.16/) 的 TLP、DLLP 对象和 DLLP CRC。Python 根据 Base 5.0 §3.6、§4.2.1.2 和 §4.2.2.3 另外构造链路序号、LCRC 和定界符。独立端与 [SystemVerilog 测试环境](../sim/tb_peer.sv) 每周期每条通道交换 32 位数据以及控制标志。可综合文件清单保持独立。
 
 ## 运行
 
@@ -98,4 +98,18 @@ python sim/peer.py --pipe --gen 5 --root-port --invert --precode off
 
 `--precode` 从受测控制器看方向，`tx` 仅发送端开启，`rx` 仅接收端要求对端开启，`both` 两者开启，`off` 全关。Gen5 PIPE 默认 `both`。参考端独立检查 EQ TS2 的请求位、TS1 的发送状态、每块起点的前一位和实际收发字节。校验成对的 EIEOS 以及 32 GT/s 的 SDS 和 SKP 标识。接入 EP 时还读取 32 GT/s 状态和通道均衡寄存器，双方分别发出 28 和 26 个新 TLP，Non-Posted 累计通告值为 30 和 17。
 
-真实电气参数与互操作仍需硬件验收。Gen1 和 Gen2 PIPE 采用 8b/10b 编解码之后的符号，多通道的训练与均衡见[双端 PIPE 场景](integration.md)。
+### 多通道 PIPE
+
+`--lanes` 可选 1、2、4、8、16，默认 1。独立参考端按逻辑通道顺序拆分和还原每个符号时间的数据。Gen1 和 Gen2 检查 END 后的 PAD 及 K 标志，Gen3 起每条通道单独使用其编号模 8 对应的种子、直流平衡与奇偶状态。发送和接收都要逐通道检查训练编号。各通道的 PHY 消息总线和系数检查独立。
+
+设备端可以使用 `--reverse` 在物理边界反向连接。主机端负责给通道编号，由参考设备按收到的编号响应。`--invert` 模拟所有接收差分对接反，可以跟通道反向连接组合。
+
+```sh
+python sim/peer.py --pipe --gen 1 --lanes 2 --reverse --invert
+python sim/peer.py --pipe --gen 2 --lanes 8 --root-port --invert
+python sim/peer.py --pipe --gen 3 --lanes 4 --reverse
+python sim/peer.py --pipe --gen 5 --lanes 2 --root-port --direct --precode rx
+python sim/peer.py --pipe --gen 5 --direct --lanes 16 --reverse --invert
+```
+
+Gen5 ×16 场景在所有 16 条通道上完成 P6 评估，独立端向设备端发出 28 个新 TLP，收到 26 个，核对两种方向的重发、配置空间、BAR、MSI 和 DMA。真实电气参数与互操作仍需硬件验收。Gen1 和 Gen2 PIPE 采用 8b/10b 编解码之后的符号，带通道间时差的场景见[双端 PIPE 说明](integration.md)。

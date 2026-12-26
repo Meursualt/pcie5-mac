@@ -256,16 +256,19 @@ class Gen1Codec:
         self.bits = b >> 8 | following << 8
         return b & 255
 
-    def transform(self, word, keys):
+    def transform(self, words):
+        # All active Gen1/2 lanes share the same phase in this model.
+        result = words.copy()
         for i in range(4):
-            mask = self.next_byte()
-            if not (keys & (1 << i)):
-                word ^= mask << (8*i)
-        return word
+            mask = self.next_byte() << (8*i)
+            for lane, value in enumerate(words):
+                if not value & (1 << (32+i)):
+                    result[lane] ^= mask
+        return result
 
 
 class PipeLink(Link):
-    """x1 partner. Only PIPE symbols and electrical signals drive training."""
+    """Only PIPE symbols and electrical signals drive training."""
     PAD, TS1, TS2 = 0xf7, 0x4a, 0x45
     SKP, EIOS = 0x1c1c1cbc, 0x7c7c7cbc
     EXIT2 = bytes([0xbc] + [0xfc]*14 + [0x4a])
@@ -280,7 +283,7 @@ class PipeLink(Link):
         self.counts = {}
         self.skips = self.sent = self.detects = self.idles = 0
         self.eios = self.exits = 0
-        self.in_packet = self.recovery = False
+        self.recovery = False
 
     def observe(self, ts):
         self.idles = 0
@@ -309,8 +312,12 @@ class PipeLink(Link):
             self.best_ts2 = max(self.best_ts2, self.consecutive)
             self.after_first += 1
 
-    def wire(self, word):
-        raw = self.exchange(word)
+    def wire(self, word, payload=None):
+        if payload is None:
+            value = word & 0xffffffff | (word >> 34 & 15) << 32
+            payload = [value]*self.lanes
+        packed = sum(value << (36*i) for i, value in enumerate(payload))
+        raw = self.exchange(word | packed << 164)
         if self.flags & 0x100:
             assert self.invert, "unexpected polarity inversion"
             self.corrected = True
@@ -319,14 +326,22 @@ class PipeLink(Link):
         self.detects += bool(self.flags & 0x20)
         if self.flags & 0x80:
             assert not self.partial_ts
+            if self.speed >= 3:
+                # Original 32-bit PIPE has no partial-symbol lane enables.
+                assert self.in_count % 4 == 0 and not any(self.rx_blocks), "idle inside a block"
             assert self.speed != 5 or not self.exits % 2, "idle inside Gen5 EIEOSQ"
             self.last = None
             return
+        words = [(raw >> (36*i)) & 0xfffffffff for i in range(self.lanes)]
         if self.speed >= 3:
-            self.receive_word(raw)
+            self.receive_word(words)
             return
         assert self.flags & 0x40
-        keys, data = raw >> 32, raw & 0xffffffff
+        keys, data = words[0] >> 32, words[0] & 0xffffffff
+        if self.partial_ts or keys & 1 and data & 255 == 0xbc:
+            numbered = not self.partial_ts and data >> 16 & 255 == 0
+            for i, value in enumerate(words):
+                assert value == words[0] | (i << 16 if numbered else 0), (i, words)
         if keys == 15 and data == self.SKP:
             assert not self.buf and not self.partial_ts
             self.rx.reset()
@@ -353,9 +368,9 @@ class PipeLink(Link):
                 self.partial_ts.clear()
         else:
             self.last = None
-            decoded = self.rx.transform(data, keys) | keys << 32
-            self.idles = self.idles+4 if not self.buf and not decoded else 0
-            self.accept(decoded)
+            decoded = self.rx.transform(words)
+            self.idles = self.idles+4 if not self.buf and not any(decoded) else 0
+            self.accept_beat(decoded)
 
     def skip(self):
         if self.sent >= 320:
@@ -368,7 +383,9 @@ class PipeLink(Link):
             symbols = int.from_bytes(block[i:i+4], "little")
             if self.invert and not self.corrected and i:
                 symbols ^= 0xffff0000 if i == 4 else 0xffffffff
-            self.wire(symbols | ((keys >> i) & 15) << 34)
+            first = symbols | ((keys >> i) & 15) << 32
+            numbered = i == 0 and block[2] == 0
+            self.wire(0, [first | (j << 16 if numbered else 0) for j in range(self.lanes)])
         self.tx.reset(15)
         self.sent += 4
 
@@ -399,7 +416,8 @@ class PipeLink(Link):
             self.ts(*outbound)
         raise TimeoutError(f"expected TS {expected}, received {self.counts}")
 
-    def train(self, root, invert, direct, pre_tx, pre_rx):
+    def train(self, root, invert, direct, pre_tx, pre_rx, lanes):
+        self.lanes, self.size = lanes, 4*lanes
         self.root, self.invert, self.corrected = root, invert, False
         self.direct, self.pre_tx, self.pre_rx = direct, pre_tx, pre_rx
         for _ in range(8):
@@ -434,7 +452,7 @@ class PipeLink(Link):
         assert self.flags & 0x10
         assert self.counts[poll2] >= 16 and self.counts[confirm] >= 16 and self.skips >= 3
         print(f"PIPE Gen1 trained: {self.counts[poll]} TS1, {self.counts[poll2]} TS2 in Polling, "
-              f"Link {self.number}, Lane 0, {self.skips} SKP, polarity={int(self.corrected)}")
+              f"Link {self.number} x{self.lanes}, {self.skips} SKP, polarity={int(self.corrected)}")
 
     def exchange_ts2(self, cfg, required):
         # Count full received sets after the last symbol of our first TS2.
@@ -474,9 +492,9 @@ class PipeLink(Link):
             self.wire(15 << 34 | self.EIOS)
         else:
             # EIOS qualifies after the first four symbols (§4.2.4.3).
-            self.transmit(0x66666666, 1)
+            self.transmit([0x66666666]*self.lanes, 1)
             for _ in range(3):
-                self.transmit(0x66666666, 1)
+                self.transmit([0x66666666]*self.lanes, 1)
                 if self.flags & 0x80:
                     ns += 16 >> (self.speed-1)
         for _ in range(128):
@@ -518,24 +536,66 @@ class PipeLink(Link):
         self.recovery = False
         assert self.flags & 0x11 == 0x11 and self.after_first >= 16, self.counts
 
+    def accept_beat(self, words):
+        # Interleave byte positions first, then split the reconstructed
+        # stream into the DWs consumed by the packet checker.
+        data = bytearray(self.size)
+        keys = 0
+        for lane, word in enumerate(words):
+            data[lane::self.lanes] = (word & 0xffffffff).to_bytes(4, "little")
+            if word >> 32:
+                for i in range(4):
+                    keys |= (word >> (32+i) & 1) << (lane+self.lanes*i)
+        previous = 0
+        pad = 0xff7f7f7f7
+        for i in range(0, self.size, 4):
+            value = int.from_bytes(data[i:i+4], "little") | (keys >> i & 15) << 32
+            start = value >> 32 == 1 and value & 255 in (0xfb, 0x5c)
+            if i % self.lanes and (previous == pad or previous >> 32 == 8 and not start):
+                assert value == pad, "missing PAD after END"
+            elif self.speed >= 3 and value == self.EDS and not self.buf:
+                assert self.in_count % 4 == 0 and i == self.size-4
+                self.ended = True
+            else:
+                self.accept(value)
+            previous = value
+
+    def data_word(self, data, keys=0, command=0):
+        striped = []
+        for lane in range(self.lanes):
+            value = int.from_bytes(data[lane::self.lanes], "little")
+            if keys:
+                for i in range(4):
+                    value |= (keys >> (lane+self.lanes*i) & 1) << (32+i)
+            striped.append(value)
+        if self.speed < 3:
+            self.wire(command, self.tx.transform(striped))
+            self.sent += 1
+        else:
+            encoded = [codec.word(value) for codec, value in zip(self.encoders, striped)]
+            self.transmit(encoded, 2, command)
+
     def tick(self, word=0):
-        if not self.in_packet:
-            self.skip()
-        self.wire(self.tx.transform(word, (word >> 34) & 15))
-        self.sent += 1
+        self.skip()
+        self.data_word(bytes(self.size), command=word)
 
     def send(self, data, command=0):
         self.skip()
-        self.in_packet = True
-        super().send(data, command)
-        self.in_packet = False
+        start = self.offset*self.lanes
+        self.offset = (self.offset+1) % 4
+        end = start+len(data)
+        pad = -end % self.lanes if self.legacy else 0
+        keys = (1 << start | ((2 << pad)-1) << (end-1)) if self.legacy else 0
+        data = bytes(start) + data + bytes([self.PAD])*pad + bytes(-(end+pad) % self.size)
+        for i in range(0, len(data), self.size):
+            self.data_word(data[i:i+self.size], keys >> i, command)
 
 
 class BlockLink(PipeLink):
     """128b/130b PIPE training and data, with independent transmit and receive phases."""
     EDS = 0x0090801f
 
-    def receive_word(self, raw):
+    def receive_word(self, words):
         # The transmitter inserts one pause for the 32 sync bits in
         # every sixteen blocks. StartBlock and SyncHeader qualify beat 0.
         if self.in_count == 64:
@@ -543,7 +603,7 @@ class BlockLink(PipeLink):
             self.in_count = 0
             return
         first = self.in_count % 4 == 0
-        assert self.flags & 0x40 and bool(self.flags & 0x8000) == first and raw < 1 << 32
+        assert self.flags & 0x40 and bool(self.flags & 0x8000) == first and max(words) < 1 << 32
         if first:
             self.header = (self.flags >> 13) & 3
             assert self.header in (1, 2)
@@ -551,19 +611,18 @@ class BlockLink(PipeLink):
         if self.header == 2:
             assert self.stream and not self.ended
             self.last = None
-            word = self.decoder.word(raw, receive=True)
-            if word == self.EDS and not self.buf:
-                assert self.in_count % 4 == 0
-                self.ended = True
-            else:
-                self.accept(word)
+            self.accept_beat([decoder.word(value, receive=True)
+                              for decoder, value in zip(self.decoders, words)])
             return
-        self.partial_ts.extend(raw.to_bytes(4, "little"))
-        if len(self.partial_ts) == 16:
-            self.receive_block(bytes(self.partial_ts))
-            self.partial_ts.clear()
+        for block, value in zip(self.rx_blocks, words):
+            block.extend(value.to_bytes(4, "little"))
+        if self.in_count % 4 == 0:
+            self.receive_block(self.rx_blocks)
+            for block in self.rx_blocks:
+                block.clear()
 
-    def receive_block(self, raw):
+    def receive_block(self, blocks):
+        raw = blocks[0]
         assert not self.stream or self.ended
         if self.ended:
             assert raw[0] in (0x00, 0x66, self.decoder.skp), raw.hex()
@@ -572,22 +631,23 @@ class BlockLink(PipeLink):
         if self.control_seen:
             assert raw == self.decoder.sds_pattern, "Control SKP must immediately precede SDS"
         if raw == self.decoder.idle_exit:
-            self.decoder.exit()
+            assert all(block == codec.exit() for codec, block in zip(self.decoders, blocks))
             self.stream = self.ended = False
             self.exits += 1
             if not self.sds_seen and not self.expected_cfg[3]:
                 self.after_first = 0
         elif raw == b"\x66"*16:
-            assert not self.stream
+            assert not self.stream and all(block == raw for block in blocks)
             self.eios += 1
         elif raw == self.decoder.sds_pattern:
             assert not self.stream and (self.speed == 3 or self.control_seen)
             self.control_seen = False
-            self.decoder.sds()
+            assert all(block == codec.sds() for codec, block in zip(self.decoders, blocks))
             self.stream = self.sds_seen = True
         elif raw[0] == self.decoder.skp:
             control = self.speed >= 4 and (bool(self.stream_skips % 2) if self.stream else raw[12] == 0x78)
-            assert raw == self.decoder.skip(control), raw.hex()
+            for i, (codec, block) in enumerate(zip(self.decoders, blocks)):
+                assert block == codec.skip(control), (i, block.hex())
             if self.stream:
                 self.stream_skips += 1
             else:
@@ -596,8 +656,11 @@ class BlockLink(PipeLink):
             self.skips += 1
         else:
             assert self.exits and raw[0] in (0x1e, 0x2d), raw.hex()
-            ts = self.decoder.train(raw, receive=True)
-            assert ts[1:3] == bytes([self.number, 0]) and ts[3] and ts[4] & 2
+            decoded = [codec.train(block, receive=True) for codec, block in zip(self.decoders, blocks)]
+            ts = decoded[0]
+            assert ts[1] == self.number and ts[3] and ts[4] & 2
+            for lane, row in enumerate(decoded):
+                assert row == ts[:2] + bytes([lane]) + ts[3:], (lane, row.hex(), ts.hex())
             if raw[0] == 0x1e:
                 assert ts[10:] == bytes([self.TS1])*6
                 assert int.from_bytes(ts[6:10], "little").bit_count() % 2 == 0
@@ -620,27 +683,23 @@ class BlockLink(PipeLink):
             if raw[0] == 0x1e and ts[6] & 4 and self.consecutive >= 2:
                 self.ts_interval = 0
 
-    def transmit(self, word, header):
+    def transmit(self, payload, header, command=0):
         if self.sent and self.sent % 64 == 0:
             self.wire(1 << 161)
         if self.sent % 4 == 0:
-            word |= header << 162
-        self.wire(word)
+            command |= header << 162
+        self.wire(command, payload)
         self.sent += 1
 
-    def block(self, data):
+    def block(self, blocks):
         assert self.sent % 4 == 0
         for i in range(0, 16, 4):
-            self.transmit(int.from_bytes(data[i:i+4], "little"), 1)
-
-    def data_word(self, word):
-        encoded = self.encoder.word(word & 0xffffffff)
-        self.transmit((word & ~0xffffffff) | encoded, 2)
+            self.transmit([int.from_bytes(data[i:i+4], "little") for data in blocks], 1)
 
     def end_stream(self):
         while self.sent % 4 != 3:
-            self.data_word(0)
-        self.data_word(self.EDS)
+            self.data_word(bytes(self.size))
+        self.data_word(bytes(self.size-4) + self.EDS.to_bytes(4, "little"))
 
     def skip(self):
         if self.speed < 3:
@@ -651,20 +710,12 @@ class BlockLink(PipeLink):
                 self.end_stream()
                 control = self.speed >= 4 and self.sent_skips % 2 == 1
                 self.sent_skips += 1
-            self.block(self.encoder.skip(control))
+            self.block([codec.skip(control) for codec in self.encoders])
             self.next_skip += 372*4
-
-    def tick(self, word=0):
-        if self.speed < 3:
-            super().tick(word)
-        else:
-            if not self.in_packet:
-                self.skip()
-            self.data_word(word)
 
     def exit_sequence(self):
         for _ in range(2 if self.speed == 5 else 1):
-            self.block(self.encoder.exit())
+            self.block([codec.exit() for codec in self.encoders])
         self.ts_interval = 0
 
     def ts(self, identifier, link, lane, change, ec=0, request=False):
@@ -692,7 +743,11 @@ class BlockLink(PipeLink):
             if change:
                 data[7] = 0xa0 | (self.pre_tx and self.goal == 5)
         self.ts_interval += 1
-        self.block(self.encoder.train(data))
+        blocks = []
+        for lane, codec in enumerate(self.encoders):
+            data[2] = lane
+            blocks.append(codec.train(data))
+        self.block(blocks)
 
     def phase(self, sent, expected):
         for _ in range(512):
@@ -718,8 +773,10 @@ class BlockLink(PipeLink):
         self.stream = self.tx_stream = self.ended = self.sending_cfg = self.saw_request = False
         self.phase_count = [0]*4
         self.next_skip = 372*4
-        self.encoder = BlockCodec(self.speed, self.pre_rx)
-        self.decoder = BlockCodec(self.speed, self.pre_tx)
+        self.encoders = [BlockCodec(self.speed, self.pre_rx, i) for i in range(self.lanes)]
+        self.decoders = [BlockCodec(self.speed, self.pre_tx, i) for i in range(self.lanes)]
+        self.encoder, self.decoder = self.encoders[0], self.decoders[0]
+        self.rx_blocks = [bytearray() for _ in self.decoders]
 
     def high_speed(self, goal):
         self.goal = goal
@@ -748,8 +805,8 @@ class BlockLink(PipeLink):
             raise TimeoutError(f"no Gen{self.speed} lock: {self.counts}")
         self.exchange_ts2(cfg, 16)
         if self.speed >= 4:
-            self.block(self.encoder.skip(control=True))
-        self.block(self.encoder.sds())
+            self.block([codec.skip(control=True) for codec in self.encoders])
+        self.block([codec.sds() for codec in self.encoders])
         self.tx_stream = True
         for _ in range(16):
             self.tick()
@@ -783,7 +840,7 @@ def endpoint(link):
     if isinstance(link, BlockLink):
         lower = 0 if link.direct else 15
         assert link.cfg(0x90) >> 17 & 15 == lower
-        assert link.cfg(0x70) >> 16 & 0x3ff == 16 + link.speed
+        assert link.cfg(0x70) >> 16 & 0x3ff == (link.lanes << 4) + link.speed
         if link.speed >= 4:
             assert link.cfg(0x16c) & 31 == lower
             assert link.cfg(0x170) == 0
@@ -932,14 +989,19 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gen", type=int, choices=range(1, 6))
     parser.add_argument("--root-port", action="store_true")
-    parser.add_argument("--pipe", action="store_true", help="Use a physical x1 PIPE peer with the full RTL")
+    parser.add_argument("--pipe", action="store_true", help="Connect a PIPE peer to the full RTL")
+    parser.add_argument("--lanes", type=int, default=1, choices=(1, 2, 4, 8, 16))
+    parser.add_argument("--reverse", action="store_true", help="Reverse the incoming lane order at the DUT Endpoint")
     parser.add_argument("--invert", action="store_true", help="Swap the incoming pair during PIPE training")
     parser.add_argument("--direct", action="store_true", help="Negotiate Gen1 to Gen5 equalization bypass")
     parser.add_argument("--precode", choices=("off", "tx", "rx", "both"),
                         help="Gen5 precoding, specified from the DUT's viewpoint (default both)")
     args = parser.parse_args()
-    if args.invert and not args.pipe:
-        parser.error("--invert requires --pipe")
+    if (args.invert or args.lanes > 1) and not args.pipe:
+        parser.error("--invert and multiple lanes require --pipe")
+    if args.reverse and (args.root_port or not args.pipe or args.lanes == 1):
+        parser.error("--reverse requires a multi-lane PIPE Endpoint")
+    lanes, reverse = args.lanes, int(args.reverse)
     gen, root, pipe = args.gen or (1 if args.pipe else 5), int(args.root_port), int(args.pipe)
     if (args.direct or args.precode) and not (pipe and gen == 5):
         parser.error("--direct and --precode require --pipe --gen 5")
@@ -948,21 +1010,23 @@ if __name__ == "__main__":
     os.chdir(Path(__file__).resolve().parents[1])
     if os.name == "nt":
         subprocess.run(["pwsh", "-NoProfile", "-Command",
-                        f"./sim/run.ps1 peer -CompileOnly -Parameters @{{ROOT_PORT={root}; PIPE={pipe}; PRECODE={pre_rx}}}"], check=True)
+                        f"./sim/run.ps1 peer -CompileOnly -Parameters @{{ROOT_PORT={root}; PIPE={pipe}; "
+                        f"PRECODE={pre_rx}; LANES={lanes}; REVERSE={reverse}}}"], check=True)
     else:
         Path("build").mkdir(exist_ok=True)
         subprocess.run(["iverilog", "-g2012", "-s", "tb_peer", f"-Ptb_peer.ROOT_PORT={root}",
-                        f"-Ptb_peer.PIPE={pipe}", f"-Ptb_peer.PRECODE={pre_rx}", "-o", "build/tb_peer.vvp",
+                        f"-Ptb_peer.PIPE={pipe}", f"-Ptb_peer.PRECODE={pre_rx}",
+                        f"-Ptb_peer.LANES={lanes}", f"-Ptb_peer.REVERSE={reverse}", "-o", "build/tb_peer.vvp",
                         "-f", "rtl/files.f", "sim/pipe_sideband.sv", "sim/tb_peer.sv"], check=True)
     with subprocess.Popen(["vvp", "-i", "build/tb_peer.vvp", f"+gen={gen}"], text=True,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
-        watchdog = Timer(60, proc.kill)
+        watchdog = Timer(60*lanes, proc.kill)
         watchdog.start()
         try:
             partner = Link if not pipe else PipeLink if gen < 3 else BlockLink
             link = partner(proc, gen)
             if pipe:
-                link.train(root, args.invert, args.direct, pre_tx, pre_rx)
+                link.train(root, args.invert, args.direct, pre_tx, pre_rx, lanes)
                 for goal in range(5 if args.direct else 3, gen+1):
                     link.high_speed(goal)
             link.initialize(initiate=pipe and gen >= 3 and not root)
@@ -980,6 +1044,6 @@ if __name__ == "__main__":
             watchdog.cancel()
             if proc.poll() is None:
                 proc.kill()
-    print(f"PASS Gen{gen} {'RP' if root else 'EP'}: {link.seq} peer TLPs, {link.dut_seq} DUT TLPs, "
+    print(f"PASS Gen{gen} x{lanes} {'RP' if root else 'EP'}: {link.seq} peer TLPs, {link.dut_seq} DUT TLPs, "
           f"both replay directions, configuration, DMA, "
           f"P/NP header and data limits {list(link.limits.values())}")

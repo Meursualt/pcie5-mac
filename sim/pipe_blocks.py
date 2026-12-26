@@ -2,9 +2,10 @@
 
 
 class BlockCodec:
-    SEED = 0x1dbfbc  # Lane 0
+    SEEDS = (0x1dbfbc, 0x0607bb, 0x1ec760, 0x18c0db, 0x010f12, 0x19cfc9, 0x0277ce, 0x1bb807)
 
-    def __init__(self, speed, precode):
+    def __init__(self, speed, precode, lane):
+        self.seed = self.SEEDS[lane % 8]
         self.speed = speed
         self.precode = speed == 5 and precode
         self.previous = 1
@@ -13,7 +14,7 @@ class BlockCodec:
         self.skp = 0x99 if speed == 5 else 0xaa
         run = 1 << (speed-3)
         self.idle_exit = (bytes(run) + b"\xff"*run)*(8//run)
-        self.register = self.SEED
+        self.register = self.seed
         self.balance = self.parity = 0
         self.data = False
 
@@ -79,7 +80,7 @@ class BlockCodec:
     def exit(self):
         if self.data:
             self.balance = 0
-        self.register = self.SEED
+        self.register = self.seed
         self.data = False
         return self.idle_exit
 

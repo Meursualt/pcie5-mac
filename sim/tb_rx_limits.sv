@@ -74,11 +74,11 @@ module tb_rx_limits;
         end
     end
     task automatic transmit(input logic [7:0] fmt, input int declared, actual,
-                            input bit flip, input bit digest=0);
+                            input bit flip, input bit digest=0, input logic [2:0] tc=0);
         packet=0;
-        packet[7:0]=fmt; packet[23]=digest;
+        packet[7:0]=fmt; packet[23]=digest; packet[14:12]=tc;
         packet[17:16]=declared[9:8]; packet[31:24]=declared[7:0];
-        packet[63:56]=8'hff;
+        packet[63:56]=fmt==8'h30 ? 8'h18 : 8'hff;
         for (int i=0;i<actual;i++) packet[96+32*i+:32]=32'h55aa00ff;
         words=3+actual;
         number=accepted;
@@ -113,17 +113,25 @@ module tb_rx_limits;
             transmit(8'h2a,0,1,0);
             if (dl.flow.local_h[0]!=10 || dl.flow.local_h[1]!=8)
                 $fatal(1,"credits returned for ambiguous or oversized TLP");
+            // The only enabled mapping is TC0 -> VC0. These packets
+            // have valid LCRC and sequence numbers, but no credit pool.
+            for (int tc=1;tc<=7;tc++) transmit(8'h40,32,32,0,0,tc);
+            transmit(8'h00,1,0,0,0,1);
+            transmit(8'h4a,1,1,0,0,3);
+            transmit(8'h30,0,1,0,0,7);
+            if (malformed!=19 || writes || dl.flow.local_h[0]!=10 || dl.flow.local_h[1]!=8)
+                $fatal(1,"unmapped TC escaped, malformed=%0d writes=%0d",malformed,writes);
             transmit(8'h4a,34,34,0);
             transmit(8'h40,32,32,0,1);
             transmit(8'h40,32,33,0,1);
             transmit(8'h40,32,32,0);
-            if (accepted!=13 || naks!=1 || bad!=1 || malformed!=11 || writes!=2)
+            if (accepted!=23 || naks!=1 || bad!=1 || malformed!=21 || writes!=2)
                 $fatal(1,"legacy=%b accepted=%0d naks=%0d bad=%0d malformed=%0d writes=%0d",
                        legacy,accepted,naks,bad,malformed,writes);
             csr_addr=12'h068; #1;
             if (csr_rdata[19:16]!==5) $fatal(1,"device status %h",csr_rdata);
         end
-        $display("PASS Gen1 and Gen5 receive limits, 4 KiB CplD, CRC priority, prefixes, MPS and subsequent valid write");
+        $display("PASS Gen1/Gen5 RX limits, 4 KiB CplD, CRC, prefixes, TC/VC mapping, MPS and valid writes");
         $finish;
     end
     initial #50000 $fatal(1,"receive limit timeout");

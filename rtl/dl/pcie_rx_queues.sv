@@ -25,9 +25,10 @@ module pcie_rx_queues #(
     wire [1:0] category[0:NT-1];
     wire [NT-1:0] reject;
     // Check only packets accepted after LCRC and sequence validation.
-    // Unknown classes and unbufferable TLPs never release credits (§2.3).
+    // Only TC0 maps to an enabled VC. Unmapped or ambiguous packets
+    // have no receive credits to release (sections 2.3 and 2.5.3).
     for (genvar i=0;i<NT;i++) begin : classify
-        assign category[i]=sizes[11*i+:11]>11'(TLP_W/32) ? INVALID :
+        assign category[i]=(|packets[TLP_W*i+12+:3] || sizes[11*i+:11]>11'(TLP_W/32)) ? INVALID :
                            credit_class(packets[TLP_W*i+:8]);
         assign reject[i]=accept[i] && category[i]==INVALID;
     end

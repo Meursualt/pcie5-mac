@@ -7,6 +7,7 @@
 | 版本 | 已交付功能 | 对应的模块功能测试 |
 | --- | --- | --- |
 | v0.1.0 | PIPE 接收检测、功耗和速率切换、并行接口节拍 | [tb_pipe](sim/tb_pipe.sv) |
+| v0.2.0 | 逐通道加扰、解扰、Gen5 预编码、直流平衡、训练序列、时钟补偿序列编解码 | [tb_codec](sim/tb_codec.sv)、[tb_os](sim/tb_os.sv) |
 
 ## PIPE 参数
 
@@ -30,15 +31,16 @@
 
 ## 运行模块功能测试
 
-在项目根目录用 Icarus Verilog 执行对应模块的命令。
+在项目根目录用 Icarus Verilog 选择一个模块运行。下面以 `tb_pipe` 为例，替换命令中的测试名即可运行表中其他模块。
 
 ```sh
-iverilog -g2012 -s tb_pipe -o pipe.vvp rtl/phy/pcie_pipe.sv sim/tb_pipe.sv
-vvp pipe.vvp
+iverilog -g2012 -s tb_pipe -o tb_pipe.vvp -f rtl/files.f sim/tb_pipe.sv
+vvp tb_pipe.vvp
 ```
 
 ## 规范依据
 
 - [PCI Express Base Specification 5.0 v1.0](https://pcisig.com/PCIExpress/Specs/Base/_5.0_1.0)，2019-05-22 版本。[2022-01-07 勘误](https://pcisig.com/PCIExpress/Errata/Base/_5.0)待逐项核对。
 - [Intel PIPE 5.1](https://www.intel.com/content/dam/www/public/us/en/documents/white-papers/phy-interface-pci-express-sata-usb30-architectures-3.1.pdf)，表 3-1、第 6 章、§8.2、§8.3、§8.6、§8.9、§8.19、§8.26 和第 10 章。
+- 通道编解码和有序集对应 Base 5.0 §4.2.1.3、§4.2.2.4–5、§4.2.4、§4.2.7、附录 C。
 - [MIT 许可证](LICENSE)适用于本项目源码。规范文档由各发布方提供。

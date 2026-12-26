@@ -32,6 +32,7 @@
 | v0.19.0 | 重发期间的 ACK / NAK 处理、传统编码的传输中断、从 L1 恢复时的锁定检查 | [tb_replay](sim/tb_replay.sv)、[tb_stream_rules](sim/tb_stream_rules.sv)、[tb_controller](sim/tb_controller.sv) |
 | v0.20.0 | 双向流控额度缩放、普通额度回落、完整 4 KiB 写包的发送与接收 | [tb_fc_window](sim/tb_fc_window.sv)、[tb_flow](sim/tb_flow.sv)、[tb_max_packet](sim/tb_max_packet.sv) |
 | v0.21.0 | 两端不同的速率、通道与预编码设置，均衡评估取消、重启和重新选取预设 | [tb_controller](sim/tb_controller.sv)、[tb_pipe_bus](sim/tb_pipe_bus.sv) |
+| v0.22.0 | 长包后的连续时钟补偿、各通道独立增减补偿符号及接收对齐 | [tb_skip_schedule](sim/tb_skip_schedule.sv)、[tb_skew](sim/tb_skew.sv) |
 
 ## PIPE 参数
 

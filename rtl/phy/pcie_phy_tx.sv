@@ -66,8 +66,11 @@ module pcie_phy_tx #(
     // set on the *next* beat, even when PIPE inserts a header gap.
     always_ff @(posedge clk or negedge rst_n)
         if (!rst_n) grant_skip<=0;
-        else if (!in_stream || take_skip) grant_skip<=0;
-        else if (stream_paused && skip_due && stream_step && last_word) grant_skip<=1;
+        else if (!in_stream) grant_skip<=0;
+        // A long 8b/10b packet can owe several consecutive SKPs.
+        // A 128b/130b stream must insert a Data Block with EDS between them.
+        else if (take_skip) grant_skip<=legacy;
+        else if (stream_step && last_word) grant_skip<=stream_paused && skip_due;
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin

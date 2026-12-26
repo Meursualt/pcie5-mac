@@ -9,7 +9,7 @@ module tb_peer #(parameter bit ROOT_PORT=0, PIPE=0);
     bit [3:0] offset;
     // Data and K flags share the command word with an application
     // request. This keeps the packet clock entirely controlled by the peer.
-    bit [160:0] stimulus;
+    bit [163:0] stimulus;
     bit [2:0] gen;
     wire [31:0] tx_data;
     wire [3:0] tx_k;
@@ -38,6 +38,8 @@ module tb_peer #(parameter bit ROOT_PORT=0, PIPE=0);
     wire [95:0] result=rsp_valid ? {rsp_cookie,4'd0,rsp_last,rsp_status,5'd0,rsp_len,
         3'd0,rsp_byte_count,1'b0,rsp_lower,rsp_data[31:0]} : 0;
     wire tx_idle, tx_step, detect, link_up, polarity;
+    wire tx_start_block;
+    wire [1:0] tx_header;
     wire [3:0] rate;
     wire switch_now;
     bit [2:0] clock_code;
@@ -97,17 +99,24 @@ module tb_peer #(parameter bit ROOT_PORT=0, PIPE=0);
             end
         end
         pipe_sideband bus(.clk,.rst_n,.link_up,.gen(trained_gen),.m2p,.p2m,.polarity);
+        always @(posedge clk) if (dl_active && trained_gen>=3) begin
+            if (bus.taps!=={6'd0,6'd35,6'd5} || bus.evaluations[trained_gen]!=1)
+                $fatal(1,"P6 or receiver evaluation missing, taps=%h",bus.taps);
+        end
         pcie_controller #(.LANES(1),.MAX_PAYLOAD(512),.ROOT_PORT(ROOT_PORT),.ROOT_ID(16'h0008)) dut(
             .clk,.rst_n,.enable(1'b1),.wake(1'b0),.phy_status,.rx_status,
             .rx_elec_idle(stimulus[160]),.rx_valid(!stimulus[160] && power_down==0),
-            .rx_data_valid(1'b1),.rx_start_block(1'b0),.rx_header(2'b0),
+            .rx_data_valid(!stimulus[161]),.rx_start_block(|stimulus[163:162]),.rx_header(stimulus[163:162]),
             .rx_data(stimulus[31:0]),.rx_k(stimulus[37:34]),
             .tx_data,.tx_k,.tx_detect_rx(detect),.tx_elec_idle(tx_idle),.tx_data_valid(tx_step),
+            .tx_start_block,.tx_header,
             .power_down,.rate,.pclk_rate,.pclk_change_ok,.clock_switched,.clock_request,.pclk_change_ack,
             .m2p,.p2m,.gen(trained_gen),.link_up,.dl_active,.errors,`APP_PORTS);
         assign bad_tlp=dut.bad_tlp;
         assign recovery_req=dut.recovery_req;
     end else begin : stream
+        assign tx_start_block=0;
+        assign tx_header=0;
         assign polarity=0;
         assign rate=0;
         assign switch_now=0;
@@ -168,7 +177,7 @@ module tb_peer #(parameter bit ROOT_PORT=0, PIPE=0);
         while ($fscanf(32'h80000000,"%h",stimulus)==1) begin
             #1;
             $display("%09h %h %0d %h",{tx_k,tx_data},
-                {switch_now,rate[2:0],polarity,tx_idle,tx_step,detect,link_up,bad_tlp,
+                {tx_start_block,tx_header,switch_now,rate[2:0],polarity,tx_idle,tx_step,detect,link_up,bad_tlp,
                  req_ready,irq_ready,dl_active},writes,result);
             $fflush();
             @(negedge clk);

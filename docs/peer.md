@@ -126,4 +126,17 @@ python sim/peer.py --pipe --gen 5 --lanes 8 --reverse --direct --precode tx
 python sim/peer.py --pipe --gen 5 --lanes 16 --root-port --invert --precode both
 ```
 
+### 从线路符号测量 ACK 和重放
+
+选择 `--timing normal` 或 `--timing extended` 增加一组计时交换。后者设置 Link Control 的 Extended Synch 位。参考端用 512 B MPS，在普通数据流中发出单 DW 写入，从写包的末符号量到 ACK 的首符号。随后读回数据，扣住控制器首个完成包的确认，在计时窗口中途重复确认上一序号，确认控制器仍按原定时间重发，且新旧包逐字节一致。
+
+计时用 Base 5.0 的 Symbol Time，包含 128b/130b 的同步头补偿周期。测量依据 §3.6.2、§3.6.3 和表 3-7 至 3-9。截止时已有帧在发送时，允许它先传完。等待期间继续发送有限额度的 UpdateFC。
+
+| 受测角色和参数 | 同步 | ACK 实测 / 上限 | 重放实测 | 允许窗口 |
+| --- | --- | ---: | ---: | ---: |
+| EP Gen1 ×1 | 普通 | 11 / 559 | 27001 | 24000 至 31000 |
+| RP Gen2 ×2 | 普通 | 11 / 340 | 27001 | 24000 至 31000 |
+| EP Gen4 ×4 反向 | 扩展 | 12 / 250 | 91411 | 80000 至 100000 |
+| RP Gen5 ×1 直升 | 扩展 | 11 / 655 | 91405 | 80000 至 100000 |
+
 真实电气参数与互操作仍需硬件验收。Gen1 和 Gen2 PIPE 采用 8b/10b 编解码之后的符号，带通道间时差的场景见[双端 PIPE 说明](integration.md)。

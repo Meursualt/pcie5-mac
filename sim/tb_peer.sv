@@ -148,6 +148,7 @@ module tb_peer #(
             .clock_switched,.clock_request,.pclk_change_ack(clock_ack),
             .m2p,.p2m,.gen(trained_gen),.link_up,.dl_active,.errors,`APP_PORTS);
         assign bad_tlp=dut.bad_tlp;
+        assign replay_timeout=dut.replay_timeout;
         assign recovery_req=dut.recovery_req;
     end else begin : stream
         assign output_lanes={tx_k,tx_data};
@@ -187,7 +188,7 @@ module tb_peer #(
 
     always @(posedge clk) if (rst_n) begin
         offset<=offset+4;
-        if (recovery_req || req_error || errors!={3'b0,bad_tlp})
+        if (recovery_req || req_error || errors!=={3'b0,bad_tlp || replay_timeout})
             $fatal(1,"unexpected error %b",errors);
         if (mem_rsp_ready) mem_rsp_valid<=0;
         if (mem_valid) begin
@@ -213,7 +214,7 @@ module tb_peer #(
         while ($fscanf(32'h80000000,"%h",stimulus)==1) begin
             #1;
             $display("%h %h %0d %h",output_lanes,
-                {tx_start_block,tx_header,switch_now,rate[2:0],polarity,tx_idle,tx_step,detect,link_up,bad_tlp,
+                {replay_timeout,tx_start_block,tx_header,switch_now,rate[2:0],polarity,tx_idle,tx_step,detect,link_up,bad_tlp,
                  req_ready,irq_ready,dl_active},writes,result);
             $fflush();
             @(negedge clk);

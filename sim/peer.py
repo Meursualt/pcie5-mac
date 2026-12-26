@@ -54,6 +54,7 @@ class Link:
         self.bad = self.writes = 0
         self.results = deque()
         self.flags = 0
+        self.timeouts, self.waiting_timeout = 0, False
         self.limits = {D.UPDATE_FC_P: (8, 256), D.UPDATE_FC_NP: (8, 8)}
         self.expected = self.limits.copy()
         self.grant = {D.UPDATE_FC_P: (1, 32), D.UPDATE_FC_NP: (1, 1)}
@@ -69,6 +70,9 @@ class Link:
         if int(result, 16):
             self.results.append(int(result, 16))
         self.bad += (self.flags >> 3) & 1
+        if self.flags & 0x10000:
+            assert self.waiting_timeout, "unexpected replay timeout"
+            self.timeouts += 1
         return 0 if self.flags & 0x80 else int(raw, 16)
 
     def tick(self, word=0):
@@ -287,6 +291,8 @@ class PipeLink(Link):
         self.skips = self.sent = self.detects = self.idles = 0
         self.eios = self.exits = 0
         self.recovery = False
+        self.time = 0
+        self.intervals = []
 
     def observe(self, ts):
         self.idles = 0
@@ -316,6 +322,9 @@ class PipeLink(Link):
             self.after_first += 1
 
     def wire(self, word, payload=None):
+        # Four symbol times per native 32-bit PCLK, counting the time for
+        # sync header compensation as well as the data-bearing clocks.
+        self.time += 4
         if payload is None:
             value = word & 0xffffffff | (word >> 34 & 15) << 32
             payload = [value]*self.lanes
@@ -560,7 +569,17 @@ class PipeLink(Link):
                 assert self.in_count % 4 == 0 and i == self.size-4
                 self.ended = True
             else:
+                if not self.buf and value:
+                    self.frame_start = self.time-3+i//self.lanes
+                packets, controls = len(self.tlps), len(self.dllps)
                 self.accept(value)
+                if len(self.tlps) > packets or len(self.dllps) > controls:
+                    end = self.time-3+(i+3)//self.lanes
+                    self.intervals.append((self.frame_start, end))
+                    if len(self.tlps) > packets:
+                        self.tlp_start, self.tlp_end = self.frame_start, end
+                    elif self.dllps[-1].type == D.ACK:
+                        self.ack_seq, self.ack_start = self.dllps[-1].seq, self.frame_start
             previous = value
 
     def data_word(self, data, keys=0, command=0):
@@ -595,6 +614,7 @@ class PipeLink(Link):
             if self.legacy:
                 keys |= 1 << len(data) | 1 << (len(data)+len(packet)-1)
             data.extend(packet)
+        end = len(data)
         if self.legacy:
             pad = -len(data) % self.lanes
             keys |= ((1 << pad)-1) << len(data)
@@ -602,6 +622,83 @@ class PipeLink(Link):
         data.extend(bytes(-len(data) % self.size))
         for i in range(0, len(data), self.size):
             self.data_word(data[i:i+self.size], keys >> i, command)
+        self.peer_end = self.time-(len(data)-end)//self.lanes
+
+    def delay_limit(self, origin, nominal):
+        # Only a TLP or DLLP already in progress at the deadline can
+        # defer it to the first symbol after that packet (§3.6.2–3).
+        due = origin+nominal
+        for start, end in self.intervals:
+            if start < due <= end:
+                return end+1-origin
+        return nominal
+
+    def measure(self, extended):
+        # All earlier requests have been acknowledged. Choose an otherwise
+        # idle link to measure the on-wire intervals without an intervening
+        # long outgoing TLP. Both sides use 32 bits per PCLK per lane.
+        self.until(lambda: self.limits == self.expected)
+        if extended:
+            if self.root:
+                self.tick(1 << 41 | command(0, 0x70, 0x80))
+            else:
+                self.cfg(0x70, 0x80)
+                assert self.cfg(0x70) & 0x80
+        for _ in range(32):
+            self.tick()
+        self.intervals.clear()
+        address = 0x41000600 if self.root else BASE+0x600
+        write = Tlp()
+        write.fmt_type = T.MEM_WRITE if self.root else T.MEM_WRITE_64
+        write.requester_id = EP if self.root else ROOT
+        write.set_addr_be_data(address, b"\x91\x28\x44\xda")
+        tag = self.seq
+        self.request(write)
+        assert self.ack_seq == tag
+        latency = self.ack_start-self.peer_end
+        # MPS=512 throughout this directed exchange (Tables 3-7 to 3-9).
+        limit = (559, 289, 154, 86, 86)[self.lanes.bit_length()-1] + (0, 51, 96, 96, 96)[self.speed-1]
+        if latency > limit:
+            limit = self.delay_limit(self.peer_end, limit)
+        assert 0 <= latency <= limit, (latency, limit)
+
+        read = Tlp()
+        read.fmt_type = T.MEM_READ if self.root else T.MEM_READ_64
+        read.requester_id, read.tag = write.requester_id, 0x265
+        read.set_addr_be(address, 4)
+        self.request(read)
+        self.until(lambda: self.tlps)
+        seq, first = self.tlps.popleft()
+        assert seq == self.dut_seq and first.fmt_type == T.CPL_DATA and first.data == write.data
+        assert first.tag == read.tag and first.status == CplStatus.SC
+        end = self.tlp_end
+        low, high = (80000, 100000) if extended else (24000, 31000)
+        self.waiting_timeout = True
+        duplicate = False
+        refresh = end
+        while not self.tlps and self.time-end <= high+64:
+            if not duplicate and self.time-end >= low//2:
+                # An ACK which makes no progress must leave the timer running.
+                self.control(Dllp.create_ack((seq-1) % 4096))
+                duplicate = True
+            elif self.time-refresh >= 6000:
+                # Advertise the unchanged finite windows during a long wait.
+                refresh = self.time
+                for kind, (headers, data) in self.grant.items():
+                    f = Dllp()
+                    f.type, f.hdr_scale, f.data_scale = kind, 1, 1
+                    f.hdr_fc, f.data_fc = headers, data
+                    self.control(f)
+            else:
+                self.tick()
+        self.waiting_timeout = False
+        assert self.tlps and self.timeouts == 1
+        replay = self.tlp_start-end
+        if replay > high:
+            high = self.delay_limit(end, high)
+        assert low <= replay <= high, (replay, low, high)
+        assert self.receive().pack() == first.pack()
+        print(f"PIPE timing: ACK {latency}/{limit}, replay {replay} in [{low}, {high}] symbol times")
 
     def burst(self):
         # Spend all eight posted headers in consecutive frames. An extra
@@ -1068,7 +1165,11 @@ if __name__ == "__main__":
     parser.add_argument("--direct", action="store_true", help="Negotiate Gen1 to Gen5 equalization bypass")
     parser.add_argument("--precode", choices=("off", "tx", "rx", "both"),
                         help="Gen5 precoding, specified from the DUT's viewpoint (default both)")
+    parser.add_argument("--timing", choices=("normal", "extended"),
+                        help="Measure ACK and replay delay at the PIPE boundary")
     args = parser.parse_args()
+    if args.timing and not args.pipe:
+        parser.error("--timing requires --pipe")
     if (args.invert or args.lanes > 1) and not args.pipe:
         parser.error("--invert and multiple lanes require --pipe")
     if args.reverse and (args.root_port or not args.pipe or args.lanes == 1):
@@ -1109,6 +1210,8 @@ if __name__ == "__main__":
             (root_port if root else endpoint)(link)
             if pipe and lanes >= 8:
                 link.burst()
+            if args.timing:
+                link.measure(args.timing == "extended")
             link.until(lambda: link.limits == link.expected)
             assert not link.tlps and not link.results
             proc.stdin.close()

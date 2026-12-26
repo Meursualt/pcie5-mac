@@ -13,6 +13,7 @@
 | v0.4.0 | 两代编码的 TLP/DLLP 成帧、同拍多包接收、校验、撤销包和数据流结束 | [tb_frame](sim/tb_frame.sv) |
 | v0.5.0 | VC0 流控、序号、确认与重发、按类别分队列、两端数据链路互连 | [tb_replay](sim/tb_replay.sv)、[tb_flow](sim/tb_flow.sv)、[tb_dl](sim/tb_dl.sv) |
 | v0.6.0 | Type 0/1 配置寄存器、64 位 BAR、MSI、扩展能力、直接协商 Gen5 均衡 | [tb_config](sim/tb_config.sv)、[tb_link](sim/tb_link.sv) |
+| v0.7.0 | 请求、完成、分段读、超时、消息、配置和应用接口 | [tb_requester](sim/tb_requester.sv)、[tb_completer](sim/tb_completer.sv)、[tb_tl](sim/tb_tl.sv) |
 
 ## PIPE 参数
 
@@ -53,6 +54,8 @@ vvp link.vvp
 [链路层次与验证记录](docs/phy.md)说明测试覆盖、接口约定和 PHY 假设。
 
 [数据链路层](docs/data-link.md)说明流控、重传、包的排列顺序和接收缓冲区要求。
+
+[事务接口](docs/transaction.md)说明应用如何发起请求、返回数据和处理中断。
 
 ## 规范依据
 

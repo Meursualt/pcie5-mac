@@ -1,0 +1,73 @@
+// Base 5.0 section 2.2.8. PCIe message codes are decoded together with
+// their routing bits and Fmt. A message is retired once per DL handshake.
+module pcie_messages #(parameter bit ROOT_PORT=0) (
+    input  logic clk, rst_n, dl_up,
+    input  logic [15:0] bdf,
+    input  logic message_valid,
+    input  logic [159:0] message,
+    input  logic [2:0] report,
+    input  logic turn_off, quiescent,
+    output logic turn_off_seen, turn_off_ack,
+    output logic [3:0] intx,
+    output logic [9:0] slot_power,
+    output logic [2:0] remote_errors,
+    output logic pme,
+    output logic [15:0] pme_id,
+    output logic unsupported_msg, malformed_msg,
+    output logic valid,
+    input  logic ready,
+    output logic [127:0] packet
+);
+    import pcie_tlp_pkg::*;
+    wire [7:0] code=message[63:56];
+    wire [7:0] kind=message[7:0];
+    wire local_msg=kind==8'h34;
+    wire [2:0] route=kind[2:0];
+    wire ignored=local_msg && (code==8'h40 || code==8'h41 || code==8'h43 ||
+                              code==8'h44 || code==8'h45 || code==8'h47 || code==8'h48);
+    wire power_limit=!ROOT_PORT && kind==8'h74 && code==8'h50;
+    wire int_event=ROOT_PORT && local_msg && code[7:3]==5'b00100;
+    wire off_msg=!ROOT_PORT && kind==8'h33 && code==8'h19;
+    wire ack_msg=ROOT_PORT && kind==8'h35 && code==8'h1b;
+    wire pme_msg=ROOT_PORT && kind==8'h30 && code==8'h18;
+    wire err_msg=ROOT_PORT && kind==8'h30 && (code==8'h30 || code==8'h31 || code==8'h33);
+    wire silent=ignored || code==8'h7f || (!ROOT_PORT && kind==8'h33 && code==0);
+    wire known=power_limit || int_event || off_msg || ack_msg || pme_msg || err_msg;
+    wire good=message_valid && !malformed_msg;
+    assign malformed_msg=message_valid && ((known && message[14:12]!=0) ||
+                         (power_limit && length_dw(message[31:0])!=1) || (route==5 && !ack_msg));
+    assign unsupported_msg=good && !known && !silent;
+    assign pme=good && pme_msg;
+    assign pme_id=swap16(message[47:32]);
+    assign remote_errors=good && err_msg ? {code==8'h33,code==8'h31,code==8'h30} : 0;
+
+    logic [2:0] pending;
+    logic off_queued, ack_queued, turn_q;
+    wire [2:0] selected=pending[2] ? 4 : pending[1] ? 2 : pending[0] ? 1 : 0;
+    wire [7:0] error_code=pending[2] ? 8'h33 : pending[1] ? 8'h31 : 8'h30;
+    wire send_ack=ack_queued && quiescent && !pending;
+    assign valid=dl_up && ((off_queued && quiescent) || send_ack || |pending);
+    assign packet=off_queued ? message_header(bdf,3,8'h19) :
+                  send_ack ? message_header(bdf,5,8'h1b) : message_header(bdf,0,error_code);
+
+    always_ff @(posedge clk) begin
+        if (!rst_n || !dl_up) begin
+            intx<=0; slot_power<=0; pending<=0; off_queued<=0; ack_queued<=0;
+            turn_off_seen<=0; turn_off_ack<=0; turn_q<=0;
+        end else begin
+            turn_q<=turn_off;
+            if (good && int_event) intx[code[1:0]]<=!code[2];
+            if (good && power_limit) slot_power<=message[137:128];
+            if (ROOT_PORT && turn_off && !turn_q) begin
+                off_queued<=1; turn_off_ack<=0; turn_off_seen<=1;
+            end
+            if (good && off_msg) begin turn_off_seen<=1; ack_queued<=1; end
+            if (good && ack_msg) turn_off_ack<=1;
+            if (valid && ready) begin
+                if (off_queued) off_queued<=0;
+                if (send_ack) begin ack_queued<=0; turn_off_ack<=1; end
+            end
+            if (!ROOT_PORT) pending<=(pending & ~(ready && valid ? selected : 3'b0)) | report;
+        end
+    end
+endmodule

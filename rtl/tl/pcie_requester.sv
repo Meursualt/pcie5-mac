@@ -1,0 +1,195 @@
+// Non-posted requests reserve the worst-case number of returned packets
+// before transmission. A stalled application never consumes peer credits
+// for Completions; it simply prevents the next reservation.
+module pcie_requester #(
+    parameter bit ROOT_PORT=0,
+    parameter int MAX_PAYLOAD=128, TAGS=8, CPL_DEPTH=64,
+    localparam int W=MAX_PAYLOAD*8, TLP_W=W+160
+) (
+    input  logic clk, rst_n, tick_us, dl_active, dl_up,
+    input  logic [15:0] bdf,
+    input  logic bus_master, memory_enable, io_enable, d3hot,
+    input  logic [2:0] mps, mrrs,
+    input  logic [7:0] secondary_bus, subordinate_bus,
+    input  logic [31:0] io_base, io_limit, mem_window, pref_window, pref_upper_base, pref_upper_limit,
+    input  logic req_valid,
+    input  logic [2:0] req_op,
+    input  logic [63:0] req_addr,
+    input  logic [15:0] req_target, req_cookie,
+    input  logic [10:0] req_len,
+    input  logic [3:0] req_first_be, req_last_be,
+    input  logic [W-1:0] req_data,
+    output logic req_ready, req_error,
+    output logic rsp_valid,
+    input  logic rsp_ready,
+    output logic [15:0] rsp_cookie,
+    output logic [2:0] rsp_status,
+    output logic [10:0] rsp_len,
+    output logic [12:0] rsp_byte_count,
+    output logic [6:0] rsp_lower,
+    output logic rsp_last, rsp_poisoned,
+    output logic [W-1:0] rsp_data,
+    output logic [1:0] tx_valid,
+    input  logic [1:0] tx_ready,
+    output logic [2*TLP_W-1:0] tx_tlp,
+    output logic [21:0] tx_len,
+    input  logic cpl_valid,
+    output logic cpl_ready,
+    input  logic [TLP_W-1:0] cpl,
+    input  logic [10:0] cpl_len,
+    output logic transactions_pending, unexpected_cpl, malformed_cpl, cpl_timeout
+);
+    import pcie_tlp_pkg::*;
+    localparam int A=$clog2(TAGS), Q=$clog2(CPL_DEPTH);
+    if (TAGS<2 || TAGS>32 || (TAGS & (TAGS-1))!=0 || CPL_DEPTH<64 ||
+        (CPL_DEPTH & (CPL_DEPTH-1))!=0) initial $fatal(1,"Invalid requester capacity");
+
+    logic [TAGS-1:0] busy, retry, expired;
+    logic [A-1:0] free_id, retry_id, timeout_id;
+    logic [15:0] cookie[0:TAGS-1], source[0:TAGS-1];
+    logic [2:0] op[0:TAGS-1];
+    logic [10:0] words[0:TAGS-1];
+    logic [12:0] bytes_left[0:TAGS-1];
+    logic [6:0] lower[0:TAGS-1], slots[0:TAGS-1];
+    logic [19:0] age[0:TAGS-1];
+    logic [127:0] cfg_packet[0:TAGS-1];
+    logic [Q:0] reserved, queued;
+    logic [Q-1:0] rp, wp;
+    logic [W+51:0] responses[0:CPL_DEPTH-1];
+    wire posted=req_op==MWR;
+    wire mem=req_op==MRD || posted;
+    wire cfg=req_op==CFG_RD || req_op==CFG_WR;
+    wire type1=req_target[15:8]!=secondary_bus;
+    wire [63:0] base32={32'b0,mem_window[15:4],20'b0};
+    wire [63:0] limit32={32'b0,mem_window[31:20],20'hfffff};
+    wire [63:0] base64={pref_upper_base,pref_window[15:4],20'b0};
+    wire [63:0] limit64={pref_upper_limit,pref_window[31:20],20'hfffff};
+    wire routed=(req_addr>=base32 && req_addr<=limit32) || (req_addr>=base64 && req_addr<=limit64);
+    wire cross_page={1'b0,req_addr[11:0]}+{req_len,2'b0}>4096;
+    wire [10:0] limit_dw=11'd32<<(posted ? mps : mrrs);
+    wire [6:0] need=req_op==MRD ? 7'((req_addr[5:2]+req_len+15)>>4) : 1;
+    wire has_space=reserved+queued+need<=CPL_DEPTH;
+    wire have_retry=|(retry & ~expired);
+    logic invalid;
+    always @* begin
+        invalid=d3hot || req_addr[1:0]!=0 || req_len==0 || req_len>1024 ||
+                !legal_be(req_len,req_addr[2],req_first_be,req_last_be);
+        if (mem) invalid=invalid || cross_page || req_len>limit_dw ||
+                        (ROOT_PORT ? (!memory_enable || !routed) : !bus_master);
+        else if (cfg) invalid=invalid || !ROOT_PORT || req_len!=1 || |req_addr[63:12] ||
+                        secondary_bus==0 || req_target[15:8]<secondary_bus ||
+                        req_target[15:8]>subordinate_bus || (!type1 && req_target[7:3]!=0);
+        else invalid=invalid || !ROOT_PORT || !io_enable || req_op>IO_WR ||
+                     req_len!=1 || req_addr<io_base || req_addr>io_limit;
+    end
+    always @* begin
+        free_id=0; retry_id=0; timeout_id=0;
+        for (int i=TAGS-1;i>=0;i--) begin
+            expired[i]=busy[i] && age[i]>=(op[i]==CFG_RD || op[i]==CFG_WR ? 1000000 : 20000);
+            if (!busy[i]) free_id=A'(i);
+            if (retry[i] && !expired[i]) retry_id=A'(i);
+            if (expired[i]) timeout_id=A'(i);
+        end
+    end
+
+    wire [127:0] header=request_header(req_op,req_addr,req_target,bdf,type1,
+        posted ? 8'b0 : 8'(free_id),req_len,req_first_be,req_last_be);
+    wire [TLP_W-1:0] outbound=req_op[0] ?
+        (header[5] ? TLP_W'({req_data,header}) : TLP_W'({req_data,header[95:0]})) : TLP_W'(header);
+    wire [10:0] length=packet_dw(header[31:0]);
+    wire can_issue=dl_active && !invalid;
+    wire np_room=!(&busy) && has_space && !have_retry;
+    assign tx_valid[0]=req_valid && can_issue && posted;
+    assign tx_valid[1]=dl_active && (have_retry || (req_valid && !invalid && !posted && np_room));
+    assign tx_tlp[0+:TLP_W]=outbound;
+    assign tx_tlp[TLP_W+:TLP_W]=have_retry ? TLP_W'(cfg_packet[retry_id]) : outbound;
+    assign tx_len[10:0]=length;
+    assign tx_len[21:11]=have_retry ? (op[retry_id]==CFG_WR ? 11'd4 : 11'd3) : length;
+    assign req_ready=dl_active && (invalid || (posted ? tx_ready[0] : (np_room && tx_ready[1])));
+    assign req_error=req_valid && req_ready && invalid;
+    assign transactions_pending=|busy;
+    wire allocate=req_valid && req_ready && !invalid && !posted;
+
+    // Validate a Completion against the live tag, including a split read's
+    // remaining byte count and the address of its next enabled byte.
+    wire [9:0] tag={cpl[15],cpl[11],cpl[87:80]};
+    wire [A-1:0] id=tag[A-1:0];
+    wire [2:0] raw_status=cpl[55:53];
+    wire [2:0] status=(raw_status==3 || raw_status>4) ? UR : raw_status;
+    wire has_data=cpl[6];
+    wire [10:0] count=has_data ? length_dw(cpl[31:0]) : 0;
+    wire [11:0] bc={cpl[51:48],cpl[63:56]};
+    wire [12:0] remaining=bc==0 ? 13'd4096 : {1'b0,bc};
+    wire [6:0] lo=cpl[94:88];
+    wire is_cfg=op[id]==CFG_RD || op[id]==CFG_WR;
+    wire read_mem=op[id]==MRD;
+    wire final_part=status!=SC || !read_mem || words[id]==count;
+    wire [6:0] next_lo={lo[6:2],2'b0}+7'(count*4);
+    wire [12:0] covered={count,2'b0}-13'(lo[1:0]);
+    wire matched=tag<TAGS && busy[id] && swap16(cpl[79:64])==source[id];
+    wire bad_len=packet_dw(cpl[31:0])!=cpl_len || (has_data && count>(11'd32<<mps)) ||
+                 (status==SC ? has_data==op[id][0] : has_data);
+    wire wrong_data=has_data && (count>words[id] ||
+        (!final_part && (next_lo[5:0]!=0 || slots[id]<=1)) ||
+        (read_mem && (lo!=lower[id] || (!cpl[52] && remaining!=bytes_left[id]))));
+    wire malformed=cpl[7:0]!=(has_data ? CPLD : CPL) || cpl[14:12]!=0 || bad_len ||
+                   wrong_data || (status==CRS && !is_cfg);
+    // One queue write port. A timeout takes a bounded turn even when
+    // unrelated tags have a continuous stream of successful Completions.
+    wire expire=|expired;
+    assign cpl_ready=dl_up && !expire;
+    wire good=cpl_valid && cpl_ready && matched && !malformed;
+    wire retry_cfg=good && status==CRS;
+    wire [A-1:0] finish_id=expire ? timeout_id : id;
+    wire push=expire || (good && !retry_cfg);
+    wire retire=push && (expire || final_part);
+    wire [6:0] freed=retire ? slots[finish_id] : push ? 1 : 0;
+    wire pop=rsp_valid && rsp_ready;
+    assign rsp_valid=queued!=0 && dl_up;
+    assign {rsp_cookie,rsp_status,rsp_len,rsp_byte_count,rsp_lower,rsp_last,rsp_poisoned,
+            rsp_data}=responses[rp];
+    assign unexpected_cpl=cpl_valid && cpl_ready && !matched;
+    assign malformed_cpl=cpl_valid && cpl_ready && matched && malformed;
+    assign cpl_timeout=expire;
+
+    always_ff @(posedge clk) begin
+        if (!rst_n || !dl_up) begin
+            busy<=0; retry<=0; rp<=0; wp<=0; queued<=0; reserved<=0;
+        end else begin
+            if (allocate) begin
+                busy[free_id]<=1;
+                cookie[free_id]<=req_cookie;
+                source[free_id]<=bdf;
+                op[free_id]<=req_op;
+                words[free_id]<=req_len;
+                slots[free_id]<=need;
+                bytes_left[free_id]<=mem ? byte_count(req_len,req_first_be,req_last_be) : 4;
+                lower[free_id]<=mem ? {req_addr[6:2],first_offset(req_first_be)} : 0;
+                if (cfg) cfg_packet[free_id]<=outbound[127:0];
+            end
+            for (int i=0;i<TAGS;i++)
+                if (allocate && free_id==i) age[i]<=0;
+                else if (tick_us && busy[i] && !expired[i]) age[i]<=age[i]+1'b1;
+            if (have_retry && tx_ready[1]) retry[retry_id]<=0;
+            if (retry_cfg) retry[id]<=1;
+            if (retire) begin busy[finish_id]<=0; retry[finish_id]<=0; end
+            else if (push) begin
+                words[id]<=words[id]-count;
+                lower[id]<=next_lo;
+                bytes_left[id]<=bytes_left[id]-covered;
+                slots[id]<=slots[id]-1'b1;
+            end
+            reserved<=reserved+(allocate ? need : 0)-freed;
+            queued<=queued+push-pop;
+            if (pop) rp<=rp+1'b1;
+            if (push) begin
+                wp<=wp+1'b1;
+                if (expire)
+                    responses[wp]<={cookie[timeout_id],TIMEOUT,11'b0,bytes_left[timeout_id],
+                                     lower[timeout_id],1'b1,1'b0,{W{1'b0}}};
+                else responses[wp]<={cookie[id],status,count,remaining,lo,final_part,cpl[22],
+                                     cpl[96+:W] & ({W{1'b1}}>>(W-32*count))};
+            end
+        end
+    end
+endmodule

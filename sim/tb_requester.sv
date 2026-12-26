@@ -1,0 +1,139 @@
+module tb_requester;
+    import pcie_tlp_pkg::*;
+    bit clk, rst_n, dl_up, dl_active, tick_us;
+    always #5 clk=!clk;
+    bit req_valid, rsp_ready, cpl_valid;
+    bit [2:0] req_op;
+    bit [63:0] req_addr;
+    bit [15:0] req_target, req_cookie;
+    bit [10:0] req_len, cpl_len;
+    bit [3:0] req_first_be, req_last_be;
+    bit [1023:0] req_data;
+    wire req_ready, req_error, rsp_valid, rsp_poisoned, rsp_last, unexpected_cpl, malformed_cpl;
+    wire transactions_pending, cpl_timeout, cpl_ready;
+    wire [2:0] rsp_status;
+    wire [15:0] rsp_cookie;
+    wire [10:0] rsp_len;
+    wire [12:0] rsp_byte_count;
+    wire [6:0] rsp_lower;
+    wire [1023:0] rsp_data;
+    wire [1:0] tx_valid;
+    bit [1:0] tx_ready;
+    wire [2367:0] tx_tlp;
+    wire [21:0] tx_len;
+    bit [1183:0] cpl;
+    logic [127:0] sent;
+    pcie_requester #(.ROOT_PORT(1),.TAGS(4)) req(.*,
+        .bdf(16'h0010),.bus_master(1'b1),.memory_enable(1'b1),.io_enable(1'b1),.d3hot(1'b0),
+        .mps(3'd0),.mrrs(3'd5),.secondary_bus(8'd2),.subordinate_bus(8'd3),
+        .io_base(32'h00001000),.io_limit(32'h00001fff),
+        .mem_window(32'h8ff08000),.pref_window(32'hfff10001),
+        .pref_upper_base(32'd1),.pref_upper_limit(32'd1));
+    task automatic issue(input logic [2:0] operation, input logic [63:0] address,
+        input int words, input logic [7:0] bes, input int key, input bit rejected);
+        req_valid=1; req_op=operation; req_addr=address; req_len=words;
+        {req_last_be,req_first_be}=bes; req_cookie=key;
+        #1;
+        if (!req_ready || req_error!==rejected || (rejected && |tx_valid))
+            $fatal(1,"%m invalid request decision for op=%0d address=%h",operation,address);
+        if (!rejected) begin
+            if (tx_valid!==(operation==MWR ? 1 : 2)) $fatal(1,"%m TX class");
+            sent=operation==MWR ? tx_tlp[127:0] : tx_tlp[1184+:128];
+        end
+        @(negedge clk);
+        req_valid=0;
+    endtask
+    task automatic complete(input int tag, status, words, bytes, lo, value, input int fault);
+        cpl=0;
+        cpl[7:0]=words ? 8'h4a : 8'h0a;
+        cpl[31:24]=words;
+        cpl[47:32]=16'h0002;
+        cpl[55:48]={status[2:0],1'b0,bytes[11:8]};
+        cpl[63:56]=bytes;
+        cpl[79:64]=16'h1000; cpl[87:80]=tag; cpl[94:88]=lo;
+        cpl[127:96]=value;
+        cpl_len=3+words; cpl_valid=1;
+        #1;
+        if ({unexpected_cpl,malformed_cpl}!==fault[1:0]) $fatal(1,"%m wrong completion check");
+        @(negedge clk); cpl_valid=0;
+    endtask
+    task automatic pop(input int key, words, value, input bit last, input int status);
+        if (!rsp_valid || rsp_cookie!==key[15:0] || rsp_len!==words[10:0] ||
+            rsp_status!==status[2:0] || rsp_last!==last || (words!=0 && rsp_data[31:0]!==value))
+            $fatal(1,"%m unexpected response cookie=%h status=%0d len=%0d",rsp_cookie,rsp_status,rsp_len);
+        rsp_ready=1;
+        @(negedge clk); rsp_ready=0;
+    endtask
+    initial begin
+        repeat(3) @(negedge clk);
+        rst_n=1; dl_up=1; dl_active=1; tx_ready=3;
+        @(negedge clk);
+        issue(MRD,32'h8000003c,34,8'h3c,17,0);
+        if (sent[95:0]!==96'h3c000080_3c001000_22000000) $fatal(1,"3DW header %h",sent);
+        issue(MRD,64'h100001000,1,8'h0f,18,0);
+        if (sent!==128'h00100000_01000000_0f011000_01000020) $fatal(1,"4DW header %h",sent);
+        complete(1,SC,1,4,0,88,0);
+        complete(0,SC,1,132,62,1,0);
+        complete(0,SC,32,130,64,2,0);
+        complete(0,SC,1,2,64,3,0);
+        pop(18,1,88,1,SC);
+        if (rsp_byte_count!=132 || rsp_lower!=62) $fatal(1,"split read BE");
+        pop(17,1,1,0,SC); pop(17,32,2,0,SC); pop(17,1,3,1,SC);
+        if (transactions_pending) $fatal(1,"tag leak");
+        issue(MWR,32'h80000ffc,2,8'hff,0,1);
+        issue(MRD,32'h80000004,2,8'h51,0,1);
+        issue(MRD,32'h90000000,1,8'h0f,0,1);
+        issue(MWR,32'h80000000,33,8'hff,0,1);
+        req_data[31:0]=32'heddcaa99;
+        issue(MWR,32'h80000000,1,8'h05,0,0);
+        if (sent[127:96]!==32'heddcaa99 || sent[7:0]!=8'h40) $fatal(1,"write data");
+        req_target=16'h0200;
+        issue(CFG_RD,12'h104,1,8'h0f,19,0);
+        if (sent[95:64]!==32'h04010002 || sent[7:0]!=4) $fatal(1,"config type 0");
+        complete(0,CRS,0,4,0,0,0);
+        #1;
+        if (rsp_valid || !tx_valid[1] || sent!==tx_tlp[1184+:128]) $fatal(1,"CRS retry");
+        @(negedge clk);
+        complete(0,SC,1,4,0,77,0);
+        pop(19,1,77,1,SC);
+        req_target=16'h0208;
+        issue(CFG_RD,0,1,15,0,1);
+        req_target=16'h0310;
+        issue(CFG_WR,4,1,3,20,0);
+        if (sent[7:0]!=8'h45) $fatal(1,"config type 1");
+        complete(0,UR,0,4,0,0,0);
+        pop(20,0,0,1,UR);
+
+        issue(MRD,32'h80001000,1024,8'hff,21,0);
+        complete(7,SC,1,4,0,0,2);
+        complete(0,SC,16,4095,0,0,1);
+        for (int i=0;i<64;i++)
+            complete(0,SC,16,4096-i*64,(i%2)*64,i,0);
+        req_valid=1; req_len=1; req_last_be=0;
+        #1;
+        if (req_ready || |tx_valid) $fatal(1,"completion storage overcommitted");
+        req_valid=0;
+        for (int i=0;i<64;i++) pop(21,16,i,i==63,SC);
+        issue(MRD,32'h80001000,1,0,22,0);
+        complete(0,SC,1,1,0,0,0);
+        pop(22,1,0,1,SC);
+        issue(MRD,32'h80002000,1,15,24,0);
+        complete(0,7,0,4,0,0,0);
+        pop(24,0,0,1,UR);
+        issue(MRD,32'h80002000,1,15,23,0);
+        tick_us=1;
+        repeat (19999) @(negedge clk);
+        if (cpl_timeout) $fatal(1,"early timeout");
+        @(negedge clk);
+        cpl_valid=1;
+        #1;
+        if (!cpl_timeout || cpl_ready) $fatal(1,"timeout starved by input");
+        @(negedge clk);
+        if (!cpl_ready || !unexpected_cpl) $fatal(1,"late completion");
+        cpl_valid=0;
+        pop(23,0,0,1,TIMEOUT);
+        $display("PASS requester: addressing, BE, split/reordered reads, CRS, reservation and timeout");
+        $finish;
+    end
+    initial #250000 $fatal(1,"requester timeout");
+endmodule

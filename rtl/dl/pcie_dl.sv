@@ -25,7 +25,8 @@ module pcie_dl #(
     output logic [3*TLP_W-1:0] rx_tlp,
     output logic [32:0] rx_dwords,
     input  logic [2:0] rx_ready,
-    input  logic pm_valid,
+    input  logic pm_valid, block_tlp, ack_only,
+    output logic have_fc,
     input  logic [7:0] pm_type,
     output logic pm_ready, pm_received,
     output logic [7:0] pm_rx_type,
@@ -49,13 +50,13 @@ module pcie_dl #(
     wire [TLP_W-1:0] packet;
     wire [10:0] length;
     wire [11:0] seq;
-    wire [2:0] eligible=credit_ok & tx_valid;
+    wire [2:0] eligible=credit_ok & tx_valid & {3{!block_tlp}};
     logic [1:0] rr, selected;
     logic [4:0] ack_age;
     logic priority_fc;
     wire urgent=ack_dllp[7:0]==NAK || duplicate || ack_age>=12;
-    wire choose_ack=ack_valid && (urgent || !(fc_valid || pending_tlp || pm_valid));
-    wire choose_fc=!choose_ack && fc_valid && (priority_fc || !pending_tlp || !dl_active);
+    wire choose_ack=!ack_only && ack_valid && (urgent || !(fc_valid || pending_tlp || pm_valid));
+    wire choose_fc=!ack_only && !choose_ack && fc_valid && (priority_fc || !pending_tlp || !dl_active);
     wire choose_pm=!choose_ack && !choose_fc && pm_valid && dl_active;
     wire send_control=choose_ack || choose_fc || choose_pm;
     wire [31:0] control=choose_ack ? ack_dllp : choose_fc ? fc_dllp : {24'b0,pm_type};
@@ -110,7 +111,7 @@ module pcie_dl #(
         .dllp_valid(dv),.dllp(dllps),.received_tlp(|tv),.consume(tx_ready),
         .released(rx_tlp_valid & rx_ready),.costs,.returned,.grant(fc_grant),
         .credit_ok,.valid(fc_valid),.dl_up,.dl_active,.scaled,.feature_valid,.remote_features,
-        .fc_error,.packet(fc_dllp));
+        .fc_error,.have_fc,.packet(fc_dllp));
     pcie_replay #(.TLP_W(TLP_W),.DEPTH(RETRY_DEPTH),.ND(ND),.PIPE_WIDTH(PIPE_WIDTH)) retry(
         .clk,.rst_n,.link_up(dl_up),.in_l0,.extended_sync,.symbol_step,
         .dllp_valid(dv),.dllp(dllps),.new_valid(|eligible),

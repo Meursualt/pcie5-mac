@@ -56,7 +56,8 @@ module dl_scenario #(parameter int N=1, G=1, parameter bit BOTH_FEATURES=1)
             .dl_up(dl_up[p]),.dl_active(dl_active[p]),.scaled(scaled[p]),
             .tx_valid(tx_valid[p]),.tx_tlp(tx_packets[p]),.tx_dwords(sizes[p]),.tx_ready(tx_ready[p]),
             .rx_tlp_valid(rx_valid[p]),.rx_tlp(rx_packets[p]),.rx_dwords(lengths[p]),.rx_ready(rx_ready[p]),
-            .pm_valid(1'b0),.pm_type(8'b0),.recovery_req(recover[p]),.outstanding(outstanding[p]),
+            .pm_valid(1'b0),.block_tlp(1'b0),.ack_only(1'b0),.pm_type(8'b0),
+            .recovery_req(recover[p]),.outstanding(outstanding[p]),
             .bad_tlp(bad_tlp[p]),.bad_dllp(bad_dllp[p]),.replay_timeout(timeout[p]),
             .protocol_error(proto[p]),.fc_error(fc_err[p]),.overflow(overflow[p]),.framing_error(frame_err[p]));
     end

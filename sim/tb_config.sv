@@ -22,6 +22,8 @@ module cfg_scenario #(parameter bit ROOT=0, parameter int N=16, MAX_GEN=5)
         .parity_error,.trained_presets({N{12'h444}}),.feature_valid(1'b1),
         .transactions_pending(1'b0),.remote_features(23'd1),.errors,.margin_status({N{16'h1809}}),
         .slot_power(10'b0),.margin_control,.bdf,.bar0,.bus_master,.memory_enable,.msi_enable,
+        .rx_poison(1'b0),.rx_poison_cpl(1'b0),.signaled_ca(1'b0),.received_ca(1'b0),.received_ur(1'b0),
+        .sent_serr(1'b0),.pme(1'b0),.pme_id(16'b0),.remote_errors(3'b0),
         .msi_address,.msi_data,.d3hot,.mps,.mrrs,.target_speed,.retrain,
         .secondary_bus,.subordinate_bus,.mem_window,.bridge_reset);
 

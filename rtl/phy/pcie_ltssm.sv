@@ -9,6 +9,8 @@ module pcie_ltssm #(
     input  logic [2:0] target_speed,
     input  logic retrain, link_disable, hot_reset, dl_active, recovery_req,
     input  logic disable_bypass, auto_speed_disable, extended_sync, force_eq, select_deemphasis,
+    input  logic enter_sleep, enter_l2, wake_link,
+    output logic got_eios,
     input  logic [4:0] pclk_rate,
     input  logic [2:0] gen,
     input  logic pipe_ready, detect_done,
@@ -75,7 +77,7 @@ module pcie_ltssm #(
     wire legacy=gen<3;
     wire in_eq=state>=EQ0 && state<=EQ3;
     wire at_idle=state==CFG_IDLE || state==RC_IDLE;
-    wire driving=state==L0 || state==RC_EXIT;
+    wire driving=state==L0 || state==RC_EXIT || state==PM_EXIT;
     wire in_detect=state<=DET_REPEAT;
     wire sent_ts=finished && (sent==OS_TS1 || sent==OS_TS2);
     wire sent_idle=finished && sent==OS_DATA;
@@ -85,7 +87,7 @@ module pcie_ltssm #(
     logic [LANES-1:0] poll_good, poll_cfg, offer, numbered, confirmed, complete;
     logic [LANES-1:0] lock_ok, speed_peer, speed_cfg, ts_any, any_ts2, idle_ok;
     logic [LANES-1:0] ec0,ec1,ec2,ec3, no_extend, pre_req, disable_scr;
-    logic got_eios, got_train, peer_disable, peer_reset, compliance, saw_idle;
+    logic got_train, peer_disable, peer_reset, compliance, saw_idle;
     logic [4:0] shared_rates;
     always @* begin : qualify
         logic [79:0] t;
@@ -168,10 +170,10 @@ module pcie_ltssm #(
                           (gen==1 ? 32 : gen==2 ? 16 : gen==3 ? 37 : gen==4 ? 19 : 10);
 
     assign in_l0=state==L0;
-    assign stop_stream=state==RC_EXIT;
+    assign stop_stream=state==RC_EXIT || state==PM_EXIT;
     assign capture_data=driving || at_idle || state==CFG_COMPLETE || state==RC_CONFIG ||
                         (state==RC_LOCK && link_up);
-    assign target_power=in_detect ? 4'd2 : 4'd0;
+    assign target_power=in_detect || state==L1_IDLE || state==L2_IDLE ? 4'd2 : 4'd0;
     assign target_gen=in_detect ? 3'd1 : state==RC_SPEED ? next_rate : gen;
     assign detect=state==DET_ACTIVE || state==DET_REPEAT;
     assign clear_runs=state!=next && next!=CFG_LANE_ACCEPT && next!=CFG_COMPLETE &&
@@ -233,8 +235,20 @@ module pcie_ltssm #(
                 else if (idle_complete) next=L0;
                 else if (ticks>=125000) next=RC_LOCK;
             end
-            L0: if (got_train || recovery_req || role_speed || retrain ||
-                    hot_reset || link_disable || got_eios) next=RC_EXIT;
+            L0: begin
+                if (enter_sleep) next=PM_EXIT;
+                else if (got_train || recovery_req || role_speed || retrain ||
+                         hot_reset || link_disable || got_eios) next=RC_EXIT;
+            end
+            PM_EXIT: if (stream_paused) next=PM_EIOS;
+            PM_EIOS: if (finished && sent==OS_EIOS && (gen!=2 || count!=0))
+                next=enter_l2 ? L2_IDLE : L1_ENTRY;
+            L1_ENTRY: if (ticks>=4) next=L1_IDLE;
+            L1_IDLE: if (pipe_ready && (gen==1 || ticks>=3) &&
+                        (wake_link || retrain || hot_reset || link_disable || |(~rx_elec_idle & active)))
+                next=RC_LOCK;
+            L2_IDLE: if (pipe_ready && ticks>=4 && (wake_link || |(~rx_elec_idle & active)))
+                next=DET_QUIET;
             RC_EXIT: if (stream_paused) next=RC_LOCK;
             RC_LOCK: begin
                 if (need_eq && gen>=3) next=ROOT_PORT ? EQ1 : EQ0;
@@ -311,7 +325,8 @@ module pcie_ltssm #(
             control[7:6]=2'b01;
         request=OS_TS1;
         case (state)
-            DET_QUIET,DET_ACTIVE,DET_WAIT,DET_REPEAT,RC_WAIT,RC_SPEED: tx_enable='0;
+            DET_QUIET,DET_ACTIVE,DET_WAIT,DET_REPEAT,RC_WAIT,RC_SPEED,
+            L1_ENTRY,L1_IDLE,L2_IDLE: tx_enable='0;
             POLL_ACTIVE,POLL_CONFIG: begin
                 tx_enable=present;
                 pad_lane='1; pad_link='1;
@@ -327,8 +342,8 @@ module pcie_ltssm #(
             CFG_LANE_WAIT,CFG_LANE_ACCEPT: tx_enable=present;
             CFG_COMPLETE,RC_CONFIG: request=OS_TS2;
             CFG_IDLE,RC_IDLE: request=preamble==2 ? OS_CTL : preamble==1 ? OS_SDS : OS_DATA;
-            L0,RC_EXIT: request=OS_DATA;
-            RC_EIOS: request=OS_EIOS;
+            L0,RC_EXIT,PM_EXIT: request=OS_DATA;
+            RC_EIOS,PM_EIOS: request=OS_EIOS;
             HOT_RESET: control[0]=1;
             DISABLED: begin
                 control[1]=1;
@@ -435,7 +450,7 @@ module pcie_ltssm #(
                 disable_scramble<=legacy && &(disable_scr | ~active);
                 for (int i=0;i<LANES;i++) seed_index[3*i+:3]<=lane_id[8*i+:3];
             end
-            if (next==HOT_RESET || next==DISABLED) link_up<=0;
+            if (next==HOT_RESET || next==DISABLED || next==L2_IDLE) link_up<=0;
             if (next==L0) stable_gen<=gen;
             if (state==L0 && next==RC_EXIT) begin
                 speed_change<=role_speed || (ROOT_PORT && retrain && capped!=gen && best_gen>1);

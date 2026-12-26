@@ -1,0 +1,163 @@
+// Single-function completer. Keep the posted path independent of a pending
+// read, and split memory responses only on natural 128-byte RCB boundaries.
+module pcie_completer #(
+    parameter bit ROOT_PORT=0,
+    parameter int MAX_PAYLOAD=128, BAR0_BYTES=4096,
+    localparam int W=MAX_PAYLOAD*8, TLP_W=W+160
+) (
+    input  logic clk, rst_n, dl_up,
+    input  logic [15:0] bdf,
+    input  logic memory_enable, bus_master,
+    input  logic [63:0] bar0,
+    input  logic [2:0] mps,
+    input  logic [1:0] rx_valid,
+    output logic [1:0] rx_ready,
+    input  logic [2*TLP_W-1:0] rx_tlp,
+    input  logic [21:0] rx_len,
+    output logic cpl_valid,
+    input  logic cpl_ready,
+    output logic [TLP_W-1:0] cpl,
+    output logic [10:0] cpl_len,
+    output logic cfg_write,
+    output logic [11:0] cfg_addr,
+    output logic [3:0] cfg_be,
+    output logic [31:0] cfg_wdata,
+    output logic [15:0] cfg_target,
+    input  logic [31:0] cfg_rdata,
+    output logic mem_valid, mem_write, mem_io,
+    input  logic mem_ready,
+    output logic [63:0] mem_addr,
+    output logic [10:0] mem_len,
+    output logic [3:0] mem_first_be, mem_last_be,
+    output logic [W-1:0] mem_wdata,
+    input  logic mem_rsp_valid, mem_abort,
+    output logic mem_rsp_ready,
+    input  logic [W-1:0] mem_rdata,
+    output logic message_valid,
+    output logic [159:0] message,
+    output logic unsupported, malformed, poison, aborted, completer_busy
+);
+    import pcie_tlp_pkg::*;
+    localparam logic [63:0] BAR_MASK=~(64'(BAR0_BYTES)-1'b1);
+    localparam logic [1:0] IDLE=0, ISSUE=1, WAIT_DATA=2, RETURN=3;
+    logic [1:0] state;
+    logic [63:0] address;
+    logic [10:0] left, completed;
+    logic [12:0] remaining;
+    logic [6:0] lower;
+    logic [3:0] first_be, last_be;
+    logic [63:0] original;
+    logic [31:0] io_data;
+    logic io, io_write, locked;
+    wire [TLP_W-1:0] p=rx_tlp[0+:TLP_W], np=rx_tlp[TLP_W+:TLP_W];
+    wire [10:0] plen=length_dw(p[31:0]), nlen=length_dw(np[31:0]);
+    wire [63:0] pa=address_of(p[127:0]), na=address_of(np[127:0]);
+    wire [10:0] payload_cap=11'd32<<mps;
+    wire cfg=np[7:0]==8'h04 || np[7:0]==8'h44;
+    wire ioreq=np[7:0]==8'h02 || np[7:0]==8'h42;
+    wire load=np[7:0]==8'h00 || np[7:0]==8'h20;
+    wire store=p[7:0]==8'h40 || p[7:0]==8'h60;
+    wire msg=p[7:3]==5'b00110 || p[7:3]==5'b01110;
+    wire [3:0] nf=load && np[8] ? 4'hf : np[59:56];
+    wire [3:0] nl=load && np[8] ? (nlen==1 ? 4'h0 : 4'hf) : np[63:60];
+    wire [3:0] pf=p[59:56], pl=p[63:60];
+    wire bad_p=packet_dw(p[31:0])!=rx_len[10:0] || (p[6] && plen>payload_cap) ||
+        (store && (!legal_be(plen,pa[2],pf,pl) || {1'b0,pa[11:0]}+{plen,2'b0}>4096));
+    wire bad_np=packet_dw(np[31:0])!=rx_len[21:11] || (np[6] && nlen>payload_cap) ||
+        ((cfg || ioreq) && (nlen!=1 || nl!=0 || np[14:12]!=0 || np[21:20]!=0)) ||
+        (load && (!legal_be(nlen,na[2],nf,nl) || {1'b0,na[11:0]}+{nlen,2'b0}>4096));
+    wire hit_p=store && p[19:18]==0 &&
+        (ROOT_PORT ? bus_master : memory_enable && (pa & BAR_MASK)==bar0);
+    wire hit_np=load && np[19:18]==0 &&
+        (ROOT_PORT ? bus_master : memory_enable && (na & BAR_MASK)==bar0);
+    wire config_hit=cfg && !ROOT_PORT && cfg_target[2:0]==0;
+    wire support_np=hit_np || config_hit || (ROOT_PORT && ioreq && bus_master);
+    wire bad_data=p[6] && p[22];
+    wire bad_np_data=np[6] && np[22];
+    wire post_request=rx_valid[0] && hit_p && !bad_p && !bad_data && pf!=0;
+    wire choose_np=state==ISSUE && (locked || !post_request);
+    wire take_np=rx_valid[1] && rx_ready[1];
+    wire take_p=rx_valid[0] && rx_ready[0];
+    assign rx_ready[0]=dl_up && (!post_request || (!choose_np && mem_ready));
+    assign rx_ready[1]=dl_up && state==IDLE;
+    assign message_valid=take_p && msg && !bad_p && !bad_data;
+    assign message=p[159:0];
+    assign unsupported=(take_p && !bad_p && !hit_p && !msg) || (take_np && !bad_np && !support_np);
+    assign malformed=(take_p && bad_p) || (take_np && bad_np);
+    assign poison=(take_np && bad_np_data && !bad_np) || (take_p && bad_data && !bad_p);
+    assign aborted=mem_rsp_valid && mem_rsp_ready && mem_abort;
+
+    assign cfg_target=swap16(np[79:64]);
+    assign cfg_addr={np[83:80],np[95:90],2'b0};
+    assign cfg_be=nf;
+    assign cfg_wdata=np[127:96];
+    assign cfg_write=take_np && config_hit && np[6] && !bad_np && !bad_np_data;
+
+    wire [10:0] boundary=11'd32-11'(address[6:2]);
+    wire [10:0] portion=left<boundary ? left : boundary;
+    wire [3:0] end_be=portion==left ? last_be : 4'hf;
+    wire [12:0] consumed={portion,2'b0}-13'(lower[1:0]);
+    assign mem_valid=dl_up && (post_request || state==ISSUE);
+    assign mem_write=choose_np ? io_write : 1'b1;
+    assign mem_io=choose_np && io;
+    assign mem_addr=choose_np ? address : pa;
+    assign mem_len=choose_np ? portion : plen;
+    assign mem_first_be=choose_np ? (portion==1 && first_be==15 && end_be!=0 ? end_be : first_be) : pf;
+    assign mem_last_be=choose_np ? (portion==1 ? 4'h0 : end_be) : pl;
+    assign mem_wdata=choose_np ? W'(io_data) : p[5] ? p[128+:W] : p[96+:W];
+    assign mem_rsp_ready=dl_up && state==WAIT_DATA;
+    assign cpl_valid=dl_up && state==RETURN;
+    assign completer_busy=state!=IDLE;
+
+    always_ff @(posedge clk) begin
+        if (!rst_n || !dl_up) begin
+            state<=IDLE;
+            locked<=0;
+        end else case (state)
+            IDLE: if (take_np && !bad_np) begin
+                original<=np[63:0];
+                address<=na; left<=nlen; first_be<=nf; last_be<=nl;
+                remaining<=load ? byte_count(nlen,nf,nl) : 13'd4;
+                lower<=load ? {na[6:2],first_offset(nf)} : 0;
+                io<=ioreq; io_write<=ioreq && np[6]; io_data<=np[127:96];
+                completed<=0;
+                if (!support_np || bad_np_data) begin
+                    cpl<=TLP_W'(completion_header(np[63:0],bdf,UR,0,
+                        load ? byte_count(nlen,nf,nl) : 13'd4,load ? {na[6:2],first_offset(nf)} : 7'd0));
+                    cpl_len<=3;
+                    state<=RETURN;
+                end else if (config_hit || (load && nf==0)) begin
+                    cpl<=TLP_W'({config_hit && !np[6] ? cfg_rdata : 32'b0,
+                        completion_header(np[63:0],cfg_write ? cfg_target : bdf,SC,np[6] ? 0 : 1,
+                            config_hit ? 13'd4 : 13'd1,config_hit ? 7'd0 : na[6:0])});
+                    cpl_len<=np[6] ? 3 : 4;
+                    state<=RETURN;
+                end else state<=ISSUE;
+            end
+            ISSUE: begin
+                if (choose_np) begin
+                    locked<=!mem_ready;
+                    if (mem_ready) state<=WAIT_DATA;
+                end else if (take_p) locked<=1;
+            end
+            WAIT_DATA: if (mem_rsp_valid) begin
+                completed<=mem_abort || io_write ? 0 : portion;
+                cpl_len<=mem_abort || io_write ? 3 : 3+portion;
+                cpl<=TLP_W'({mem_rdata,completion_header(original,bdf,mem_abort ? CA : SC,
+                    mem_abort || io_write ? 0 : portion,remaining,lower)});
+                state<=RETURN;
+            end
+            RETURN: if (cpl_ready) begin
+                if (completed!=0 && completed<left) begin
+                    address<=address+64'(portion)*4;
+                    left<=left-portion;
+                    remaining<=remaining-consumed;
+                    lower<=0;
+                    first_be<=4'hf;
+                    state<=ISSUE;
+                end else state<=IDLE;
+            end
+            default: state<=IDLE;
+        endcase
+    end
+endmodule

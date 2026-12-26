@@ -5,7 +5,7 @@ module tb_flow;
     bit [95:0] dllp;
     bit [26:0] costs, returned;
     wire [2:0] credit_ok;
-    wire valid, dl_up, dl_active, scaled, feature_valid, fc_error;
+    wire valid, dl_up, dl_active, scaled, feature_valid, fc_error, have_fc;
     wire [22:0] remote_features;
     wire [31:0] packet;
     always #5 clk=!clk;

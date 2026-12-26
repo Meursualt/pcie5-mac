@@ -12,7 +12,7 @@ module pcie_flow #(
     input  logic [26:0] costs, returned,
     input  logic grant,
     output logic [2:0] credit_ok,
-    output logic valid, dl_up, dl_active, scaled, feature_valid, fc_error,
+    output logic valid, dl_up, dl_active, scaled, feature_valid, fc_error, have_fc,
     output logic [22:0] remote_features,
     output logic [31:0] packet
 );
@@ -66,6 +66,8 @@ module pcie_flow #(
     logic [7:0] local_h[0:2];
     logic [11:0] local_d[0:2];
     logic [2:0] invalid;
+    wire [2:0] max_ok;
+    assign have_fc=dl_active && &max_ok;
     for (genvar i=0;i<3;i++) begin : pool
         wire [31:0] p=advert[i];
         wire [7:0] h={p[13:8],p[23:22]};
@@ -79,6 +81,9 @@ module pcie_flow #(
         wire [15:0] d_half=16'd2048<<d_shift;
         wire [11:0] h_delta=(h_limit-h_used-1'b1) & ((h_half<<1)-1'b1);
         wire [15:0] d_delta=(d_limit-d_used-16'(costs[9*i+:9])) & ((d_half<<1)-1'b1);
+        wire [15:0] required=i==NONPOSTED ? 16'd1 : 16'(MAX_PAYLOAD/16);
+        wire [15:0] d_max=(d_limit-d_used-required) & ((d_half<<1)-1'b1);
+        assign max_ok[i]=(inf_h || h_delta<=h_half) && (inf_d || d_max<=d_half);
         assign credit_ok[i]=dl_active && (inf_h || h_delta<=h_half) && (inf_d || d_delta<=d_half);
         wire record=init[i] && (state==FIRST || state==DISCOVER);
         wire [1:0] received_hs=negotiate ? p[15:14] : 2'b0;

@@ -17,7 +17,8 @@ package pcie_pkg;
         CFG_LANE_ACCEPT=9, CFG_COMPLETE=10, CFG_IDLE=11, L0=12, RC_LOCK=13,
         RC_CONFIG=14, RC_EIOS=15, RC_WAIT=16, RC_SPEED=17, RC_IDLE=18,
         EQ0=19, EQ1=20, EQ2=21, EQ3=22, HOT_RESET=23, DISABLED=24,
-        POLL_COMPLIANCE=25, RC_EXIT=26;
+        POLL_COMPLIANCE=25, RC_EXIT=26, PM_EXIT=27, PM_EIOS=28,
+        L1_ENTRY=29, L1_IDLE=30, L2_IDLE=31;
 
     function automatic logic [4:0] rate_mask(input logic [2:0] gen);
         return (5'b00001 << gen)-1'b1;

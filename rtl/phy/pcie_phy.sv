@@ -9,6 +9,8 @@ module pcie_phy #(
     input  logic [2:0] target_speed,
     input  logic retrain, link_disable, hot_reset, dl_active, recovery_req,
     input  logic disable_bypass, auto_speed_disable, extended_sync, force_eq, select_deemphasis,
+    input  logic enter_sleep, enter_l2, wake_link,
+    output logic got_eios,
     input  logic [LANES-1:0] phy_status, rx_valid, rx_data_valid, rx_start_block, rx_elec_idle,
     input  logic [LANES-1:0] pclk_change_ok,
     input  logic clock_switched,

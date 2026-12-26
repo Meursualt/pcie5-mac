@@ -1,0 +1,166 @@
+module pcie_tl #(
+    parameter bit ROOT_PORT=0, REQUEST_PRECODE=0,
+    parameter int LANES=4, MAX_GEN=5, MAX_PAYLOAD=128, BAR0_BYTES=4096,
+    parameter int TAGS=8, CPL_DEPTH=64,
+    parameter logic [15:0] VENDOR_ID=16'h1234, DEVICE_ID=16'h0005, ROOT_ID=0,
+    parameter logic [23:0] CLASS_CODE=24'hff0000,
+    localparam int W=MAX_PAYLOAD*8, TLP_W=W+160
+) (
+    input  logic clk, rst_n, tick_us,
+    input  logic link_up, dl_up, dl_active, outstanding,
+    input  logic [5:0] state,
+    input  logic [2:0] gen,
+    input  logic [4:0] link_width,
+    input  logic tx_precode, feature_valid,
+    input  logic [11:0] eq_status,
+    input  logic [1:0] retimers,
+    input  logic [22:0] remote_features,
+    input  logic [LANES-1:0] lane_error, parity_error,
+    input  logic [LANES*12-1:0] trained_presets,
+    input  logic [LANES*16-1:0] margin_status,
+    output logic [LANES*16-1:0] margin_control,
+    input  logic correctable, fatal_error,
+    output logic [2:0] target_speed, tx_margin,
+    output logic retrain, link_disable, bridge_reset, extended_sync, d3hot,
+    output logic force_eq, disable_bypass, enter_compliance, modified_compliance, compliance_sos,
+    output logic [3:0] compliance_preset,
+    output logic select_deemphasis, auto_speed_disable, transactions_pending, turn_off_seen,
+    output logic [2:0] tx_valid,
+    input  logic [2:0] tx_ready,
+    output logic [TLP_W*3-1:0] tx_tlp,
+    output logic [32:0] tx_dwords,
+    input  logic [2:0] rx_tlp_valid,
+    output logic [2:0] rx_ready,
+    input  logic [3*TLP_W-1:0] rx_tlp,
+    input  logic [32:0] rx_dwords,
+    input  logic csr_write,
+    input  logic [11:0] csr_addr,
+    input  logic [3:0] csr_be,
+    input  logic [31:0] csr_wdata,
+    output logic [31:0] csr_rdata,
+    input  logic req_valid,
+    input  logic [2:0] req_op,
+    input  logic [63:0] req_addr,
+    input  logic [15:0] req_target, req_cookie,
+    input  logic [10:0] req_len,
+    input  logic [3:0] req_first_be, req_last_be,
+    input  logic [W-1:0] req_data,
+    output logic req_ready, req_error,
+    output logic rsp_valid,
+    input  logic rsp_ready,
+    output logic [15:0] rsp_cookie,
+    output logic [2:0] rsp_status,
+    output logic [10:0] rsp_len,
+    output logic [12:0] rsp_byte_count,
+    output logic [6:0] rsp_lower,
+    output logic rsp_last, rsp_poisoned,
+    output logic [W-1:0] rsp_data,
+    output logic mem_valid, mem_write, mem_io,
+    input  logic mem_ready,
+    output logic [63:0] mem_addr,
+    output logic [10:0] mem_len,
+    output logic [3:0] mem_first_be, mem_last_be,
+    output logic [W-1:0] mem_wdata,
+    input  logic mem_rsp_valid, mem_abort,
+    output logic mem_rsp_ready,
+    input  logic [W-1:0] mem_rdata,
+    input  logic irq_valid,
+    output logic irq_ready, root_irq, system_error,
+    output logic [3:0] intx,
+    input  logic turn_off,
+    output logic turn_off_ack,
+    output logic [15:0] bdf,
+    output logic [63:0] bar0,
+    output logic [3:0] errors
+);
+    import pcie_pkg::*;
+    import pcie_tlp_pkg::*;
+    wire [7:0] secondary_bus, subordinate_bus;
+    wire [31:0] io_base, io_limit, mem_window, pref_window, pref_upper_base, pref_upper_limit;
+    wire memory_enable, bus_master, io_enable, serr_enable, msi_enable;
+    wire [3:0] report_enable;
+    wire [2:0] mps, mrrs;
+    wire [63:0] msi_address;
+    wire [15:0] msi_data;
+    wire [9:0] slot_power;
+    wire [1:0] rq_valid, rq_ready;
+    wire [2*TLP_W-1:0] rq_tlp;
+    wire [21:0] rq_len;
+    wire unexpected_cpl, malformed_cpl, cpl_timeout;
+    wire unsupported, malformed, poison, aborted;
+    wire message_valid, unsupported_msg, malformed_msg, send_msg;
+    wire [159:0] message;
+    wire [127:0] msg;
+    wire [2:0] remote_errors;
+    wire [15:0] pme_id;
+    wire pme, pme_irq, pme_full, bw_irq, completer_busy, rq_can_take;
+    wire hold_pme=ROOT_PORT && pme_full && rx_tlp[7:0]==8'h30 && rx_tlp[63:56]==8'h18;
+    wire [1:0] request_ready;
+    wire stop_app=turn_off_seen || (ROOT_PORT && turn_off);
+    assign req_ready=rq_can_take && !stop_app;
+    assign rx_ready[1:0]={request_ready[1],request_ready[0] && !hold_pme};
+    wire [11:0] cfg_addr;
+    wire [3:0] cfg_be;
+    wire [31:0] cfg_wdata, cfg_rdata;
+    wire [15:0] cfg_target;
+    wire cfg_write;
+    wire got_cpl=rx_tlp_valid[2] && rx_ready[2] && !malformed_cpl && !unexpected_cpl;
+    wire [2:0] cpl_status=rx_tlp[2*TLP_W+53+:3];
+    wire received_ca=got_cpl && cpl_status==CA;
+    wire received_ur=got_cpl && cpl_status!=SC && cpl_status!=CA && cpl_status!=CRS;
+    wire rx_poison_cpl=got_cpl && rx_tlp[2*TLP_W+22];
+    wire rx_poison=poison || rx_poison_cpl;
+    wire ur=unsupported || unsupported_msg;
+    wire advisory=(unsupported && rx_tlp_valid[1] && rx_ready[1]) || aborted || unexpected_cpl;
+    wire [2:0] report;
+    assign errors={ur,fatal_error || malformed || malformed_msg || malformed_cpl,
+                   cpl_timeout || rx_poison || (ur && !advisory),correctable || advisory};
+    assign report[0]=errors[0] && report_enable[0] && (!ur || report_enable[3] || serr_enable);
+    assign report[1]=errors[1] && (report_enable[1] || serr_enable) &&
+                     (!ur || report_enable[3] || serr_enable);
+    assign report[2]=errors[2] && (report_enable[2] || serr_enable);
+    wire sent_serr=serr_enable && send_msg && tx_ready[0] &&
+                   (msg[63:56]==8'h31 || msg[63:56]==8'h33);
+    assign root_irq=ROOT_PORT && (pme_irq || bw_irq || |intx);
+    assign csr_rdata=ROOT_PORT ? cfg_rdata : 0;
+
+    pcie_config #(.ROOT_PORT(ROOT_PORT),.LANES(LANES),.MAX_GEN(MAX_GEN),
+        .MAX_PAYLOAD(MAX_PAYLOAD),.BAR0_BYTES(BAR0_BYTES),.VENDOR_ID(VENDOR_ID),
+        .DEVICE_ID(DEVICE_ID),.CLASS_CODE(CLASS_CODE),.ROOT_ID(ROOT_ID),
+        .REQUEST_PRECODE(REQUEST_PRECODE)) registers(
+        .*,.hot_reset(!ROOT_PORT && state==HOT_RESET),
+        .write(ROOT_PORT ? csr_write : cfg_write),.addr(ROOT_PORT ? csr_addr : cfg_addr),
+        .be(ROOT_PORT ? csr_be : cfg_be),.wdata(ROOT_PORT ? csr_wdata : cfg_wdata),
+        .target_id(cfg_target),.rdata(cfg_rdata),.signaled_ca(aborted));
+
+    pcie_requester #(.ROOT_PORT(ROOT_PORT),.MAX_PAYLOAD(MAX_PAYLOAD),
+        .TAGS(TAGS),.CPL_DEPTH(CPL_DEPTH)) requester(
+        .*,.req_valid(req_valid && !stop_app),.req_ready(rq_can_take),
+        .tx_valid(rq_valid),.tx_ready(rq_ready),.tx_tlp(rq_tlp),.tx_len(rq_len),
+        .cpl_valid(rx_tlp_valid[2]),.cpl_ready(rx_ready[2]),
+        .cpl(rx_tlp[2*TLP_W+:TLP_W]),.cpl_len(rx_dwords[32:22]));
+    pcie_completer #(.ROOT_PORT(ROOT_PORT),.MAX_PAYLOAD(MAX_PAYLOAD),
+        .BAR0_BYTES(BAR0_BYTES)) completer(
+        .*,.rx_valid({rx_tlp_valid[1],rx_tlp_valid[0] && !hold_pme}),.rx_ready(request_ready),
+        .rx_tlp(rx_tlp[2*TLP_W-1:0]),.rx_len(rx_dwords[21:0]),
+        .cpl_valid(tx_valid[2]),.cpl_ready(tx_ready[2]),.cpl(tx_tlp[2*TLP_W+:TLP_W]),
+        .cpl_len(tx_dwords[32:22]));
+    pcie_messages #(.ROOT_PORT(ROOT_PORT)) messages(
+        .*,.valid(send_msg),.ready(tx_ready[0]),.packet(msg),
+        .quiescent(!outstanding && !transactions_pending && !completer_busy && !rx_tlp_valid[1]));
+
+    // MSI uses an ordinary posted write. The payload remains little-endian.
+    wire [127:0] msi_header=request_header(MWR,msi_address,0,bdf,0,0,1,4'hf,0);
+    wire [159:0] msi=msi_header[5] ? {16'h0,msi_data,msi_header} :
+                     {32'h0,16'h0,msi_data,msi_header[95:0]};
+    wire can_irq=!ROOT_PORT && bus_master && msi_enable && dl_active && !send_msg && !stop_app;
+    wire send_irq=can_irq && irq_valid;
+    assign irq_ready=can_irq && tx_ready[0];
+    assign rq_ready={tx_ready[1],tx_ready[0] && !send_irq && !send_msg};
+    assign tx_valid[0]=send_msg || send_irq || rq_valid[0];
+    assign tx_valid[1]=rq_valid[1];
+    assign tx_tlp[0+:TLP_W]=send_msg ? TLP_W'(msg) : send_irq ? TLP_W'(msi) : rq_tlp[0+:TLP_W];
+    assign tx_tlp[TLP_W+:TLP_W]=rq_tlp[TLP_W+:TLP_W];
+    assign tx_dwords[10:0]=send_msg ? 4 : send_irq ? (msi_header[5] ? 5 : 4) : rq_len[10:0];
+    assign tx_dwords[21:11]=rq_len[21:11];
+endmodule

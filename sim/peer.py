@@ -273,7 +273,7 @@ class PipeLink(Link):
 
     def __init__(self, proc, gen):
         super().__init__(proc, gen)
-        self.target, self.speed = gen, 1
+        self.target, self.goal, self.speed = gen, gen, 1
         self.tx, self.rx = Gen1Codec(), Gen1Codec()
         self.partial_ts = bytearray()
         self.last, self.consecutive = None, 0
@@ -286,7 +286,7 @@ class PipeLink(Link):
         self.idles = 0
         assert ts[3] and ts[4] & 2 and ts[7] in (self.TS1, self.TS2), ts.hex()
         assert ts[7:] == bytes([ts[7]])*9 and (ts[6] == ts[7] or ts[6] & 0x80)
-        if self.recovery and self.target == 3 and self.root and ts[7] == self.TS2:
+        if self.recovery and self.goal == 3 and self.root and ts[7] == self.TS2:
             assert ts[6] == 0xa0, ts.hex()
         self.record(ts)
         self.rx.reset(15)
@@ -300,7 +300,7 @@ class PipeLink(Link):
         self.counts[key] = self.counts.get(key, 0)+1
         self.last = key
         if key[0] == self.TS2 and self.recovery:
-            assert key == self.expected_cfg and ts[4] & (1 << self.target), ts.hex()
+            assert key == self.expected_cfg and ts[4] & (1 << self.goal), ts.hex()
             self.best_ts2 = max(self.best_ts2, self.consecutive)
             self.after_first += 1
 
@@ -366,13 +366,18 @@ class PipeLink(Link):
         self.tx.reset(15)
         self.sent += 4
 
+    def rates(self, identifier, change):
+        cap = self.goal if change and not self.root else self.target
+        value = ((2 << cap)-2) | (change << 7)
+        if self.recovery and self.root == (identifier == self.TS1):
+            value |= 0x40
+        return value
+
     def ts(self, identifier, link, lane, change):
         self.skip()
         keys = 1 | (link == self.PAD) << 1 | (lane == self.PAD) << 2
-        rates = ((2 << self.target)-2) | (change << 7)
-        if self.recovery and self.root == (identifier == self.TS1):
-            rates |= 0x40
-        preset = 0xa0 if change and self.target == 3 and not self.root else identifier
+        rates = self.rates(identifier, change)
+        preset = 0xa0 if change and self.goal == 3 and not self.root else identifier
         block = bytes([0xbc, link, lane, 32, rates, 0, preset] + [identifier]*9)
         self.ordered(block, keys)
 
@@ -421,6 +426,7 @@ class PipeLink(Link):
 
     def exchange_ts2(self, cfg, required):
         # Count full received sets after the last symbol of our first TS2.
+        self.sending_cfg = True
         self.ts(*cfg)
         self.after_first = 0
         self.respond(cfg, cfg, 1)
@@ -430,12 +436,17 @@ class PipeLink(Link):
 
     def enter_speed(self):
         self.recovery = True
-        self.best_ts2 = self.after_first = 0
+        self.sending_cfg = False
+        self.best_ts2 = self.after_first = self.eios = 0
         lock = self.TS1, self.number, 0, 1
         cfg = self.TS2, self.number, 0, 1
         self.expected_cfg = cfg
         if self.root:
             self.until(lambda: self.last == lock)
+        if self.speed >= 3:
+            self.end_stream()
+            self.tx_stream = False
+            self.exit_sequence()
         # Only the initiating Downstream Port sets speed_change at first.
         # Its link partner may respond with either TS1 or TS2.
         for _ in range(128):
@@ -444,23 +455,34 @@ class PipeLink(Link):
             self.ts(self.TS1, self.number, 0, int(not self.root))
         else:
             raise TimeoutError(f"speed agreement failed: {self.counts}")
-        self.exchange_ts2(cfg, 32)
-        self.wire(15 << 34 | self.EIOS)
+        required = 32 if self.speed < 3 else 128
+        self.exchange_ts2(cfg, required)
+        ns = 0
+        if self.speed < 3:
+            self.wire(15 << 34 | self.EIOS)
+        else:
+            # EIOS qualifies after the first four symbols (§4.2.4.3).
+            self.transmit(0x66666666, 1)
+            for _ in range(3):
+                self.transmit(0x66666666, 1)
+                if self.flags & 0x80:
+                    ns += 16 >> (self.speed-1)
         for _ in range(128):
             if self.eios:
                 break
             self.wire(self.IDLE)
         sent = self.after_first
-        assert sent >= 32, sent
-        ns = 0
+        assert sent >= required, sent
         while ns <= 1_000_000:
             self.wire(self.IDLE)
             if not self.flags & 0x80:
                 break
             if self.flags & 0x1000:
                 self.speed = 1 + ((self.flags >> 9) & 7)
+                if self.speed >= 3:
+                    self.reset_blocks()
             ns += 16 >> (self.speed-1)
-        assert self.eios == 1 and self.speed == self.target and 800 <= ns <= 1_000_000, (self.eios, self.speed, ns)
+        assert self.eios == 1 and self.speed == self.goal and 800 <= ns <= 1_000_000, (self.eios, self.speed, ns)
         self.sent = 0
         print(f"PIPE Gen{self.speed}: {sent} speed TS2 after partner TS2, {ns} ns idle")
 
@@ -498,7 +520,7 @@ class PipeLink(Link):
 
 
 class BlockLink(PipeLink):
-    """Gen3 PIPE training and data, with independent transmit and receive phases."""
+    """128b/130b PIPE training and data, with independent transmit and receive phases."""
     EDS = 0x0090801f
 
     def receive_word(self, raw):
@@ -531,18 +553,31 @@ class BlockLink(PipeLink):
 
     def receive_block(self, raw):
         assert not self.stream or self.ended
-        if raw == self.decoder.EXIT:
+        if self.ended:
+            assert raw[0] in (0x00, 0x66, 0xaa), raw.hex()
+        if self.control_seen:
+            assert raw == self.decoder.SDS, "Control SKP must immediately precede SDS"
+        if raw == self.decoder.idle_exit:
             self.decoder.exit()
+            self.stream = self.ended = False
             self.exits += 1
-            self.after_first = 0
-        elif raw == self.decoder.SDS:
+            if not self.sds_seen and not self.expected_cfg[3]:
+                self.after_first = 0
+        elif raw == b"\x66"*16:
             assert not self.stream
+            self.eios += 1
+        elif raw == self.decoder.SDS:
+            assert not self.stream and (self.speed == 3 or self.control_seen)
+            self.control_seen = False
             self.decoder.sds()
-            self.stream = True
+            self.stream = self.sds_seen = True
         elif raw[0] == 0xaa:
-            assert raw == self.decoder.skip(), raw.hex()
+            control = self.speed >= 4 and (bool(self.stream_skips % 2) if self.stream else raw[12] == 0x78)
+            assert raw == self.decoder.skip(control), raw.hex()
             if self.stream:
                 self.stream_skips += 1
+            else:
+                self.control_seen = control
             self.ended = False
             self.skips += 1
         else:
@@ -554,13 +589,16 @@ class BlockLink(PipeLink):
                 assert int.from_bytes(ts[6:10], "little").bit_count() % 2 == 0
                 ec = ts[6] & 3
                 self.phase_count[ec] += 1
+                if ec == 0 and not self.phase_count[1]:
+                    assert (ts[6], ts[7] & 63, ts[8], ts[9] & 0x7f) == (0x20, 0, 40, 0), ts.hex()
                 if ec == 1:
-                    assert (ts[7] & 63, ts[8]) == (40, 12)
+                    assert (ts[6], ts[7] & 63, ts[8], ts[9] & 0x7f) == (0x21, 40, 12, 0), ts.hex()
                 if ec == (3 if self.root else 2) and ts[6] & 0x80:
                     assert ts[6] >> 3 & 15 == 4
                     self.saw_request = True
             else:
-                assert ts[6] == 0 and ts[7:] == bytes([self.TS2])*9, ts.hex()
+                preset = 0xa0 if ts[4] & 0x80 else self.TS2
+                assert ts[6] == 0 and ts[7] == preset and ts[8:] == bytes([self.TS2])*8, ts.hex()
                 if self.sending_cfg and not self.best_ts2:
                     self.ts_interval = 0
             self.record(ts)
@@ -584,16 +622,21 @@ class BlockLink(PipeLink):
         encoded = self.encoder.word(word & 0xffffffff)
         self.transmit((word & ~0xffffffff) | encoded, 2)
 
+    def end_stream(self):
+        while self.sent % 4 != 3:
+            self.data_word(0)
+        self.data_word(self.EDS)
+
     def skip(self):
         if self.speed < 3:
             super().skip()
         elif self.sent >= self.next_skip:
+            control = False
             if self.tx_stream:
-                while self.sent % 4 != 3:
-                    self.data_word(0)
-                self.data_word(self.EDS)
+                self.end_stream()
+                control = self.speed >= 4 and self.sent_skips % 2 == 1
                 self.sent_skips += 1
-            self.block(self.encoder.skip())
+            self.block(self.encoder.skip(control))
             self.next_skip += 372*4
 
     def tick(self, word=0):
@@ -615,17 +658,21 @@ class BlockLink(PipeLink):
         if self.ts_interval == 32:
             self.exit_sequence()
         self.skip()
-        rates = (2 << self.target)-2
+        rates = self.rates(identifier, change)
         first = identifier == self.TS1
         data = bytearray([0x1e if first else 0x2d, link, lane, 32, rates, 0] + [identifier]*10)
         if first:
             # Advertise full swing and P4. Ask the DUT to move its transmitter
             # to P6 so that an unchanged P4 response will fail the check.
             data[6] = ec | (0xb4 if request else 0x20)
+            if change and not self.root:
+                data[6] |= 0x80
             data[7:10] = bytes([40, 12, 0] if ec == 1 else [0, 40, 0])
             data[9] |= (int.from_bytes(data[6:10], "little").bit_count() & 1) << 7
         else:
             data[6] = 0
+            if change:
+                data[7] = 0xa0
         self.ts_interval += 1
         self.block(self.encoder.train(data))
 
@@ -646,13 +693,17 @@ class BlockLink(PipeLink):
         assert self.identity[2] >> 3 & 15 == 6 and self.identity[3:5] == bytes([5, 35])
         assert self.identity[5] & 0x7f == 0
 
-    def high_speed(self):
-        self.in_count = 0
+    def reset_blocks(self):
+        self.in_count = self.exits = 0
+        self.sds_seen = self.control_seen = False
         self.stream_skips = self.sent_skips = 0
         self.stream = self.tx_stream = self.ended = self.sending_cfg = self.saw_request = False
         self.phase_count = [0]*4
         self.next_skip = 372*4
-        self.encoder, self.decoder = BlockCodec(), BlockCodec()
+        self.encoder, self.decoder = BlockCodec(self.speed), BlockCodec(self.speed)
+
+    def high_speed(self, goal):
+        self.goal = goal
         self.enter_speed()
         assert not self.dllps
         self.expected_cfg = cfg = self.TS2, self.number, 0, 0
@@ -676,13 +727,14 @@ class BlockLink(PipeLink):
             self.ts(*lock)
         else:
             raise TimeoutError(f"no Gen{self.speed} lock: {self.counts}")
-        self.sending_cfg = True
         self.exchange_ts2(cfg, 16)
+        if self.speed >= 4:
+            self.block(self.encoder.skip(control=True))
         self.block(self.encoder.sds())
         self.tx_stream = True
         for _ in range(16):
             self.tick()
-        assert self.stream and self.after_first >= 16 and self.flags & 0x10
+        assert self.sds_seen and self.after_first >= 16 and self.flags & 0x10
         if not self.root:
             assert not self.dllps, "Upstream DLLP before first Downstream DLLP"
         self.recovery = False
@@ -690,8 +742,9 @@ class BlockLink(PipeLink):
               f"{self.exits} EIEOS, SDS and data")
 
     def cross_skip(self):
-        for _ in range(1600):
-            if self.stream_skips and self.sent_skips:
+        count = 1 if self.speed == 3 else 2
+        for _ in range(count*1600):
+            if min(self.stream_skips, self.sent_skips) >= count:
                 return
             self.tick()
         raise TimeoutError("no bidirectional SKP inside Data Stream")
@@ -710,6 +763,9 @@ def endpoint(link):
     if isinstance(link, BlockLink):
         assert link.cfg(0x90) >> 17 & 15 == 15
         assert link.cfg(0x70) >> 16 & 0x3ff == 16 + link.speed
+        if link.speed >= 4:
+            assert link.cfg(0x16c) & 31 == 15
+            assert link.cfg(0x170) == 0
     # The first Type 0 write assigns the bus number. Subsequent writes
     # can renumber the bus, including while the Link remains in L0.
     temporary = PcieId(7, 0, 0)
@@ -857,8 +913,8 @@ if __name__ == "__main__":
     if args.invert and not args.pipe:
         parser.error("--invert requires --pipe")
     gen, root, pipe = args.gen or (1 if args.pipe else 5), int(args.root_port), int(args.pipe)
-    if pipe and gen > 3:
-        parser.error("The PIPE partner supports Gen1 to Gen3")
+    if pipe and gen > 4:
+        parser.error("The PIPE partner supports Gen1 to Gen4")
     os.chdir(Path(__file__).resolve().parents[1])
     if os.name == "nt":
         subprocess.run(["pwsh", "-NoProfile", "-Command",
@@ -877,8 +933,8 @@ if __name__ == "__main__":
             link = partner(proc, gen)
             if pipe:
                 link.train(root, args.invert)
-                if gen >= 3:
-                    link.high_speed()
+                for goal in range(3, gen+1):
+                    link.high_speed(goal)
             link.initialize(initiate=pipe and gen >= 3 and not root)
             if pipe and gen >= 3:
                 link.cross_skip()

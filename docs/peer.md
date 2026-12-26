@@ -74,4 +74,15 @@ python sim/peer.py --pipe --gen 3 --root-port --invert
 
 在均衡的 Phase 2 或 Phase 3 中，参考端持续请求 P6 至少 1 μs。检查对端的 TS1 反馈和 PHY 收到的三个系数 5、35、0，并检查另一个方向的接收评估发生一次。两种角色实测升速共同空闲 808 ns。独立对端接入 EP 时另读两次配置，核对 8 GT/s、×1 和各阶段成功状态，实测双方分别发出 24 和 22 个新 TLP，Non-Posted 额度累计为 26 和 17。
 
-真实电气参数与互操作仍需硬件验收。Gen1 和 Gen2 PIPE 采用 8b/10b 编解码之后的符号，其他速率的训练与均衡见[双端 PIPE 场景](integration.md)。
+### Gen4 分级升速
+
+```sh
+python sim/peer.py --pipe --gen 4 --invert
+python sim/peer.py --pipe --gen 4 --root-port
+```
+
+先完成 Gen3 均衡，使用 EDS 结束当前数据流，再从 Gen3 进入 Gen4。复核 Base 5.0 §4.2.4.3 与 §4.2.6.4.3，在接收 EIOS 的第 0 至 3 个符号之后开始认定接收方空闲。两种角色均在首个对端切速 TS2 后又发送 128 组 TS2，共同空闲 804 ns 后进入 16 GT/s，第二次完成 P6 均衡。
+
+检查 Control SKP 后立即发送 SDS，数据流内标准和控制 SKP 交替。按 §4.2.7.2 在标准 SKP 后继续累积奇偶位，控制 SKP 后清零。参考端核对 No Command 的载荷、CRC 和奇偶位。设备端另读 Gen4 均衡与本地奇偶错误寄存器，双方分别发出 26 和 24 个新 TLP，Non-Posted 累计通告值为 28 和 17。
+
+真实电气参数与互操作仍需硬件验收。Gen1 和 Gen2 PIPE 采用 8b/10b 编解码之后的符号，多通道的训练与均衡见[双端 PIPE 场景](integration.md)。

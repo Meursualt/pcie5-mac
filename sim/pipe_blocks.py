@@ -3,10 +3,12 @@
 
 class BlockCodec:
     SEED = 0x1dbfbc  # Lane 0
-    EXIT = b"\x00\xff"*8
     SDS = b"\xe1" + b"\x55"*15
 
-    def __init__(self):
+    def __init__(self, speed):
+        self.speed = speed
+        run = 1 << (speed-3)
+        self.idle_exit = (bytes(run) + b"\xff"*run)*(8//run)
         self.register = self.SEED
         self.balance = self.parity = 0
         self.data = False
@@ -55,7 +57,7 @@ class BlockCodec:
             self.balance = 0
         self.register = self.SEED
         self.data = False
-        return self.EXIT
+        return self.idle_exit
 
     def sds(self):
         self.mask(16)
@@ -68,8 +70,14 @@ class BlockCodec:
         self.data = True
         return result
 
-    def skip(self):
+    def skip(self, control=False):
         upper = self.parity if self.data else 1 ^ (self.register >> 22)
-        self.parity = 0
         self.data = False
-        return b"\xaa"*12 + b"\xe1" + (upper << 23 | self.register).to_bytes(3, "big")
+        if control:
+            # No Command (Base 5.0, §4.2.13): CRC=19h, even margin parity=0.
+            tail = bytes([0x78, 0x19 | self.parity*0xe0, 0x38, 0x9c])
+        else:
+            tail = b"\xe1" + (upper << 23 | self.register).to_bytes(3, "big")
+        if control or self.speed == 3:
+            self.parity = 0
+        return b"\xaa"*12 + tail

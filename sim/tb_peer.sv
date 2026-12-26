@@ -71,9 +71,16 @@ module tb_peer #(parameter bit ROOT_PORT=0, PIPE=0);
         bit prev_detect, phy_status;
         bit [2:0] rx_status;
         time idle_start=0;
+        // A Gen3+ receiver recognizes electrical idle from symbols 0..3
+        // of EIOS, even while the remaining symbols are still arriving.
+        bit eios_seen;
+        wire receiver_idle=stimulus[160] || eios_seen;
         // The PHY replies to power and detection on the next beat. Rate
         // changes include a distinct clock request and acknowledgement.
         always @(posedge clk) begin
+            if (!rst_n || stimulus[160]) eios_seen<=0;
+            else if (rate>=2 && |stimulus[163:162])
+                eios_seen<=stimulus[163:162]==1 && stimulus[31:0]==32'h66666666;
             previous_power<=power_down;
             previous_rate<=rate;
             prev_detect<=detect;
@@ -86,10 +93,10 @@ module tb_peer #(parameter bit ROOT_PORT=0, PIPE=0);
             if (rst_n) begin
                 if (rate>=gen || pclk_rate!=rate || (detect && power_down!=2))
                     $fatal(1,"PHY command, rate=%d PCLK=%d power=%d",rate,pclk_rate,power_down);
-                if (rate!=previous_rate && !(tx_idle && stimulus[160]))
-                    $fatal(1,"rate change before electrical idle");
+                if (rate!=previous_rate && !(tx_idle && receiver_idle))
+                    $fatal(1,"rate change before electrical idle tx_idle=%b rx_idle=%b",tx_idle,receiver_idle);
                 if (clock_request && !pclk_change_ok) $fatal(1,"early clock request");
-                if (link_up && tx_idle && stimulus[160]) begin
+                if (link_up && tx_idle && receiver_idle) begin
                     if (!idle_start) idle_start=$time;
                 end else if (idle_start) begin
                     if ($time-idle_start<800ns || $time-idle_start>1ms)

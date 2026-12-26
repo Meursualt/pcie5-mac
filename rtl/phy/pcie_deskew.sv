@@ -66,18 +66,6 @@ module pcie_deskew #(
         end
     end
 
-    // Physical order is lane-major. The DL stream is symbol-time-major.
-    always @* begin : unstripe
-        int p;
-        data_out=0; k_out=0; p=0;
-        for (int i=0;i<LANES;i++) begin
-            if (i<link_width) begin
-                p=int'(lane_base)+(reversed ? int'(link_width)-1-i : i);
-                for (int j=0;j<B;j++) begin
-                    data_out[8*(j*link_width+i)+:8]=lanes[8*(p*B+j)+:8];
-                    k_out[j*link_width+i]=codes[p*B+j];
-                end
-            end
-        end
-    end
+    pcie_lane_map #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.RX(1)) unstripe(
+        .link_width,.lane_base,.reversed,.data_in(lanes),.k_in(codes),.data_out,.k_out);
 endmodule

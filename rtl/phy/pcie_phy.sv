@@ -138,19 +138,9 @@ module pcie_phy #(
 
     logic [LANES*PIPE_WIDTH-1:0] striped;
     logic [LANES*B-1:0] striped_k;
-    always @* begin : stripe
-        int p;
-        striped=0; striped_k=0; p=0;
-        for (int i=0;i<LANES;i++) begin
-            if (in_stream && i<link_width) begin
-                p=int'(lane_base)+(reversed ? int'(link_width)-1-i : i);
-                for (int j=0;j<B;j++) begin
-                    striped[8*(p*B+j)+:8]=data_in[8*(j*link_width+i)+:8];
-                    striped_k[p*B+j]=k_in[j*link_width+i];
-                end
-            end
-        end
-    end
+    pcie_lane_map #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH)) stripe(
+        .link_width(in_stream ? link_width : 5'd0),.lane_base,.reversed,
+        .data_in,.k_in,.data_out(striped),.k_out(striped_k));
     pcie_phy_tx #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH)) transmit(
         .*, .step(tx_step), .idle(tx_elec_idle), .n_fts(N_FTS), .precode(tx_precode),
         .margin(tx_margin_cmd), .stream_data(striped), .stream_k(striped_k), .stream_last(tx_last));

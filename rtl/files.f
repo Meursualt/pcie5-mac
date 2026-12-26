@@ -9,6 +9,7 @@ rtl/phy/pcie_lane_codec.sv
 rtl/phy/pcie_os_tx.sv
 rtl/phy/pcie_os_rx.sv
 rtl/phy/pcie_ts_watch.sv
+rtl/phy/pcie_lane_map.sv
 rtl/phy/pcie_deskew.sv
 rtl/phy/pcie_equalizer.sv
 rtl/phy/pcie_ltssm.sv

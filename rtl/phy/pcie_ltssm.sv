@@ -9,6 +9,13 @@ module pcie_ltssm #(
     input  logic [2:0] target_speed,
     input  logic retrain, link_disable, hot_reset, dl_active, recovery_req,
     input  logic disable_bypass, auto_speed_disable, extended_sync, force_eq, select_deemphasis,
+    input  logic enter_compliance, modified_compliance, compliance_sos,
+    input  logic [3:0] compliance_preset,
+    input  logic [2:0] tx_margin,
+    output logic [2:0] drive_margin,
+    output logic [4*LANES-1:0] test_preset,
+    output logic [LANES-1:0] jitter,
+    output logic modified, sos,
     input  logic enter_sleep, enter_l2, wake_link,
     output logic got_eios,
     input  logic [4:0] pclk_rate,
@@ -92,13 +99,14 @@ module pcie_ltssm #(
     logic [LANES-1:0] poll_good, poll_cfg, offer, numbered, confirmed, complete;
     logic [LANES-1:0] lock_ok, speed_peer, speed_cfg, ts_any, any_ts2, idle_ok;
     logic [LANES-1:0] ec0,ec1,ec2,ec3, no_extend, pre_req, disable_scr;
-    logic got_train, peer_disable, peer_reset, reset_pair, peer_config, compliance, saw_idle;
+    logic got_train, peer_disable, peer_reset, reset_pair, peer_config, saw_idle;
+    logic [LANES-1:0] peer_request;
     logic [4:0] shared_rates;
     always @* begin : qualify
         logic [79:0] t;
         logic [3:0] n, os;
         logic addr, both_pad, agree, ts1, change, all_eight;
-        got_eios=0; got_train=0; peer_disable=0; peer_reset=0; compliance=0;
+        got_eios=0; got_train=0; peer_disable=0; peer_reset=0;
         saw_idle=0; reset_pair=0; peer_config=0; shared_rates=rate_mask(MAX_GEN[2:0]);
         for (int i=0;i<LANES;i++) begin
             t=last_ts[80*i+:80]; n=run[4*i+:4]; os=os_kind[4*i+:4];
@@ -128,7 +136,7 @@ module pcie_ltssm #(
             accepts_bypass[i]=t[47:46]==1 || t[47:46]==2;
             disable_scr[i]=n>=2 && ts2[i] && t[43];
             idle_ok[i]=idles[4*i+:4]>=8;
-            if (present[i] && both_pad && all_eight && ts1 && t[44] && !t[42]) compliance=1;
+            peer_request[i]=present[i] && both_pad && all_eight && ts1 && t[44] && !t[42];
             if (active[i]) begin
                 if (ts1 && n>=2 && t[41]) peer_disable=1;
                 if (ts1 && n>=2 && t[40]) peer_reset=1;
@@ -183,7 +191,9 @@ module pcie_ltssm #(
     assign capture_data=driving || at_idle || state==CFG_COMPLETE || state==RC_CONFIG ||
                         (state==RC_LOCK && link_up && !(&(ts_any | ~active)));
     assign target_power=in_detect || state==L1_IDLE || state==L2_IDLE ? 4'd2 : 4'd0;
-    assign target_gen=in_detect ? 3'd1 : state==RC_SPEED ? next_rate : gen;
+    wire [2:0] requested_gen, test_gen;
+    assign target_gen=in_detect || state==POLL_RETURN ? 3'd1 :
+                      state==POLL_CHANGE ? test_gen : state==RC_SPEED ? next_rate : gen;
     assign detect=state==DET_ACTIVE || state==DET_REPEAT;
     assign clear_runs=state!=next && next!=CFG_LANE_ACCEPT && next!=CFG_COMPLETE &&
                       next!=RC_CONFIG && next!=RC_IDLE && next!=CFG_IDLE;
@@ -194,6 +204,35 @@ module pcie_ltssm #(
     wire config_complete=all_trained && tx_after_rx && post_count>=15;
     wire can_try_idle=!legacy && idle_retries!=8'hff;
     wire local_direct=ROOT_PORT && (hot_reset || link_disable);
+    wire forced, passive, from_peer;
+    logic force_on_entry;
+    logic [LANES-1:0] idle_q, qualified;
+    wire [LANES-1:0] polling_match=qualified | poll_good;
+    wire test_entry=state==POLL_ACTIVE && (next==POLL_EIOS || next==POLL_CHANGE || next==POLL_COMPLIANCE);
+    wire test_exit=forced ? (!enter_compliance || (!ROOT_PORT && got_eios)) :
+                   passive && |(present & idle_q & ~rx_elec_idle);
+    logic leave_test;
+    logic [LANES*3-1:0] previous_seed;
+    logic [LANES-1:0] previous_polarity;
+    pcie_compliance #(.LANES(LANES),.MAX_GEN(MAX_GEN)) settings(
+        .*,.start(test_entry),.in_poll(state==POLL_ACTIVE),.poll_config(state==POLL_CONFIG));
+    always_ff @(posedge clk) begin
+        idle_q<=rx_elec_idle;
+        if (!rst_n || state!=POLL_ACTIVE) begin
+            force_on_entry<=enter_compliance;
+            qualified<=0;
+        end else qualified<=polling_match;
+        if (!rst_n || state!=POLL_COMPLIANCE) leave_test<=0;
+        else if (test_exit) leave_test<=1;
+        if (!rst_n || next==POLL_ACTIVE) drive_margin<=0;
+        else if (test_entry || (state!=RC_LOCK && next==RC_LOCK)) drive_margin<=tx_margin;
+        if (!rst_n || in_l0) begin
+            for (int i=0;i<LANES;i++) begin
+                previous_seed[i*3+:3]<=rst_n && active[i] ? seed_index[i*3+:3] : 3'(i);
+                previous_polarity[i]<=rst_n && active[i] && rx_polarity[i];
+            end
+        end
+    end
     always @* begin
         idle_target=RC_IDLE;
         if (ROOT_PORT ? link_disable : peer_disable) idle_target=DISABLED;
@@ -240,11 +279,14 @@ module pcie_ltssm #(
             DET_WAIT: if (ticks>=750000) next=DET_REPEAT;
             DET_REPEAT: if (detect_done) next=detected==present ? POLL_ACTIVE : DET_QUIET;
             POLL_ACTIVE: begin
-                if (sent_ts && count>=1023 && &(poll_good | ~present)) next=POLL_CONFIG;
-                else if (exit_timeout) begin
-                    if (wait_all && |(poll_good & present) && post_count>=1024)
+                if (enter_compliance && force_on_entry) next=requested_gen==1 ? POLL_COMPLIANCE : POLL_CHANGE;
+                else if (sent_ts && enter_compliance) next=requested_gen==1 ? POLL_COMPLIANCE : POLL_EIOS;
+                else if (sent_ts && count>=1023 && &(polling_match | ~present)) next=POLL_CONFIG;
+                else if (sent_ts && exit_timeout) begin
+                    if (wait_all && |(polling_match & present) && post_count>=1023)
                         next=POLL_CONFIG;
-                    else if (compliance || !wait_all) next=POLL_COMPLIANCE;
+                    else if (from_peer || !wait_all)
+                        next=requested_gen==1 ? POLL_COMPLIANCE : POLL_EIOS;
                     else next=DET_QUIET;
                 end
             end
@@ -356,7 +398,12 @@ module pcie_ltssm #(
                 if (ROOT_PORT ? !link_disable : (disabled_idle && |(~rx_elec_idle & active)) ||
                     (!disabled_eios && ticks>=125000)) next=DET_QUIET;
             end
-            POLL_COMPLIANCE: if (|(present & ~rx_elec_idle)) next=DET_QUIET;
+            POLL_EIOS: if (finished && sent==OS_EIOS) next=POLL_CHANGE;
+            POLL_CHANGE: if (pipe_ready && ticks>=75000) next=POLL_COMPLIANCE;
+            POLL_COMPLIANCE: if ((leave_test || test_exit) && finished)
+                next=forced || gen!=1 ? POLL_DRAIN : POLL_ACTIVE;
+            POLL_DRAIN: if (finished && sent==OS_EIOS && count>=7) next=POLL_RETURN;
+            POLL_RETURN: if (pipe_ready && ticks>=75000) next=POLL_ACTIVE;
             default: next=DET_QUIET;
         endcase
         if (state==CFG_WIDTH_START && (ROOT_PORT ? link_disable : peer_disable))
@@ -380,9 +427,9 @@ module pcie_ltssm #(
         request=OS_TS1;
         case (state)
             DET_QUIET,DET_ACTIVE,DET_WAIT,DET_REPEAT,RC_WAIT,RC_SPEED,
-            L1_ENTRY,L1_IDLE,L2_IDLE: tx_enable='0;
+            L1_ENTRY,L1_IDLE,L2_IDLE,POLL_CHANGE,POLL_RETURN: tx_enable='0;
             POLL_ACTIVE,POLL_CONFIG: begin
-                tx_enable=present;
+                tx_enable=state==POLL_ACTIVE && enter_compliance && force_on_entry ? '0 : present;
                 pad_lane='1; pad_link='1;
                 if (state==POLL_CONFIG) request=OS_TS2;
             end
@@ -400,14 +447,14 @@ module pcie_ltssm #(
                 else request=preamble==2 ? OS_CTL : preamble==1 ? OS_SDS : OS_DATA;
             end
             L0,RC_EXIT,PM_EXIT,DIRECT_EXIT: request=OS_DATA;
-            RC_EIOS,PM_EIOS: request=OS_EIOS;
+            RC_EIOS,PM_EIOS,POLL_EIOS,POLL_DRAIN: request=OS_EIOS;
             HOT_RESET: control[0]=1;
             DISABLED: begin
                 control[1]=1;
                 if (count>=16) request=OS_EIOS;
                 if (disable_sent) tx_enable='0;
             end
-            POLL_COMPLIANCE: tx_enable=present;
+            POLL_COMPLIANCE: begin request=OS_PATTERN; tx_enable=present; end
             default: ;
         endcase
     end
@@ -498,6 +545,12 @@ module pcie_ltssm #(
                 exits<=exits | ~rx_elec_idle;
                 rx_polarity<=rx_polarity | (os_valid & inverted & present);
             end
+            if (test_entry) begin
+                for (int i=0;i<LANES;i++)
+                    seed_index[i*3+:3]<=enter_compliance && !from_peer ? previous_seed[i*3+:3] : 3'(i);
+                if (enter_compliance && !from_peer) rx_polarity<=previous_polarity;
+            end
+            if (next==POLL_ACTIVE && state!=POLL_ACTIVE) begin exits<=0; rx_polarity<=0; end
             if (state==CFG_WIDTH_START && next==CFG_WIDTH_ACCEPT && !ROOT_PORT)
                 link_id<=last_ts[80*first(offer)+8+:8];
             if (state!=CFG_LANE_WAIT && next==CFG_LANE_WAIT) begin

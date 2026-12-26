@@ -30,6 +30,8 @@ module tb_recovery;
         .clk,.rst_n,.enable(1'b1),.target_speed,.retrain,.link_disable(1'b0),.hot_reset,
         .dl_active,.recovery_req(1'b0),.disable_bypass(1'b1),.auto_speed_disable(1'b0),
         .extended_sync(1'b0),.force_eq(1'b0),.select_deemphasis(1'b0),
+        .enter_compliance(1'b0),.modified_compliance(1'b0),.compliance_sos(1'b0),
+        .compliance_preset(4'd0),.tx_margin(3'd0),
         .enter_sleep(1'b0),.enter_l2(1'b0),.wake_link(1'b0),
         .pclk_rate,.gen,.pipe_ready(1'b1),.detect_done(detect),.detected(1'b1),
         .rx_elec_idle(1'b0),.rx_valid(1'b1),.os_valid(train),.inverted(1'b0),.ts2,

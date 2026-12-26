@@ -23,7 +23,7 @@ module pcie_controller #(
     output logic [D/8-1:0] tx_k,
     output logic [LANES*2-1:0] tx_header,
     output logic [LANES-1:0] tx_detect_rx, tx_elec_idle, rx_standby,
-    output logic [LANES-1:0] tx_data_valid, tx_start_block,
+    output logic [LANES-1:0] tx_data_valid, tx_start_block, tx_compliance,
     output logic [3:0] rate, power_down,
     output logic [1:0] width,
     output logic [4:0] pclk_rate,
@@ -83,7 +83,7 @@ module pcie_controller #(
     wire [D-1:0] data_in, data_out;
     wire [D/8-1:0] k_in, k_out;
     wire [3:0] block_offset, compliance_preset;
-    wire [2:0] target_speed, tx_margin, mps;
+    wire [2:0] target_speed, tx_margin, drive_margin, mps;
     wire [11:0] eq_status;
     wire [1:0] retimers;
     wire [22:0] remote_features;
@@ -134,7 +134,7 @@ module pcie_controller #(
             .clk,.rst_n,.phy_status(phy_status[i]),.m2p(m2p[8*i+:8]),.p2m(p2m[8*i+:8]),
             .polarity(rx_polarity[i]),.align_blocks(block_align_control[i]),
             .eval_req(eval_req[i]),.eval_phase(ROOT_PORT ? state==EQ3 : state==EQ2),
-            .eval_done(eval_done[i]),.eval_good(eval_good[i]),.tx_margin,
+            .eval_done(eval_done[i]),.eval_good(eval_good[i]),.tx_margin(drive_margin),
             .deemph(tx_deemph[18*i+:18]),.peer_limits(peer_limits[12*i+:12]),
             .margin_control(command),.margin_status(result),.samples,.errors(error_count),
             .count_update,.elastic_reset(1'b0));

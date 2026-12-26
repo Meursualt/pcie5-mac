@@ -5,6 +5,8 @@ module pcie_phy_rx #(
     input  logic [5:0] state,
     input  logic [2:0] gen,
     input  logic disable_scramble, precode,
+    input  logic check_pattern,
+    output logic [LANES*8-1:0] pattern_status,
     input  logic [LANES*3-1:0] seed_index,
     input  logic [LANES-1:0] rx_valid, rx_data_valid, rx_start_block, rx_elec_idle,
     input  logic [LANES*2-1:0] rx_header,
@@ -37,13 +39,15 @@ module pcie_phy_rx #(
         wire step=rx_data_valid[i] && !idle;
         wire [B-1:0] keys=legacy ? rx_k[B*i+:B] : '0;
         wire [79:0] ts;
+        wire parity_fault;
+        assign parity_error[i]=parity_fault && state!=POLL_COMPLIANCE;
         wire pl,pn;
         pcie_lane_codec #(.PIPE_WIDTH(PIPE_WIDTH),.RX(1)) codec(
             .clk, .rst_n, .idle, .step, .gen, .seed_index(seed_index[3*i+:3]),
             .disable_scramble, .precode, .start_block(rx_start_block[i]),
             .header(rx_header[2*i+:2]), .data_k(keys),
             .data_in(rx_data[i*PIPE_WIDTH+:PIPE_WIDTH]), .data_out(data[i*PIPE_WIDTH+:PIPE_WIDTH]),
-            .lfsr(), .parity(), .parity_error(parity_error[i]));
+            .lfsr(), .parity(), .parity_error(parity_fault));
         pcie_os_rx #(.PIPE_WIDTH(PIPE_WIDTH)) parser(
             .clk,.rst_n,.idle,.step,.gen,.start_block(rx_start_block[i]),
             .header(rx_header[2*i+:2]), .data_in(data[i*PIPE_WIDTH+:PIPE_WIDTH]),
@@ -51,6 +55,11 @@ module pcie_phy_rx #(
             .ts, .pad_link(pl), .pad_lane(pn), .inverted(inverted[i]),
             .margin(margin[15*i+:15]), .margin_valid(margin_valid[i]));
         wire decode_error=step && rx_status[3*i+2];
+        pcie_pattern_check #(.PIPE_WIDTH(PIPE_WIDTH)) monitor(
+            .clk,.rst_n,.enable(check_pattern),.legacy,.step,.aligned(rx_valid[i]),
+            .receive_error(decode_error),.raw(rx_data[i*PIPE_WIDTH+:PIPE_WIDTH]),
+            .decoded(data[i*PIPE_WIDTH+:PIPE_WIDTH]),.data_k(keys),.keep(keep[B*i+:B]),
+            .status(pattern_status[8*i+:8]));
         assign bad[i]=decode_error || (os_valid[i] && os_kind[4*i+:4]==OS_BAD);
         assign lane_error[i]=active[i] && (decode_error ||
             (os_valid[i] && os_kind[4*i+:4]==OS_CTL && !margin_valid[i]));

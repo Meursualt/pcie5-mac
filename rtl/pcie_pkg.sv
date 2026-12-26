@@ -10,7 +10,7 @@ package pcie_pkg;
     endfunction
 
     localparam logic [3:0] OS_DATA=0, OS_TS1=1, OS_TS2=2, OS_SKP=3, OS_CTL=4,
-        OS_EIEOS=5, OS_EIOS=6, OS_SDS=7, OS_FTS=8, OS_BAD=9;
+        OS_EIEOS=5, OS_EIOS=6, OS_SDS=7, OS_FTS=8, OS_BAD=9, OS_PATTERN=10;
     localparam logic [5:0]
         DET_QUIET=0, DET_ACTIVE=1, DET_WAIT=2, DET_REPEAT=3, POLL_ACTIVE=4,
         POLL_CONFIG=5, CFG_WIDTH_START=6, CFG_WIDTH_ACCEPT=7, CFG_LANE_WAIT=8,
@@ -18,7 +18,8 @@ package pcie_pkg;
         RC_CONFIG=14, RC_EIOS=15, RC_WAIT=16, RC_SPEED=17, RC_IDLE=18,
         EQ0=19, EQ1=20, EQ2=21, EQ3=22, HOT_RESET=23, DISABLED=24,
         POLL_COMPLIANCE=25, RC_EXIT=26, PM_EXIT=27, PM_EIOS=28,
-        L1_ENTRY=29, L1_IDLE=30, L2_IDLE=31, DIRECT_EXIT=32;
+        L1_ENTRY=29, L1_IDLE=30, L2_IDLE=31, DIRECT_EXIT=32, POLL_EIOS=33,
+        POLL_CHANGE=34, POLL_DRAIN=35, POLL_RETURN=36;
 
     function automatic logic [4:0] rate_mask(input logic [2:0] gen);
         return (5'b00001 << gen)-1'b1;

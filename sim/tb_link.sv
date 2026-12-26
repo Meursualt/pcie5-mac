@@ -46,6 +46,8 @@ module tb_link #(
             .link_disable(1'b0),.hot_reset(1'b0),.dl_active(&link_up),.recovery_req(1'b0),
             .disable_bypass(!BYPASS),.auto_speed_disable(1'b0),.extended_sync(1'b0),
             .force_eq(1'b0),.select_deemphasis(1'b0),
+            .enter_compliance(1'b0),.modified_compliance(1'b0),.compliance_sos(1'b0),
+            .compliance_preset(4'd0),.tx_margin(3'd0),
             .enter_sleep(1'b0),.enter_l2(1'b0),.wake_link(1'b0),
             .phy_status,.rx_valid,.rx_data_valid,.rx_start_block(rx_start),.rx_elec_idle(rx_idle),
             .pclk_rate,.pclk_change_ok,.pclk_change_ack,.clock_request,.clock_switched,

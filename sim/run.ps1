@@ -20,7 +20,7 @@ foreach ($file in @('ivlpp.exe','ivl.exe','vvp.tgt','vvp.conf') + ($plugins | Fo
     }
 }
 $sources=@(Get-Content -LiteralPath 'rtl/files.f')
-if ($Module -in 'link','controller') { $sources+='sim/pipe_channel.sv' }
+if ($Module -in 'link','controller','compliance') { $sources+='sim/pipe_channel.sv' }
 if ($Module -eq 'controller') { $sources+='sim/pipe_sideband.sv' }
 $sources+=$bench
 $config="build/$top.cfg"

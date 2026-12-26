@@ -14,6 +14,11 @@ module pcie_phy_tx #(
     input  logic [LANES*8-1:0] lane_id,
     input  logic [LANES*31-1:0] eq,
     input  logic [LANES*15-1:0] margin,
+    input  logic [LANES*4-1:0] test_preset,
+    input  logic [LANES*8-1:0] pattern_status,
+    input  logic [LANES-1:0] jitter,
+    input  logic modified, sos,
+    output logic [LANES-1:0] tx_compliance,
     input  logic [LANES*3-1:0] seed_index,
     input  logic disable_scramble, precode,
     input  logic [LANES*PIPE_WIDTH-1:0] stream_data,
@@ -44,7 +49,9 @@ module pcie_phy_tx #(
     wire [3:0] selected=need_exit ? OS_EIEOS :
         send_skip ? (gen>=4 && in_stream && next_control ? OS_CTL : OS_SKP) : request;
     wire short_set=legacy && (sent==OS_EIOS || sent==OS_FTS || sent==OS_SKP);
-    wire last_word=legacy && sent==OS_DATA ? 1'b1 :
+    wire [LANES-1:0] pattern_end;
+    wire pattern_mode=sent==OS_PATTERN;
+    wire last_word=pattern_mode ? pattern_end[0] : legacy && sent==OS_DATA ? 1'b1 :
                    short_set ? offset==4'(4-B) : offset==4'(16-B);
     wire take_skip=step && first && send_skip && !need_exit;
     assign sent=first ? selected : current;
@@ -106,16 +113,27 @@ module pcie_phy_tx #(
             .symbols(os), .data_k(k));
         always_ff @(posedge clk)
             if (step && first && sent!=OS_DATA) begin saved<=os; saved_k<=k; end
-        wire [PIPE_WIDTH-1:0] raw=sent==OS_DATA ? stream_data[PIPE_WIDTH*i+:PIPE_WIDTH] :
+        wire [PIPE_WIDTH-1:0] pattern_data;
+        wire [B-1:0] pattern_k;
+        wire [1:0] pattern_header;
+        wire negative;
+        assign tx_compliance[i]=!idle[i] && negative;
+        pcie_pattern #(.PIPE_WIDTH(PIPE_WIDTH)) test_data(
+            .clk,.rst_n,.enable(pattern_mode),.step,.modified,.jitter(jitter[i]),
+            .sos,.gen,.lane(seed_index[3*i+:3]),.preset(test_preset[4*i+:4]),
+            .error_status(pattern_status[8*i+:8]),.data(pattern_data),.data_k(pattern_k),
+            .header(pattern_header),.negative,.boundary(pattern_end[i]));
+        wire [PIPE_WIDTH-1:0] raw=pattern_mode ? pattern_data :
+            sent==OS_DATA ? stream_data[PIPE_WIDTH*i+:PIPE_WIDTH] :
             first ? os[PIPE_WIDTH-1:0] : saved[8*offset+:PIPE_WIDTH];
-        wire [B-1:0] codes=sent==OS_DATA ? stream_k[B*i+:B] :
+        wire [B-1:0] codes=pattern_mode ? pattern_k : sent==OS_DATA ? stream_k[B*i+:B] :
             first ? k[B-1:0] : saved_k[offset+:B];
-        wire [1:0] hdr=sent==OS_DATA ? HDR_DATA : HDR_OS;
+        wire [1:0] hdr=pattern_mode ? pattern_header : sent==OS_DATA ? HDR_DATA : HDR_OS;
         assign tx_k[B*i+:B]=legacy ? codes : '0;
         assign tx_header[2*i+:2]=!legacy && first ? hdr : 0;
         pcie_lane_codec #(.PIPE_WIDTH(PIPE_WIDTH)) codec(
             .clk, .rst_n, .idle(idle[i]), .step, .gen, .seed_index(seed_index[3*i+:3]),
-            .disable_scramble, .precode, .start_block(first), .header(hdr),
+            .disable_scramble(disable_scramble || pattern_mode), .precode, .start_block(first), .header(hdr),
             .data_k(codes), .data_in(raw), .data_out(tx_data[PIPE_WIDTH*i+:PIPE_WIDTH]),
             .lfsr, .parity, .parity_error());
     end

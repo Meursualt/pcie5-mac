@@ -11,6 +11,7 @@ module pcie_equalizer #(
     input  logic [2:0] gen, proposed_gen,
     input  logic [4:0] pclk_rate,
     input  logic speed_change, tx_precode, select_deemphasis,
+    input  logic [3:0] test_preset,
     output logic [11:0] trained_presets,
     input  logic [79:0] ts,
     input  logic ts2,
@@ -61,7 +62,9 @@ module pcie_equalizer #(
     wire advance=age>=min_cycles &&
                  (age>=retry_cycles || (echoed && ts[78]) || (eval_req && eval_done && !eval_good));
 
-    assign deemph=gen>=3 ? setting : gen==2 ? 18'(select_deemphasis) : 18'd1;
+    wire testing=state==POLL_COMPLIANCE || state==POLL_CHANGE || state==POLL_DRAIN;
+    assign deemph=gen>=3 ? (testing ? coeff(test_preset) : setting) :
+                  gen==2 ? 18'(testing ? test_preset[0] : select_deemphasis) : 18'd1;
     always @* begin
         eq=0;
         if (state==RC_CONFIG && speed_change) begin

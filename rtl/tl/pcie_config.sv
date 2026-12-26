@@ -180,12 +180,14 @@ module pcie_config #(
     // Sticky Link Control 2 selections survive an in-band Hot Reset.
     always_ff @(posedge clk) begin
         if (!rst_n) begin link_ctl2<=16'(MAX_GEN); disable_bypass<=0; end
-        else if (write) begin
-            if (offset==12'h1a8 && MAX_GEN==5) disable_bypass<=merged[0];
-            if (offset==12'h090) begin
+        else begin
+            if (write && offset==12'h1a8 && MAX_GEN==5) disable_bypass<=merged[0];
+            if (write && offset==12'h090) begin
                 link_ctl2[15:4]<=merged[15:4];
                 if (merged[3:0]>=1 && merged[3:0]<=4'(MAX_GEN)) link_ctl2[3:0]<=merged[3:0];
             end
+            if (state==POLL_CONFIG) link_ctl2[9:7]<=0;
+            if (!ROOT_PORT && state==POLL_DRAIN) link_ctl2[4]<=0;
         end
     end
 

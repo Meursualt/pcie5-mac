@@ -9,6 +9,11 @@ module pcie_phy #(
     input  logic [2:0] target_speed,
     input  logic retrain, link_disable, hot_reset, dl_active, recovery_req,
     input  logic disable_bypass, auto_speed_disable, extended_sync, force_eq, select_deemphasis,
+    input  logic enter_compliance, modified_compliance, compliance_sos,
+    input  logic [3:0] compliance_preset,
+    input  logic [2:0] tx_margin,
+    output logic [2:0] drive_margin,
+    output logic [LANES-1:0] tx_compliance,
     input  logic enter_sleep, enter_l2, wake_link,
     output logic got_eios,
     input  logic [LANES-1:0] phy_status, rx_valid, rx_data_valid, rx_start_block, rx_elec_idle,
@@ -62,6 +67,10 @@ module pcie_phy #(
     wire [LANES*80-1:0] last_ts;
     wire [LANES*3-1:0] seed_index;
     wire [LANES*31-1:0] eq;
+    wire [LANES*4-1:0] test_preset;
+    wire [LANES*8-1:0] pattern_status;
+    wire [LANES-1:0] jitter;
+    wire modified, sos;
     wire [7:0] link_id, rates, control;
     wire [LANES*8-1:0] lane_id;
     wire force_exit, reset_interval, stop_stream, clear_runs, disable_scramble;
@@ -83,7 +92,8 @@ module pcie_phy #(
     for (genvar i=0;i<LANES;i++) begin : adapt
         pcie_equalizer #(.ROOT_PORT(ROOT_PORT),.REQUEST_PRECODE(REQUEST_PRECODE)) tuner(
             .clk,.rst_n,.state,.gen,.proposed_gen,.speed_change(rates[7]),.active(active[i]),
-            .select_deemphasis,.trained_presets(trained_presets[12*i+:12]),
+            .select_deemphasis,.test_preset(test_preset[4*i+:4]),
+            .trained_presets(trained_presets[12*i+:12]),
             .pclk_rate,.tx_precode,.ts(last_ts[80*i+:80]),.ts2(ts2[i]),.run(run[4*i+:4]),
             .eval_done(eval_done[i]),.eval_good(eval_good[i]),.eval_req(eval_req[i]),
             .accepted(eq_accepted[i]),.deemph(tx_deemph[18*i+:18]),
@@ -109,7 +119,8 @@ module pcie_phy #(
         .*, .step(tx_step), .idle(tx_elec_idle), .n_fts(N_FTS), .precode(tx_precode),
         .margin(tx_margin_cmd), .stream_data(striped), .stream_k(striped_k), .stream_last(tx_last));
     pcie_phy_rx #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH)) receive_path(
-        .*, .precode(REQUEST_PRECODE && gen==5), .margin(rx_margin_cmd),
+        .*, .precode(REQUEST_PRECODE && gen==5 && state!=POLL_COMPLIANCE),
+        .check_pattern(state==POLL_COMPLIANCE && modified),.margin(rx_margin_cmd),
         .margin_valid(rx_margin_valid), .stream_valid(data_valid),
         .stream_data(data_out), .stream_k(k_out));
 endmodule

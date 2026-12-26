@@ -6,6 +6,8 @@
 | --- | --- | --- |
 | LANES / MAX_GEN | 4 / 5 | 可实现的通道数和最高代际。用 Link Control 2 选择目标速率 |
 | PIPE_WIDTH / PCLK_MIN_KHZ | 32 / 62500 | 每条通道的并行宽度与 PCLK 下限，合法组合见首页 |
+| PCLK_GEN1_KHZ 至 PCLK_GEN4_KHZ | 0 | 对特定代际指定频率。0 表示从支持的频率中选择满足下限的最低值 |
+| HANDSHAKE_ALL_RATES | 0 | PHY 要求在 PCLK 频率相同的速率切换时握手则置 1。此时外部时钟电路仍需响应 clock_request |
 | MAX_PAYLOAD | 128 | 支持的最大有效载荷，按 2 的幂配置为 128 到 4096 字节 |
 | BAR0_BYTES | 4096 | EP 的 64 位预取窗口，取至少 128 的 2 次幂 |
 | TAGS / CPL_DEPTH | 8 / 64 | 在途请求数与读返回缓冲容量，见[事务接口](transaction.md) |

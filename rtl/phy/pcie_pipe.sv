@@ -4,6 +4,7 @@ module pcie_pipe #(
     parameter int LANES = 4,
     parameter int PIPE_WIDTH = 32,
     parameter int PCLK_MIN_KHZ = 62500,
+    parameter int PCLK_GEN1_KHZ=0, PCLK_GEN2_KHZ=0, PCLK_GEN3_KHZ=0, PCLK_GEN4_KHZ=0,
     parameter bit HANDSHAKE_ALL_RATES = 0
 ) (
     input  logic clk, rst_n,
@@ -21,7 +22,7 @@ module pcie_pipe #(
     output logic [LANES-1:0] detected,
     output logic [3:0] rate, power_down,
     output logic [1:0] width,
-    output logic [4:0] pclk_rate,
+    output logic [4:0] pclk_rate, timer_pclk,
     output logic [LANES-1:0] tx_detect_rx, tx_elec_idle, rx_standby,
     output logic [LANES-1:0] tx_data_valid, tx_start_block,
     output logic tx_step, block_start
@@ -31,7 +32,20 @@ module pcie_pipe #(
     localparam int WORDS = 128 / PIPE_WIDTH;
     localparam logic [3:0] P0 = 0, P1 = 2;
 
-    // Table 3-1. Gen1 at 32 bits jumps from 62.5 directly to 250 MHz.
+    // Table 3-1. A bit in 'allowed' represents 62.5 MHz * 2^index.
+    // Zero selects the lowest legal clock at or above the requested floor.
+    function automatic logic [4:0] clock_code(input int khz, input logic [6:0] allowed);
+        clock_code=31;
+        for (int i=6;i>=0;i--)
+            if (allowed[i] && (62500<<i)>=PCLK_MIN_KHZ && (khz==0 || khz==(62500<<i)))
+                clock_code=5'(i);
+    endfunction
+    localparam logic [4:0] CLK1=clock_code(PCLK_GEN1_KHZ,W==0 ? 7'h7c : W==1 ? 7'h0e : 7'h05);
+    localparam logic [4:0] CLK2=clock_code(PCLK_GEN2_KHZ,W==0 ? 7'h78 : W==1 ? 7'h0c : 7'h06);
+    localparam logic [4:0] CLK3=clock_code(PCLK_GEN3_KHZ,W==0 ? 7'h70 : W==1 ? 7'h18 : 7'h0c);
+    localparam logic [4:0] CLK4=clock_code(PCLK_GEN4_KHZ,W==0 ? 7'h60 : W==1 ? 7'h10 : 7'h08);
+    if (CLK1==31 || CLK2==31 || CLK3==31 || CLK4==31)
+        initial $fatal(1,"Illegal rate, width or PCLK combination for Original PIPE");
     if (!(LANES == 1 || LANES == 2 || LANES == 4 || LANES == 8 || LANES == 16))
         initial $fatal(1, "LANES must be 1/2/4/8/16");
     if (!(PIPE_WIDTH == 8 || PIPE_WIDTH == 16 || PIPE_WIDTH == 32))
@@ -43,9 +57,8 @@ module pcie_pipe #(
     typedef enum logic [2:0] {RESET, IDLE, RATE_CHANGE, POWER_CHANGE, DETECT, REPORT} state_t;
     state_t state;
     logic [LANES-1:0] pending;
-    logic [4:0] old_clk;
     logic clock_done;
-    wire switch_needed=HANDSHAKE_ALL_RATES || pclk_rate!=old_clk;
+    wire switch_needed=HANDSHAKE_ALL_RATES || pclk_rate!=timer_pclk || clock_done;
     assign clock_request=state==RATE_CHANGE && switch_needed && !clock_done && &pclk_change_ok;
     wire [LANES-1:0] response=state==RATE_CHANGE && switch_needed ?
                               phy_status & pclk_change_ack : phy_status;
@@ -77,13 +90,12 @@ module pcie_pipe #(
             power_down <= P1;
             pending <= '0;
             detected <= '0;
-            old_clk <= 0;
+            timer_pclk <= CLK1;
             clock_done <= 0;
             pclk_change_ack <= 0;
         end else case (state)
             RESET: if (!(|phy_status)) state <= IDLE;
             IDLE: begin
-                old_clk <= pclk_rate;
                 clock_done <= 0;
                 if ((changing_rate || changing_power) && payload_slot) begin
                     // Change rate before power, keeping TX idle and RX in standby.
@@ -102,6 +114,7 @@ module pcie_pipe #(
             end
             RATE_CHANGE, POWER_CHANGE, DETECT: begin
                 if (clock_request && clock_switched) begin
+                    timer_pclk <= pclk_rate;
                     clock_done <= 1;
                     pclk_change_ack <= '1;
                 end else pclk_change_ack <= pclk_change_ack & pclk_change_ok;
@@ -123,9 +136,13 @@ module pcie_pipe #(
     // Each active beat carries PIPE_WIDTH bits per lane. At Gen3+ the
     // two header bits per block use one extra beat per 64 payload beats.
     wire [4:0] native_clk = {1'b0,rate} + (5'd2 - 5'(W));
-    wire [4:0] floor_clk = (W == 2 && MIN_CLK == 1 && rate == 0) ? 5'd2 : 5'(MIN_CLK);
-    if (MIN_CLK<=2-W) assign pclk_rate=native_clk;
-    else assign pclk_rate=native_clk<floor_clk ? floor_clk : native_clk;
+    always @* case (rate)
+        0: pclk_rate=CLK1;
+        1: pclk_rate=CLK2;
+        2: pclk_rate=CLK3;
+        3: pclk_rate=CLK4;
+        default: pclk_rate=native_clk;
+    endcase
     wire [3:0] throttle = 4'((5'd1 << (pclk_rate - native_clk)) - 1'b1);
     wire active = |enabled;
     assign tx_step = active && payload_slot;

@@ -7,6 +7,8 @@ module pcie_controller #(
     parameter logic [15:0] VENDOR_ID=16'h1234, DEVICE_ID=16'h0005, ROOT_ID=0,
     parameter logic [23:0] CLASS_CODE=24'hff0000,
     parameter int PIPE_WIDTH=32, PCLK_MIN_KHZ=62500, RETRY_DEPTH=16, RX_DEPTH=8,
+    parameter int PCLK_GEN1_KHZ=0, PCLK_GEN2_KHZ=0, PCLK_GEN3_KHZ=0, PCLK_GEN4_KHZ=0,
+    parameter bit HANDSHAKE_ALL_RATES=0,
     localparam int W=MAX_PAYLOAD*8, TLP_W=W+160, D=LANES*PIPE_WIDTH
 ) (
     input  logic clk, rst_n, enable, wake,
@@ -111,8 +113,9 @@ module pcie_controller #(
     wire wake_link=wake || (state==L1_IDLE && (req_valid || tl_pending || irq_valid || turn_off));
 
     // Quarter-nanoseconds per PCLK are integral at all seven clock rates.
+    wire [4:0] timer_pclk;
     logic [11:0] fraction;
-    wire [11:0] elapsed=fraction+(12'd64>>pclk_rate);
+    wire [11:0] elapsed=fraction+(12'd64>>timer_pclk);
     wire tick_us=elapsed>=4000;
     (* async_reg="true" *) logic [LANES-1:0] idle_meta, idle_sync;
     always_ff @(posedge clk or negedge rst_n) begin
@@ -125,6 +128,9 @@ module pcie_controller #(
     end
 
     pcie_phy #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.MAX_GEN(MAX_GEN),
+        .PCLK_GEN1_KHZ(PCLK_GEN1_KHZ),.PCLK_GEN2_KHZ(PCLK_GEN2_KHZ),
+        .PCLK_GEN3_KHZ(PCLK_GEN3_KHZ),.PCLK_GEN4_KHZ(PCLK_GEN4_KHZ),
+        .HANDSHAKE_ALL_RATES(HANDSHAKE_ALL_RATES),
         .PCLK_MIN_KHZ(PCLK_MIN_KHZ),.ROOT_PORT(ROOT_PORT),.REQUEST_PRECODE(REQUEST_PRECODE)) phy(
         .*,.rx_elec_idle(idle_sync),.hot_reset(bridge_reset),.tx_last(),.eq_done());
 
@@ -157,7 +163,7 @@ module pcie_controller #(
     end
     pcie_dl #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.MAX_PAYLOAD(MAX_PAYLOAD),
         .RETRY_DEPTH(RETRY_DEPTH),.RX_DEPTH(RX_DEPTH),.CPL_DEPTH(CPL_DEPTH)) dl(
-        .*,.feature_enable(1'b1),.tx_data(data_in),.tx_k(k_in),
+        .*,.pclk_rate(timer_pclk),.feature_enable(1'b1),.tx_data(data_in),.tx_k(k_in),
         .rx_valid(data_valid),.rx_data(data_out),.rx_k(k_out),.scaled(),.pm_ready());
     pcie_pm #(.ROOT_PORT(ROOT_PORT)) pm(.*);
     pcie_tl #(.ROOT_PORT(ROOT_PORT),.REQUEST_PRECODE(REQUEST_PRECODE),.LANES(LANES),

@@ -1,6 +1,6 @@
 // Exercise all 54 passive settings independently, then force a real PIPE
 // transmitter to a compliance rate and check the transition back to Gen1.
-module tb_compliance #(parameter int G=5, parameter bit UPSTREAM=0, MODIFIED=0);
+module tb_compliance #(parameter int G=5, DELAY=0, F1=62500, parameter bit UPSTREAM=0, MODIFIED=0);
     import pcie_pkg::*;
     bit clk, rst_n, start, poll_config, force_mode, wake, in_poll;
     bit [7:0] peer_request;
@@ -60,7 +60,15 @@ module tb_compliance #(parameter int G=5, parameter bit UPSTREAM=0, MODIFIED=0);
     bit clock_switched, enter=1, send_eios;
     wire loop_data=MODIFIED && state==POLL_COMPLIANCE;
     wire parity_error;
-    always @(posedge clk) clock_switched<=clock_request;
+    int wait_cycles, actual_khz=F1, quarters;
+    always @(posedge clk) begin
+        if (!clock_request) wait_cycles<=0;
+        else wait_cycles<=wait_cycles+1;
+        clock_switched<=clock_request && wait_cycles>=DELAY;
+        if (clock_request && clock_switched) actual_khz<=62500<<pclk_rate;
+        if (state==POLL_CHANGE || state==POLL_RETURN) quarters<=quarters+4000000/actual_khz;
+        else quarters<=0;
+    end
     pipe_channel #(.N(1)) channel(
         .clk,.rst_n,.wake,.present(1'b1),.local_rate(rate),.local_power(power),
         .remote_rate(rate),.remote_power(4'd0),.detect,.tx_idle(!loop_data && !send_eios),
@@ -69,7 +77,7 @@ module tb_compliance #(parameter int G=5, parameter bit UPSTREAM=0, MODIFIED=0);
         .tx_data(send_eios ? 32'h66666666 : tx_data),.tx_k,.tx_header(send_eios ? 2'd1 : tx_header),
         .phy_status,.rx_valid,
         .rx_data_valid,.rx_start,.rx_idle,.rx_status,.rx_data,.rx_k,.rx_header);
-    pcie_phy #(.LANES(1),.ROOT_PORT(!UPSTREAM)) dut(
+    pcie_phy #(.LANES(1),.ROOT_PORT(!UPSTREAM),.PCLK_GEN1_KHZ(F1)) dut(
         .clk,.rst_n,.enable(1'b1),.target_speed(3'(G)),.retrain(1'b0),.link_disable(1'b0),
         .hot_reset(1'b0),.dl_active(1'b0),.recovery_req(1'b0),.disable_bypass(1'b0),
         .auto_speed_disable(1'b0),.extended_sync(1'b0),.force_eq(1'b0),.select_deemphasis(1'b0),
@@ -82,7 +90,7 @@ module tb_compliance #(parameter int G=5, parameter bit UPSTREAM=0, MODIFIED=0);
         .tx_data_valid(tx_valid),.tx_start_block(tx_start),.rate,.power_down(power),.pclk_rate,
         .tx_deemph,.eval_done(1'b0),.eval_good(1'b0),.tx_margin_cmd(15'h4e38),
         .data_in(32'd0),.k_in(4'd0),.stream_paused(1'b0),.state,.gen);
-    int exits, ts_before, cycles, start_time;
+    int exits, ts_before, cycles;
     always @(posedge clk) begin
         cycles++;
         if (parity_error && state==POLL_COMPLIANCE) $fatal(1,"status byte checked as parity");
@@ -100,11 +108,11 @@ module tb_compliance #(parameter int G=5, parameter bit UPSTREAM=0, MODIFIED=0);
     end
     initial begin
         wait(rst_n); wake=1; repeat(6) @(negedge clk); wake=0;
-        start_time=cycles;
         wait(state==POLL_COMPLIANCE && !tx_idle && tx_valid);
         @(posedge clk);
         if (gen!==G || drive_margin!=3 || ts_before!=0) $fatal(1,"forced entry");
-        if (G>=2 && cycles-start_time<62500*(1<<(G-1))-128) $fatal(1,"short rate wait");
+        if (G>=2 && (quarters<=4000000 || quarters>8000000))
+            $fatal(1,"rate-change idle %0d quarter ns",quarters);
         if (G>=3) begin
             if (!tx_start || tx_header!=1 ||
                 tx_data!==(MODIFIED ? (G==5 ? 32'h0 : G==4 ? 32'hffff0000 : 32'hff00ff00) : '1) ||
@@ -120,12 +128,12 @@ module tb_compliance #(parameter int G=5, parameter bit UPSTREAM=0, MODIFIED=0);
             wait(state==POLL_DRAIN); @(negedge clk);
         end
         enter=0;
-        wait(state==POLL_RETURN); start_time=cycles;
+        wait(state==POLL_RETURN);
         wait(state==POLL_ACTIVE); @(negedge clk);
-        if (gen!=1 || exits!=8 || drive_margin!=0 || cycles-start_time<62500)
-            $fatal(1,"exit G%0d EIOS=%0d delay=%0d",gen,exits,cycles-start_time);
+        if (gen!=1 || exits!=8 || drive_margin!=0 || quarters<=4000000 || quarters>8000000)
+            $fatal(1,"exit G%0d EIOS=%0d quarter ns=%0d",gen,exits,quarters);
         wait(select_done);
-        $display("PASS compliance: 54 settings, EQ TS, forced Gen%0d, margin, pattern, eight EIOS, Gen1 return",G);
+        $display("PASS compliance: 54 settings, forced Gen%0d, clock delay %0d, eight EIOS, return",G,DELAY);
         $finish;
     end
 endmodule

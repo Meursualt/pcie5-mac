@@ -90,7 +90,8 @@ module pcie_ltssm #(
     logic [21:0] ticks;
     logic [17:0] quiet;
     logic [5:0] prescale;
-    wire [5:0] reload=(6'd1<<pclk_rate)-1'b1;
+    // Preserve the fraction of a 16 ns timer tick across a PCLK change.
+    wire [6:0] elapsed={1'b0,prescale}+(7'd64>>pclk_rate);
     wire legacy=gen<3;
     wire in_eq=state>=EQ0 && state<=EQ3;
     wire at_idle=state==CFG_IDLE || state==RC_IDLE;
@@ -590,11 +591,9 @@ module pcie_ltssm #(
                            (next==RC_EIOS && got_eios);
             end else begin
                 if (got_train) quiet<=0;
-                else if (prescale>=reload && !(&quiet)) quiet<=quiet+1'b1;
-                if (prescale>=reload) begin
-                    prescale<=0;
-                    if (!(&ticks)) ticks<=ticks+1'b1;
-                end else prescale<=prescale+1'b1;
+                else if (elapsed[6] && !(&quiet)) quiet<=quiet+1'b1;
+                prescale<=elapsed[5:0];
+                if (elapsed[6] && !(&ticks)) ticks<=ticks+1'b1;
                 if (state==HOT_RESET && !ROOT_PORT && reset_pair && got_train) begin
                     prescale<=0; ticks<=0;
                 end

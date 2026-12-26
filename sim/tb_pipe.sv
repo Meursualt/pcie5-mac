@@ -17,7 +17,7 @@ module pipe_scenario #(
     wire [N-1:0] tx_elec_idle, rx_standby, tx_detect_rx, tx_start_block, tx_data_valid, detected;
     wire [3:0] rate, power_down;
     wire [1:0] width;
-    wire [4:0] pclk_rate;
+    wire [4:0] pclk_rate, timer_pclk;
     wire ready, detect_done, tx_step, block_start;
     pcie_pipe #(.LANES(N),.PIPE_WIDTH(W),.PCLK_MIN_KHZ(F)) dut (.*);
 

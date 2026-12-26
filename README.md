@@ -22,6 +22,8 @@
 | v0.10.0 | Loopback Slave、Gen5 单通道均衡、相邻通道测试码型和环回退出 | [tb_loopback](sim/tb_loopback.sv) |
 | v0.11.0 | 断链时的请求收尾、状态通知、EP 配置复位与完成超时控制 | [tb_disconnect](sim/tb_disconnect.sv) |
 | v0.12.0 | 逐通道错误与两级 Retimer 状态、均衡请求、Gen2 去加重、Root 错误报告 | [tb_lane_status](sim/tb_lane_status.sv)、[tb_controller](sim/tb_controller.sv)、[tb_tl](sim/tb_tl.sv) |
+| v0.12.1 | 调整环回判断信号的声明顺序，解决 v0.12.0 在 Icarus 与 slang 的编译问题 | 顶层展开与后续版本的双端功能测试 |
+| v0.13.0 | 按速率选择独立的 PIPE 时钟、同频切速握手 | [tb_controller](sim/tb_controller.sv) |
 
 ## PIPE 参数
 
@@ -30,16 +32,18 @@
 | `LANES` | 物理通道数量 | 1、2、4、8、16 |
 | `PIPE_WIDTH` | 每条通道每拍的有效数据位数 | 8、16、32 |
 | `PCLK_MIN_KHZ` | PHY 输入 PCLK 的最低频率，单位 kHz | 从 62500 开始按 2 倍递增。8、16、32 位模式的上限依次为 4000000、500000、250000 |
+| `PCLK_GEN1_KHZ` 至 `PCLK_GEN4_KHZ` | 各代际独立指定 PCLK，单位 kHz | 默认 0，按下限自动选频。非零值须满足下表和时钟下限 |
+| `HANDSHAKE_ALL_RATES` | 依 PHY 手册选择切速时的 PclkChangeOk/Ack | 0 仅在 PCLK 改变时握手，1 每次切速均握手 |
 
-下表给出每条通道使用原生数据节拍时的时钟。设置更高的时钟下限时，使用 PIPE 允许的有效拍间隔。以 32 位 Gen1 为例，下限选为 125 MHz 时，PCLK 实际选为 250 MHz，每 4 拍传一次数据。
+下表列出 Original PIPE 支持的 PCLK，单位为 MHz。每个单元格的首项为原生节拍。以 32 位 Gen1 为例，下限选为 125 MHz 时，PCLK 实际选为 250 MHz，每 4 拍传一次数据。Gen5 的时钟由每通道位宽唯一确定。
 
 | 速率 | 8 位 | 16 位 | 32 位 |
 | --- | ---: | ---: | ---: |
-| Gen1 · 2.5 GT/s | 250 MHz | 125 MHz | 62.5 MHz |
-| Gen2 · 5 GT/s | 500 MHz | 250 MHz | 125 MHz |
-| Gen3 · 8 GT/s | 1 GHz | 500 MHz | 250 MHz |
-| Gen4 · 16 GT/s | 2 GHz | 1 GHz | 500 MHz |
-| Gen5 · 32 GT/s | 4 GHz | 2 GHz | 1 GHz |
+| Gen1 · 2.5 GT/s | 250、500、1000、2000、4000 | 125、250、500 | 62.5、250 |
+| Gen2 · 5 GT/s | 500、1000、2000、4000 | 250、500 | 125、250 |
+| Gen3 · 8 GT/s | 1000、2000、4000 | 500、1000 | 250、500 |
+| Gen4 · 16 GT/s | 2000、4000 | 1000 | 500 |
+| Gen5 · 32 GT/s | 4000 | 2000 | 1000 |
 
 频率是 PHY 接口需求。目标工艺和板级时序需要另外实测。Gen5 ×16 单向扣除 128b/130b 编码后约为 63.02 GB/s，实际有效载荷还受分组开销、流控和实现吞吐量影响。
 

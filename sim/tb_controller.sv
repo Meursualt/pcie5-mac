@@ -1,11 +1,13 @@
 module tb_controller #(
     parameter int N=1, W=32, G=5, FLOOR=62500, MANAGE=0,
+    parameter int F1=0, F2=0, F3=0, F4=0,
+    parameter bit ALL_RATES=0,
     parameter bit REVERSE=0, TRACE=0, POWER=1, STRESS=0, EQ_CHANGE=0
 );
     import pcie_pkg::*;
     import pcie_tlp_pkg::*;
     localparam int D=N*W, B=D/8;
-    localparam int SCALE=(32/W)*(FLOOR/62500);
+    localparam int SCALE=(32/W)*((F1>FLOOR ? F1 : FLOOR)/62500);
     localparam logic [63:0] BASE=64'h1_90000000;
     bit clk, rst_n, wake, turn_off, csr_write, irq;
     bit [11:0] csr_addr;
@@ -73,7 +75,7 @@ module tb_controller #(
         bit [1023:0] mem_rdata;
         bit [31:0] ram[0:1023];
         wire mem_ready=cycles%7!=1 && cycles%7!=3;
-        pipe_channel #(.N(N),.W(W),.REVERSE(REVERSE)) channel(
+        pipe_channel #(.N(N),.W(W),.REVERSE(REVERSE),.HANDSHAKE_ALL_RATES(ALL_RATES)) channel(
             .clk,.rst_n,.wake,.present({N{1'b1}}),.local_rate(rate[p]),.local_power(power[p]),
             .pclk_rate,.pclk_change_ok,.pclk_change_ack,
             .remote_rate(rate[R]),.remote_power(power[R]),.detect(detect[p]),
@@ -84,6 +86,8 @@ module tb_controller #(
             pipe_sideband bus(.clk,.rst_n,.m2p(m2p[j*8+:8]),.p2m(p2m[j*8+:8]));
         end
         pcie_controller #(.LANES(N),.PIPE_WIDTH(W),.MAX_GEN(G),.PCLK_MIN_KHZ(FLOOR),
+            .PCLK_GEN1_KHZ(F1),.PCLK_GEN2_KHZ(F2),.PCLK_GEN3_KHZ(F3),.PCLK_GEN4_KHZ(F4),
+            .HANDSHAKE_ALL_RATES(ALL_RATES),
             .ROOT_PORT(p==0),.REQUEST_PRECODE(!EQ_CHANGE)) dut(
             .clk,.rst_n,.enable(1'b1),.wake(1'b0),
             .phy_status,.rx_valid,.rx_data_valid,.rx_start_block(rx_start),.rx_elec_idle(rx_idle),
@@ -105,6 +109,15 @@ module tb_controller #(
             .irq_valid(irq && p==1),.irq_ready(irq_ready[p]),.root_irq(root_irq[p]),.turn_off(turn_off && p==0),
             .turn_off_ack(ack[p]),.bdf(bdf[p]),.bar0(bar0[p]),.errors(errors[p]));
         always @(posedge clk) begin
+            if (l0[p]) begin
+                case (gen[p])
+                    1: if (F1 && (62500<<pclk_rate)!=F1) $fatal(1,"G1 clock");
+                    2: if (F2 && (62500<<pclk_rate)!=F2) $fatal(1,"G2 clock");
+                    3: if (F3 && (62500<<pclk_rate)!=F3) $fatal(1,"G3 clock");
+                    4: if (F4 && (62500<<pclk_rate)!=F4) $fatal(1,"G4 clock");
+                    5: if ((62500<<pclk_rate)!=32000000/W) $fatal(1,"G5 clock");
+                endcase
+            end
             if (mem_rsp_valid && mem_rsp_ready) mem_rsp_valid<=0;
             if (mem_valid && mem_ready) begin
                 if (mem_first_be!=15 || mem_last_be!=(mem_len==1 ? 0 : 15)) $fatal(1,"byte enables");

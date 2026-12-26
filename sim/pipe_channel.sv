@@ -2,7 +2,7 @@
 // may be reversed. Odd lanes have one extra clock of propagation delay.
 module pipe_channel #(
     parameter int N=1, W=32,
-    parameter bit REVERSE=0
+    parameter bit REVERSE=0, HANDSHAKE_ALL_RATES=0
 ) (
     input logic clk, rst_n, wake,
     input logic [N-1:0] present,
@@ -28,7 +28,8 @@ module pipe_channel #(
         rate_q<=local_rate; power_q<=local_power; detect_q<=detect; pclk_q<=pclk_rate;
         eval_done<=eval_req;
     end
-    wire changing=(local_rate!=rate_q && pclk_q==pclk_rate) || local_power!=power_q;
+    wire handshake=pclk_q!=pclk_rate || (HANDSHAKE_ALL_RATES && local_rate!=rate_q);
+    wire changing=(local_rate!=rate_q && !handshake) || local_power!=power_q;
     for (genvar i=0;i<N;i++) begin : route
         localparam int J=REVERSE ? N-1-i : i;
         logic [W+B+4:0] mid, delayed;
@@ -38,7 +39,7 @@ module pipe_channel #(
         wire detecting=detect[i] && local_power==2;
         always @(posedge clk) begin
             if (!rst_n || (phy_status[i] && pclk_change_ack[i])) pclk_change_ok[i]<=0;
-            else if (pclk_q!=pclk_rate) pclk_change_ok[i]<=1;
+            else if (handshake) pclk_change_ok[i]<=1;
             mid<={on,tx_valid[J],tx_start[J],tx_header[J*2+:2],tx_k[J*B+:B],tx_data[J*W+:W]};
             delayed<=mid;
             response<=changing || (detecting && !detect_q[i]);

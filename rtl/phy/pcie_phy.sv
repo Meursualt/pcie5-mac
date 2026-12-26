@@ -2,6 +2,8 @@
 // vectors are lane-major, low slices correspond to physical lane 0.
 module pcie_phy #(
     parameter int LANES=4, PIPE_WIDTH=32, MAX_GEN=5, PCLK_MIN_KHZ=62500,
+    parameter int PCLK_GEN1_KHZ=0, PCLK_GEN2_KHZ=0, PCLK_GEN3_KHZ=0, PCLK_GEN4_KHZ=0,
+    parameter bit HANDSHAKE_ALL_RATES=0,
     parameter bit ROOT_PORT=0, REQUEST_PRECODE=0,
     parameter logic [7:0] LINK_NUMBER=0, N_FTS=32
 ) (
@@ -32,7 +34,7 @@ module pcie_phy #(
     output logic [LANES-1:0] tx_data_valid, tx_start_block, block_align_control,
     output logic [3:0] rate, power_down,
     output logic [1:0] width,
-    output logic [4:0] pclk_rate,
+    output logic [4:0] pclk_rate, timer_pclk,
     output logic [LANES*18-1:0] tx_deemph,
     output logic [LANES*12-1:0] peer_limits,
     output logic [LANES-1:0] eval_req,
@@ -90,11 +92,14 @@ module pcie_phy #(
     assign symbol_step=tx_step;
     assign tx_take=stream_step && in_stream;
 
-    pcie_pipe #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.PCLK_MIN_KHZ(PCLK_MIN_KHZ)) pipe_ctl(
+    pcie_pipe #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.PCLK_MIN_KHZ(PCLK_MIN_KHZ),
+        .PCLK_GEN1_KHZ(PCLK_GEN1_KHZ),.PCLK_GEN2_KHZ(PCLK_GEN2_KHZ),
+        .PCLK_GEN3_KHZ(PCLK_GEN3_KHZ),.PCLK_GEN4_KHZ(PCLK_GEN4_KHZ),
+        .HANDSHAKE_ALL_RATES(HANDSHAKE_ALL_RATES)) pipe_ctl(
         .*,.tx_detect_rx(detect_pins),.ready(pipe_ready),.block_start());
     pcie_ltssm #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.MAX_GEN(MAX_GEN),
         .ROOT_PORT(ROOT_PORT),.LINK_NUMBER(LINK_NUMBER)) training(
-        .*,.packet_start(data_valid && |packet_mark),
+        .*,.pclk_rate(timer_pclk),.packet_start(data_valid && |packet_mark),
         .recovery_req(recovery_req || rx_error || |(active & ~rx_valid & ~rx_elec_idle)));
 
     for (genvar i=0;i<LANES;i++) begin : adapt
@@ -103,7 +108,7 @@ module pcie_phy #(
             .select_deemphasis(gen2_deemphasis),.test_preset(test_preset[4*i+:4]),
             .setting_error(setting_error[i]),.request_eq,
             .trained_presets(trained_presets[12*i+:12]),
-            .pclk_rate,.tx_precode,.ts(last_ts[80*i+:80]),.ts2(ts2[i]),.run(run[4*i+:4]),
+            .pclk_rate(timer_pclk),.tx_precode,.ts(last_ts[80*i+:80]),.ts2(ts2[i]),.run(run[4*i+:4]),
             .eval_done(eval_done[i]),.eval_good(eval_good[i]),.eval_req(eval_req[i]),
             .accepted(eq_accepted[i]),.deemph(tx_deemph[18*i+:18]),
             .peer_limits(peer_limits[12*i+:12]),.eq(eq[31*i+:31]));

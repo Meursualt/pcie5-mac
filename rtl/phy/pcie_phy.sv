@@ -10,7 +10,7 @@ module pcie_phy #(
     input  logic clk, rst_n, enable,
     input  logic [2:0] target_speed,
     input  logic retrain, link_disable, hot_reset, dl_active, recovery_req,
-    input  logic received_dllp,
+    input  logic received_dllp, framing_error,
     input  logic [LANES-1:0] framing_lane,
     output logic hold_dllp,
     input  logic disable_bypass, auto_speed_disable, extended_sync, force_eq, select_deemphasis,

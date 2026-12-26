@@ -16,7 +16,7 @@ module pcie_phy_rx #(
     input  logic [LANES-1:0] active,
     input  logic [4:0] link_width,
     input  logic [3:0] lane_base,
-    input  logic reversed, clear_runs, capture_data,
+    input  logic reversed, clear_runs, capture_data, framing_error,
     output logic [LANES-1:0] os_valid, inverted, ts2, link_pad, lane_pad, parity_error,
     output logic [LANES*4-1:0] os_kind, run, idles,
     output logic [LANES*80-1:0] last_ts,
@@ -36,6 +36,9 @@ module pcie_phy_rx #(
     wire [LANES-1:0] bad, ordered, data_stream;
     wire deskew_error;
     wire legacy=gen<3;
+    wire recovery=state==RC_EXIT || (state>=RC_LOCK && state<=EQ3);
+    wire lane_fault=|(bad & active);
+    wire discard=!legacy && (lane_fault || framing_error);
     for (genvar i=0;i<LANES;i++) begin : lane
         wire idle=(gen==1 && rx_elec_idle[i]) || !rx_valid[i];
         wire step=rx_data_valid[i] && !idle;
@@ -54,10 +57,26 @@ module pcie_phy_rx #(
             .header(rx_header[2*i+:2]), .data_k(keys),
             .data_in(rx_data[i*PIPE_WIDTH+:PIPE_WIDTH]), .data_out(data[i*PIPE_WIDTH+:PIPE_WIDTH]),
             .lfsr(), .parity(), .parity_error(parity_fault),.retimer_error);
+        wire raw_valid;
+        wire [3:0] kind=os_kind[4*i+:4];
+        logic aligned_ts;
+        // Base 5.0 4.2.2.2.1. Each receiver has to see a valid EIEOS
+        // before TS traffic can qualify in Recovery. An EIEOS that
+        // brought the port out of L0 also establishes this alignment.
+        wire [1:0] sync=rx_header[2*i+:2];
+        wire undefined_header=step && rx_start_block[i] && sync!=HDR_DATA && sync!=HDR_OS;
+        always_ff @(posedge clk) begin
+            if (!rst_n || idle || legacy || undefined_header || state==RC_WAIT ||
+                (!recovery && state!=L0)) aligned_ts<=0;
+            else if (raw_valid && kind==OS_EIEOS) aligned_ts<=1;
+            else if (state==L0 || (raw_valid && kind==OS_SDS)) aligned_ts<=0;
+        end
+        assign os_valid[i]=raw_valid && (legacy || !recovery || aligned_ts ||
+                           (kind!=OS_TS1 && kind!=OS_TS2));
         pcie_os_rx #(.PIPE_WIDTH(PIPE_WIDTH)) parser(
             .clk,.rst_n,.idle,.step,.gen,.start_block(rx_start_block[i]),
             .header(rx_header[2*i+:2]), .data_in(data[i*PIPE_WIDTH+:PIPE_WIDTH]),
-            .data_k(keys), .keep(keep[B*i+:B]), .os_valid(os_valid[i]), .os_kind(os_kind[4*i+:4]),
+            .data_k(keys), .keep(keep[B*i+:B]), .os_valid(raw_valid), .os_kind(os_kind[4*i+:4]),
             .ts, .pad_link(pl), .pad_lane(pn), .inverted(inverted[i]),
             .margin(margin[15*i+:15]), .margin_valid(margin_valid[i]));
         wire decode_error=step && rx_status[3*i+2];
@@ -89,12 +108,13 @@ module pcie_phy_rx #(
         // The first data following TS2 or SDS defines symbol time zero
         // independently on each physical lane, before removing lane skew.
         logic started;
-        wire start=os_valid[i] && os_kind[4*i+:4]==(legacy ? OS_TS2 : OS_SDS);
+        wire start=os_valid[i] && (legacy ? kind==OS_TS2 :
+                   kind==OS_SDS && (!recovery || aligned_ts));
         wire closing=os_valid[i] && (os_kind[4*i+:4]==OS_TS1 ||
                      os_kind[4*i+:4]==OS_EIEOS || os_kind[4*i+:4]==OS_EIOS);
         always_ff @(posedge clk or negedge rst_n)
             if (!rst_n) started<=0;
-            else if (!capture_data || idle || deskew_error || closing) started<=0;
+            else if (!capture_data || idle || deskew_error || closing || discard) started<=0;
             else if (start) started<=1;
         // Queue one marker at the first beat of an ordered set. It
         // reaches the framer after every preceding data beat on every lane.
@@ -104,11 +124,11 @@ module pcie_phy_rx #(
         assign aligned[B*i+:B]=ordered[i] ? '1 : data_stream[i] ? keep[B*i+:B] : 0;
     end
     pcie_deskew #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH)) deskew(
-        .clk,.rst_n,.clear(!capture_data),.active, .start_block(rx_start_block & {LANES{!legacy}}),
+        .clk,.rst_n,.clear(!capture_data || discard),.active, .start_block(rx_start_block & {LANES{!legacy}}),
         .link_width,.lane_base,.reversed,.data_in(data),.data_k(legacy ? rx_k : {LANES*B{1'b0}}),
         .keep(aligned),.ordered,.os_boundary,
         .valid(stream_valid),.block_start,.error(deskew_error),
         .data_out(stream_data),.k_out(stream_k));
     assign block_align_control={LANES{!legacy && state!=LB_ACTIVE && !(|(data_stream & active))}};
-    assign rx_error=deskew_error || |(bad & active);
+    assign rx_error=deskew_error || lane_fault;
 endmodule

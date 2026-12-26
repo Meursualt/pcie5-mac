@@ -26,7 +26,7 @@ module tb_skew;
         .rx_valid(4'hf),.rx_data_valid(step),.rx_start_block(start),.rx_elec_idle(4'd0),
         .rx_header(header),.rx_status(12'd0),.rx_data(scrambled),.rx_k(keys),
         .active(4'hf),.link_width(5'd4),.lane_base(4'd0),.reversed(1'b1),.clear_runs(1'b0),
-        .capture_data(rst_n),.parity_error,.lane_error,.stream_valid(valid),.block_start,
+        .capture_data(rst_n),.framing_error(1'b0),.parity_error,.lane_error,.stream_valid(valid),.block_start,
         .os_boundary,.rx_error,.stream_data(decoded),.stream_k(decoded_k));
 
     bit [7:0] symbol[4][256];

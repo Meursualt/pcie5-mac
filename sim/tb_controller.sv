@@ -92,6 +92,7 @@ module tb_controller #(
         wire [PINS*2-1:0] rx_header;
         wire [L*8-1:0] m2p,p2m;
         wire [D-1:0] channel_data, training_data;
+        wire [2*PINS-1:0] channel_header;
         wire [B-1:0] channel_keys;
         if (p==1 && EQ_CHANGE) begin : change_preset
             // After Phase 2, make a valid, but different, TS1 preset
@@ -111,6 +112,18 @@ module tb_controller #(
                 D'((128'h00000000_00008000_00080000_00000000>>offset) & W'(-1)) : '0);
         end else assign training_data=tx_data[R];
         wire [D-1:0] idle_mask=p==1 && inject_idle ? D'(1)<<(BAD_LANE*W) : 0;
+        if (WIRE_ERRORS && COMMON>=3 && p==1 && CONNECTED<=4) begin : bad_sync
+            // The first header may arrive before the skew buffer has
+            // released STP. Target the second header within the 128 B write.
+            bit [1:0] left;
+            wire new_block=tx_start[R][BAD_LANE] && tx_valid[R][BAD_LANE];
+            wire flip=left==1 && new_block;
+            always @(posedge clk) begin
+                if (stage==17 && port[R].dut.dl.retry.fresh) left<=2;
+                else if (new_block && left!=0) left<=left-1'b1;
+            end
+            assign channel_header=tx_header[R] | (flip ? (2*PINS)'(3)<<(2*BAD_LANE) : 0);
+        end else assign channel_header=tx_header[R];
         if (WIRE_ERRORS) begin : perturb
             // Offset 32 is inside the MWr data. Offset 4 is inside the
             // return Ack. Apply the error after scrambling and precoding.
@@ -119,7 +132,7 @@ module tb_controller #(
             localparam int PIN=p==0 && REVERSE ? PINS-1-INDEX%CONNECTED : INDEX%CONNECTED;
             localparam int POS=PIN*W+8*((INDEX/CONNECTED)%(W/8));
             int left;
-            wire first=p==1 ? ((stage==14 && !flipped[p]) || stage==17) && port[R].dut.dl.retry.fresh :
+            wire first=p==1 ? ((stage==14 && !flipped[p]) || (stage==17 && COMMON<3)) && port[R].dut.dl.retry.fresh :
                 stage==15 && !flipped[p] && port[R].dut.dl.ack_grant && port[R].dut.dl.ack_dllp[7:0]==0;
             wire flip=port[R].dut.tx_take && (BEAT==0 ? first : left==1);
             always @(posedge clk) begin
@@ -148,7 +161,7 @@ module tb_controller #(
             .pclk_rate,.pclk_change_ok,.pclk_change_ack,
             .remote_rate(rate[R]),.remote_power(power[R]),.detect(detect[p]),
             .tx_idle(tx_idle[R]),.tx_valid(tx_valid[R]),.tx_start(tx_start[R]),
-            .tx_header(tx_header[R]),.tx_data(channel_data),.tx_k(channel_keys),.eval_req({PINS{1'b0}}),
+            .tx_header(channel_header),.tx_data(channel_data),.tx_k(channel_keys),.eval_req({PINS{1'b0}}),
             .phy_status,.rx_valid,.rx_data_valid,.rx_start,.rx_idle,.rx_status,.rx_data,.rx_k,.rx_header);
         for (genvar j=0;j<L;j++) begin : lane
             localparam bit SWAP=LOCAL_PRESENT[j] && (p==0 ? RP_INVERT[j] : EP_INVERT[j]);
@@ -262,7 +275,8 @@ module tb_controller #(
             if (stage==14 && p==1 && dut.bad_tlp && errors[p]==1) bad_packets++;
             else if (stage==15 && p==0 && dut.bad_dllp && errors[p]==1) bad_controls++;
             else if (stage==15 && p==0 && dut.replay_timeout && errors[p]==1) timeouts++;
-            else if (stage==17 && p==1 && dut.dl.interrupted_tlp && errors[p]==1) interruptions++;
+            else if (stage==17 && p==1 && errors[p]==1 &&
+                     (COMMON<3 ? dut.dl.interrupted_tlp : dut.rx_error && dut.dl.receiving)) interruptions++;
             else if (rst_n && stage==13 && p==1 && dut.framing_error && errors[p]==1) frame_faults++;
             else if (rst_n && (|errors[p])) $fatal(1,
                 "port%0d stage%0d cycle%0d errors=%b state=%0d bad_tlp/dllp/replay/protocol/flow/overflow/frame/rx=%b",
@@ -429,13 +443,18 @@ module tb_controller #(
                     cfg(0,12'h174,ep_mask);
                     cfg(0,12'h178,ep_mask);
                 end
-            end else begin
+                if (CONNECTED<=4) cfg(1,12'h128,'1);
+            end
+            if (COMMON<3 || CONNECTED<=4) begin
+                wait(!port[0].dut.outstanding && !port[1].dut.outstanding);
+                repeat(8) @(negedge clk);
                 stage=17;
                 issue(0,MWR,BASE+1024,32,~pattern);
                 wait(!l0[1]); wait(&l0 && !port[0].dut.outstanding); repeat(8) @(negedge clk);
                 if (interruptions!=1 || naks!=2 || replays!=3 || accepted_writes!=3)
                     $fatal(1,"interrupted TLP events %0d/%0d/%0d/%0d",interruptions,naks,replays,accepted_writes);
                 stage=16;
+                if (COMMON>=3) cfg(0,12'h128,1<<(REVERSE ? EP_LANES-1-BAD_LANE : BAD_LANE));
                 issue(0,MRD,BASE+1024,32,0);
                 receive_data(0,32,1,~pattern);
             end

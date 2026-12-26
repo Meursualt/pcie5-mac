@@ -8,7 +8,7 @@ module tb_stream_rules;
     bit [2:0] gen=5;
     bit [5:0] state=L0;
     bit [11:0] rx_status;
-    wire [3:0] lane_error;
+    wire [3:0] lane_error, block_align_control;
     wire [127:0] line_data, stream;
     wire [15:0] stream_k;
     wire valid, block_start, os_boundary, rx_error, framing_error, stream_end;
@@ -27,7 +27,7 @@ module tb_stream_rules;
         .rx_elec_idle(4'd0),.rx_header({4{hdr}}),.rx_status,.rx_data(line_data),.lane_error,
         .rx_k(16'd0),.active(4'hf),.link_width(5'd4),.lane_base(4'd0),.reversed(1'b0),
         .clear_runs(1'b0),.capture_data(rst_n && (state==L0 || state==RC_IDLE || state==RC_LOCK)),
-        .stream_data(stream),.stream_k,
+        .stream_data(stream),.stream_k,.framing_error,.block_align_control,
         .stream_valid(valid),.block_start,.os_boundary,.rx_error);
     pcie_rx_framer parse(.clk,.rst_n,.clear(rx_error),.legacy(1'b0),.link_width(5'd4),
         .valid,.block_start,.os_boundary,.data(stream),.data_k(stream_k),
@@ -58,6 +58,7 @@ module tb_stream_rules;
     endtask
     task automatic begin_stream;
         rst_n=0; repeat(2) @(negedge clk); rst_n=1;
+        if (state==RC_IDLE) repeat(2) emit(HDR_OS,EXIT,0);
         emit(HDR_OS,START,0);
     endtask
     task automatic check(input int err, count, endings);
@@ -84,6 +85,10 @@ module tb_stream_rules;
         emit(HDR_DATA,0,1); emit(HDR_DATA,0,0);
         check(1,0,1);
         if (faulty!=15) $fatal(1,"missing OS lane record");
+        if (block_align_control!==15) $fatal(1,"framing error did not release alignment");
+        emit(HDR_DATA,0,0);
+        if (valid || block_align_control!==15) $fatal(1,"data after framing error without SDS");
+        check(1,0,1);
         begin_stream();
         hdr=HDR_DATA; start=1; strobe=1; plain=0;
         plain[64+:8]=8'h0f;

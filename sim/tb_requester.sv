@@ -24,7 +24,7 @@ module tb_requester;
     bit [1183:0] cpl;
     logic [127:0] sent;
     pcie_requester #(.ROOT_PORT(1),.TAGS(4)) req(.*,
-        .bdf(16'h0010),.bus_master(1'b1),.memory_enable(1'b1),.io_enable(1'b1),.d3hot(1'b0),
+        .bdf(16'h0010),.bus_master(1'b1),.memory_enable(1'b1),.io_enable(1'b1),.d3hot(1'b0),.timeout_disable(1'b0),
         .mps(3'd0),.mrrs(3'd5),.secondary_bus(8'd2),.subordinate_bus(8'd3),
         .io_base(32'h00001000),.io_limit(32'h00001fff),
         .mem_window(32'h8ff08000),.pref_window(32'hfff10001),

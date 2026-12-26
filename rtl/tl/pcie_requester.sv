@@ -8,7 +8,7 @@ module pcie_requester #(
 ) (
     input  logic clk, rst_n, tick_us, dl_active, dl_up,
     input  logic [15:0] bdf,
-    input  logic bus_master, memory_enable, io_enable, d3hot,
+    input  logic bus_master, memory_enable, io_enable, d3hot, timeout_disable,
     input  logic [2:0] mps, mrrs,
     input  logic [7:0] secondary_bus, subordinate_bus,
     input  logic [31:0] io_base, io_limit, mem_window, pref_window, pref_upper_base, pref_upper_limit,
@@ -45,6 +45,9 @@ module pcie_requester #(
         (CPL_DEPTH & (CPL_DEPTH-1))!=0) initial $fatal(1,"Invalid requester capacity");
 
     logic [TAGS-1:0] busy, retry, expired;
+    logic cancel_all;
+    wire disconnected=ROOT_PORT && !dl_up;
+    wire cancel=disconnected || cancel_all;
     logic [A-1:0] free_id, retry_id, timeout_id;
     logic [15:0] cookie[0:TAGS-1], source[0:TAGS-1];
     logic [2:0] op[0:TAGS-1];
@@ -85,7 +88,8 @@ module pcie_requester #(
     always @* begin
         free_id=0; retry_id=0; timeout_id=0;
         for (int i=TAGS-1;i>=0;i--) begin
-            expired[i]=busy[i] && age[i]>=(op[i]==CFG_RD || op[i]==CFG_WR ? 1000000 : 20000);
+            expired[i]=busy[i] && (cancel || (!timeout_disable &&
+                       age[i]>=(op[i]==CFG_RD || op[i]==CFG_WR ? 1000000 : 20000)));
             if (!busy[i]) free_id=A'(i);
             if (retry[i] && !expired[i]) retry_id=A'(i);
             if (expired[i]) timeout_id=A'(i);
@@ -98,17 +102,20 @@ module pcie_requester #(
         (header[5] ? TLP_W'({req_data,header}) : TLP_W'({req_data,header[95:0]})) : TLP_W'(header);
     wire [10:0] length=packet_dw(header[31:0]);
     wire can_issue=dl_active && !invalid;
-    wire np_room=!(&busy) && has_space && !have_retry;
+    wire np_room=!(&busy) && has_space && !have_retry && !cancel;
     assign tx_valid[0]=req_valid && can_issue && posted;
     assign tx_valid[1]=dl_active && (have_retry || (req_valid && !invalid && !posted && np_room));
     assign tx_tlp[0+:TLP_W]=outbound;
     assign tx_tlp[TLP_W+:TLP_W]=have_retry ? TLP_W'(cfg_packet[retry_id]) : outbound;
     assign tx_len[10:0]=length;
     assign tx_len[21:11]=have_retry ? (op[retry_id]==CFG_WR ? 11'd4 : 11'd3) : length;
-    assign req_ready=dl_active && (invalid || (posted ? tx_ready[0] : (np_room && tx_ready[1])));
-    assign req_error=req_valid && req_ready && invalid;
+    assign req_ready=disconnected ? (invalid || posted || (busy==0 && queued<(Q+1)'(CPL_DEPTH))) :
+        dl_active && (invalid || (posted ? tx_ready[0] : (np_room && tx_ready[1])));
+    assign req_error=req_valid && req_ready && (invalid || (disconnected && posted));
     assign transactions_pending=|busy;
-    wire allocate=req_valid && req_ready && !invalid && !posted;
+    wire accept_np=req_valid && req_ready && !invalid && !posted;
+    wire local_ur=accept_np && disconnected;
+    wire allocate=accept_np && !disconnected;
 
     // Validate a Completion against the live tag, including a split read's
     // remaining byte count and the address of its next enabled byte.
@@ -142,20 +149,24 @@ module pcie_requester #(
     wire retry_cfg=good && status==CRS;
     wire [A-1:0] finish_id=expire ? timeout_id : id;
     wire push=expire || (good && !retry_cfg);
+    wire enqueue=push || local_ur;
     wire retire=push && (expire || final_part);
     wire [6:0] freed=retire ? slots[finish_id] : push ? 1 : 0;
     wire pop=rsp_valid && rsp_ready;
-    assign rsp_valid=queued!=0 && dl_up;
+    assign rsp_valid=queued!=0 && (dl_up || ROOT_PORT);
     assign {rsp_cookie,rsp_status,rsp_len,rsp_byte_count,rsp_lower,rsp_last,rsp_poisoned,
             rsp_data}=responses[rp];
     assign unexpected_cpl=cpl_valid && cpl_ready && !matched;
     assign malformed_cpl=cpl_valid && cpl_ready && matched && malformed;
-    assign cpl_timeout=expire;
+    assign cpl_timeout=expire && !cancel;
 
     always_ff @(posedge clk) begin
-        if (!rst_n || !dl_up) begin
-            busy<=0; retry<=0; rp<=0; wp<=0; queued<=0; reserved<=0;
+        if (!rst_n || (!ROOT_PORT && !dl_up)) begin
+            busy<=0; retry<=0; rp<=0; wp<=0; queued<=0; reserved<=0; cancel_all<=0;
         end else begin
+            // The Root Port can complete every live request locally on
+            // DL_Down because each already has a reserved response slot.
+            cancel_all<=cancel && |busy;
             if (allocate) begin
                 busy[free_id]<=1;
                 cookie[free_id]<=req_cookie;
@@ -168,7 +179,7 @@ module pcie_requester #(
                 if (cfg) cfg_packet[free_id]<=outbound[127:0];
             end
             for (int i=0;i<TAGS;i++)
-                if (allocate && free_id==A'(i)) age[i]<=0;
+                if (timeout_disable || (allocate && free_id==A'(i))) age[i]<=0;
                 else if (tick_us && busy[i] && !expired[i]) age[i]<=age[i]+1'b1;
             if (have_retry && tx_ready[1]) retry[retry_id]<=0;
             if (retry_cfg) retry[id]<=1;
@@ -180,12 +191,15 @@ module pcie_requester #(
                 slots[id]<=slots[id]-1'b1;
             end
             reserved<=reserved+(allocate ? need : 0)-freed;
-            queued<=queued+push-pop;
+            queued<=queued+enqueue-pop;
             if (pop) rp<=rp+1'b1;
-            if (push) begin
+            if (enqueue) begin
                 wp<=wp+1'b1;
-                if (expire)
-                    responses[wp]<={cookie[timeout_id],TIMEOUT,11'b0,bytes_left[timeout_id],
+                if (local_ur)
+                    responses[wp]<={req_cookie,UR,11'b0,mem ? byte_count(req_len,req_first_be,req_last_be) : 13'd4,
+                                     mem ? {req_addr[6:2],first_offset(req_first_be)} : 7'b0,1'b1,1'b0,{W{1'b0}}};
+                else if (expire)
+                    responses[wp]<={cookie[timeout_id],cancel ? UR : TIMEOUT,11'b0,bytes_left[timeout_id],
                                      lower[timeout_id],1'b1,1'b0,{W{1'b0}}};
                 else responses[wp]<={cookie[id],status,count,remaining,lo,final_part,cpl[22],
                                      cpl[96+:W] & ({W{1'b1}}>>(W-32*count))};

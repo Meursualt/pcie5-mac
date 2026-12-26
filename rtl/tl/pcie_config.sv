@@ -36,14 +36,14 @@ module pcie_config #(
     output logic [63:0] bar0,
     output logic [7:0] secondary_bus, subordinate_bus,
     output logic [31:0] io_base, io_limit, mem_window, pref_window, pref_upper_base, pref_upper_limit,
-    output logic memory_enable, bus_master, io_enable, serr_enable,
+    output logic memory_enable, bus_master, io_enable, serr_enable, timeout_disable,
     output logic [3:0] report_enable,
     output logic [2:0] mps, mrrs, target_speed,
     output logic retrain, link_disable, bridge_reset, extended_sync, d3hot,
     output logic force_eq, disable_bypass, enter_compliance, modified_compliance, compliance_sos,
     output logic [3:0] compliance_preset,
     output logic [2:0] tx_margin,
-    output logic select_deemphasis, auto_speed_disable, bw_irq,
+    output logic select_deemphasis, auto_speed_disable, bw_irq, link_change_irq,
     output logic msi_enable,
     output logic [63:0] msi_address,
     output logic [15:0] msi_data
@@ -65,6 +65,7 @@ module pcie_config #(
     logic [2:0] last_gen;
     logic [4:0] last_width;
     logic was_l0, retrain_busy;
+    logic active_q, active_changed, notify_change;
     logic [3:0] root_control;
     logic [15:0] pme_source, next_pme;
     logic pme_status, pme_pending, bridge_parity;
@@ -105,6 +106,7 @@ module pcie_config #(
     assign compliance_sos=link_ctl2[11];
     assign compliance_preset=link_ctl2[15:12];
     assign bw_irq=|(bandwidth & link_ctl[11:10]);
+    assign link_change_irq=active_changed && notify_change;
 
     always @* begin
         rdata=0;
@@ -139,9 +141,12 @@ module pcie_config #(
             12'h068: rdata={10'b0,transactions_pending,1'b0,dev_status,dev_ctl};
             12'h06c: rdata={8'b0,1'b0,1'b1,BW,ROOT_PORT,10'b0,6'(LANES),4'(MAX_GEN)};
             12'h070: rdata={link_status,link_ctl};
+            // Fixed attachment. Presence Detect State is always set.
+            12'h078: if (ROOT_PORT) rdata={7'b0,active_changed,1'b0,1'b1,9'b0,notify_change,12'b0};
             12'h07c: if (ROOT_PORT) rdata={28'b0,root_control};
             12'h080: if (ROOT_PORT) rdata={14'b0,pme_pending,pme_status,pme_source};
-            12'h084: rdata=32'h00010000; // ten-bit Tag completer
+            12'h084: rdata=ROOT_PORT ? 32'h00010000 : 32'h00010010;
+            12'h088: rdata={27'b0,timeout_disable,4'b0};
             12'h08c: rdata={7'b0,{2{MAX_GEN>=4}},17'b0,rate_mask(MAX_GEN[2:0]),1'b0};
             12'h090: rdata={link_status2,link_ctl2};
             // The extended capability chain terminates at the last supported generation.
@@ -194,7 +199,7 @@ module pcie_config #(
     always_ff @(posedge clk) begin
         if (!rst_n || hot_reset) begin
             bdf<=ROOT_PORT ? ROOT_ID : 0;
-            command<=0; bar0<=0; interrupt_line<=0; d3hot<=0;
+            command<=0; bar0<=0; interrupt_line<=0; d3hot<=0; timeout_disable<=0;
             primary_bus<=0; secondary_bus<=0; subordinate_bus<=0; bridge_reset<=0; bridge_parity<=0;
             io_base<=32'h0000f000; io_limit<=32'h00000fff;
             mem_window<=32'h0000fff0; pref_window<=32'h0001fff1;
@@ -204,6 +209,7 @@ module pcie_config #(
             link_ctl<=ROOT_PORT ? 16'h0008 : 0;
             retrain<=0; retrain_busy<=0; force_eq<=0;
             was_l0<=0; last_gen<=0; last_width<=0; bandwidth<=0;
+            active_q<=0; active_changed<=0; notify_change<=0;
             msi_enable<=0; msi_address<=0; msi_data<=0;
             lane_status<=0; local_parity<=0;
             margin_control<={LANES{16'h9c38}};
@@ -212,6 +218,9 @@ module pcie_config #(
             pci_status<=(pci_status & ~(offset==(ROOT_PORT ? 12'h01c : 12'h004) ?
                         clear_bits[31:16] : 16'b0)) | pci_events;
             if (ROOT_PORT) begin
+                active_q<=dl_active;
+                if (dl_active!=active_q) active_changed<=1;
+                else if (offset==12'h078 && clear_bits[24]) active_changed<=0;
                 if (offset==12'h080 && clear_bits[16]) begin
                     pme_status<=pme_pending || pme;
                     pme_pending<=pme_pending && pme;
@@ -233,7 +242,7 @@ module pcie_config #(
                 retrain<=0;
                 retrain_busy<=1;
             end
-            if (!link_up) begin last_gen<=0; last_width<=0; end
+            if (!link_up) begin last_gen<=0; last_width<=0; retrain_busy<=0; end
             if (trained) begin
                 last_gen<=gen; last_width<=link_width;
                 retrain_busy<=0;
@@ -279,6 +288,8 @@ module pcie_config #(
                         if (ROOT_PORT && clear_bits[5]) retrain<=1;
                     end
                     12'h07c: if (ROOT_PORT) root_control<=merged[3:0];
+                    12'h078: if (ROOT_PORT) notify_change<=merged[12];
+                    12'h088: if (!ROOT_PORT) timeout_disable<=merged[4];
                     12'h124: if (ROOT_PORT && MAX_GEN>=3) force_eq<=merged[0];
                     default: if (MAX_GEN>=4 && gen>=4 && dl_active)
                         for (int i=0;i<LANES;i++)

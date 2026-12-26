@@ -53,7 +53,8 @@ module pcie_messages #(parameter bit ROOT_PORT=0) (
     always_ff @(posedge clk) begin
         if (!rst_n || !dl_up) begin
             intx<=0; slot_power<=0; pending<=0; off_queued<=0; ack_queued<=0;
-            turn_off_seen<=0; turn_off_ack<=0; turn_q<=0;
+            turn_off_seen<=0; turn_q<=rst_n && turn_off;
+            turn_off_ack<=rst_n && ROOT_PORT && (turn_off || turn_off_seen || turn_off_ack);
         end else begin
             turn_q<=turn_off;
             if (good && int_event) intx[code[1:0]]<=!code[2];

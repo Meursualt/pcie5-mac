@@ -44,7 +44,7 @@ module pcie_completer #(
     localparam logic [1:0] IDLE=0, ISSUE=1, WAIT_DATA=2, RETURN=3;
     logic [1:0] state;
     logic [63:0] address;
-    logic [10:0] left, completed;
+    logic [10:0] left, completed, capacity;
     logic [12:0] remaining;
     logic [6:0] lower;
     logic [3:0] first_be, last_be;
@@ -118,7 +118,9 @@ module pcie_completer #(
     assign cfg_wdata=np[127:96];
     assign cfg_write=take_np && config_hit && np[6] && !bad_np && !bad_np_data;
 
-    wire [10:0] boundary=11'd32-11'(address[6:2]);
+    // Base 5.0 section 2.3.1.1. Each non-final fragment ends on a
+    // 128-byte boundary. Aligned reads can fill the entire configured MPS.
+    wire [10:0] boundary=capacity-11'(address[6:2]);
     wire [10:0] portion=left<boundary ? left : boundary;
     wire [3:0] end_be=portion==left ? last_be : 4'hf;
     wire [12:0] consumed={portion,2'b0}-13'(lower[1:0]);
@@ -142,6 +144,7 @@ module pcie_completer #(
             IDLE: if (take_np && !bad_np) begin
                 original<=np[63:0];
                 address<=na; left<=nlen; first_be<=nf; last_be<=nl;
+                capacity<=11'd32<<mps;
                 remaining<=requested_bytes;
                 lower<=first_address;
                 io<=ioreq; io_write<=ioreq && np[6]; io_data<=np[127:96];

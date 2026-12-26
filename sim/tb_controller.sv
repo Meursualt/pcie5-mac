@@ -332,13 +332,13 @@ module tb_controller #(
         if (req_error[p]) $fatal(1,"rejected op%0d address %h",op,addr);
         @(negedge clk); req_valid[p]=0; last_progress=cycles;
     endtask
-    task automatic receive_data(input int p, words,input bit last,input logic [1023:0] data,
+    task automatic receive_data(input int p, words,input bit last,input logic [APP_W-1:0] data,
                                 input int remaining=0);
         wait (rsp_valid[p]); repeat(2) @(negedge clk);
         if (remaining!=0 && (rsp_bytes[p]!==remaining[12:0] || rsp_lower[p]!==0))
             $fatal(1,"split completion p%0d byte count %0d lower %0d",p,rsp_bytes[p],rsp_lower[p]);
         if (rsp_status[p]!==0 || rsp_len[p]!==words || rsp_last[p]!==last ||
-            rsp_cookie[p]!==cookie[p] || rsp_data[p]!==APP_W'(data))
+            rsp_cookie[p]!==cookie[p] || rsp_data[p]!==(data & ({APP_W{1'b1}}>>(APP_W-32*words))))
             $fatal(1,"stage%0d p%0d status %h words %0d last %b data %h expected %h",
                    stage,p,rsp_status[p],rsp_len[p],rsp_last[p],rsp_data[p],data);
         rsp_ready[p]=1; @(negedge clk); rsp_ready[p]=0; last_progress=cycles;
@@ -495,13 +495,12 @@ module tb_controller #(
                 issue(0,MRD,BASE,PAYLOAD/4,0);
                 issue(1,MRD,64'h42001000,PAYLOAD/4,0);
             join
-            for (int i=0;i<PAYLOAD/128;i++) fork
-                receive_data(0,32,i==PAYLOAD/128-1,contents[1024*i+:1024],PAYLOAD-128*i);
-                receive_data(1,32,i==PAYLOAD/128-1,~contents[1024*i+:1024],PAYLOAD-128*i);
+            fork
+                receive_data(0,PAYLOAD/4,1,contents,PAYLOAD);
+                receive_data(1,PAYLOAD/4,1,~contents,PAYLOAD);
             join
             if (full_writes[0]!=1 || full_writes[1]!=1) $fatal(1,"write count");
-            $display("PASS MPS %0d B: concurrent writes, ordered reads, %0d Completions per direction",
-                     PAYLOAD,PAYLOAD/128);
+            $display("PASS MPS %0d B: one write and one Completion per direction",PAYLOAD);
             stage=4;
         end
         if (STRESS) begin

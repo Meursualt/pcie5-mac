@@ -16,7 +16,7 @@ module pcie_rx_framer #(
     output logic [NT*12-1:0] seq,
     output logic [ND-1:0] dllp_valid,
     output logic [ND*32-1:0] dllp,
-    output logic bad_dllp, framing_error, stream_end
+    output logic bad_dllp, framing_error, stream_end, receiving_tlp
 );
     import pcie_pkg::*;
     import pcie_dl_pkg::*;
@@ -36,6 +36,7 @@ module pcie_rx_framer #(
         logic expect_os;
     } parse_t;
     parse_t q, d;
+    assign receiving_tlp=q.mode==LEGACY_TLP || q.mode==TLP_BODY || q.mode==CHECK_END;
     logic [8*HIST-1:0] history;
     wire [8*(HIST+BYTES)-1:0] joined={data,history};
     wire [6:0] beat_bytes=link_width*B;

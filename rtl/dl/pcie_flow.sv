@@ -1,0 +1,164 @@
+// VC0. Local queues use scale 1. A peer may advertise independent scale
+// factors of 1, 4 or 16 for each of its six limits (Base 5.0 sections 2.6, 3.4).
+module pcie_flow #(
+    parameter int MAX_PAYLOAD=128, RX_DEPTH=8, ND=1
+) (
+    input  logic clk, rst_n, link_up, in_l0, feature_enable, extended_sync,
+    input  logic [4:0] pclk_rate,
+    input  logic [ND-1:0] dllp_valid,
+    input  logic [32*ND-1:0] dllp,
+    input  logic received_tlp,
+    input  logic [2:0] consume, released,
+    input  logic [26:0] costs, returned,
+    input  logic grant,
+    output logic [2:0] credit_ok,
+    output logic valid, dl_up, dl_active, scaled, feature_valid, fc_error,
+    output logic [22:0] remote_features,
+    output logic [31:0] packet
+);
+    import pcie_dl_pkg::*;
+    if (RX_DEPTH>127 || RX_DEPTH*MAX_PAYLOAD/16>2047)
+        initial $fatal(1,"Local FC window exceeds scale 1");
+    localparam logic [2:0] DOWN=0, DISCOVER=1, FIRST=2, SECOND=3, ACTIVE=4;
+    logic [2:0] state, seen, init, update;
+    logic [1:0] cls;
+    logic [1:0] due;
+    logic sent_set, fi2, feature_rx, finish_feature, saw_second;
+    logic [22:0] features;
+    logic [31:0] advert[0:2];
+    logic [18:0] timer;
+    wire [18:0] period=(extended_sync ? 19'd7500 : 19'd1875)<<pclk_rate;
+    wire refresh=in_l0 && timer>=period-1'b1;
+    wire set_sent=sent_set || (grant && cls==COMPLETION);
+    assign dl_active=state==ACTIVE && link_up;
+    assign dl_up=(state==SECOND || state==ACTIVE) && link_up;
+    // Software's feature enable is sampled only when leaving DL_Inactive.
+    assign scaled=feature_valid && remote_features[0];
+    wire negotiate=feature_valid ? remote_features[0] :
+                   state==DISCOVER && feature_rx && features[0];
+
+    always @* begin : incoming
+        logic [31:0] p;
+        logic [1:0] kind, c;
+        init=0; update=0; feature_rx=0; finish_feature=0;
+        features=0; saw_second=received_tlp;
+        for (int i=0;i<3;i++) advert[i]=0;
+        for (int j=0;j<ND;j++) begin
+            p=dllp[32*j+:32];
+            kind=p[7:6]; c=p[5:4];
+            if (dllp_valid[j]) begin
+                if (p[7:0]==FEATURE) begin
+                    if (!feature_rx) features={p[14:8],p[23:16],p[31:24]};
+                    feature_rx=1;
+                    if (p[15]) finish_feature=1;
+                end
+                if (p[7:0]==1 || kind==FC1 && c!=3 && p[3:0]==0) finish_feature=1;
+                if (p[3:0]==0 && kind!=0 && c!=3) begin
+                    if (kind==FC2 || kind==UPDATE) saw_second=1;
+                    if (kind==FC1 || kind==FC2) init[c]=1;
+                    if (kind==UPDATE) update[c]=1;
+                    if (kind!=UPDATE || state==ACTIVE || state==SECOND) advert[c]=p;
+                end
+            end
+        end
+    end
+
+    logic [7:0] local_h[0:2];
+    logic [11:0] local_d[0:2];
+    logic [2:0] invalid;
+    for (genvar i=0;i<3;i++) begin : pool
+        wire [31:0] p=advert[i];
+        wire [7:0] h={p[13:8],p[23:22]};
+        wire [11:0] d={p[19:16],p[31:24]};
+        logic [1:0] hs, ds;
+        logic [11:0] h_limit, h_used;
+        logic [15:0] d_limit, d_used;
+        logic inf_h, inf_d;
+        wire [2:0] h_shift=scale_shift(hs), d_shift=scale_shift(ds);
+        wire [11:0] h_half=12'd128<<h_shift;
+        wire [15:0] d_half=16'd2048<<d_shift;
+        wire [11:0] h_delta=(h_limit-h_used-1'b1) & ((h_half<<1)-1'b1);
+        wire [15:0] d_delta=(d_limit-d_used-16'(costs[9*i+:9])) & ((d_half<<1)-1'b1);
+        assign credit_ok[i]=dl_active && (inf_h || h_delta<=h_half) && (inf_d || d_delta<=d_half);
+        wire record=init[i] && (state==FIRST || state==DISCOVER);
+        wire [1:0] received_hs=negotiate ? p[15:14] : 2'b0;
+        wire [1:0] received_ds=negotiate ? p[21:20] : 2'b0;
+        wire mismatch=hs!=received_hs || ds!=received_ds;
+        assign invalid[i]=dl_active && update[i] && mismatch;
+        always_ff @(posedge clk) begin
+            if (!rst_n || !link_up) begin
+                hs<=0; ds<=0; inf_h<=0; inf_d<=0;
+                h_limit<=0; d_limit<=0; h_used<=0; d_used<=0;
+                local_h[i]<=i==COMPLETION ? 0 : 8'(RX_DEPTH);
+                local_d[i]<=i==COMPLETION ? 0 : i==POSTED ?
+                            12'(RX_DEPTH*MAX_PAYLOAD/16) : 12'(RX_DEPTH);
+            end else begin
+                if (record) begin
+                    hs<=received_hs; ds<=received_ds;
+                    inf_h<=h==0; inf_d<=d==0;
+                    h_limit<=12'(h)<<scale_shift(received_hs);
+                    d_limit<=16'(d)<<scale_shift(received_ds);
+                end else if (update[i] && dl_up && !mismatch) begin
+                    if (!inf_h) h_limit<=12'(h)<<h_shift;
+                    if (!inf_d) d_limit<=16'(d)<<d_shift;
+                end
+                if (consume[i]) begin
+                    h_used<=h_used+1'b1;
+                    d_used<=d_used+16'(costs[9*i+:9]);
+                end
+                if (released[i] && i!=COMPLETION) begin
+                    local_h[i]<=local_h[i]+1'b1;
+                    local_d[i]<=local_d[i]+12'(returned[9*i+:9]);
+                end
+            end
+        end
+    end
+    assign fc_error=|invalid;
+    wire [1:0] selected=dl_active ? (due[cls[0]] ? cls : {1'b0,~cls[0]}) : cls;
+    wire [1:0] phase=state==FIRST ? FC1 : state==SECOND ? FC2 : UPDATE;
+    assign valid=link_up && in_l0 && state!=DOWN && (!dl_active || |due);
+    assign packet=state==DISCOVER ? {8'h01,8'h00,feature_valid,7'd0,FEATURE} :
+                  fc_packet(phase,selected,local_h[selected],local_d[selected],scaled);
+
+    always_ff @(posedge clk) begin
+        if (!rst_n || !link_up) begin
+            state<=DOWN; cls<=0; seen<=0; fi2<=0; sent_set<=0;
+            feature_valid<=0; remote_features<=0; due<=0; timer<=0;
+        end else begin
+            if (state==DISCOVER || state==FIRST) seen<=seen | init;
+            if (state==DISCOVER && feature_rx && !feature_valid) begin
+                feature_valid<=1;
+                remote_features<=features;
+            end
+            if (state==FIRST || state==SECOND) begin
+                if (grant) begin
+                    cls<=cls==COMPLETION ? POSTED : cls+1'b1;
+                    if (cls==COMPLETION) sent_set<=1;
+                end
+            end
+            case (state)
+                DOWN: state<=feature_enable ? DISCOVER : FIRST;
+                DISCOVER: if (finish_feature) state<=FIRST;
+                FIRST: if (&(seen | init) && set_sent) begin
+                    state<=SECOND; sent_set<=0; cls<=0;
+                end
+                SECOND: begin
+                    if (saw_second) fi2<=1;
+                    if ((fi2 || saw_second) && set_sent) begin
+                        state<=ACTIVE; cls<=0;
+                    end
+                end
+                ACTIVE: begin
+                    if (in_l0) timer<=refresh ? 0 : timer+1'b1;
+                    if (grant) begin
+                        due[selected[0]]<=0;
+                        cls<={1'b0,~selected[0]};
+                    end
+                end
+                default: state<=DOWN;
+            endcase
+            for (int i=0;i<2;i++)
+                if (released[i] || (dl_active && refresh)) due[i]<=1;
+        end
+    end
+endmodule

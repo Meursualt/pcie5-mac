@@ -38,8 +38,12 @@ package pcie_dl_pkg;
         return {seq[7:0],4'b0,seq[11:8],8'b0,nak ? NAK : ACK};
     endfunction
     function automatic logic [31:0] fc_packet(input logic [1:0] phase, cls,
-                                               input logic [7:0] h, input logic [11:0] d);
-        return {d[7:0],h[1:0],2'b00,d[11:8],2'b00,h[7:2],phase,cls,4'b0};
+                                               input logic [7:0] h, input logic [11:0] d,
+                                               input logic scaled);
+        return {d[7:0],h[1:0],1'b0,scaled,d[11:8],1'b0,scaled,h[7:2],phase,cls,4'b0};
+    endfunction
+    function automatic logic [2:0] scale_shift(input logic [1:0] encoding);
+        return encoding==3 ? 4 : encoding==2 ? 2 : 0;
     endfunction
 
     // Type and Fmt are always in wire byte 0, including completions.

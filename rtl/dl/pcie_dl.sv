@@ -1,0 +1,127 @@
+module pcie_dl #(
+    parameter int LANES=4, PIPE_WIDTH=32, MAX_PAYLOAD=128,
+    parameter int RETRY_DEPTH=16, RX_DEPTH=8, CPL_DEPTH=32,
+    localparam int TLP_W=8*(MAX_PAYLOAD+20), BYTES=LANES*PIPE_WIDTH/8
+) (
+    input  logic clk, rst_n, link_up, in_l0, capture_data,
+    input  logic [2:0] gen,
+    input  logic [4:0] link_width, pclk_rate,
+    input  logic symbol_step, tx_take, pause_req,
+    input  logic [3:0] block_offset,
+    output logic stream_paused,
+    output logic [8*BYTES-1:0] tx_data,
+    output logic [BYTES-1:0] tx_k,
+    input  logic rx_valid, block_start, after_skp, rx_error,
+    input  logic [8*BYTES-1:0] rx_data,
+    input  logic [BYTES-1:0] rx_k,
+    input  logic feature_enable, extended_sync,
+    output logic dl_up, dl_active, scaled, feature_valid,
+    output logic [22:0] remote_features,
+    input  logic [2:0] tx_valid,
+    input  logic [3*TLP_W-1:0] tx_tlp,
+    input  logic [32:0] tx_dwords,
+    output logic [2:0] tx_ready,
+    output logic [2:0] rx_tlp_valid,
+    output logic [3*TLP_W-1:0] rx_tlp,
+    output logic [32:0] rx_dwords,
+    input  logic [2:0] rx_ready,
+    input  logic pm_valid,
+    input  logic [7:0] pm_type,
+    output logic pm_ready, pm_received,
+    output logic [7:0] pm_rx_type,
+    output logic recovery_req, outstanding,
+    output logic bad_tlp, bad_dllp, replay_timeout, replay_rollover, protocol_error,
+    output logic fc_error, overflow, framing_error
+);
+    import pcie_dl_pkg::*;
+    localparam int NT=(BYTES+19)/20, ND=(BYTES+7)/8;
+    wire legacy=gen<3;
+    wire [NT-1:0] tv, bad, accept;
+    wire [NT*TLP_W-1:0] packets;
+    wire [NT*11-1:0] sizes;
+    wire [NT*12-1:0] numbers;
+    wire [ND-1:0] dv;
+    wire [32*ND-1:0] dllps;
+    wire receiving, ack_valid, duplicate, fc_valid, pending_tlp, new_ready, sent_tlp, ready;
+    wire [31:0] ack_dllp, fc_dllp, lcrc;
+    wire [2:0] credit_ok;
+    wire [26:0] costs, returned;
+    wire [TLP_W-1:0] packet;
+    wire [10:0] length;
+    wire [11:0] seq;
+    wire [2:0] eligible=credit_ok & tx_valid;
+    logic [1:0] rr, selected;
+    logic [4:0] ack_age;
+    logic priority_fc;
+    wire urgent=ack_dllp[7:0]==NAK || duplicate || ack_age>=12;
+    wire choose_ack=ack_valid && (urgent || !(fc_valid || pending_tlp || pm_valid));
+    wire choose_fc=!choose_ack && fc_valid && (priority_fc || !pending_tlp || !dl_active);
+    wire choose_pm=!choose_ack && !choose_fc && pm_valid && dl_active;
+    wire send_control=choose_ack || choose_fc || choose_pm;
+    wire [31:0] control=choose_ack ? ack_dllp : choose_fc ? fc_dllp : {24'b0,pm_type};
+    wire tx_grant=ready && in_l0;
+    wire ack_grant=tx_grant && choose_ack;
+    wire fc_grant=tx_grant && choose_fc;
+    assign pm_ready=tx_grant && choose_pm;
+    assign recovery_req=framing_error || replay_rollover;
+    assign tx_ready=new_ready ? (3'b001<<selected) & eligible : 0;
+    for (genvar i=0;i<3;i++)
+        assign costs[9*i+:9]=data_credits(tx_tlp[TLP_W*i+:32]);
+
+    // The arbiter never holds a blocked NP request ahead of Posted traffic
+    // or Completions. The accepted order is the transmission order.
+    always @* begin
+        selected=rr;
+        for (int i=2;i>=0;i--)
+            if (eligible[(rr+i)%3]) selected=2'((rr+i)%3);
+    end
+    always_ff @(posedge clk) begin
+        if (!rst_n || !link_up) begin rr<=0; priority_fc<=1; ack_age<=0; end
+        else begin
+            if (|tx_ready) rr<=selected==2 ? 0 : selected+1'b1;
+            if (fc_grant) priority_fc<=0;
+            else if (tx_grant && !send_control && pending_tlp) priority_fc<=1;
+            if (ack_grant || !ack_valid) ack_age<=0;
+            else if (symbol_step && ack_age<12) ack_age<=ack_age+5'(PIPE_WIDTH/8);
+        end
+    end
+    always @* begin
+        pm_received=0; pm_rx_type=0;
+        for (int i=0;i<ND;i++)
+            if (dv[i] && dllps[i*32+4+:4]==2) begin
+                pm_received=1;
+                pm_rx_type=dllps[i*32+:8];
+            end
+    end
+
+    pcie_rx_framer #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.MAX_PAYLOAD(MAX_PAYLOAD)) deframe(
+        .clk,.rst_n,.clear(!capture_data || rx_error),.legacy,.link_width,.valid(rx_valid),
+        .block_start,.after_skp,.data(rx_data),.data_k(rx_k),.tlp_valid(tv),.bad_tlp(bad),
+        .tlp(packets),.dwords(sizes),.seq(numbers),.dllp_valid(dv),.dllp(dllps),
+        .bad_dllp,.framing_error,.stream_end(),.receiving_tlp(receiving));
+    pcie_sequence_rx #(.NT(NT)) seq_check(
+        .clk,.rst_n,.link_up(dl_up),.receiver_error(rx_error && receiving),.ack_grant,
+        .valid(tv),.corrupt(bad),.seq(numbers),.accept,.ack_valid,.bad_tlp,.duplicate,.ack_dllp);
+    pcie_rx_queues #(.TLP_W(TLP_W),.NT(NT),.DEPTH(RX_DEPTH),.CPL_DEPTH(CPL_DEPTH)) store(
+        .clk,.rst_n,.link_up(dl_up),.accept,.packets,.sizes,.valid(rx_tlp_valid),
+        .ready(rx_ready),.data(rx_tlp),.dwords(rx_dwords),.returned,.overflow);
+    pcie_flow #(.MAX_PAYLOAD(MAX_PAYLOAD),.RX_DEPTH(RX_DEPTH),.ND(ND)) flow(
+        .clk,.rst_n,.link_up,.in_l0,.feature_enable,.extended_sync,.pclk_rate,
+        .dllp_valid(dv),.dllp(dllps),.received_tlp(|tv),.consume(tx_ready),
+        .released(rx_tlp_valid & rx_ready),.costs,.returned,.grant(fc_grant),
+        .credit_ok,.valid(fc_valid),.dl_up,.dl_active,.scaled,.feature_valid,.remote_features,
+        .fc_error,.packet(fc_dllp));
+    pcie_replay #(.TLP_W(TLP_W),.DEPTH(RETRY_DEPTH),.ND(ND),.PIPE_WIDTH(PIPE_WIDTH)) retry(
+        .clk,.rst_n,.link_up(dl_up),.in_l0,.extended_sync,.symbol_step,
+        .dllp_valid(dv),.dllp(dllps),.new_valid(|eligible),
+        .new_tlp(tx_tlp[selected*TLP_W+:TLP_W]),.new_len(tx_dwords[selected*11+:11]),
+        .new_ready,.grant(tx_grant && !send_control),.sent_tlp,.valid(pending_tlp),
+        .packet,.dwords(length),.seq,.lcrc,.replaying(),.outstanding,.protocol_error,
+        .timeout(replay_timeout),.retrain(replay_rollover));
+    pcie_tx_framer #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.MAX_PAYLOAD(MAX_PAYLOAD)) frame(
+        .clk,.rst_n,.link_up,.legacy,.link_width,
+        .valid(in_l0 && (send_control || pending_tlp)),.is_dllp(send_control),
+        .packet(send_control ? TLP_W'(control) : packet),.dwords(length),.seq,.lcrc,
+        .ready,.sent_tlp,.step(tx_take),.pause_req,.block_offset,.paused(stream_paused),
+        .data(tx_data),.data_k(tx_k));
+endmodule

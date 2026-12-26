@@ -11,6 +11,7 @@
 | v0.3.0 | 端口间训练、通道反转与对齐、升降速、均衡 | [tb_link](sim/tb_link.sv)、[tb_detect](sim/tb_detect.sv)、[tb_equalizer](sim/tb_equalizer.sv) |
 | v0.3.1 | 按 PIPE 5.1 §2 修正 Gen5 时钟方向，加入多通道切频握手和逐通道消息总线模块 | [tb_pipe](sim/tb_pipe.sv)、[tb_pipe_bus](sim/tb_pipe_bus.sv)、[tb_link](sim/tb_link.sv) |
 | v0.4.0 | 两代编码的 TLP/DLLP 成帧、同拍多包接收、校验、撤销包和数据流结束 | [tb_frame](sim/tb_frame.sv) |
+| v0.5.0 | VC0 流控、序号、确认与重发、按类别分队列、两端数据链路互连 | [tb_replay](sim/tb_replay.sv)、[tb_flow](sim/tb_flow.sv)、[tb_dl](sim/tb_dl.sv) |
 
 ## PIPE 参数
 
@@ -49,6 +50,8 @@ vvp link.vvp
 ```
 
 [链路层次与验证记录](docs/phy.md)说明测试覆盖、接口约定和 PHY 假设。
+
+[数据链路层](docs/data-link.md)说明流控、重传、包的排列顺序和接收缓冲区要求。
 
 ## 规范依据
 

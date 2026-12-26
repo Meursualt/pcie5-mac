@@ -35,7 +35,7 @@ module pcie_phy #(
     input  logic [LANES*PIPE_WIDTH-1:0] data_in,
     input  logic [LANES*PIPE_WIDTH/8-1:0] k_in,
     input  logic stream_paused,
-    output logic tx_take, tx_last, pause_req,
+    output logic tx_take, tx_last, pause_req, symbol_step, capture_data,
     output logic [3:0] block_offset,
     output logic [LANES*PIPE_WIDTH-1:0] data_out,
     output logic [LANES*PIPE_WIDTH/8-1:0] k_out,
@@ -58,9 +58,10 @@ module pcie_phy #(
     wire [LANES*31-1:0] eq;
     wire [7:0] link_id, rates, control;
     wire [LANES*8-1:0] lane_id;
-    wire force_exit, reset_interval, stop_stream, capture_data, clear_runs, disable_scramble;
+    wire force_exit, reset_interval, stop_stream, clear_runs, disable_scramble;
     wire in_stream=in_l0 || stop_stream;
     assign gen=rate[2:0]+1'b1;
+    assign symbol_step=tx_step;
     assign tx_take=stream_step && in_stream;
     assign block_align_control={LANES{gen>=3 && !in_stream}};
 

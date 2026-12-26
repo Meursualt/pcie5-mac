@@ -4,6 +4,7 @@
 
 | 版本 | 已交付功能 | 对应的模块功能测试或说明 |
 | --- | --- | --- |
+| v0.44.0 | 参考端作为设备，核对主机配置路由、CRS 重试、I/O、乱序返回和 DMA | [peer.py](sim/peer.py)、[tb_peer](sim/tb_peer.sv) |
 | v0.43.0 | 用外部 TLP 和 DLLP 模型驱动设备端，检查两类定界、配置、双向重发和流控 | [peer.py](sim/peer.py)、[tb_peer](sim/tb_peer.sv) |
 | v0.42.0 | 按已配置的 MPS 合并读应答，支持单包 4 KiB 完成和 128 字节自然边界分段 | [tb_segments](sim/tb_segments.sv)、[tb_controller](sim/tb_controller.sv) |
 | v0.41.0 | 在双端控制器上同时发送两笔最大长度写包，核对 3 DW 和 4 DW 包头及完整读回 | [tb_controller](sim/tb_controller.sv) |

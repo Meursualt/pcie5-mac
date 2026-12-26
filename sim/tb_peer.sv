@@ -1,11 +1,13 @@
 // A Python link partner sends one little-endian x1 PIPE data word per
 // clock. This boundary is after descrambling and before TLP/DLLP parsing.
-module tb_peer;
+module tb_peer #(parameter bit ROOT_PORT=0);
     import pcie_pkg::*;
     localparam int W=4096, T=W+160;
     bit clk, rst_n;
     bit [3:0] offset;
-    bit [37:0] stimulus;
+    // Data and K flags share the command word with an application
+    // request. This keeps the packet clock entirely controlled by the peer.
+    bit [159:0] stimulus;
     bit [2:0] gen;
     wire [31:0] tx_data;
     wire [3:0] tx_k;
@@ -20,13 +22,19 @@ module tb_peer;
     wire mem_valid, mem_write, mem_rsp_ready, req_ready, req_error, irq_ready, rsp_valid, rsp_last;
     wire [63:0] mem_addr;
     wire [10:0] mem_len, rsp_len;
+    wire [10:0] req_len=11'(stimulus[47:42])+1'b1;
+    wire [12:0] rsp_byte_count;
+    wire [6:0] rsp_lower;
+    wire [15:0] rsp_cookie;
     wire [3:0] mem_first_be, mem_last_be;
     wire [W-1:0] mem_wdata, rsp_data;
     wire [2:0] rsp_status;
     bit [W-1:0] mem_rdata;
     bit mem_rsp_valid;
     bit [31:0] ram[0:1023];
-    int writes, dma_done;
+    int writes;
+    wire [95:0] result=rsp_valid ? {rsp_cookie,4'd0,rsp_last,rsp_status,5'd0,rsp_len,
+        3'd0,rsp_byte_count,1'b0,rsp_lower,rsp_data[31:0]} : 0;
     always #5 clk=!clk;
     pcie_dl #(.LANES(1),.MAX_PAYLOAD(512),.CPL_DEPTH(64)) dl(
         .clk,.rst_n,.link_up(rst_n),.in_l0(rst_n),.capture_data(rst_n),
@@ -39,7 +47,7 @@ module tb_peer;
         .block_tlp(1'b0),.ack_only(1'b0),.aspm_reject(1'b0),.outstanding,.recovery_req,
         .bad_tlp,.bad_dllp,.protocol_error,.fc_error,.overflow,.malformed_tlp,
         .replay_timeout,.replay_rollover,.framing_error);
-    pcie_tl #(.LANES(1),.MAX_PAYLOAD(512)) ep(
+    pcie_tl #(.LANES(1),.MAX_PAYLOAD(512),.ROOT_PORT(ROOT_PORT),.ROOT_ID(16'h0008)) dut(
         .clk,.rst_n,.tick_us(1'b0),.link_up(rst_n),.dl_up,.dl_active,.outstanding,.aspm_reject(1'b0),
         .state(pcie_pkg::L0),.gen,.link_width(5'd1),.tx_precode(1'b0),
         .feature_valid,.remote_features,.eq_status(12'hfff),.eq_event(3'b0),.enhanced_rx(2'b0),
@@ -49,10 +57,11 @@ module tb_peer;
         .correctable(bad_tlp || bad_dllp || replay_timeout || replay_rollover || framing_error),
         .fatal_error(protocol_error || fc_error || overflow || malformed_tlp),.errors,
         .tx_valid,.tx_ready,.tx_tlp,.tx_dwords,.rx_tlp_valid,.rx_ready,.rx_tlp,.rx_dwords,
-        .csr_write(1'b0),.csr_addr(12'b0),.csr_be(4'b0),.csr_wdata(32'b0),
-        .req_valid(stimulus[33]),.req_ready,.req_error,.req_op(pcie_tlp_pkg::MRD),
-        .req_addr(64'h80001040),.req_target(16'b0),.req_cookie(16'd3),.req_len(11'd4),
-        .req_first_be(4'hf),.req_last_be(4'hf),.req_data({W{1'b0}}),
+        .csr_write(stimulus[41]),.csr_addr(stimulus[59:48]),.csr_be(4'hf),.csr_wdata(stimulus[143:112]),
+        .req_valid(stimulus[33]),.req_ready,.req_error,.req_op(stimulus[40:38]),
+        .req_addr(stimulus[111:48]),.req_target(stimulus[159:144]),.req_cookie(stimulus[63:48]),.req_len,
+        .req_first_be(4'hf),.req_last_be(req_len==1 ? 4'h0 : 4'hf),.req_data(W'(stimulus[143:112])),
+        .rsp_cookie,.rsp_byte_count,.rsp_lower,
         .rsp_ready(1'b1),.rsp_valid,.rsp_status,.rsp_last,.rsp_len,.rsp_data,
         .mem_valid,.mem_ready(1'b1),.mem_addr,.mem_len,.mem_write,.mem_first_be,.mem_last_be,
         .mem_wdata,.mem_rsp_valid,.mem_rsp_ready,.mem_rdata,.mem_abort(1'b0),
@@ -75,10 +84,9 @@ module tb_peer;
                 end else mem_rdata[32*i+:32]<=ram[mem_addr[11:2]+i];
             end
         end
-        if (rsp_valid) begin
+        if (rsp_valid && !ROOT_PORT) begin
             if (!rsp_last || rsp_status!=0 || rsp_len!=4 ||
                 rsp_data[127:0]!==128'h0f0e0d0c0b0a09080706050403020100) $fatal(1,"DMA response");
-            dma_done++;
         end
     end
     initial begin
@@ -86,7 +94,7 @@ module tb_peer;
         repeat(4) @(negedge clk); rst_n=1;
         while ($fscanf(32'h80000000,"%h",stimulus)==1) begin
             #1;
-            $display("%09h %h %0d %0d",{tx_k,tx_data},{bad_tlp,req_ready,irq_ready,dl_active},writes,dma_done);
+            $display("%09h %h %0d %h",{tx_k,tx_data},{bad_tlp,req_ready,irq_ready,dl_active},writes,result);
             $fflush();
             @(negedge clk);
         end

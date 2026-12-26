@@ -1,4 +1,4 @@
-"""Exercise the Endpoint with an independent post-descrambler link partner."""
+"""Exercise either controller role with an independent link partner."""
 from collections import deque
 from pathlib import Path
 from threading import Timer
@@ -34,19 +34,26 @@ def frame(packet, seq, legacy):
     return stp(len(packet) // 4 + 2, seq) + packet + trailer
 
 
+def command(op, address, data=0, target=EP, words=1):
+    return (op << 38 | (words-1) << 42 | address << 48 |
+            data << 112 | int(target) << 144)
+
+
 class Link:
     def __init__(self, process, gen):
         self.proc = process
         self.legacy = gen < 3
         self.offset = 0
-        self.seq = self.ep_seq = 0
+        self.seq = self.dut_seq = 0
         self.buf = bytearray()
         self.dllps = []
         self.tlps = deque()
-        self.bad = self.writes = self.dma_done = 0
+        self.bad = self.writes = 0
+        self.results = deque()
         self.flags = 0
         self.limits = {D.UPDATE_FC_P: (8, 256), D.UPDATE_FC_NP: (8, 8)}
         self.expected = self.limits.copy()
+        self.grant = {D.UPDATE_FC_P: (1, 32), D.UPDATE_FC_NP: (1, 1)}
 
     def tick(self, word=0):
         self.proc.stdin.write(f"{word:x}\n")
@@ -54,8 +61,10 @@ class Link:
         line = self.proc.stdout.readline()
         if not line or line.startswith("FATAL"):
             raise RuntimeError(line or "Icarus stopped during a packet")
-        raw, flags, writes, done = line.split()
-        self.flags, self.writes, self.dma_done = int(flags, 16), int(writes), int(done)
+        raw, flags, writes, result = line.split()
+        self.flags, self.writes = int(flags, 16), int(writes)
+        if int(result, 16):
+            self.results.append(int(result, 16))
         self.bad += self.flags >> 3
         if not self.buf and int(raw, 16) == 0:
             return
@@ -119,7 +128,7 @@ class Link:
             if condition():
                 return
             self.tick()
-        raise TimeoutError(f"Endpoint stalled, flags={self.flags:x}, last DLLP={self.dllps[-1:]}")
+        raise TimeoutError(f"Port stalled, flags={self.flags:x}, last DLLP={self.dllps[-1:]}")
 
     def initialize(self):
         self.until(lambda: self.dllps)
@@ -137,7 +146,7 @@ class Link:
                 d = Dllp()
                 d.type = kind
                 d.hdr_scale = d.data_scale = 1
-                d.hdr_fc, d.data_fc = ((1, 32), (1, 1), (0, 0))[index]
+                d.hdr_fc, d.data_fc = (*self.grant.values(), (0, 0))[index]
                 self.control(d)
             self.until(lambda: any(d.type == kinds[-1] for d in self.dllps))
             for kind, expected in zip(kinds, ((8, 256), (8, 8), (0, 0))):
@@ -170,15 +179,24 @@ class Link:
     def receive(self, retry=False):
         self.until(lambda: self.tlps)
         seq, pkt = self.tlps.popleft()
-        assert seq == self.ep_seq
+        assert seq == self.dut_seq
         if retry:
             self.control(Dllp.create_nak((seq-1) % 4096))
             self.until(lambda: self.tlps)
             again, copy = self.tlps.popleft()
             assert again == seq and copy.pack() == pkt.pack()
         self.control(Dllp.create_ack(seq))
-        self.ep_seq = (seq+1) % 4096
+        self.dut_seq = (seq+1) % 4096
         return pkt
+
+    def release(self, packet, held=0):
+        # Recycle a single header, including any associated data credits.
+        d = Dllp()
+        d.type = D.UPDATE_FC_P if packet.is_posted() else D.UPDATE_FC_NP
+        d.hdr_scale = d.data_scale = 1
+        h, data = self.grant[d.type]
+        d.hdr_fc, d.data_fc = self.grant[d.type] = h+1, data+packet.get_data_credits()
+        self.control(d, held)
 
     def cfg(self, offset, value=None, first=False):
         req = Tlp()
@@ -195,16 +213,30 @@ class Link:
         assert c.byte_count == 4 and c.lower_address == 0
         return int.from_bytes(c.data, "little")
 
-    def trigger(self, bit):
+    def trigger(self, bit, fields=0):
         for _ in range(64):
-            self.tick(1 << (31+bit))
+            self.tick(1 << (31+bit) | fields)
             if self.flags & (1 << bit):
                 return self.receive()
         raise TimeoutError("application request stalled")
 
+    def result(self, address, data, words, count=4, lower=0, status=CplStatus.SC):
+        self.until(lambda: self.results)
+        actual = self.results.popleft()
+        expected = ((address & 0xffff) << 80 | (8 | int(status)) << 72 |
+                    words << 56 | count << 40 | lower << 32 | data)
+        assert actual == expected, f"application result {actual:024x}, expected {expected:024x}"
 
-def exercise(link):
-    link.initialize()
+
+def check_ur(c, read, target, offset, count):
+    assert c.fmt_type == T.CPL and c.status == CplStatus.UR
+    assert c.completer_id == target and c.requester_id == read.requester_id and c.tag == read.tag
+    # Check the original byte address, including the first enabled byte.
+    # The packed request's address field is already aligned to a DW.
+    assert (c.byte_count, c.lower_address) == (count, offset & 127), c
+
+
+def endpoint(link):
     assert link.cfg(0, first=True) == 0x00051234
     link.cfg(0x10, 0xffffffff)
     assert link.cfg(0x10) == 0xfffff00c
@@ -238,9 +270,9 @@ def exercise(link):
         link.request(rd)
         c = link.receive()
         assert c.byte_count == size and c.data == image[offset:offset+size]
-    rd.set_addr_be(BASE+4096, 4)
+    rd.set_addr_be(BASE+4096+17, 3)
     link.request(rd)
-    assert link.receive().status == CplStatus.UR
+    check_ur(link.receive(), rd, EP, 17, 3)
     link.cfg(0x54, 0xfee01000)
     link.cfg(0x58, 1)
     link.cfg(0x5c, 0xa55a)
@@ -252,22 +284,90 @@ def exercise(link):
     for _ in range(16):
         link.tick(1 << 32)
         assert not (link.flags & 2) and not link.tlps
-    update = Dllp()
-    update.type = D.UPDATE_FC_P
-    update.hdr_scale = update.data_scale = 1
-    update.hdr_fc, update.data_fc = 2, 33
-    link.control(update, 1 << 32)
+    link.release(msi, 1 << 32)
     assert link.trigger(1).pack() == msi.pack()
-    dma = link.trigger(2)
+    dma = link.trigger(2, command(0, 0x80001040, words=4))
     assert dma.fmt_type == T.MEM_READ and dma.requester_id == EP
     assert dma.address == 0x80001040 and dma.get_be_byte_count() == 16
     cpl = Tlp.create_completion_data_for_tlp(dma, ROOT)
     cpl.set_data(bytes(range(16)))
     cpl.lower_address, cpl.byte_count = 0x40, 16
     link.request(cpl)
-    link.until(lambda: link.dma_done == 1)
-    link.until(lambda: link.limits == link.expected)
-    assert not link.tlps
+    link.result(dma.address, 0x03020100, 4, 16, 0x40)
+
+
+def root_port(link):
+    for offset, value in ((0x18, 0x30200), (0x1c, 0x1010), (0x20, 0x80008000),
+                          (0x24, 0x90019001), (0x28, 1), (0x2c, 1), (4, 7), (0x68, 0x5850)):
+        link.tick(1 << 41 | command(0, offset, value))
+
+    def issue(op, kind, address, data=0, target=EP, release=True):
+        req = link.trigger(2, command(op, address, data, target))
+        assert req.requester_id == ROOT and req.fmt_type == kind and req.address == address, req
+        assert req.length == 1 and req.first_be == 15 and req.last_be == 0
+        if op in (2, 3):
+            assert req.completer_id == target
+        if op & 1:
+            assert req.data == data.to_bytes(4, "little")
+        if release:
+            link.release(req)
+        return req
+
+    def complete(req, value=None, status=CplStatus.SC):
+        target = req.completer_id if req.fmt_type in (T.CFG_READ_0, T.CFG_WRITE_1) else EP
+        c = Tlp.create_completion_for_tlp(req, target, value is not None, status)
+        c.byte_count = 4
+        if req.fmt_type in (T.MEM_READ, T.MEM_READ_64):
+            c.lower_address = (req.address & 0x7c) + req.get_first_be_offset()
+        if value is not None:
+            c.set_data(value.to_bytes(4, "little"))
+        link.request(c)
+        if status != CplStatus.CRS:
+            expected = 0xffffffff if status == CplStatus.UR else value or 0
+            link.result(req.address, expected, int(value is not None), 4, c.lower_address, status)
+
+    cfg = issue(2, T.CFG_READ_0, 0)
+    complete(cfg, status=CplStatus.CRS)
+    retry = link.receive()
+    assert retry.pack() == cfg.pack() and not link.results
+    link.release(retry)
+    complete(retry, 0x00051234)
+    complete(issue(3, T.CFG_WRITE_1, 0x10, 0x82000000, PcieId(3, 4, 0)))
+    complete(issue(2, T.CFG_READ_0, 0, target=PcieId(2, 0, 1)), status=CplStatus.UR)
+    complete(issue(5, T.IO_WRITE, 0x1040, 0x80010002))
+    complete(issue(4, T.IO_READ, 0x1040), 0x76219801)
+    issue(1, T.MEM_WRITE_64, BASE, 0x87654321)
+
+    # Hold a second MRd until the peer returns its only NP header credit.
+    a = issue(0, T.MEM_READ, 0x80001040, release=False)
+    held = 1 << 33 | command(0, BASE+0x234)
+    for _ in range(12):
+        link.tick(held)
+        assert not (link.flags & 4) and not link.tlps
+    link.release(a, held)
+    b = issue(0, T.MEM_READ_64, BASE+0x234)
+    assert a.tag != b.tag
+    complete(b, 0x44332211)
+    complete(a, 0xdeadbeef)
+
+    # Now act as a bus-mastering Endpoint on the incoming link.
+    write = Tlp()
+    write.fmt_type, write.requester_id = T.MEM_WRITE, EP
+    write.set_addr_be_data(0x41000000, bytes(range(256)))
+    link.request(write, inject=True)
+    read = Tlp()
+    read.fmt_type, read.requester_id, read.tag = T.MEM_READ, EP, 0x38c
+    read.set_addr_be(0x41000000, 256)
+    link.request(read)
+    c = link.receive(retry=True)
+    assert c.completer_id == ROOT and c.requester_id == EP and c.tag == read.tag
+    assert c.fmt_type == T.CPL_DATA and c.lower_address == 0
+    assert c.status == CplStatus.SC and c.byte_count == 256 and c.data == write.data
+    assert link.writes == 1 and link.bad == 1
+    read.fmt_type = T.MEM_READ_64
+    read.set_addr_be(BASE+41, 11)
+    link.request(read)
+    check_ur(link.receive(), read, ROOT, 41, 11)
 
 
 if __name__ == "__main__":
@@ -275,13 +375,16 @@ if __name__ == "__main__":
         raise SystemExit("The protocol checks require Python assertions")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gen", type=int, choices=range(1, 6), default=5)
-    gen = parser.parse_args().gen
+    parser.add_argument("--root-port", action="store_true")
+    args = parser.parse_args()
+    gen, root = args.gen, int(args.root_port)
     os.chdir(Path(__file__).resolve().parents[1])
     if os.name == "nt":
-        subprocess.run(["pwsh", "-NoProfile", "-File", "sim/run.ps1", "peer", "-CompileOnly"], check=True)
+        subprocess.run(["pwsh", "-NoProfile", "-Command",
+                        f"./sim/run.ps1 peer -CompileOnly -Parameters @{{ROOT_PORT={root}}}"], check=True)
     else:
         Path("build").mkdir(exist_ok=True)
-        subprocess.run(["iverilog", "-g2012", "-s", "tb_peer", "-o", "build/tb_peer.vvp",
+        subprocess.run(["iverilog", "-g2012", "-s", "tb_peer", f"-Ptb_peer.ROOT_PORT={root}", "-o", "build/tb_peer.vvp",
                         "-f", "rtl/files.f", "sim/tb_peer.sv"], check=True)
     with subprocess.Popen(["vvp", "-i", "build/tb_peer.vvp", f"+gen={gen}"], text=True,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
@@ -289,7 +392,10 @@ if __name__ == "__main__":
         watchdog.start()
         try:
             link = Link(proc, gen)
-            exercise(link)
+            link.initialize()
+            (root_port if root else endpoint)(link)
+            link.until(lambda: link.limits == link.expected)
+            assert not link.tlps and not link.results
             proc.stdin.close()
             if proc.wait(timeout=5):
                 raise SystemExit("Icarus failed")
@@ -297,6 +403,6 @@ if __name__ == "__main__":
             watchdog.cancel()
             if proc.poll() is None:
                 proc.kill()
-    print(f"PASS independent Gen{gen} partner: {link.seq} host TLPs, {link.ep_seq} EP TLPs, "
-          f"both replay directions, configuration, BAR, partial writes, MSI and DMA, "
+    print(f"PASS Gen{gen} {'RP' if root else 'EP'}: {link.seq} peer TLPs, {link.dut_seq} DUT TLPs, "
+          f"both replay directions, configuration, DMA, "
           f"P/NP header and data limits {list(link.limits.values())}")

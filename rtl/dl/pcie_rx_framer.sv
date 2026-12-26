@@ -22,7 +22,7 @@ module pcie_rx_framer #(
     import pcie_pkg::*;
     import pcie_dl_pkg::*;
     localparam int B=PIPE_WIDTH/8, HIST=TLP_W/8+8;
-    localparam int A=$clog2(HIST+BYTES);
+    localparam int A=$clog2(HIST+BYTES), P=$clog2(BYTES+1), T=$clog2(NT+1);
     localparam logic [3:0] TOKEN=0, LEGACY_TLP=1, DLLP_BODY=2, DLLP_END=3,
         STP_HEADER=4, SDP_HEADER=5, TLP_BODY=6, CHECK_END=7, EDB_BODY=8, DISCARD=9;
     typedef struct packed {
@@ -30,9 +30,7 @@ module pcie_rx_framer #(
         logic [12:0] count;
         logic [10:0] length;
         logic [11:0] number;
-        logic [31:0] crc;
         logic [23:0] token;
-        logic [47:0] dl;
         logic [8:0] block_left;
         logic expect_os;
     } parse_t;
@@ -42,12 +40,18 @@ module pcie_rx_framer #(
     wire [8*(HIST+BYTES)-1:0] joined={data,history};
     wire [6:0] beat_bytes=7'(link_width*B);
     logic [NT*A-1:0] origin;
-    logic [NT-1:0] emit, corrupt;
+    logic [NT-1:0] done, cancelled;
+    wire [NT-1:0] emit, corrupt;
+    logic [(NT+1)*P-1:0] starts, ends;
+    logic [(NT+1)*12-1:0] seeds;
+    logic [T-1:0] tail;
     logic [NT*11-1:0] sizes;
     logic [NT*12-1:0] numbers;
-    logic [ND-1:0] dl_emit;
-    logic [ND*32-1:0] dl_data;
-    logic malformed, dl_error, ended, interrupted;
+    logic [ND-1:0] dl_done;
+    logic [ND*P-1:0] dl_pos;
+    wire [ND-1:0] dl_emit;
+    wire [ND*32-1:0] dl_data;
+    logic malformed, ended, interrupted;
     logic [LANES-1:0] faults;
 
     always @* begin : parse
@@ -58,8 +62,9 @@ module pcie_rx_framer #(
         logic [1:0] idle_pad;
         int t, f;
         d=q;
-        origin=0; emit=0; corrupt=0; numbers=0; sizes=0;
-        dl_emit=0; dl_data=0; malformed=0; dl_error=0; ended=0; interrupted=0;
+        origin=0; done=0; cancelled=0; numbers=0; sizes=0;
+        starts=0; ends={(NT+1){beat_bytes[P-1:0]}}; seeds=0;
+        dl_done=0; dl_pos=0; malformed=0; ended=0; interrupted=0;
         t=0; f=0; ch=0; token=0; length=0; k=0; idle_pad=0; faults=0;
         complete=0; nullify=0; finish_dl=0;
         if (!legacy && os_boundary) begin
@@ -87,7 +92,7 @@ module pcie_rx_framer #(
                         d.count=0;
                         if (legacy) begin
                             if (k && ch==STP) begin
-                                d.crc='1;
+                                starts[P*t+:P]=P'(i+1);
                                 d.mode=LEGACY_TLP;
                             end else if (k && ch==SDP) d.mode=DLLP_BODY;
                             else if (k && ch!=PAD) malformed=1;
@@ -106,7 +111,6 @@ module pcie_rx_framer #(
                         if (!k) begin
                             if (d.count==0) d.number[11:8]=ch[3:0];
                             if (d.count==1) d.number[7:0]=ch;
-                            d.crc=crc_byte(d.crc,ch);
                             d.count=d.count+1'b1;
                             if (&d.count) malformed=1;
                         end else if (d.count>=18 && (ch==EDB || (ch==END_K && d.count[1:0]==2))) begin
@@ -128,7 +132,8 @@ module pcie_rx_framer #(
                             end else if (length<5 || length>=1152 ||
                                          token!=stp_token(length,d.number)) malformed=1;
                             else begin
-                                d.crc=seq_crc(d.number);
+                                starts[P*t+:P]=P'(i+1);
+                                seeds[12*t+:12]=d.number;
                                 d.count=(13'(length)-1'b1)<<2;
                                 d.length=length-2;
                                 d.mode=TLP_BODY;
@@ -136,7 +141,6 @@ module pcie_rx_framer #(
                         end else d.count=d.count+1'b1;
                     end
                     TLP_BODY: begin
-                        d.crc=crc_byte(d.crc,ch);
                         d.count=d.count-1'b1;
                         if (d.count==0) d.mode=CHECK_END;
                     end
@@ -152,7 +156,6 @@ module pcie_rx_framer #(
                     end
                     DLLP_BODY: begin
                         if (k) malformed=1;
-                        d.dl={ch,d.dl[47:8]};
                         d.count=d.count+1'b1;
                         if (d.count==6) begin
                             d.mode=legacy ? DLLP_END : TOKEN;
@@ -167,18 +170,14 @@ module pcie_rx_framer #(
                     default: malformed=1;
                 endcase
                 if (finish_dl) begin
-                    if (dllp_crc(d.dl[31:0])!=d.dl[47:32]) dl_error=1;
-                    else begin
-                        dl_emit[f]=1;
-                        dl_data[32*f+:32]=d.dl[31:0];
-                        f=f+1;
-                    end
+                    dl_done[f]=1;
+                    dl_pos[P*f+:P]=P'(i)+P'(!legacy);
+                    f=f+1;
                 end
-                // Reflected CRC-32 residue after the transmitted trailer.
-                // A correctly nullified packet leaves a zero residue.
-                if (complete && (!nullify || d.crc!=0)) begin
-                    emit[t]=1;
-                    corrupt[t]=nullify || d.crc!=32'hdebb20e3;
+                if (complete) begin
+                    done[t]=1;
+                    cancelled[t]=nullify;
+                    ends[P*t+:P]=P'(i);
                     sizes[11*t+:11]=d.length;
                     numbers[12*t+:12]=d.number;
                     // Long packets keep their true length for rejection
@@ -190,11 +189,51 @@ module pcie_rx_framer #(
                 if (!legacy) d.block_left=d.block_left-1'b1;
             end
         end
+        tail=T'(t);
         if (malformed) begin
             interrupted=d.mode==LEGACY_TLP;
             d.mode=DISCARD;
         end
     end
+
+    // A DLLP's six bytes end at the current byte (128b/130b) or
+    // immediately before END (8b/10b). Use the last six bytes of history.
+    wire [8*(BYTES+6)-1:0] dl_window=joined[8*(HIST-6)+:8*(BYTES+6)];
+    for (genvar i=0;i<ND;i++) begin : control_crc
+        wire [47:0] frame=dl_window[8*dl_pos[P*i+:P]+:48];
+        wire [15:0] check;
+        pcie_crc #(.WIDTH(16)) crc16(.data(frame[31:0]^32'hffff),.value(check));
+        assign dl_data[32*i+:32]=frame[31:0];
+        assign dl_emit[i]=dl_done[i] && ~check==frame[47:32];
+    end
+    wire dl_error=|(dl_done & ~dl_emit);
+
+    // Each completed TLP and the possible open tail have independent
+    // spans [first,last). The previous beat contributes to span 0 only.
+    // Align the end of the span with the end of the CRC matrix. For a
+    // span shorter than four bytes the unconsumed seed bits pass through.
+    wire [31:0] residue [0:NT];
+    logic [31:0] carry;
+    for (genvar i=0;i<=NT;i++) begin : packet_crc
+        wire [P-1:0] first=starts[P*i+:P];
+        wire [P-1:0] last=ends[P*i+:P];
+        wire [P-1:0] pad=P'(BYTES)-last;
+        wire [31:0] seed=first==0 ? carry : legacy ? '1 : seq_crc(seeds[12*i+:12]);
+        wire [8*BYTES-1:0] body;
+        for (genvar j=0;j<BYTES;j++)
+            assign body[8*j+:8]=first<=j ? data[8*j+:8] : 0;
+        wire [8*BYTES+31:0] state={{(8*BYTES){1'b0}},seed} << {(pad+first),3'b0};
+        wire [8*BYTES-1:0] input_bits=(body << {pad,3'b0}) ^ state[8*BYTES-1:0];
+        wire [31:0] folded;
+        pcie_crc #(.BITS(8*BYTES)) crc32(.data(input_bits),.value(folded));
+        assign residue[i]=folded ^ state[8*BYTES+:32];
+        if (i<NT) begin
+            assign emit[i]=done[i] && (!cancelled[i] || residue[i]!=0);
+            assign corrupt[i]=emit[i] && (cancelled[i] || residue[i]!=32'hdebb20e3);
+        end
+    end
+    always_ff @(posedge clk)
+        if (valid) carry<=residue[tail];
 
     always_ff @(posedge clk)
         if (valid) history<=joined[8*beat_bytes+:8*HIST];

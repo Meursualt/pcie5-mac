@@ -16,6 +16,7 @@ rtl/phy/pcie_phy_rx.sv
 rtl/phy/pcie_phy_tx.sv
 rtl/phy/pcie_phy.sv
 rtl/dl/pcie_dl_pkg.sv
+rtl/dl/pcie_crc.sv
 rtl/dl/pcie_tx_framer.sv
 rtl/dl/pcie_rx_framer.sv
 rtl/dl/pcie_lcrc.sv

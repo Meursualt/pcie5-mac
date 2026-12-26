@@ -1,6 +1,6 @@
 # pcie5-mac
 
-面向 PCI Express 5.0 的开源 SystemVerilog 控制器。设计目标为可配置的 Endpoint 和 Root Port，包含逻辑物理层、数据链路层、事务层与配置空间。下接 Original PIPE PHY，由 PHY 提供 PCLK。
+面向 PCI Express 5.0 的开源 SystemVerilog 控制器。设计目标为可配置的 Endpoint 和 Root Port，包含逻辑物理层、数据链路层、事务层与配置空间。下接 Original PIPE PHY，采用低引脚数接口，外部时钟电路同时驱动 MAC 和 PHY。
 
 **当前为开发版本。** 下表只记录已有的 RTL 和功能验证。完整控制器的一致性仍需按 PCI-SIG 的规范、勘误和测试规范验收。
 
@@ -9,6 +9,7 @@
 | v0.1.0 | PIPE 接收检测、功耗和速率切换、并行接口节拍 | [tb_pipe](sim/tb_pipe.sv) |
 | v0.2.0 | 逐通道加扰、解扰、Gen5 预编码、直流平衡、训练序列、时钟补偿序列编解码 | [tb_codec](sim/tb_codec.sv)、[tb_os](sim/tb_os.sv) |
 | v0.3.0 | 端口间训练、通道反转与对齐、升降速、均衡 | [tb_link](sim/tb_link.sv)、[tb_detect](sim/tb_detect.sv)、[tb_equalizer](sim/tb_equalizer.sv) |
+| v0.3.1 | 按 PIPE 5.1 §2 修正 Gen5 时钟方向，加入多通道切频握手和逐通道消息总线模块 | [tb_pipe](sim/tb_pipe.sv)、[tb_pipe_bus](sim/tb_pipe_bus.sv)、[tb_link](sim/tb_link.sv) |
 
 ## PIPE 参数
 
@@ -16,7 +17,7 @@
 | --- | --- | --- |
 | `LANES` | 物理通道数量 | 1、2、4、8、16 |
 | `PIPE_WIDTH` | 每条通道每拍的有效数据位数 | 8、16、32 |
-| `PCLK_MIN_KHZ` | PHY 输出 PCLK 的最低频率，单位 kHz | 从 62500 开始按 2 倍递增。8、16、32 位模式的上限依次为 4000000、500000、250000 |
+| `PCLK_MIN_KHZ` | PHY 输入 PCLK 的最低频率，单位 kHz | 从 62500 开始按 2 倍递增。8、16、32 位模式的上限依次为 4000000、500000、250000 |
 
 下表给出每条通道使用原生数据节拍时的时钟。设置更高的时钟下限时，使用 PIPE 允许的有效拍间隔。以 32 位 Gen1 为例，下限选为 125 MHz 时，PCLK 实际选为 250 MHz，每 4 拍传一次数据。
 

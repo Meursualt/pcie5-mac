@@ -1,9 +1,10 @@
-// Original PIPE 5.1, common PCLK supplied by the PHY. A command is held
+// Original PIPE 5.1, common PCLK driven into the PHY. A command is held
 // until every lane has returned its own PhyStatus pulse (secs. 8 and 10).
 module pcie_pipe #(
     parameter int LANES = 4,
     parameter int PIPE_WIDTH = 32,
-    parameter int PCLK_MIN_KHZ = 62500
+    parameter int PCLK_MIN_KHZ = 62500,
+    parameter bit HANDSHAKE_ALL_RATES = 0
 ) (
     input  logic clk, rst_n,
     input  logic [2:0] target_gen,       // 1..5
@@ -11,6 +12,10 @@ module pcie_pipe #(
     input  logic detect,
     input  logic [LANES-1:0] tx_enable,
     input  logic [LANES-1:0] phy_status,
+    input  logic [LANES-1:0] pclk_change_ok,
+    input  logic clock_switched,
+    output logic clock_request,
+    output logic [LANES-1:0] pclk_change_ack,
     input  logic [LANES*3-1:0] rx_status,
     output logic ready, detect_done,
     output logic [LANES-1:0] detected,
@@ -38,6 +43,12 @@ module pcie_pipe #(
     typedef enum logic [2:0] {RESET, IDLE, RATE_CHANGE, POWER_CHANGE, DETECT, REPORT} state_t;
     state_t state;
     logic [LANES-1:0] pending;
+    logic [4:0] old_clk;
+    logic clock_done;
+    wire switch_needed=HANDSHAKE_ALL_RATES || pclk_rate!=old_clk;
+    assign clock_request=state==RATE_CHANGE && switch_needed && !clock_done && &pclk_change_ok;
+    wire [LANES-1:0] response=state==RATE_CHANGE && switch_needed ?
+                              phy_status & pclk_change_ack : phy_status;
     wire changing_rate = rate != {1'b0, target_gen} - 4'd1;
     wire changing_power = power_down != target_power;
     wire [LANES-1:0] requested = (ready && power_down == P0) ? tx_enable : '0;
@@ -66,9 +77,14 @@ module pcie_pipe #(
             power_down <= P1;
             pending <= '0;
             detected <= '0;
+            old_clk <= 0;
+            clock_done <= 0;
+            pclk_change_ack <= 0;
         end else case (state)
             RESET: if (!(|phy_status)) state <= IDLE;
             IDLE: begin
+                old_clk <= pclk_rate;
+                clock_done <= 0;
                 if ((changing_rate || changing_power) && payload_slot) begin
                     // Change rate before power, keeping TX idle and RX in standby.
                     if (changing_rate && (power_down == P0 || power_down == P1)) begin
@@ -85,12 +101,16 @@ module pcie_pipe #(
                 end
             end
             RATE_CHANGE, POWER_CHANGE, DETECT: begin
-                pending <= pending & ~phy_status;
+                if (clock_request && clock_switched) begin
+                    clock_done <= 1;
+                    pclk_change_ack <= '1;
+                end else pclk_change_ack <= pclk_change_ack & pclk_change_ok;
+                pending <= pending & ~response;
                 if (state == DETECT)
                     for (int i=0; i<LANES; i++)
                         if (pending[i] && phy_status[i])
                             detected[i] <= rx_status[i*3+:3] == 3'b011;
-                if (!(|(pending & ~phy_status))) begin
+                if (!(|(pending & ~response)) && !(|pclk_change_ok)) begin
                     if (state == DETECT) state <= REPORT;
                     else state <= IDLE;
                 end

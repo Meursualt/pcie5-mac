@@ -1,0 +1,194 @@
+// PIPE 5.1 sections 6.1.4 and 7. One independent message bus per lane.
+// This PHY profile uses the static preset table and Figure of Merit feedback.
+module pcie_pipe_bus #(
+    parameter logic [7:0] MIN_FOM=1
+) (
+    input  logic clk, rst_n, phy_status,
+    input  logic [7:0] p2m,
+    output logic [7:0] m2p,
+    input  logic polarity, align_blocks, eval_req, eval_phase,
+    input  logic [17:0] deemph,
+    input  logic [11:0] peer_limits,
+    input  logic [2:0] tx_margin,
+    input  logic [11:0] margin_control,
+    output logic [1:0] margin_status,
+    output logic [6:0] samples,
+    output logic [5:0] errors,
+    output logic eval_done, eval_good,
+    input  logic elastic_reset
+);
+    localparam logic [3:0] WRITE=1, COMMIT=2, READ=3, RESPONSE=4, ACK=5;
+    // The shadow image keeps every assigned status byte, including a
+    // transaction group that writes the same byte more than once.
+    function automatic logic [4:0] reg_index(input logic [11:0] addr);
+        if (addr<14) return addr[4:0];
+        if (addr>=12'h400 && addr<=12'h404) return 14+addr[2:0];
+        return 19;
+    endfunction
+    typedef enum logic [1:0] {CMD,ADDRESS,VALUE} rx_state_t;
+    typedef enum logic [2:0] {IDLE,WRITE_CMD,WRITE_ADDR,WRITE_DATA,READ_DATA} tx_state_t;
+    rx_state_t rx_state;
+    tx_state_t tx_state;
+    logic [3:0] opcode;
+    logic [11:0] address;
+    logic [159:0] shadow, live;
+    logic [19:0] dirty;
+    logic ack_pending, read_pending, waiting, bus_ready;
+    localparam logic [1:0] NONE=0, FOM=1, MARGIN=2;
+    logic [1:0] posted;
+    logic [7:0] read_byte;
+    wire [4:0] idx=reg_index(address);
+    wire [19:0] written=dirty | (20'd1<<idx);
+    wire commit_in=rx_state==VALUE && opcode==COMMIT;
+    wire ack_in=rx_state==CMD && p2m[7:4]==ACK;
+    wire read_in=rx_state==ADDRESS && opcode==READ;
+    wire ack_out=tx_state==IDLE && ack_pending;
+    wire read_out=tx_state==IDLE && !ack_pending && read_pending;
+    logic [159:0] updated;
+    always @* begin
+        updated=shadow;
+        if (!dirty[0]) updated[1:0]=0;
+        if (!dirty[3]) updated[24]=0;
+        if (idx!=19) updated[8*idx+:8]=p2m;
+    end
+    assign samples=live[14:8];
+    assign errors=live[21:16];
+    assign eval_good=live[87:80]>=MIN_FOM;
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            rx_state<=CMD; shadow<=0; live<=0; dirty<=0; opcode<=0; address<=0;
+            ack_pending<=0; read_pending<=0; read_byte<=0;
+            eval_done<=0; margin_status<=0; bus_ready<=0;
+        end else if (!bus_ready) begin
+            if (!phy_status) bus_ready<=1;
+        end else begin
+            ack_pending<=commit_in || (ack_pending && !ack_out);
+            read_pending<=read_in || (read_pending && !read_out);
+            eval_done<=0; margin_status<=0;
+            live[1:0]<=0; live[24]<=0;
+            case (rx_state)
+                CMD: if (p2m[7:4]==WRITE || p2m[7:4]==COMMIT || p2m[7:4]==READ) begin
+                    opcode<=p2m[7:4]; address[11:8]<=p2m[3:0]; rx_state<=ADDRESS;
+                end
+                ADDRESS: begin
+                    address[7:0]<=p2m;
+                    if (opcode==READ) begin
+                        read_byte<=live[8*reg_index({address[11:8],p2m})+:8];
+                        rx_state<=CMD;
+                    end else rx_state<=VALUE;
+                end
+                VALUE: begin
+                    shadow<=updated;
+                    dirty<=commit_in ? 0 : written;
+                    rx_state<=CMD;
+                    if (commit_in) begin
+                        live<=updated;
+                        eval_done<=written[10] && eval_req && posted==FOM;
+                        if (written[0]) margin_status<=updated[1:0];
+                    end
+                end
+            endcase
+        end
+    end
+
+    // Only the last write in a group is committed. Hold the complete group
+    // stable on the wire even if the next request changes during the burst.
+    logic [17:0] prev_deemph;
+    logic [11:0] prev_limits;
+    logic [9:0] prev_margin;
+    logic [1:0] count_reset;
+    wire [9:0] margin_levels={margin_control[11:4],margin_control[1:0]};
+    logic [2:0] prev_tx_margin;
+    logic prev_align, prev_polarity, progress, reset_pending;
+    logic [1:0] prev_eval;
+    wire [1:0] eq_control={eval_phase && (progress || eval_req),eval_req};
+    logic [11:0] addr, dest;
+    logic [1:0] left, length;
+    logic [23:0] payload, data;
+    logic [7:0] saved_read;
+    always @* begin
+        dest=0; data=0; length=1;
+        if (prev_align!=align_blocks || reset_pending) begin
+            dest=12'h008; data[1:0]={reset_pending,align_blocks};
+        end else if (prev_polarity!=polarity) begin
+            dest=12'h003; data[1]=polarity;
+        end else if (prev_deemph!=deemph) begin
+            dest=12'h402; length=3;
+            data={2'b0,deemph[17:12],2'b0,deemph[11:6],2'b0,deemph[5:0]};
+        end else if (prev_limits!=peer_limits) begin
+            dest=12'h406; length=2;
+            data[15:0]={2'b0,peer_limits[11:6],2'b0,peer_limits[5:0]};
+        end else if (prev_eval!=eq_control && (!eval_req || posted==NONE)) begin
+            dest=12'h006; data[1:0]=eq_control;
+        end else if (prev_tx_margin!=tx_margin) begin
+            dest=12'h408; data[2:0]=tx_margin;
+        end else if ((prev_margin!=margin_levels || |count_reset) &&
+                     (prev_margin[0]==margin_levels[0] || posted==NONE)) begin
+            dest=0; length=2; data[15:0]={margin_control[11:4],4'b0,count_reset,margin_control[1:0]};
+        end else length=0;
+    end
+    always @* begin
+        m2p=0;
+        case (tx_state)
+            IDLE: if (ack_pending) m2p={ACK,4'b0};
+                  else if (read_pending) m2p={RESPONSE,4'b0};
+            WRITE_CMD: m2p={left==1 ? COMMIT : WRITE,addr[11:8]};
+            WRITE_ADDR: m2p=addr[7:0];
+            WRITE_DATA: m2p=payload[7:0];
+            READ_DATA: m2p=saved_read;
+            default: ;
+        endcase
+    end
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            tx_state<=IDLE; waiting<=0; progress<=0; reset_pending<=0;
+            addr<=0; left<=0; payload<=0; saved_read<=0; posted<=NONE;
+            count_reset<=0; prev_deemph<=1; prev_limits<=0; prev_margin<=0; prev_tx_margin<=0;
+            prev_align<=0; prev_polarity<=0; prev_eval<=0;
+        end else if (bus_ready) begin
+            if (commit_in && ((posted==FOM && written[10]) ||
+                (posted==MARGIN && written[0] && |updated[1:0]))) posted<=NONE;
+            progress<=eq_control[1];
+            count_reset<=count_reset | margin_control[3:2];
+            if (elastic_reset) reset_pending<=1;
+            if (ack_in) waiting<=0;
+            case (tx_state)
+                IDLE: if (read_out) begin
+                    saved_read<=read_byte;
+                    tx_state<=READ_DATA;
+                end else if (!ack_pending && !waiting && length!=0) begin
+                    tx_state<=WRITE_CMD; addr<=dest; payload<=data; left<=length;
+                    case (dest)
+                        12'h008: begin prev_align<=align_blocks; reset_pending<=0; end
+                        12'h003: prev_polarity<=polarity;
+                        12'h402: prev_deemph<=deemph;
+                        12'h406: prev_limits<=peer_limits;
+                        12'h006: begin
+                            prev_eval<=eq_control;
+                            if (eval_req) posted<=FOM;
+                        end
+                        12'h408: prev_tx_margin<=tx_margin;
+                        12'h000: begin
+                            if (prev_margin[0]!=margin_levels[0]) posted<=MARGIN;
+                            prev_margin<=margin_levels;
+                            count_reset<=margin_control[3:2];
+                        end
+                        default: ;
+                    endcase
+                end
+                WRITE_CMD: tx_state<=WRITE_ADDR;
+                WRITE_ADDR: tx_state<=WRITE_DATA;
+                WRITE_DATA: begin
+                    if (left==1) begin tx_state<=IDLE; waiting<=1; end
+                    else begin
+                        left<=left-1'b1; addr<=addr+1'b1;
+                        payload<=payload>>8; tx_state<=WRITE_CMD;
+                    end
+                end
+                READ_DATA: tx_state<=IDLE;
+                default: ;
+            endcase
+        end
+    end
+endmodule

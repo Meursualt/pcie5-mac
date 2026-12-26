@@ -8,6 +8,11 @@ module pipe_scenario #(
     logic [2:0] target_gen;
     logic [3:0] target_power;
     logic [N-1:0] tx_enable, phy_status;
+    bit [N-1:0] pclk_change_ok;
+    bit clock_switched;
+    wire [N-1:0] pclk_change_ack;
+    wire clock_request;
+    logic [4:0] prior_clk;
     logic [3*N-1:0] rx_status;
     wire [N-1:0] tx_elec_idle, rx_standby, tx_detect_rx, tx_start_block, tx_data_valid, detected;
     wire [3:0] rate, power_down;
@@ -17,6 +22,18 @@ module pipe_scenario #(
     pcie_pipe #(.LANES(N),.PIPE_WIDTH(W),.PCLK_MIN_KHZ(F)) dut (.*);
 
     task automatic respond(input logic detection);
+        if (pclk_rate!=prior_clk) begin
+            for (int i=0;i<N;i++) begin
+                pclk_change_ok[i]=1;
+                @(negedge clk);
+                if (clock_request!==(i==N-1) || |pclk_change_ack)
+                    $fatal(1,"%m early PLL request");
+            end
+            clock_switched=1;
+            @(negedge clk);
+            clock_switched=0;
+            if (!(&pclk_change_ack)) $fatal(1,"%m missing clock ACK");
+        end
         for (int i=N-1; i>=0; i--) begin
             if (ready || tx_elec_idle !== {N{1'b1}} || tx_step)
                 $fatal(1, "%m started early");
@@ -28,6 +45,13 @@ module pipe_scenario #(
             @(negedge clk);
         end
         phy_status = 0;
+        if (pclk_rate!=prior_clk) begin
+            if (ready) $fatal(1,"%m proceeded before PclkChangeOk fell");
+            pclk_change_ok=0;
+            @(negedge clk);
+            if (|pclk_change_ack) $fatal(1,"%m sticky clock ACK");
+            prior_clk=pclk_rate;
+        end
     endtask
 
     task automatic stream(input int gen, input int clocks);
@@ -96,6 +120,7 @@ module pipe_scenario #(
         phy_status=0;
         @(negedge clk);
         if (!ready) $fatal(1,"%m reset completion");
+        prior_clk=pclk_rate;
         detect=1;
         @(negedge clk);
         detect=0;

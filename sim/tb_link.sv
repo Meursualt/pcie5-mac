@@ -23,12 +23,18 @@ module tb_link #(
     for (genvar p=0;p<2;p++) begin : port
         localparam int R=1-p;
         wire [N-1:0] phy_status, rx_valid, rx_data_valid, rx_start, rx_idle, eval_done;
+        wire [N-1:0] pclk_change_ok, pclk_change_ack;
+        wire [4:0] pclk_rate;
+        wire clock_request;
+        logic clock_switched;
+        always @(posedge clk) clock_switched<=clock_request;
         wire [N*3-1:0] rx_status;
         wire [D-1:0] rx_data;
         wire [B-1:0] rx_k;
         wire [N*2-1:0] rx_header;
         pipe_channel #(.N(N),.W(W),.REVERSE(REVERSE)) channel(
             .clk,.rst_n,.wake,.present({N{1'b1}}),.local_rate(rate[p]),.local_power(power[p]),
+            .pclk_rate,.pclk_change_ok,.pclk_change_ack,
             .remote_rate(rate[R]),.remote_power(power[R]),.detect(detect[p]),
             .tx_idle(tx_idle[R]),.tx_valid(tx_valid[R]),.tx_start(tx_start[R]),
             .tx_header(tx_header[R]),.tx_data(tx_data[R]),.tx_k(tx_k[R]),.eval_req(eval_req[p]),
@@ -39,6 +45,7 @@ module tb_link #(
             .clk,.rst_n,.enable(1'b1),.target_speed(target),.retrain(retrain && p==0),
             .link_disable(1'b0),.hot_reset(1'b0),.dl_active(&link_up),.recovery_req(1'b0),
             .phy_status,.rx_valid,.rx_data_valid,.rx_start_block(rx_start),.rx_elec_idle(rx_idle),
+            .pclk_rate,.pclk_change_ok,.pclk_change_ack,.clock_request,.clock_switched,
             .rx_header,.rx_data,.rx_k,.rx_status,.tx_data(tx_data[p]),.tx_k(tx_k[p]),
             .tx_header(tx_header[p]),.tx_detect_rx(detect[p]),.tx_elec_idle(tx_idle[p]),
             .tx_data_valid(tx_valid[p]),.tx_start_block(tx_start[p]),.power_down(power[p]),.rate(rate[p]),

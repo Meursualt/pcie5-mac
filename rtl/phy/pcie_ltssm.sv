@@ -366,7 +366,7 @@ module pcie_ltssm #(
     wire forced, passive, from_peer;
     logic force_on_entry;
     logic [LANES-1:0] idle_q, qualified;
-    wire [LANES-1:0] polling_match=qualified | poll_good;
+    wire [LANES-1:0] polling_match=qualified | (state==POLL_CONFIG ? poll_cfg : poll_good);
     wire test_entry=state==POLL_ACTIVE && (next==POLL_EIOS || next==POLL_CHANGE || next==POLL_COMPLIANCE);
     wire test_exit=forced ? (!enter_compliance || (!ROOT_PORT && got_eios)) :
                    passive && |(present & idle_q & ~rx_elec_idle);
@@ -377,10 +377,11 @@ module pcie_ltssm #(
         .*,.start(test_entry),.in_poll(state==POLL_ACTIVE),.poll_config(state==POLL_CONFIG));
     always_ff @(posedge clk) begin
         idle_q<=rx_elec_idle;
-        if (!rst_n || state!=POLL_ACTIVE) begin
-            force_on_entry<=enter_compliance;
-            qualified<=0;
-        end else qualified<=polling_match;
+        if (!rst_n || state!=POLL_ACTIVE) force_on_entry<=enter_compliance;
+        // The peer may start sending TS1 while this port is finishing
+        // its sixteen TS2s following a delayed polarity correction.
+        if (!rst_n || state!=next || (state!=POLL_ACTIVE && state!=POLL_CONFIG)) qualified<=0;
+        else qualified<=polling_match;
         if (!rst_n || state!=POLL_COMPLIANCE) leave_test<=0;
         else if (test_exit) leave_test<=1;
         if (!rst_n || next==POLL_ACTIVE) drive_margin<=0;
@@ -479,7 +480,7 @@ module pcie_ltssm #(
                 end
             end
             POLL_CONFIG: begin
-                if (tx_after_rx && post_count>=15 && |(poll_cfg & present)) next=CFG_WIDTH_START;
+                if (tx_after_rx && post_count>=15 && |(polling_match & present)) next=CFG_WIDTH_START;
                 else if (ticks>=3000000) next=DET_QUIET;
             end
             CFG_WIDTH_START: begin
@@ -764,10 +765,10 @@ module pcie_ltssm #(
                 present<=detected;
                 active<=detected;
             end
-            if (state==POLL_ACTIVE) begin
-                exits<=exits | ~rx_elec_idle;
+            if (state==POLL_ACTIVE) exits<=exits | ~rx_elec_idle;
+            // A lane may first show its complemented identifier in TS2.
+            if (state==POLL_ACTIVE || state==POLL_CONFIG)
                 rx_polarity<=rx_polarity | (os_valid & inverted & present);
-            end
             if (test_entry) begin
                 for (int i=0;i<LANES;i++)
                     seed_index[i*3+:3]<=enter_compliance && !from_peer ? previous_seed[i*3+:3] : 3'(i);

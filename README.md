@@ -39,6 +39,7 @@
 | v0.26.0 | L0 静默恢复、切速失败回退、接收锁定超时与通道号核对 | [tb_link](sim/tb_link.sv)、[tb_recovery](sim/tb_recovery.sv)、[tb_rewidth](sim/tb_rewidth.sv) |
 | v0.27.0 | 部分通道完成速率协商，按通道计数 TS2、选择预设与切速参数 | [tb_speed](sim/tb_speed.sv)、[tb_eq_cache](sim/tb_eq_cache.sv)、[tb_controller](sim/tb_controller.sv) |
 | v0.28.0 | 均衡期间延长训练码流、限制最大间隔、保持电气空闲序列完整 | [tb_training_interval](sim/tb_training_interval.sv)、[tb_link](sim/tb_link.sv)、[tb_recovery](sim/tb_recovery.sv) |
+| v0.29.0 | 逐通道接收极性纠正、TS2 才显现的反接、两端完成纠正时间不同 | [tb_controller](sim/tb_controller.sv) |
 
 ## PIPE 参数
 

@@ -8,6 +8,14 @@
 
 ## PHY 对接条件
 
+通道顺序反转和差分对的正负极性独立处理。按 Base 5.0 §4.2.4.5 和 §4.2.6.2，Polling.Active 与 Polling.Configuration 都会识别反相的 TS1 或 TS2 标识。识别后，MAC 在对应通道的 PIPE 地址 003h 写第 1 位。即便对端提前发送下一阶段的 TS1，已完成的连续 8 个 TS2 判断仍然有效，端口继续发完所需 TS2。
+
+按 PIPE 5.1 §7.1.4、§8.17，测试 PHY 在收到提交后的第 20 个 PCLK 应用极性纠正。`tb_controller` 的 `RP_INVERT`、`EP_INVERT` 分别是主机与设备本地接收差分对的位掩码。模型在解码后的标识符上模拟极性错误，`LATE_INVERT=1` 只在 TS2 暴露错误。已检查 Gen1 ×2、Gen3 ×1、Gen4 ×2 和反接 Gen5 ×2 的端口枚举和双向读写。命令示例为
+
+```powershell
+./sim/run.ps1 controller -Parameters @{N=2; G=5; W=16; REVERSE=1; RP_INVERT=3; EP_INVERT=1; LATE_INVERT=1; RETRY_EQ=1}
+```
+
 采用公共时钟、Original PIPE、固定每通道位宽。PCIe 5.0 按 PIPE 5.1 §2 及表 2-1 使用低引脚数接口，PCLK 从外部送入 PHY。外部无毛刺时钟电路根据 `pclk_rate` 准备频率，在 `clock_request` 有效后切换，稳定后将 `clock_switched` 拉高，等 `clock_request` 撤销时再拉低。MAC 对所有通道收齐 PclkChangeOk 后才请求切频，收齐 PhyStatus 及许可撤销后恢复发送。复位释放前需先提供 Gen1 对应的稳定时钟。早期版本对时钟方向的描述已在 v0.3.1 更正。
 
 PHY 负责电气接口、时钟恢复、8b/10b 编解码、块同步及弹性缓冲。逻辑侧实现 TS1/TS2、有序集调度、扰码、预编码、训练及通道映射。每条通道的 `pcie_pipe_bus` 按 PIPE 5.1 §6.1.4、§7、§8.28 编解码消息。连续写在最后一个提交时同时生效。需要 PHY 回报结果的操作会等待状态写回。

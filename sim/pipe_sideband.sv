@@ -4,7 +4,8 @@ module pipe_sideband #(parameter int REJECT_EVALS=0) (
     input logic clk, rst_n, link_up,
     input logic [2:0] gen,
     input logic [7:0] m2p,
-    output logic [7:0] p2m
+    output logic [7:0] p2m,
+    output logic polarity
 );
     bit [1:0] phase;
     bit [1:0] group;
@@ -16,6 +17,10 @@ module pipe_sideband #(parameter int REJECT_EVALS=0) (
     int evaluations[3:5];
     bit [17:0] taps;
     bit evaluating;
+    // Model the full 20-PCLK polarity correction delay (PIPE 5.1 §8.17).
+    bit polarity_request;
+    bit [19:0] polarity_pipe;
+    assign polarity=polarity_pipe[19];
     wire [7:0] next0=addr==0 ? m2p : control0;
     wire [7:0] next1=addr==1 ? m2p : control1;
     always @(posedge clk) begin
@@ -24,8 +29,10 @@ module pipe_sideband #(parameter int REJECT_EVALS=0) (
         if (!rst_n) begin
             phase<=0; ack<=0; fom<=0; report<=0; clear<=0; waiting<=0;
             group<=0; taps<=1; evaluating<=0;
+            polarity_request<=0; polarity_pipe<=0;
             left<=0; p2m<=0; control0<=0; control1<=0; old0<=0; old1<=0;
         end else begin
+            polarity_pipe<={polarity_pipe[18:0],polarity_request};
             case (phase)
                 0: if (m2p[7:4]==1 || m2p[7:4]==2) begin
                     commit<=m2p[7:4]==2; addr[11:8]<=m2p[3:0]; phase<=1;
@@ -42,6 +49,7 @@ module pipe_sideband #(parameter int REJECT_EVALS=0) (
                     if (commit) begin
                         group<=0;
                         ack<=1;
+                        if (addr==3) polarity_request<=m2p[1];
                         if (addr==6) begin
                             evaluating<=m2p[0];
                             if (m2p[0]) begin

@@ -2,6 +2,8 @@ module tb_controller #(
     parameter int N=1, RP_LANES=N, EP_LANES=N,
     parameter int CONNECTED=RP_LANES<EP_LANES ? RP_LANES : EP_LANES,
     parameter int W=32, G=5, FLOOR=62500, MANAGE=0,
+    parameter int RP_INVERT=0, EP_INVERT=0,
+    parameter bit LATE_INVERT=0,
     parameter int RP_MAX=G, EP_MAX=G, BOOT_SPEED=0, RP_CPL=64,
     parameter int F1=0, F2=0, F3=0, F4=0,
     parameter bit ALL_RATES=0, EQ_REPAIR=0, SEQUENTIAL=0, FAULT=0, WIRE_ERRORS=0,
@@ -85,6 +87,7 @@ module tb_controller #(
         always @(posedge clk) clock_switched<=clock_request;
         wire [PINS*3-1:0] rx_status;
         wire [D-1:0] rx_data;
+        wire [L*W-1:0] corrected;
         wire [B-1:0] rx_k;
         wire [PINS*2-1:0] rx_header;
         wire [L*8-1:0] m2p,p2m;
@@ -148,10 +151,25 @@ module tb_controller #(
             .tx_header(tx_header[R]),.tx_data(channel_data),.tx_k(channel_keys),.eval_req({PINS{1'b0}}),
             .phy_status,.rx_valid,.rx_data_valid,.rx_start,.rx_idle,.rx_status,.rx_data,.rx_k,.rx_header);
         for (genvar j=0;j<L;j++) begin : lane
+            localparam bit SWAP=LOCAL_PRESENT[j] && (p==0 ? RP_INVERT[j] : EP_INVERT[j]);
+            wire polarity;
+            // Before correction the test PHY delivers complementary
+            // training identifiers on a pair with swapped P/N wires.
+            for (genvar k=0;k<K;k++) begin : symbol
+                localparam int Q=(S+j)*K+k;
+                wire [7:0] sym=rx_data[8*Q+:8];
+                wire training=state[p]==POLL_CONFIG || state[p]==POLL_ACTIVE;
+                wire flip=training && (polarity!=SWAP) && !rx_k[Q] &&
+                          (sym==TS2_ID || (!LATE_INVERT && sym==TS1_ID));
+                assign corrected[8*(j*K+k)+:8]=flip ? ~sym : sym;
+            end
+            always @(posedge clk) if (state[p]==CFG_WIDTH_START && polarity!==SWAP)
+                $fatal(1,"p%0d lane%0d PHY polarity %b expected %b",p,j,polarity,SWAP);
             localparam bit TUNE=j==(p==1 && REVERSE ? L-1 : 0);
             localparam int FAILS=RETRY_EQ && TUNE ? p+1 : 0;
             pipe_sideband #(.REJECT_EVALS(FAILS)) bus(
-                .clk,.rst_n,.link_up(link[p]),.gen(gen[p]),.m2p(m2p[j*8+:8]),.p2m(p2m[j*8+:8]));
+                .clk,.rst_n,.link_up(link[p]),.gen(gen[p]),.m2p(m2p[j*8+:8]),
+                .p2m(p2m[j*8+:8]),.polarity);
             if (RETRY_EQ && LOCAL_PRESENT[j]) begin : tuning
                 localparam logic [17:0] EXPECTED=!TUNE ? {6'd0,6'd40,6'd0} :
                     p==0 ? {6'd0,6'd35,6'd5} : {6'd0,6'd36,6'd4};
@@ -170,7 +188,7 @@ module tb_controller #(
             .rx_start_block(rx_start[S+:L]),.rx_elec_idle(rx_idle[S+:L]),
             .pclk_rate,.pclk_change_ok(pclk_change_ok[S+:L]),.pclk_change_ack(clock_ack),
             .clock_request,.clock_switched,
-            .rx_header(rx_header[2*S+:2*L]),.rx_data(rx_data[S*W+:L*W]),.rx_k(rx_k[S*K+:L*K]),
+            .rx_header(rx_header[2*S+:2*L]),.rx_data(corrected),.rx_k(rx_k[S*K+:L*K]),
             .rx_status(rx_status[3*S+:3*L]),.tx_data(data),.tx_k(keys),
             .tx_header(header),.tx_detect_rx(det),.tx_elec_idle(idle),
             .tx_data_valid(send),.tx_start_block(start),.power_down(power[p]),.rate(rate[p]),

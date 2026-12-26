@@ -11,6 +11,7 @@
 | 连接上层应用 | [事务接口和寄存器行为](docs/transaction.md)、[接收缓冲和重发](docs/data-link.md) |
 | 连接 PIPE PHY | [端口映射、切频、均衡与假设](docs/phy.md) |
 | 核对协议 | [规范条款、RTL 与功能测试](docs/requirements.md) |
+| 接入独立仿真对端 | [参考端用法和覆盖范围](docs/peer.md) |
 | 查看版本 | [逐版变更与验证记录](CHANGELOG.md) |
 
 ## PIPE 参数
@@ -37,7 +38,7 @@
 
 ## 运行模块功能测试
 
-Windows 下使用 PowerShell 7 和已加入 PATH 的 OSS CAD Suite，可从仓库根目录运行任意一个功能测试。以下命令运行 Gen5 ×1 双端控制器，包含配置、双向数据、MSI、裕量测量和休眠唤醒。
+Windows 下使用 PowerShell 7 和已加入 PATH 的 OSS CAD Suite，可从仓库根目录运行 SystemVerilog 功能测试。独立协议对端单独通过 [peer.py](sim/peer.py) 启动。以下命令运行 Gen5 ×1 双端控制器，包含配置、双向数据、MSI、裕量测量和休眠唤醒。
 
 ```powershell
 ./sim/run.ps1 controller -Parameters @{N=1; G=5; STRESS=1}

@@ -36,6 +36,8 @@
 | §7.5.1.3、§6.12.1.1 | 32 位和 64 位窗口、命令位与单端口回指策略 | [tlp_pkg](../rtl/tl/pcie_tlp_pkg.sv)、[completer](../rtl/tl/pcie_completer.sv) | [windows](../sim/tb_windows.sv)、[controller](../sim/tb_controller.sv) |
 | §7.7.3、§7.7.5–6 | 逐通道预设、均衡请求、两级 Retimer 奇偶错误、带宽事件 | [config](../rtl/tl/pcie_config.sv)、[phy](../rtl/phy/pcie_phy.sv) | [lane_status](../sim/tb_lane_status.sv)、[eq_cache](../sim/tb_eq_cache.sv)、[controller](../sim/tb_controller.sv) |
 
+另有[独立参考端](peer.md)，从逻辑物理层与数据链路层的接口送入和接收线上字节。该场景执行 `python sim/peer.py`，由 Python 端控制流量、产生错误和核对结果。
+
 ## 应用范围
 
 - 每个实例固定为一个 Root Port 或一个单功能 Endpoint，使用固定连接、TC0 和 VC0。RP 连接一个下游链路，主机处理枚举和地址分配。两端接公共 PCLK 的 Original PIPE PHY。
@@ -53,4 +55,4 @@
 | 芯片实现 | 按选定工艺、时钟树、存储器和封装约束完成综合、跨时钟与复位域检查、布局布线、各工艺角时序收敛及持续吞吐测量 |
 | 系统流程 | 在主机软件所要求的等待时间下，验证上电、枚举、并发流量、休眠与复位恢复。对外发布认证结论前取得适用的正式测试记录 |
 
-本仓库中的双端仿真共用同一套 RTL。共享的实现错误可能在两端相互抵消。独立向量、错误注入和单侧协议激励用于补充检查。RTL 结构检查针对逻辑连接，芯片的最高可运行频率仍由目标平台的时序报告确定。
+双端 PIPE 仿真共用同一套 RTL。共享的实现错误可能在两端相互抵消。独立参考端、外部向量、错误注入和单侧协议激励用于补充检查。RTL 结构检查针对逻辑连接，芯片的最高可运行频率仍由目标平台的时序报告确定。

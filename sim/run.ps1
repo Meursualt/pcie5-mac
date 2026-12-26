@@ -3,7 +3,8 @@
 param(
     [Parameter(Mandatory, Position=0)]
     [ValidatePattern('^[a-z_]+$')][string]$Module,
-    [hashtable]$Parameters=@{}
+    [hashtable]$Parameters=@{},
+    [switch]$CompileOnly
 )
 $ErrorActionPreference='Stop'
 $top="tb_$Module"
@@ -44,5 +45,6 @@ $preprocessed="build/$top.pp.sv"
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 & "$local/ivl.exe" "-C$config" "-C$local/vvp.conf" '--' $preprocessed
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
+if ($CompileOnly) { return }
 & vvp.exe -i "build/$top.vvp"
 exit $LASTEXITCODE

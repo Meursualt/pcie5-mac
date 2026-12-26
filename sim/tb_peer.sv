@@ -1,0 +1,95 @@
+// A Python link partner sends one little-endian x1 PIPE data word per
+// clock. This boundary is after descrambling and before TLP/DLLP parsing.
+module tb_peer;
+    import pcie_pkg::*;
+    localparam int W=4096, T=W+160;
+    bit clk, rst_n;
+    bit [3:0] offset;
+    bit [37:0] stimulus;
+    bit [2:0] gen;
+    wire [31:0] tx_data;
+    wire [3:0] tx_k;
+    wire [2:0] mps, tx_valid, tx_ready, rx_tlp_valid, rx_ready;
+    wire [3*T-1:0] tx_tlp, rx_tlp;
+    wire [32:0] tx_dwords, rx_dwords;
+    wire [22:0] remote_features;
+    wire dl_up, dl_active, extended_sync, feature_valid, outstanding;
+    wire recovery_req, bad_tlp, bad_dllp, protocol_error, fc_error, overflow, malformed_tlp;
+    wire replay_timeout, framing_error, replay_rollover;
+    wire [3:0] errors;
+    wire mem_valid, mem_write, mem_rsp_ready, req_ready, req_error, irq_ready, rsp_valid, rsp_last;
+    wire [63:0] mem_addr;
+    wire [10:0] mem_len, rsp_len;
+    wire [3:0] mem_first_be, mem_last_be;
+    wire [W-1:0] mem_wdata, rsp_data;
+    wire [2:0] rsp_status;
+    bit [W-1:0] mem_rdata;
+    bit mem_rsp_valid;
+    bit [31:0] ram[0:1023];
+    int writes, dma_done;
+    always #5 clk=!clk;
+    pcie_dl #(.LANES(1),.MAX_PAYLOAD(512),.CPL_DEPTH(64)) dl(
+        .clk,.rst_n,.link_up(rst_n),.in_l0(rst_n),.capture_data(rst_n),
+        .gen,.mps,.link_width(5'd1),.pclk_rate(5'(gen)-5'd1),.tx_k,
+        .symbol_step(rst_n),.tx_take(rst_n),.pause_req(1'b0),.block_offset(offset),.tx_data,
+        .rx_valid(rst_n),.block_start(offset==0),.os_boundary(1'b0),.rx_error(1'b0),
+        .rx_data(stimulus[31:0]),.rx_k(stimulus[37:34]),.feature_enable(1'b1),.extended_sync,
+        .dl_up,.dl_active,.feature_valid,.remote_features,.tx_valid,.tx_ready,.tx_tlp,.tx_dwords,
+        .rx_tlp_valid,.rx_ready,.rx_tlp,.rx_dwords,.pm_valid(1'b0),.pm_type(8'd0),
+        .block_tlp(1'b0),.ack_only(1'b0),.aspm_reject(1'b0),.outstanding,.recovery_req,
+        .bad_tlp,.bad_dllp,.protocol_error,.fc_error,.overflow,.malformed_tlp,
+        .replay_timeout,.replay_rollover,.framing_error);
+    pcie_tl #(.LANES(1),.MAX_PAYLOAD(512)) ep(
+        .clk,.rst_n,.tick_us(1'b0),.link_up(rst_n),.dl_up,.dl_active,.outstanding,.aspm_reject(1'b0),
+        .state(pcie_pkg::L0),.gen,.link_width(5'd1),.tx_precode(1'b0),
+        .feature_valid,.remote_features,.eq_status(12'hfff),.eq_event(3'b0),.enhanced_rx(2'b0),
+        .bw_event(2'b0),.gen2_deemphasis(1'b0),.retimers(2'b0),.lane_error(1'b0),
+        .parity_error(1'b0),.first_parity_error(1'b0),.second_parity_error(1'b0),
+        .trained_presets(15'h444),.margin_status(16'h9c38),.mps,.extended_sync,
+        .correctable(bad_tlp || bad_dllp || replay_timeout || replay_rollover || framing_error),
+        .fatal_error(protocol_error || fc_error || overflow || malformed_tlp),.errors,
+        .tx_valid,.tx_ready,.tx_tlp,.tx_dwords,.rx_tlp_valid,.rx_ready,.rx_tlp,.rx_dwords,
+        .csr_write(1'b0),.csr_addr(12'b0),.csr_be(4'b0),.csr_wdata(32'b0),
+        .req_valid(stimulus[33]),.req_ready,.req_error,.req_op(pcie_tlp_pkg::MRD),
+        .req_addr(64'h80001040),.req_target(16'b0),.req_cookie(16'd3),.req_len(11'd4),
+        .req_first_be(4'hf),.req_last_be(4'hf),.req_data({W{1'b0}}),
+        .rsp_ready(1'b1),.rsp_valid,.rsp_status,.rsp_last,.rsp_len,.rsp_data,
+        .mem_valid,.mem_ready(1'b1),.mem_addr,.mem_len,.mem_write,.mem_first_be,.mem_last_be,
+        .mem_wdata,.mem_rsp_valid,.mem_rsp_ready,.mem_rdata,.mem_abort(1'b0),
+        .irq_valid(stimulus[32]),.irq_ready,.turn_off(1'b0));
+
+    always @(posedge clk) if (rst_n) begin
+        offset<=offset+4;
+        if (recovery_req || req_error || errors!={3'b0,bad_tlp})
+            $fatal(1,"unexpected error %b",errors);
+        if (mem_rsp_ready) mem_rsp_valid<=0;
+        if (mem_valid) begin
+            if (mem_write) writes++;
+            else mem_rsp_valid<=1;
+            for (int i=0;i<mem_len;i++) begin
+                logic [3:0] be;
+                be=i==0 ? mem_first_be : i==mem_len-1 ? mem_last_be : 4'hf;
+                if (mem_write) begin
+                    for (int j=0;j<4;j++) if (be[j])
+                        ram[mem_addr[11:2]+i][8*j+:8]<=mem_wdata[32*i+8*j+:8];
+                end else mem_rdata[32*i+:32]<=ram[mem_addr[11:2]+i];
+            end
+        end
+        if (rsp_valid) begin
+            if (!rsp_last || rsp_status!=0 || rsp_len!=4 ||
+                rsp_data[127:0]!==128'h0f0e0d0c0b0a09080706050403020100) $fatal(1,"DMA response");
+            dma_done++;
+        end
+    end
+    initial begin
+        if (!$value$plusargs("gen=%d",gen)) gen=5;
+        repeat(4) @(negedge clk); rst_n=1;
+        while ($fscanf(32'h80000000,"%h",stimulus)==1) begin
+            #1;
+            $display("%09h %h %0d %0d",{tx_k,tx_data},{bad_tlp,req_ready,irq_ready,dl_active},writes,dma_done);
+            $fflush();
+            @(negedge clk);
+        end
+        $finish;
+    end
+endmodule

@@ -4,6 +4,7 @@
 
 | 版本 | 已交付功能 | 对应的模块功能测试或说明 |
 | --- | --- | --- |
+| v0.61.0 | Gen1、Gen2 按字节推进扰码，Gen3 以上按整拍计算扰码及下一状态，Gen5 并行预编码 | [codec_words](sim/tb_codec_words.sv)、[逻辑物理层](docs/phy.md) |
 | v0.60.0 | 将解偏斜输出与当拍写入数量分开，覆盖满缓冲连续收发、通道冲突和恢复 | [deskew_full](sim/tb_deskew_full.sv)、[逻辑物理层](docs/phy.md) |
 | v0.59.0 | 单向断线后从 ×2 恢复为 ×1，保持数据链路，检查已有数据、带宽中断和远程唤醒 | [controller](sim/tb_controller.sv)、[控制器接入](docs/integration.md) |
 | v0.58.0 | 合并有序集接收窗口，顺序报告同拍结束的训练及短有序集，报告缺尾的 SKP | [os_events](sim/tb_os_events.sv)、[独立参考端](docs/peer.md) |

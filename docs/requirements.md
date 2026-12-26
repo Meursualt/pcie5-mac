@@ -13,7 +13,7 @@
 | PIPE 5.1 表 3-1、§6.1、§8.2–3、§8.6、§8.9 | PCLK 与位宽、接收端检测、所有通道确认后切频和切换电源状态 | [pipe](../rtl/phy/pcie_pipe.sv) | [pipe](../sim/tb_pipe.sv)、[detect](../sim/tb_detect.sv)、[controller](../sim/tb_controller.sv) |
 | PIPE 5.1 §6.1.4、第 7 章、§8.17、§8.20、§8.28 | 逐通道消息提交、极性修正、评估应答与中止 | [pipe_bus](../rtl/phy/pcie_pipe_bus.sv) | [pipe_bus](../sim/tb_pipe_bus.sv)、[controller](../sim/tb_controller.sv) |
 | PIPE 5.1 §7.1.15、§7.2.7–17、§8.8、§8.28 | 动态系数表、FS/LF、PHY 应答和 FOM 门限 | [pipe_bus](../rtl/phy/pcie_pipe_bus.sv)、[equalizer](../rtl/phy/pcie_equalizer.sv) | [dynamic](../sim/tb_dynamic.sv)、[独立参考端](peer.md) |
-| §4.2.1.3、§4.2.2.4–5、附录 C | 每条通道独立加扰、解扰与 Gen5 预编码 | [lane_codec](../rtl/phy/pcie_lane_codec.sv) | [codec](../sim/tb_codec.sv)、[link](../sim/tb_link.sv) |
+| §4.2.1.3、§4.2.2.4–5、附录 C | 每条通道独立加扰、解扰与 Gen5 预编码 | [lane_codec](../rtl/phy/pcie_lane_codec.sv) | [codec](../sim/tb_codec.sv)、[codec_words](../sim/tb_codec_words.sv)、[link](../sim/tb_link.sv) |
 | §4.2.4、§4.2.7.1–2、§4.2.7.4 | 有序集字节对齐、同拍事件、连续 SKP、截断与恢复 | [os_rx](../rtl/phy/pcie_os_rx.sv) | [os_events](../sim/tb_os_events.sv) |
 | §4.2.2.2、§4.2.4 | 收发有序集、连续匹配、块边界、反接与解偏斜 | [os_tx](../rtl/phy/pcie_os_tx.sv)、[os_rx](../rtl/phy/pcie_os_rx.sv)、[ts_watch](../rtl/phy/pcie_ts_watch.sv)、[deskew](../rtl/phy/pcie_deskew.sv) | [os](../sim/tb_os.sv)、[alignment](../sim/tb_alignment.sv)、[skew](../sim/tb_skew.sv)、[deskew_full](../sim/tb_deskew_full.sv) |
 | §4.2.5、§4.2.6.1–3 | Detect、Polling、Configuration，顺接、反接与部分接线 | [ltssm](../rtl/phy/pcie_ltssm.sv)、[phy](../rtl/phy/pcie_phy.sv) | [detect](../sim/tb_detect.sv)、[link](../sim/tb_link.sv)、[controller](../sim/tb_controller.sv) |

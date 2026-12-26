@@ -35,7 +35,7 @@ package pcie_tlp_pkg;
     function automatic logic legal_be(input logic [10:0] len, input logic addr_bit2,
                                       input logic [3:0] f, l);
         if (len==1) return l==0;
-        if (!f || !l) return 0;
+        if (f==0 || l==0) return 0;
         if (len==2 && !addr_bit2) return 1;
         return (f==8 || f==12 || f==14 || f==15) && (l==1 || l==3 || l==7 || l==15);
     endfunction

@@ -33,10 +33,10 @@ module pcie_replay #(
     wire progress=ack_d!=acked;
     wire [16:0] limit=extended_sync ? 17'd90000 : 17'd27000;
     wire tick=symbol_step && in_l0 && timer_on;
-    wire expired=tick && timer>=limit-PIPE_WIDTH/8 && !progress;
+    wire expired=tick && timer>=limit-17'(PIPE_WIDTH/8) && !progress;
     wire start_retry=(nak || expired) && live!=0;
     wire can_issue=link_up && in_l0 && !retrain && !start_retry;
-    wire room=used<DEPTH;
+    wire room=used<12'(DEPTH);
     wire accepted=grant && valid;
     wire fresh=accepted && !replaying;
     wire first_end=sent_tlp && wait_first && (first_started || (accepted && replaying));

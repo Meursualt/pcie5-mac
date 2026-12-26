@@ -33,7 +33,7 @@ module pcie_rx_queues #(
         logic [PA:0] prior[0:N-1];
         if (c==POSTED) assign posted_level=count;
         wire [A+1:0] level=count+$countones(pushes[c])-pop[c];
-        assign full[c]=link_up && level>N;
+        assign full[c]=link_up && level>(A+2)'(N);
         assign valid[c]=link_up && count!=0 && (c==POSTED || prior[read_ptr]==0);
         assign {dwords[c*11+:11],data[c*TLP_W+:TLP_W]}=mem[read_ptr];
         assign returned[9*c+:9]=data_credits(data[c*TLP_W+:32]);

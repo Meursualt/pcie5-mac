@@ -39,7 +39,7 @@ module pcie_rx_framer #(
     assign receiving_tlp=q.mode==LEGACY_TLP || q.mode==TLP_BODY || q.mode==CHECK_END;
     logic [8*HIST-1:0] history;
     wire [8*(HIST+BYTES)-1:0] joined={data,history};
-    wire [6:0] beat_bytes=link_width*B;
+    wire [6:0] beat_bytes=7'(link_width*B);
     logic [NT*A-1:0] origin;
     logic [NT-1:0] emit, corrupt;
     logic [NT*11-1:0] sizes;
@@ -99,7 +99,7 @@ module pcie_rx_framer #(
                             if (d.count==1) d.number[7:0]=ch;
                             d.crc=crc_byte(d.crc,ch);
                             d.count=d.count+1'b1;
-                            if (d.count>HIST-2) malformed=1;
+                            if (d.count>13'(HIST-2)) malformed=1;
                         end else if (d.count>=18 && (ch==EDB || (ch==END_K && d.count[1:0]==2))) begin
                             d.length=11'((d.count-6)>>2);
                             complete=1;
@@ -116,7 +116,7 @@ module pcie_rx_framer #(
                             d.number={d.token[19:16],ch};
                             if (token==EDS_TOKEN && d.block_left==1) begin
                                 d.mode=TOKEN; d.expect_os=1; ended=1;
-                            end else if (length<5 || length>TLP_W/32+2 ||
+                            end else if (length<5 || length>11'(TLP_W/32+2) ||
                                          token!=stp_token(length,d.number)) malformed=1;
                             else begin
                                 d.crc=seq_crc(d.number);
@@ -182,7 +182,7 @@ module pcie_rx_framer #(
     end
 
     always_ff @(posedge clk)
-        if (valid) history<=joined>>(8*beat_bytes);
+        if (valid) history<=joined[8*beat_bytes+:8*HIST];
     for (genvar i=0;i<NT;i++) begin : extract
         wire [TLP_W-1:0] payload=joined[8*origin[i*A+:A]+:TLP_W];
         always_ff @(posedge clk)

@@ -22,7 +22,7 @@ module pcie_pipe_bus #(
     // transaction group that writes the same byte more than once.
     function automatic logic [4:0] reg_index(input logic [11:0] addr);
         if (addr<14) return addr[4:0];
-        if (addr>=12'h400 && addr<=12'h404) return 14+addr[2:0];
+        if (addr>=12'h400 && addr<=12'h404) return 5'd14+5'(addr[2:0]);
         return 19;
     endfunction
     typedef enum logic [1:0] {CMD,ADDRESS,VALUE} rx_state_t;
@@ -88,6 +88,7 @@ module pcie_pipe_bus #(
                         if (written[0]) margin_status<=updated[1:0];
                     end
                 end
+                default: rx_state<=CMD;
             endcase
         end
     end

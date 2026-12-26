@@ -17,6 +17,7 @@
 | v0.6.0 | Type 0/1 配置寄存器、64 位 BAR、MSI、扩展能力、直接协商 Gen5 均衡 | [tb_config](sim/tb_config.sv)、[tb_link](sim/tb_link.sv) |
 | v0.7.0 | 请求、完成、分段读、超时、消息、配置和应用接口 | [tb_requester](sim/tb_requester.sv)、[tb_completer](sim/tb_completer.sv)、[tb_tl](sim/tb_tl.sv) |
 | v0.8.0 | 四层集成、逐通道裕量测量、PCI-PM、双端枚举和内存读写 | [tb_margin](sim/tb_margin.sv)、[tb_pm](sim/tb_pm.sv)、[tb_controller](sim/tb_controller.sv) |
+| v0.8.1 | 同速重训练、重新协商速率、热复位、禁用与重新建链、异常重试上限 | [tb_recovery](sim/tb_recovery.sv)、[tb_controller](sim/tb_controller.sv) |
 
 ## PIPE 参数
 

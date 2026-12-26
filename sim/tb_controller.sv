@@ -1,10 +1,11 @@
 module tb_controller #(
-    parameter int N=1, W=32, G=5, FLOOR=62500,
+    parameter int N=1, W=32, G=5, FLOOR=62500, MANAGE=0,
     parameter bit REVERSE=0, TRACE=0, POWER=1, STRESS=0
 );
     import pcie_pkg::*;
     import pcie_tlp_pkg::*;
     localparam int D=N*W, B=D/8;
+    localparam int SCALE=(32/W)*(FLOOR/62500);
     localparam logic [63:0] BASE=64'h1_90000000;
     bit clk, rst_n, wake, turn_off, csr_write, irq;
     bit [11:0] csr_addr;
@@ -163,13 +164,58 @@ module tb_controller #(
             cfg(1,12'h1e8,32'h061e);
             repeat(44) @(negedge clk);
             cfg(0,12'h1e8,32'h801e061e);
+            cfg(1,12'h1e8,32'h081e);
+            repeat(44) @(negedge clk);
+            cfg(0,12'h1e8,32'h801e081e);
+            cfg(1,12'h1e8,32'h5510);
+            repeat(44) @(negedge clk);
+            cfg(0,12'h1e8,32'h55165510);
             cfg(1,12'h1e8,32'h0f10);
+            repeat(44) @(negedge clk);
+            cfg(0,12'h1e8,32'h0f160f10);
         end
         if (STRESS) begin
             for (int i=0;i<32;i++) issue(0,MWR,BASE+i*128,32,pattern+i);
             for (int i=0;i<32;i++) begin
                 issue(0,MRD,BASE+i*128,32,0);
                 receive_data(0,32,1,pattern+i);
+            end
+        end
+        if (MANAGE!=0) begin
+            stage=8;
+            issue(0,MWR,BASE+128,32,pattern);
+            csr(12'h070,32'h20);
+            wait(!l0[0]); wait(&l0 && &dl); repeat(2) @(negedge clk);
+            if (!csr_rdata[0][30]) $fatal(1,"retrain management status");
+            issue(0,MRD,BASE+128,32,0); receive_data(0,32,1,pattern);
+            if (G>1) begin
+                stage=9;
+                csr(12'h090,1); csr(12'h070,32'h20);
+                wait(&l0 && gen[0]==1 && gen[1]==1); @(negedge clk);
+                cfg(0,12'h010,BASE[31:0] | 12);
+            end
+            if (MANAGE==2) begin
+                stage=10;
+                csr(12'h03c,32'h00400000);
+                wait(state[0]==HOT_RESET && state[1]==HOT_RESET);
+                repeat(80) @(negedge clk);
+                if (|link || |dl || bar0[1] || bdf[1]) $fatal(1,"hot reset state");
+                csr(12'h03c,0);
+                wait(state[1]==DET_QUIET);
+                wake=1; repeat(6) @(negedge clk); wake=0;
+                wait(&dl && &l0); @(negedge clk);
+                cfg(0,4,32'h00100000);
+                stage=11;
+                csr(12'h070,16);
+                wait(state[0]==DISABLED && state[1]==DISABLED);
+                wait(&tx_idle[0] && &tx_idle[1]);
+                repeat(16) @(negedge clk);
+                if (|link || |dl) $fatal(1,"disabled state");
+                csr(12'h070,0);
+                wait(state[0]==DET_QUIET); wake=1;
+                repeat(12) @(negedge clk); wake=0;
+                wait(&dl && &l0); @(negedge clk);
+                cfg(0,0,32'h00051234);
             end
         end
         if (POWER) begin
@@ -193,13 +239,13 @@ module tb_controller #(
             if (|link || |dl) $fatal(1,"L2 retained DL");
         end
         if (msi_seen!=1) $fatal(1,"MSI count");
-        $display("PASS controller Gen%0d x%0d W%0d reverse=%b: enumeration, BAR, RCB, DMA, MSI, margin=%b, PM=%b stress=%b",
-                 G,N,W,REVERSE,G>=4,POWER,STRESS);
+        $display("PASS controller Gen%0d x%0d W%0d reverse=%b: enumeration, BAR, RCB, DMA, MSI, margin=%b, PM=%b stress=%b management=%0d",
+                 G,N,W,REVERSE,G>=4,POWER,STRESS,MANAGE);
         $finish;
     end
     always @(posedge clk) begin
         cycles<=cycles+1;
-        if (cycles>350000 || cycles-last_progress>18000*(32/W)*(FLOOR>62500 ? FLOOR/62500 : 1))
+        if (cycles>900000*SCALE || cycles-last_progress>(stage==10 ? 140000 : 18000)*SCALE)
             $fatal(1,"stage=%0d, states=%0d/%0d G=%0d/%0d FC=%0d/%0d PM=%0d/%0d TLP valid=%b/%b outstanding=%b/%b",
                 stage,state[0],state[1],gen[0],gen[1],port[0].dut.dl.flow.state,port[1].dut.dl.flow.state,
                 port[0].dut.pm.phase,port[1].dut.pm.phase,port[0].dut.tx_valid,port[1].dut.tx_valid,

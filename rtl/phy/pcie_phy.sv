@@ -66,6 +66,9 @@ module pcie_phy #(
     wire [LANES*8-1:0] lane_id;
     wire force_exit, reset_interval, stop_stream, clear_runs, disable_scramble;
     wire in_stream=in_l0 || stop_stream;
+    wire [LANES*B-1:0] packet_mark;
+    for (genvar i=0;i<LANES*B;i++)
+        assign packet_mark[i]=k_out[i] && (data_out[8*i+:8]==STP || data_out[8*i+:8]==SDP);
     assign gen=rate[2:0]+1'b1;
     assign symbol_step=tx_step;
     assign tx_take=stream_step && in_stream;
@@ -74,7 +77,8 @@ module pcie_phy #(
         .*,.ready(pipe_ready),.block_start());
     pcie_ltssm #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.MAX_GEN(MAX_GEN),
         .ROOT_PORT(ROOT_PORT),.LINK_NUMBER(LINK_NUMBER)) training(
-        .*,.recovery_req(recovery_req || rx_error || |(active & ~rx_valid & ~rx_elec_idle)));
+        .*,.packet_start(data_valid && |packet_mark),
+        .recovery_req(recovery_req || rx_error || |(active & ~rx_valid & ~rx_elec_idle)));
 
     for (genvar i=0;i<LANES;i++) begin : adapt
         pcie_equalizer #(.ROOT_PORT(ROOT_PORT),.REQUEST_PRECODE(REQUEST_PRECODE)) tuner(
@@ -93,7 +97,7 @@ module pcie_phy #(
         striped=0; striped_k=0; p=0;
         for (int i=0;i<LANES;i++) begin
             if (in_stream && i<link_width) begin
-                p=lane_base+(reversed ? link_width-1-i : i);
+                p=int'(lane_base)+(reversed ? int'(link_width)-1-i : i);
                 for (int j=0;j<B;j++) begin
                     striped[8*(p*B+j)+:8]=data_in[8*(j*link_width+i)+:8];
                     striped_k[p*B+j]=k_in[j*link_width+i];

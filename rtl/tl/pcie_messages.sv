@@ -45,7 +45,7 @@ module pcie_messages #(parameter bit ROOT_PORT=0) (
     logic off_queued, ack_queued, turn_q;
     wire [2:0] selected=pending[2] ? 4 : pending[1] ? 2 : pending[0] ? 1 : 0;
     wire [7:0] error_code=pending[2] ? 8'h33 : pending[1] ? 8'h31 : 8'h30;
-    wire send_ack=ack_queued && quiescent && !pending;
+    wire send_ack=ack_queued && quiescent && pending==0;
     assign valid=dl_up && ((off_queued && quiescent) || send_ack || |pending);
     assign packet=off_queued ? message_header(bdf,3,8'h19) :
                   send_ack ? message_header(bdf,5,8'h1b) : message_header(bdf,0,error_code);

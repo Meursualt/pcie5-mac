@@ -39,13 +39,13 @@ module pcie_phy_tx #(
     wire skip_due=|pending_skips && !stop_stream;
     wire first=offset==0;
     wire [12:0] interval=legacy ? 13'd1280 : 13'd5952; // 372 blocks
-    wire schedule=step && symbols==interval-B;
+    wire schedule=step && symbols==interval-13'(B);
     wire send_skip=skip_due && (training || (in_stream && grant_skip));
     wire [3:0] selected=need_exit ? OS_EIEOS :
         send_skip ? (gen>=4 && in_stream && next_control ? OS_CTL : OS_SKP) : request;
     wire short_set=legacy && (sent==OS_EIOS || sent==OS_FTS || sent==OS_SKP);
     wire last_word=legacy && sent==OS_DATA ? 1'b1 :
-                   short_set ? offset==4-B : offset==16-B;
+                   short_set ? offset==4'(4-B) : offset==4'(16-B);
     wire take_skip=step && first && send_skip && !need_exit;
     assign sent=first ? selected : current;
     assign block_offset=offset;

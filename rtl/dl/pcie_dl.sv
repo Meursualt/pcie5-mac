@@ -74,7 +74,7 @@ module pcie_dl #(
     always @* begin
         selected=rr;
         for (int i=2;i>=0;i--)
-            if (eligible[(rr+i)%3]) selected=2'((rr+i)%3);
+            if (eligible[(int'(rr)+i)%3]) selected=2'((int'(rr)+i)%3);
     end
     always_ff @(posedge clk) begin
         if (!rst_n || !link_up) begin rr<=0; priority_fc<=1; ack_age<=0; end

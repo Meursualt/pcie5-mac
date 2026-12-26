@@ -39,7 +39,10 @@ $config="build/$top.cfg"
         "defparam:$top.$($entry.Key)=$([int]$entry.Value)"
     }
 ) | Set-Content -LiteralPath $config -Encoding ascii
-& "$local/ivlpp.exe" -L @sources | & "$local/ivl.exe" "-C$config" "-C$local/vvp.conf" '--' '-'
+$preprocessed="build/$top.pp.sv"
+& "$local/ivlpp.exe" -L @sources > $preprocessed
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+& "$local/ivl.exe" "-C$config" "-C$local/vvp.conf" '--' $preprocessed
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 & vvp.exe -i "build/$top.vvp"
 exit $LASTEXITCODE

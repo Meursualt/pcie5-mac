@@ -23,8 +23,8 @@ module pcie_tx_framer #(
     localparam int B=PIPE_WIDTH/8, BYTES=LANES*B;
     localparam int FRAME=TLP_W+64;
     localparam int A=$clog2(FRAME/8+1);
-    wire [6:0] beat_bytes=link_width*B;
-    wire [8:0] block_left=(9'd16-block_offset)*link_width;
+    wire [6:0] beat_bytes=7'(link_width*B);
+    wire [8:0] block_left=(9'd16-9'(block_offset))*link_width;
     logic [FRAME-1:0] frame, shifter;
     logic [A-1:0] remaining;
     logic sending_dllp, in_eds;
@@ -34,13 +34,13 @@ module pcie_tx_framer #(
     wire [A-1:0] length=is_dllp ? 8 : A'((dwords+2)*4);
     wire [A-1:0] left=busy ? remaining : length;
     wire [FRAME-1:0] image=busy ? shifter : frame;
-    wire last=left<=beat_bytes;
+    wire last=left<=A'(beat_bytes);
     wire emit_eds=link_up && !legacy && pause_req && !busy &&
-                  (in_eds || (block_left>=4 && block_left<=beat_bytes+3));
+                  (in_eds || (block_left>=4 && block_left<=9'(beat_bytes)+9'd3));
     assign ready=link_up && step && !busy && !pause_req;
     assign sent_tlp=step && sending && last && !(busy ? sending_dllp : is_dllp);
     assign paused=link_up && step && pause_req &&
-                  (legacy ? (!busy || last) : (emit_eds && block_left==beat_bytes));
+                  (legacy ? (!busy || last) : (emit_eds && block_left==9'(beat_bytes)));
 
     always @* begin : pack
         logic [47:0] dl;
@@ -63,13 +63,13 @@ module pcie_tx_framer #(
             if (j<beat_bytes) begin
                 if (sending && j<left) begin
                     data[8*j+:8]=image[8*j+:8];
-                    data_k[j]=legacy && ((start && j==0) || j+1==left);
+                    data_k[j]=legacy && ((start && j==0) || A'(j+1)==left);
                 end else if (legacy && sending && link_width>=8 &&
-                             (j & ~(link_width-1))<left) begin
+                             (j & ~(int'(link_width)-1))<left) begin
                     data[8*j+:8]=PAD;
                     data_k[j]=1;
-                end else if (emit_eds && block_left-j<=4)
-                    data[8*j+:8]=EDS_TOKEN[8*(4-block_left+j)+:8];
+                end else if (emit_eds && int'(block_left)-j<=4)
+                    data[8*j+:8]=EDS_TOKEN[8*(4-int'(block_left)+j)+:8];
             end
         end
     end
@@ -78,7 +78,7 @@ module pcie_tx_framer #(
         else if (!link_up) begin remaining<=0; in_eds<=0; end
         else if (step) begin
             in_eds<=emit_eds && !paused;
-            if (sending) remaining<=last ? 0 : left-beat_bytes;
+            if (sending) remaining<=last ? 0 : left-A'(beat_bytes);
         end
     always_ff @(posedge clk)
         if (step && sending && !last) begin

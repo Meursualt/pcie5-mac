@@ -68,7 +68,7 @@ module pcie_requester #(
     wire cross_page={1'b0,req_addr[11:0]}+{req_len,2'b0}>4096;
     wire [10:0] limit_dw=11'd32<<(posted ? mps : mrrs);
     wire [6:0] need=req_op==MRD ? 7'((req_addr[5:2]+req_len+15)>>4) : 1;
-    wire has_space=reserved+queued+need<=CPL_DEPTH;
+    wire has_space=(Q+2)'(reserved)+(Q+2)'(queued)+(Q+2)'(need)<=(Q+2)'(CPL_DEPTH);
     wire have_retry=|(retry & ~expired);
     logic invalid;
     always @* begin
@@ -80,7 +80,7 @@ module pcie_requester #(
                         secondary_bus==0 || req_target[15:8]<secondary_bus ||
                         req_target[15:8]>subordinate_bus || (!type1 && req_target[7:3]!=0);
         else invalid=invalid || !ROOT_PORT || !io_enable || req_op>IO_WR ||
-                     req_len!=1 || req_addr<io_base || req_addr>io_limit;
+                     req_len!=1 || req_addr<64'(io_base) || req_addr>64'(io_limit);
     end
     always @* begin
         free_id=0; retry_id=0; timeout_id=0;
@@ -126,7 +126,7 @@ module pcie_requester #(
     wire final_part=status!=SC || !read_mem || words[id]==count;
     wire [6:0] next_lo={lo[6:2],2'b0}+7'(count*4);
     wire [12:0] covered={count,2'b0}-13'(lo[1:0]);
-    wire matched=tag<TAGS && busy[id] && swap16(cpl[79:64])==source[id];
+    wire matched=tag<10'(TAGS) && busy[id] && swap16(cpl[79:64])==source[id];
     wire bad_len=packet_dw(cpl[31:0])!=cpl_len || (has_data && count>(11'd32<<mps)) ||
                  (status==SC ? has_data==op[id][0] : has_data);
     wire wrong_data=has_data && (count>words[id] ||
@@ -168,7 +168,7 @@ module pcie_requester #(
                 if (cfg) cfg_packet[free_id]<=outbound[127:0];
             end
             for (int i=0;i<TAGS;i++)
-                if (allocate && free_id==i) age[i]<=0;
+                if (allocate && free_id==A'(i)) age[i]<=0;
                 else if (tick_us && busy[i] && !expired[i]) age[i]<=age[i]+1'b1;
             if (have_retry && tx_ready[1]) retry[retry_id]<=0;
             if (retry_cfg) retry[id]<=1;

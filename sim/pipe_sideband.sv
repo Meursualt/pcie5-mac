@@ -6,6 +6,7 @@ module pipe_sideband(
     output logic [7:0] p2m
 );
     bit [1:0] phase;
+    bit [1:0] group;
     bit [11:0] addr;
     bit commit, ack, fom, report, clear, waiting;
     bit [7:0] control0, control1, old0, old1;
@@ -16,6 +17,7 @@ module pipe_sideband(
     always @(posedge clk) begin
         if (!rst_n) begin
             phase<=0; ack<=0; fom<=0; report<=0; clear<=0; waiting<=0;
+            group<=0;
             left<=0; p2m<=0; control0<=0; control1<=0; old0<=0; old1<=0;
         end else begin
             case (phase)
@@ -27,13 +29,23 @@ module pipe_sideband(
                     phase<=0;
                     if (addr==0) control0<=m2p;
                     if (addr==1) control1<=m2p;
+                    if (addr<=1 && !commit) group[addr[0]]<=1;
                     if (commit) begin
+                        group<=0;
                         ack<=1;
                         if (addr==6 && m2p[0]) fom<=1;
                         if (addr<=1) begin
                             old0<=next0; old1<=next1;
-                            if (next0[0]!=old0[0] || next1!=old1) report<=1;
-                            else if (next0[2]) clear<=1;
+                            if (next0[0]!=old0[0] || next1!=old1) begin
+                                if (next0[0]!=old0[0] ? (addr!=0 || group!=2) :
+                                    (addr!=1 || group!=1)) $fatal(1,"margin commit order");
+                                if (next0[0] && next0[3:2]!=3) $fatal(1,"counters not cleared");
+                                if (!next0[0] && next0!=0) $fatal(1,"stop controls");
+                                report<=1;
+                            end else if (next0[2]) begin
+                                if (addr!=0 || group!=0 || next0[3]) $fatal(1,"error clear group");
+                                clear<=1;
+                            end
                         end
                     end
                 end

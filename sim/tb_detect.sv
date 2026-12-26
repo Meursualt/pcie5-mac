@@ -19,7 +19,7 @@ module tb_detect;
         .pipe_ready(1'b1),.detect_done,.detected,.rx_elec_idle(4'h0),.rx_valid(4'h0),
         .os_valid(4'b0),.inverted(4'b0),.ts2(4'b0),.link_pad(4'b0),.lane_pad(4'b0),
         .os_kind(16'b0),.run(16'b0),.idles(16'b0),.last_ts(320'b0),.finished(1'b0),
-        .stream_paused(1'b0),.sent(4'b0),.eq_accepted(4'b0),.state,.detect,.tx_enable,
+        .stream_paused(1'b0),.packet_start(1'b0),.sent(4'b0),.eq_accepted(4'b0),.state,.detect,.tx_enable,
         .active,.link_width);
 
     task automatic measure(input logic [3:0] mask);

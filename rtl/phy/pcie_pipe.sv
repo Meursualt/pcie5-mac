@@ -116,6 +116,7 @@ module pcie_pipe #(
                 end
             end
             REPORT: state <= IDLE;
+            default: state <= RESET;
         endcase
     end
 
@@ -123,7 +124,8 @@ module pcie_pipe #(
     // two header bits per block use one extra beat per 64 payload beats.
     wire [4:0] native_clk = {1'b0,rate} + (5'd2 - 5'(W));
     wire [4:0] floor_clk = (W == 2 && MIN_CLK == 1 && rate == 0) ? 5'd2 : 5'(MIN_CLK);
-    assign pclk_rate = native_clk < floor_clk ? floor_clk : native_clk;
+    if (MIN_CLK<=2-W) assign pclk_rate=native_clk;
+    else assign pclk_rate=native_clk<floor_clk ? floor_clk : native_clk;
     wire [3:0] throttle = 4'((5'd1 << (pclk_rate - native_clk)) - 1'b1);
     wire active = |enabled;
     assign tx_step = active && payload_slot;

@@ -36,8 +36,8 @@ module pcie_deskew #(
         wire [B-1:0] mask=keep[B*lane+:B];
         wire [A:0] n= $countones(mask);
         wire [A:0] used=level+n-(pop ? (A+1)'(B) : 0);
-        assign overflow[lane]=!clear && active[lane] && used>DEPTH;
-        assign available[lane]=level>=B;
+        assign overflow[lane]=!clear && active[lane] && used>(A+1)'(DEPTH);
+        assign available[lane]=level>=(A+1)'(B);
         assign head[lane]=mem[rp][9];
         assign resume_marker[lane]=mem[rp][10];
         for (genvar i=0;i<B;i++) begin : queue
@@ -68,7 +68,7 @@ module pcie_deskew #(
         data_out=0; k_out=0; p=0;
         for (int i=0;i<LANES;i++) begin
             if (i<link_width) begin
-                p=lane_base+(reversed ? link_width-1-i : i);
+                p=int'(lane_base)+(reversed ? int'(link_width)-1-i : i);
                 for (int j=0;j<B;j++) begin
                     data_out[8*(j*link_width+i)+:8]=lanes[8*(p*B+j)+:8];
                     k_out[j*link_width+i]=codes[p*B+j];

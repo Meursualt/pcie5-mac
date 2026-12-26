@@ -18,7 +18,7 @@ module pcie_ltssm #(
     input  logic [LANES-1:0] os_valid, inverted, ts2, link_pad, lane_pad,
     input  logic [LANES*4-1:0] os_kind, run, idles,
     input  logic [LANES*80-1:0] last_ts,
-    input  logic finished, stream_paused,
+    input  logic finished, stream_paused, packet_start,
     input  logic [3:0] sent,
     input  logic [LANES-1:0] eq_accepted,
     output logic [5:0] state,
@@ -62,14 +62,19 @@ module pcie_ltssm #(
         return base;
     endfunction
 
-    logic [5:0] next;
+    logic [5:0] next, exit_to, idle_target;
     logic [LANES-1:0] present, exits, trained, got_idle, speed_seen, pre_seen;
     logic [2:0] best_gen, stable_gen, change_to;
     logic speed_change, failed, need_eq, wait_gen1, received, idle_seen, retry_blocked;
-    logic bypass, initial_speed;
+    logic bypass, initial_speed, hot_confirmed, disabled_eios, disabled_idle;
+    logic idle_sds;
     logic [LANES-1:0] accepts_bypass;
     logic [1:0] preamble;
     logic [10:0] count, post_count;
+    logic [4:0] ts2_after_ts1;
+    logic saw_ts1;
+    logic [7:0] idle_retries;
+    logic idle_after_timeout;
     logic [21:0] ticks;
     logic [17:0] quiet;
     logic [5:0] prescale;
@@ -77,7 +82,7 @@ module pcie_ltssm #(
     wire legacy=gen<3;
     wire in_eq=state>=EQ0 && state<=EQ3;
     wire at_idle=state==CFG_IDLE || state==RC_IDLE;
-    wire driving=state==L0 || state==RC_EXIT || state==PM_EXIT;
+    wire driving=state==L0 || stop_stream;
     wire in_detect=state<=DET_REPEAT;
     wire sent_ts=finished && (sent==OS_TS1 || sent==OS_TS2);
     wire sent_idle=finished && sent==OS_DATA;
@@ -87,14 +92,14 @@ module pcie_ltssm #(
     logic [LANES-1:0] poll_good, poll_cfg, offer, numbered, confirmed, complete;
     logic [LANES-1:0] lock_ok, speed_peer, speed_cfg, ts_any, any_ts2, idle_ok;
     logic [LANES-1:0] ec0,ec1,ec2,ec3, no_extend, pre_req, disable_scr;
-    logic got_train, peer_disable, peer_reset, compliance, saw_idle;
+    logic got_train, peer_disable, peer_reset, reset_pair, peer_config, compliance, saw_idle;
     logic [4:0] shared_rates;
     always @* begin : qualify
         logic [79:0] t;
         logic [3:0] n, os;
         logic addr, both_pad, agree, ts1, change, all_eight;
         got_eios=0; got_train=0; peer_disable=0; peer_reset=0; compliance=0;
-        saw_idle=0; shared_rates=rate_mask(MAX_GEN[2:0]);
+        saw_idle=0; reset_pair=0; peer_config=0; shared_rates=rate_mask(MAX_GEN[2:0]);
         for (int i=0;i<LANES;i++) begin
             t=last_ts[80*i+:80]; n=run[4*i+:4]; os=os_kind[4*i+:4];
             ts1=!ts2[i]; change=t[39]; both_pad=link_pad[i] && lane_pad[i];
@@ -127,6 +132,10 @@ module pcie_ltssm #(
             if (active[i]) begin
                 if (ts1 && n>=2 && t[41]) peer_disable=1;
                 if (ts1 && n>=2 && t[40]) peer_reset=1;
+                if (ts1 && n>=2 && t[40] && agree) reset_pair=1;
+                if (ts1 && (state==RC_CONFIG ?
+                    (all_eight && !agree && (!change || (gen==1 && (MAX_GEN==1 || t[37:34]==0)))) :
+                    (n>=2 && lane_pad[i]))) peer_config=1;
                 if (idles[4*i+:4]!=0) saw_idle=1;
                 if (os_valid[i] && os==OS_EIOS) got_eios=1;
                 if (os_valid[i] && (os==OS_TS1 || os==OS_TS2 || os==OS_EIEOS)) got_train=1;
@@ -153,8 +162,8 @@ module pcie_ltssm #(
     wire speed_ok= &((speed_seen | speed_cfg) | ~active);
     wire tx_after_rx=received && finished && sent==OS_TS2;
     wire all_idle= &((got_idle | idle_ok) | ~active);
-    wire idle_complete=all_idle && idle_seen && sent_idle &&
-                       post_count+(legacy ? B : 16)>=16 && preamble==0;
+    wire idle_complete=!idle_after_timeout && all_idle && idle_seen && sent_idle &&
+                       post_count+(legacy ? 11'(B) : 11'd16)>=11'd16 && preamble==0;
     wire eq_ready= &(eq_accepted | ~active) && (gen==3 || &(no_extend | ~active));
     wire role_speed=ROOT_PORT && !retry_blocked && dl_active && capped!=gen &&
                     best_gen>1 && (initial_speed || !auto_speed_disable);
@@ -170,15 +179,51 @@ module pcie_ltssm #(
                           (gen==1 ? 32 : gen==2 ? 16 : gen==3 ? 37 : gen==4 ? 19 : 10);
 
     assign in_l0=state==L0;
-    assign stop_stream=state==RC_EXIT || state==PM_EXIT;
+    assign stop_stream=state==RC_EXIT || state==PM_EXIT || state==DIRECT_EXIT;
     assign capture_data=driving || at_idle || state==CFG_COMPLETE || state==RC_CONFIG ||
-                        (state==RC_LOCK && link_up);
+                        (state==RC_LOCK && link_up && !(&(ts_any | ~active)));
     assign target_power=in_detect || state==L1_IDLE || state==L2_IDLE ? 4'd2 : 4'd0;
     assign target_gen=in_detect ? 3'd1 : state==RC_SPEED ? next_rate : gen;
     assign detect=state==DET_ACTIVE || state==DET_REPEAT;
     assign clear_runs=state!=next && next!=CFG_LANE_ACCEPT && next!=CFG_COMPLETE &&
                       next!=RC_CONFIG && next!=RC_IDLE && next!=CFG_IDLE;
     assign reset_interval=(state==RC_CONFIG || state==CFG_COMPLETE) && rx_first && !received;
+
+    wire disable_sent=count>=(gen==2 ? 18 : 17);
+    wire ts2_sent=finished && sent==OS_TS2;
+    wire config_complete=all_trained && tx_after_rx && post_count>=15;
+    wire can_try_idle=!legacy && idle_retries!=8'hff;
+    wire local_direct=ROOT_PORT && (hot_reset || link_disable);
+    always @* begin
+        idle_target=RC_IDLE;
+        if (ROOT_PORT ? link_disable : peer_disable) idle_target=DISABLED;
+        else if (ROOT_PORT ? hot_reset : peer_reset) idle_target=HOT_RESET;
+        else if (peer_config) idle_target=CFG_WIDTH_START;
+    end
+    always_ff @(posedge clk) begin
+        if (!rst_n || state!=RC_IDLE) idle_sds<=0;
+        else if (sent==OS_SDS) idle_sds<=1;
+        if (!rst_n || next==DET_QUIET || (next==L0 && !legacy) || (in_l0 && packet_start))
+            idle_retries<=0;
+        else if (at_idle && next==RC_LOCK)
+            idle_retries<=legacy ? 8'hff : idle_retries+1'b1;
+        if (!rst_n) idle_after_timeout<=0;
+        else if (!at_idle) idle_after_timeout<=(next==RC_IDLE || next==CFG_IDLE) && !config_complete;
+        if (!rst_n) exit_to<=DET_QUIET;
+        else if (state==RC_IDLE && next==DIRECT_EXIT) exit_to<=idle_target;
+        if (!rst_n || state!=HOT_RESET) hot_confirmed<=0;
+        else if (reset_pair) hot_confirmed<=1;
+        if (!rst_n || state!=RC_CONFIG) begin saw_ts1<=0; ts2_after_ts1<=0; end
+        else begin
+            if (|(ts_any & ~ts2 & active)) saw_ts1<=1;
+            if (ts2_sent && saw_ts1 && ts2_after_ts1<16) ts2_after_ts1<=ts2_after_ts1+1'b1;
+        end
+        if (!rst_n || state!=DISABLED) begin disabled_eios<=0; disabled_idle<=0; end
+        else begin
+            if (got_eios) disabled_eios<=1;
+            if (disabled_eios && &(rx_elec_idle | ~active)) disabled_idle<=1;
+        end
+    end
 
     // A state change that replaces a training set takes effect at its
     // boundary. Electrical idle and PHY handshakes have their own exits.
@@ -226,15 +271,16 @@ module pcie_ltssm #(
                 else if (ticks>=125000) next=DET_QUIET;
             end
             CFG_COMPLETE: begin
-                if (all_trained && tx_after_rx && post_count>=15) next=CFG_IDLE;
-                else if (ticks>=125000) next=DET_QUIET;
+                if (config_complete) next=CFG_IDLE;
+                else if (ticks>=125000) next=can_try_idle ? CFG_IDLE : DET_QUIET;
             end
             CFG_IDLE, RC_IDLE: begin
-                if (state==RC_IDLE && (peer_reset || hot_reset)) next=HOT_RESET;
-                else if (state==RC_IDLE && (peer_disable || link_disable)) next=DISABLED;
+                if (state==RC_IDLE && idle_target!=RC_IDLE)
+                    next=!legacy && (idle_sds || sent==OS_SDS) ? DIRECT_EXIT : idle_target;
                 else if (idle_complete) next=L0;
-                else if (ticks>=125000) next=RC_LOCK;
+                else if (ticks>=125000) next=idle_retries==8'hff ? DET_QUIET : RC_LOCK;
             end
+            DIRECT_EXIT: if (stream_paused) next=exit_to;
             L0: begin
                 if (enter_sleep) next=PM_EXIT;
                 else if (got_train || recovery_req || role_speed || retrain ||
@@ -263,17 +309,18 @@ module pcie_ltssm #(
                 end
             end
             RC_CONFIG: begin
-                if (speed_abort) next=RC_EIOS;
+                if (peer_config && ts2_sent && ts2_after_ts1>=15) next=CFG_WIDTH_START;
+                else if (speed_abort) next=RC_EIOS;
                 else if (speed_change && speed_ok && tx_after_rx &&
                     post_count>=(legacy ? 31 : 127) && (gen>1 || agreed>1)) next=RC_EIOS;
-                else if (all_trained && tx_after_rx && post_count>=15 &&
+                else if (config_complete &&
                          (!speed_change || (gen==1 && agreed==1))) next=RC_IDLE;
-                else if (ticks>=3000000) next=DET_QUIET;
+                else if (ticks>=3000000) next=can_try_idle ? RC_IDLE : DET_QUIET;
             end
             RC_EIOS: if (finished && sent==OS_EIOS && (gen!=2 || count!=0)) next=RC_WAIT;
             RC_WAIT: begin
                 if (idle_seen || got_eios || (gen==1 && &(rx_elec_idle | ~active)) ||
-                    quiet>=infer_wait) next=RC_SPEED;
+                    quiet>=18'(infer_wait)) next=RC_SPEED;
                 else if (ticks>=3000000) next=DET_QUIET;
             end
             RC_SPEED: begin
@@ -300,12 +347,19 @@ module pcie_ltssm #(
                     next=RC_LOCK;
                 else if (ticks>=(ROOT_PORT ? 1500000 : 2000000)) next=RC_EIOS;
             end
-            HOT_RESET: if (ticks>=125000 && !hot_reset) next=DET_QUIET;
-            DISABLED: if (ticks>=125000 && !link_disable) next=DET_QUIET;
+            HOT_RESET: begin
+                if (ROOT_PORT && (hot_confirmed || reset_pair)) begin
+                    if (!hot_reset && sent_ts) next=DET_QUIET;
+                end else if (ticks>=125000 && !reset_pair) next=DET_QUIET;
+            end
+            DISABLED: if (disable_sent) begin
+                if (ROOT_PORT ? !link_disable : (disabled_idle && |(~rx_elec_idle & active)) ||
+                    (!disabled_eios && ticks>=125000)) next=DET_QUIET;
+            end
             POLL_COMPLIANCE: if (|(present & ~rx_elec_idle)) next=DET_QUIET;
             default: next=DET_QUIET;
         endcase
-        if (state>=CFG_WIDTH_START && state<=CFG_COMPLETE && (link_disable || peer_disable))
+        if (state==CFG_WIDTH_START && (ROOT_PORT ? link_disable : peer_disable))
             next=DISABLED;
         if (!enable) next=DET_QUIET;
     end
@@ -341,14 +395,17 @@ module pcie_ltssm #(
             end
             CFG_LANE_WAIT,CFG_LANE_ACCEPT: tx_enable=present;
             CFG_COMPLETE,RC_CONFIG: request=OS_TS2;
-            CFG_IDLE,RC_IDLE: request=preamble==2 ? OS_CTL : preamble==1 ? OS_SDS : OS_DATA;
-            L0,RC_EXIT,PM_EXIT: request=OS_DATA;
+            CFG_IDLE,RC_IDLE: begin
+                if (state==RC_IDLE && local_direct && !idle_sds) control[1:0]={link_disable,!link_disable};
+                else request=preamble==2 ? OS_CTL : preamble==1 ? OS_SDS : OS_DATA;
+            end
+            L0,RC_EXIT,PM_EXIT,DIRECT_EXIT: request=OS_DATA;
             RC_EIOS,PM_EIOS: request=OS_EIOS;
             HOT_RESET: control[0]=1;
             DISABLED: begin
                 control[1]=1;
                 if (count>=16) request=OS_EIOS;
-                if (count>=(gen==2 ? 18 : 17)) tx_enable='0;
+                if (disable_sent) tx_enable='0;
             end
             POLL_COMPLIANCE: tx_enable=present;
             default: ;
@@ -395,6 +452,9 @@ module pcie_ltssm #(
                     prescale<=0;
                     if (!(&ticks)) ticks<=ticks+1'b1;
                 end else prescale<=prescale+1'b1;
+                if (state==HOT_RESET && !ROOT_PORT && reset_pair && got_train) begin
+                    prescale<=0; ticks<=0;
+                end
                 if ((sent_ts || (finished && sent==OS_EIOS)) && !(&count)) count<=count+1'b1;
                 if (at_idle) begin
                     got_idle<=got_idle | idle_ok;
@@ -442,7 +502,7 @@ module pcie_ltssm #(
                 link_id<=last_ts[80*first(offer)+8+:8];
             if (state!=CFG_LANE_WAIT && next==CFG_LANE_WAIT) begin
                 active<=group;
-                reversed<=!ROOT_PORT && width>1 && last_ts[80*base+16+:8]==width-1;
+                reversed<=!ROOT_PORT && width>1 && last_ts[80*base+16+:8]==8'(width)-1'b1;
             end
             if (state==CFG_COMPLETE && next==CFG_IDLE) begin
                 link_up<=1;
@@ -450,6 +510,7 @@ module pcie_ltssm #(
                 disable_scramble<=legacy && &(disable_scr | ~active);
                 for (int i=0;i<LANES;i++) seed_index[3*i+:3]<=lane_id[8*i+:3];
             end
+            if (state==RC_CONFIG && next==RC_IDLE && config_complete) best_gen<=common;
             if (next==HOT_RESET || next==DISABLED || next==L2_IDLE) link_up<=0;
             if (next==L0) stable_gen<=gen;
             if (state==L0 && next==RC_EXIT) begin
@@ -462,6 +523,7 @@ module pcie_ltssm #(
                 speed_change<=1;
                 if (!ROOT_PORT) proposed_gen<=common;
             end
+            if (next==CFG_WIDTH_START) speed_change<=0;
             if (next==RC_EIOS) begin
                 if (state!=RC_EIOS) begin
                     failed<=fallback;

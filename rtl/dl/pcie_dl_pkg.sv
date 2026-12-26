@@ -56,7 +56,7 @@ package pcie_dl_pkg;
         logic [9:0] dwords;
         dwords={dw0[17:16],dw0[31:24]};
         if (!dw0[6]) return 0;
-        if (!dwords) return 256;
-        return (11'(dwords)+3)>>2;
+        if (dwords==0) return 256;
+        return 9'((11'(dwords)+11'd3)>>2);
     endfunction
 endpackage

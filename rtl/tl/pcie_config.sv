@@ -163,14 +163,14 @@ module pcie_config #(
             12'h1e4: if (MAX_GEN>=4) rdata={15'b0,dl_active && gen>=4,16'b0};
             default: begin
                 for (int i=0;i<LANES;i++) begin
-                    if (MAX_GEN>=3 && offset==12'h12c+4*(i/2))
+                    if (MAX_GEN>=3 && offset==12'h12c+12'(4*(i/2)))
                         rdata[(i%2)*16+:16]=ROOT_PORT ? 16'h0404 :
                             {4'b0,trained_presets[12*i+:4],8'b0};
-                    if (MAX_GEN>=4 && offset==12'h180+4*(i/4))
+                    if (MAX_GEN>=4 && offset==12'h180+12'(4*(i/4)))
                         rdata[(i%4)*8+:8]=ROOT_PORT ? 8'h44 : {trained_presets[12*i+4+:4],4'b0};
-                    if (MAX_GEN>=5 && offset==12'h1c0+4*(i/4))
+                    if (MAX_GEN>=5 && offset==12'h1c0+12'(4*(i/4)))
                         rdata[(i%4)*8+:8]=ROOT_PORT ? 8'h44 : {trained_presets[12*i+8+:4],4'b0};
-                    if (MAX_GEN>=4 && offset==12'h1e8+4*i)
+                    if (MAX_GEN>=4 && offset==12'h1e8+12'(4*i))
                         rdata={margin_status[i*16+:16],margin_control[i*16+:16]};
                 end
             end
@@ -184,7 +184,7 @@ module pcie_config #(
             if (offset==12'h1a8 && MAX_GEN==5) disable_bypass<=merged[0];
             if (offset==12'h090) begin
                 link_ctl2[15:4]<=merged[15:4];
-                if (merged[3:0]>=1 && merged[3:0]<=MAX_GEN) link_ctl2[3:0]<=merged[3:0];
+                if (merged[3:0]>=1 && merged[3:0]<=4'(MAX_GEN)) link_ctl2[3:0]<=merged[3:0];
             end
         end
     end
@@ -280,7 +280,7 @@ module pcie_config #(
                     12'h124: if (ROOT_PORT && MAX_GEN>=3) force_eq<=merged[0];
                     default: if (MAX_GEN>=4 && gen>=4 && dl_active)
                         for (int i=0;i<LANES;i++)
-                            if (offset==12'h1e8+4*i) margin_control[16*i+:16]<=merged[15:0] & 16'hff7f;
+                            if (offset==12'h1e8+12'(4*i)) margin_control[16*i+:16]<=merged[15:0] & 16'hff7f;
                 endcase
             end
         end

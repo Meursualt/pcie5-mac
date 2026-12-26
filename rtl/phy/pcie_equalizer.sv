@@ -47,7 +47,7 @@ module pcie_equalizer #(
     wire match_phase=run>=2 && !ts2 && ts[49:48]==phase;
     wire [3:0] requested=ts[54:51];
     wire [5:0] pre=ts[61:56], main=ts[69:64], post=ts[77:72];
-    wire legal=pre<=FS/4 && 8'(pre)+main+post==FS && main>=8'(pre)+post+LF;
+    wire legal=pre<=FS/4 && 8'(pre)+8'(main)+8'(post)==8'(FS) && 8'(main)>=8'(pre)+8'(post)+8'(LF);
     wire supported=ts[55] ? requested<=10 : legal;
     wire [7:0] hint=gen<3 ? ts[55:48] : ts[63:56];
     logic [3:0] preset, initial_preset, trial;

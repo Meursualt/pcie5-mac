@@ -24,7 +24,7 @@
 - EP 使用一个 64 位、可预取、默认 4 KiB 的 BAR0。RP 用本地 `csr_*` 访问 Type 1 配置空间，`csr_addr` 为字节偏移，读为组合逻辑，按 `csr_be` 同步写。先设置总线号和转发窗口，再发下游请求。
 - 对小于一页的 BAR，检查请求的首尾地址。越过 BAR 但仍位于同一页的访问按 UR 处理，应用端不会收到局部写入。跨 4 KiB 页的请求按 Malformed TLP 处理。
 - 应用接收 `mem_*` 请求，`mem_addr` 是完整地址。内存写在握手时生效。读或 I/O 写的应答走 `mem_rsp_*`，一次只等待一份应答，`mem_abort` 表示中止。长度超过自然 128 B 边界的读会分多次请求应用。应用等待应答时仍应接收独立的内存写。
-- EP 的 `irq_valid/irq_ready` 触发单向量 MSI。RP 在 `mem_*` 接收这笔内存写。RP 的 `root_irq` 汇总 PME、带宽和 INTx，`system_error` 对应 Root Control 中允许上报的错误。配置状态位支持写 1 清除。
+- EP 的 `irq_valid/irq_ready` 触发单向量 MSI。RP 在 `mem_*` 接收这笔内存写。`system_error` 对应 Root Control 中允许上报的错误。
 - RP 发出 `turn_off` 后，两端在相应关机消息生效时停止接受新请求及 MSI。应用可在关机确认前结束已接受的读应答。
 - PCI Express EP 收到 MRdLk 时，以 CplLk 与 UR 状态结束请求，保留剩余字节数和首字节地址。当前实现未通告 AtomicOp 执行能力。合法原子请求返回 UR，字节数按单个操作数计算，错位请求按 Malformed TLP 处理。依据为 Base 5.0 §2.2.7、§2.2.9、§2.3.1.1 和 §6.5。
 - 按 §2.3.1 的 10 μs 限制，EP 应用需及时接受 Posted 写，或由系统约束发送时机，保证正常工作时每个请求在规定时间内获接收并释放相应额度。
@@ -33,7 +33,13 @@
 
 按 Base 5.0 §2.9，EP 在 DL_Down 时清空事务状态和非粘滞配置，应用同步终止对应上下文。RP 保留自身配置，使用事先预留的返回缓存向本地应用交付未完成请求的 UR 状态。已入队的返回结果仍可读取。断链期间提交的有效 Non-Posted 请求也由本地返回 UR，Posted 写以 `req_error` 结束。若断链时有正在进行的 PME_Turn_Off，RP 将它作为已确认处理。
 
-RP 采用板上固定连接。Slot Status 的 Presence Detect State 恒为 1，DLL 活动状态变化会置位配置偏移 078h 的第 24 位，写 1 清除。第 12 位控制该事件是否触发 `root_irq`。EP 的 Device Control 2 位于 088h，置位第 4 位会暂停完成超时检测，清零后仍在途的请求从头计时。
+RP 采用板上固定连接。Slot Status 的 Presence Detect State 恒为 1，DLL 活动状态变化会置位配置偏移 078h 的第 24 位，写 1 清除。第 12 位控制该事件是否触发本地中断。EP 的 Device Control 2 位于 088h，置位第 4 位会暂停完成超时检测，清零后仍在途的请求从头计时。
+
+RP 对 PME、DLL 活动状态变化、两种带宽变化和各代均衡请求分别记录待处理中断，使用同一个向量。
+
+- 传统模式下，`root_irq` 汇总本地 INTA 与下游的 `intx[3:0]`。Command[10] 屏蔽本地 INTA，Status[3] 仍显示本地待处理状态。下游 INTx 引脚独立转发。
+- 配置 054h、058h 的 64 位地址与 05Ch 的 16 位消息数据后，将 050h 的第 16 位置 1。每个新启用且待处理的源或已启用源的新事件触发 `root_msi_write`，同拍多源合并。主机按每拍可接受一笔写接入，消息数据高 16 位补零。软件写 1 清除当前 PME 后，排队的下一条 PME 可立即触发新通知。
+- `tb_tl` 核对屏蔽、转发、不同事件同时挂起、连续 PME 与断链和重连期间的本地 MSI。`tb_controller` 的 `N=2 G=5 REVERSE=1 BOOT_SPEED=1 MANAGE=6` 检查自主升速和软件降速分别产生一笔主机 MSI。
 
 `tb_disconnect` 在 8 个 Tag 被占用时触发断链，检查每个请求只返回一次 UR、快速重连、断链期间的请求、关机握手、EP 复位和超时开关。
 

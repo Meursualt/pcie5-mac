@@ -50,6 +50,7 @@ module tb_controller #(
     bit [1:0] flipped;
     int bad_packets, bad_controls, naks, timeouts, replays, duplicates, accepted_writes;
     int interruptions;
+    int root_vectors;
     bit [1:0] saw_control;
     int eq_entries[2];
     always #5 clk=!clk;
@@ -65,6 +66,9 @@ module tb_controller #(
         wire [L*W-1:0] data;
         wire [L*K-1:0] keys;
         wire [L*2-1:0] header;
+        wire root_msi_write;
+        wire [63:0] root_msi_address;
+        wire [31:0] root_msi_data;
         assign detect[p]=PINS'(det)<<S;
         assign tx_idle[p]=~(PINS'({~idle})<<S);
         assign tx_valid[p]=PINS'(send)<<S;
@@ -183,8 +187,14 @@ module tb_controller #(
             .mem_valid,.mem_write,.mem_ready,.mem_addr,.mem_len,.mem_first_be,.mem_last_be,
             .mem_wdata,.mem_rsp_valid,.mem_abort(1'b0),.mem_rsp_ready,.mem_rdata,
             .irq_valid(irq && p==1),.irq_ready(irq_ready[p]),.root_irq(root_irq[p]),.turn_off(turn_off && p==0),
+            .root_msi_write,.root_msi_address,.root_msi_data,
             .turn_off_ack(ack[p]),.bdf(bdf[p]),.bar0(bar0[p]),.errors(errors[p]));
         always @(posedge clk) begin
+            if (root_msi_write) begin
+                if (p!=0 || MANAGE!=6 || root_msi_address!==64'h1_fee01000 || root_msi_data!==32'hcafe)
+                    $fatal(1,"root vector delivery");
+                root_vectors++;
+            end
             if (p==0 && BOOT_SPEED!=0 && stage==0) begin
                 if (state[p]==POLL_ACTIVE && dut.phy.rates[5:1]!=rate_mask(RP_MAX))
                     $fatal(1,"Polling did not advertise full capabilities");
@@ -413,13 +423,18 @@ module tb_controller #(
             end
             $display("PASS PIPE errors: TLP corruption, NAK, lost ACK, timeout, duplicate filtering, exact write count");
         end
-        if (MANAGE==5) begin
+        if (MANAGE==5 || MANAGE==6) begin
             stage=18;
+            if (MANAGE==6) begin
+                csr(12'h054,32'hfee01000); csr(12'h058,1);
+                csr(12'h05c,32'hcafe); csr(12'h050,32'h10000);
+            end
             csr(12'h070,32'hc0000800);
             csr(12'h090,FASTEST);
             wait(&l0 && gen[0]==FASTEST && gen[1]==FASTEST); @(negedge clk);
             csr_addr=12'h070; #1;
-            if (!root_irq[0] || csr_rdata[0][31:30]!=2) $fatal(1,"autonomous speed event");
+            if (root_irq[0]!==(MANAGE==5) || csr_rdata[0][31:30]!=2 || root_vectors!=(MANAGE==6))
+                $fatal(1,"autonomous speed event");
             @(negedge clk);
             csr(12'h070,32'h80000400);
             if (root_irq[0]) $fatal(1,"autonomous status clear");
@@ -427,7 +442,8 @@ module tb_controller #(
             csr(12'h070,32'h420);
             if (!csr_rdata[0][27]) $fatal(1,"training not pending");
             wait(&l0 && gen[0]==1 && gen[1]==1); repeat(2) @(negedge clk);
-            if (!root_irq[0] || csr_rdata[0][31:30]!=1 || csr_rdata[0][27])
+            if (root_irq[0]!==(MANAGE==5) || csr_rdata[0][31:30]!=1 || csr_rdata[0][27] ||
+                root_vectors!=(MANAGE==6 ? 2 : 0))
                 $fatal(1,"directed speed event");
             csr(12'h070,32'h40000000);
             if (root_irq[0]) $fatal(1,"directed status clear");

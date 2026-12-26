@@ -20,11 +20,18 @@ module tl_events #(parameter bit ROOT=0)(input logic clk,output logic done);
     wire rsp_valid, rsp_poisoned;
     wire [1023:0] rsp_data;
     wire [2:0] rsp_status;
+    wire root_msi_write;
+    wire [63:0] root_msi_address;
+    wire [31:0] root_msi_data;
+    bit [1:0] bw_event;
+    bit [2:0] eq_event;
+    bit connected=1;
     pcie_tl #(.ROOT_PORT(ROOT),.LANES(1)) dut(
-        .clk,.rst_n,.tick_us(1'b0),.link_up(1'b1),.dl_active(1'b1),.dl_up(1'b1),.outstanding,
-        .state(pcie_pkg::L0),.gen(3'd5),.link_width(5'd1),.tx_precode(1'b0),.feature_valid(1'b0),
+        .clk,.rst_n,.tick_us(1'b0),.link_up(connected),.dl_active(connected),.dl_up(connected),.outstanding,
+        .state(connected ? pcie_pkg::L0 : pcie_pkg::DET_QUIET),
+        .gen(3'd5),.link_width(5'd1),.tx_precode(1'b0),.feature_valid(1'b0),
         .eq_status(12'hfff),.retimers(2'b0),.remote_features(23'd0),.lane_error(1'b0),
-        .eq_event(3'd0),.enhanced_rx(2'd0),.bw_event(2'd0),.gen2_deemphasis(1'b0),
+        .eq_event,.enhanced_rx(2'd0),.bw_event,.gen2_deemphasis(1'b0),
         .parity_error(1'b0),.first_parity_error(1'b0),.second_parity_error(1'b0),
         .trained_presets(12'h444),.margin_status(16'h9c38),
         .correctable,.fatal_error,.tx_valid,.tx_ready,.tx_tlp,.rx_tlp_valid,.rx_ready,
@@ -33,6 +40,7 @@ module tl_events #(parameter bit ROOT=0)(input logic clk,output logic done);
         .req_cookie(16'd0),.req_len(11'd1),.req_first_be(4'hf),.req_last_be(4'h0),
         .req_data(1024'hfeedface),.req_ready,.req_error,.rsp_ready(1'b1),.mem_ready(1'b1),
         .rsp_valid,.rsp_data,.rsp_status,.rsp_poisoned,.errors,
+        .root_msi_write,.root_msi_address,.root_msi_data,
         .mem_rsp_valid,.mem_rdata(1024'd0),.mem_abort,.irq_valid,
         .irq_ready,.root_irq,.system_error,.intx,.turn_off,.turn_off_ack,.bdf);
 
@@ -139,6 +147,50 @@ module tl_events #(parameter bit ROOT=0)(input logic clk,output logic done);
         rx_tlp[22]=0; rx_tlp[12]=1; accept_rx(1,4);
         if (dut.slot_power!==10'h25a) $fatal(1,"invalid TC slot power");
     endtask
+    task automatic local_write;
+        if (!root_msi_write || root_irq || root_msi_address!==64'h1_fee01234 ||
+            root_msi_data!==32'h00000abc || tx_valid[0])
+            $fatal(1,"root MSI strobe, address or routing");
+        @(negedge clk);
+        if (root_msi_write) $fatal(1,"level triggered MSI");
+    endtask
+    task automatic rp_interrupts;
+        post(message_header(16'h0100,0,8'h18));
+        if (!root_irq || root_msi_write) $fatal(1,"missing port INTA");
+        config_access(4,1,32'h446);
+        if (root_irq) $fatal(1,"Interrupt Disable");
+        config_access(4,0,32'h00180446);
+        post(message_header(16'h0100,4,8'h20));
+        if (!root_irq || intx!=1) $fatal(1,"masked forwarded INTx");
+        post(message_header(16'h0100,4,8'h24));
+        config_access(12'h054,1,32'hfee01234); config_access(12'h058,1,1);
+        config_access(12'h05c,1,32'habc); config_access(12'h050,1,32'h10000);
+        local_write();
+        config_access(4,0,32'h00100446);
+        post(message_header(16'h0200,0,8'h18));
+        if (root_msi_write) $fatal(1,"premature queued PME");
+        config_access(12'h080,1,32'h10000); local_write();
+        config_access(12'h080,0,32'h10200);
+        // A new source must get its edge while PME remains active.
+        config_access(12'h070,1,32'hc00);
+        bw_event=1; @(negedge clk); bw_event=0; local_write();
+        bw_event=2; @(negedge clk); bw_event=0; local_write();
+        config_access(12'h124,1,2);
+        eq_event=1; @(negedge clk); eq_event=0; local_write();
+        eq_event=4; @(negedge clk); eq_event=0; local_write();
+        config_access(12'h078,1,32'h1000); local_write();
+        config_access(12'h078,1,32'h01001000);
+        connected=0; tx_ready=0;
+        @(negedge clk); local_write();
+        config_access(12'h078,1,32'h01001000);
+        connected=1; tx_ready=7;
+        @(negedge clk); local_write();
+        config_access(12'h078,1,32'h01000000);
+        config_access(12'h070,1,32'hc0000000);
+        config_access(12'h124,1,0); config_access(12'h080,1,32'h10000);
+        config_access(12'h050,1,0); config_access(4,1,32'h46);
+        if (root_msi_write || root_irq) $fatal(1,"root interrupt persisted");
+    endtask
     initial begin
         logic [127:0] h;
         done=0; repeat(2) @(negedge clk); rst_n=1;
@@ -148,8 +200,9 @@ module tl_events #(parameter bit ROOT=0)(input logic clk,output logic done);
         if (ROOT) begin
             config_access(12'h01c,0,32'h800001f1);
             config_access(12'h03c,1,32'h10000);
-            config_access(12'h03c,0,32'h10000);
+            config_access(12'h03c,0,32'h10100);
             config_access(12'h07c,1,15);
+            rp_interrupts();
             rp_errors();
             post(message_header(16'h0100,4,8'h22));
             if (intx!==4 || !root_irq) $fatal(1,"assert INTC");

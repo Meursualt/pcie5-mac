@@ -21,7 +21,7 @@ module cfg_scenario #(parameter bit ROOT=0, parameter int N=16, MAX_GEN=5)
         .clk,.rst_n,.state,.write,.addr,.be,.wdata,.hot_reset,.target_id(16'h4200),.rdata,
         .gen(3'(MAX_GEN)),.link_width(5'(N)),.link_up(1'b1),.dl_up,.dl_active,
         .tx_precode(1'b0),.eq_status(12'hfff),.retimers(2'b11),.lane_error({N{1'b0}}),
-        .eq_event(3'd0),.enhanced_rx(2'd0),.bw_event,.bw_irq,.gen2_deemphasis(1'b0),
+        .eq_event(3'd0),.enhanced_rx(2'd0),.bw_event,.legacy_irq(bw_irq),.gen2_deemphasis(1'b0),
         .parity_error,.trained_presets({N{12'h444}}),.feature_valid(1'b1),
         .first_parity_error({N{1'b0}}),.second_parity_error({N{1'b0}}),
         .transactions_pending(1'b0),.remote_features(23'd1),.errors,.margin_status({N{16'h1809}}),

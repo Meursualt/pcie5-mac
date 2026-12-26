@@ -22,7 +22,8 @@
 2. 按物理通道编号连接 `tx_*`、`rx_*`、`m2p`、`p2m`。低位切片属于通道 0。较低字节在链路上先发送。每条消息总线宽 8 位。切频由外部时钟电路配合 `clock_request` 与 `clock_switched` 完成，详情见[物理层](phy.md)。
 3. 等待 `dl_active`、`in_l0` 和实际协商的 `gen`、`link_width` 满足系统要求。刚从 Detect 建链时会先到 Gen1。应用使用同一 PCLK 下的 [请求、应答和访存通道](transaction.md)。`errors[3:0]` 从高到低依次表示不支持的请求、致命、非致命和可纠正错误事件，软件可读 Device Status。
 4. RP 经本地 CSR 设置总线号、转发窗口、命令寄存器，再经配置事务读设备标识、探测并设置 BAR、使能内存访问和总线主控。示例见 [tb_controller](../sim/tb_controller.sv)。
-5. 使用 PMCSR 进入 D3hot 时，EP 发送配置写完成，等待信用和确认后请求 L1。RP 以 PM_Request_Ack 响应。L1 保留链路层状态。新请求或 `wake` 触发唤醒。RP 用 `turn_off` 发起关机并等待 `turn_off_ack`，两端完成 L2/L3 Ready 握手后才由平台处理主电源与时钟。
+5. RP 自身的 MSI 送到主机的中断接收器。每个 `root_msi_write` 为高的 PCLK 上升沿，接收器采样 `root_msi_address` 和 `root_msi_data`，连续两拍代表两笔写。设备发往主机的 MSI 则由 `mem_*` 接口接收。详见[中断与状态](transaction.md)。
+6. 使用 PMCSR 进入 D3hot 时，EP 发送配置写完成，等待信用和确认后请求 L1。RP 以 PM_Request_Ack 响应。L1 保留链路层状态。新请求或 `wake` 触发唤醒。RP 用 `turn_off` 发起关机并等待 `turn_off_ack`，两端完成 L2/L3 Ready 握手后才由平台处理主电源与时钟。
 
 ## PHY 要求
 

@@ -70,6 +70,9 @@ module pcie_tl #(
     input  logic [W-1:0] mem_rdata,
     input  logic irq_valid,
     output logic irq_ready, root_irq, system_error,
+    output logic root_msi_write,
+    output logic [63:0] root_msi_address,
+    output logic [31:0] root_msi_data,
     output logic [3:0] intx,
     input  logic turn_off,
     output logic turn_off_ack,
@@ -98,7 +101,7 @@ module pcie_tl #(
     wire [127:0] msg;
     wire [2:0] remote_errors;
     wire [15:0] pme_id;
-    wire pme, pme_irq, pme_full, bw_irq, link_change_irq, eq_irq, completer_busy, rq_can_take;
+    wire pme, pme_full, legacy_irq, completer_busy, rq_can_take;
     wire hold_pme=ROOT_PORT && pme_full && rx_tlp[7:0]==8'h30 && rx_tlp[63:56]==8'h18 &&
                   rx_tlp[14:12]==0 && rx_dwords[10:0]==packet_dw(rx_tlp[31:0]);
     wire [1:0] request_ready;
@@ -131,7 +134,11 @@ module pcie_tl #(
     assign report[2]=errors[2] && (report_enable[2] || serr_enable);
     wire sent_serr=serr_enable && send_msg && tx_ready[0] &&
                    (msg[63:56]==8'h31 || msg[63:56]==8'h33);
-    assign root_irq=ROOT_PORT && (pme_irq || bw_irq || link_change_irq || eq_irq || |intx);
+    // Local Root Port MSI writes target the host interrupt fabric.
+    // Forwarded INTx pins are independent of the port's own masking.
+    assign root_irq=ROOT_PORT && (legacy_irq || |intx);
+    assign root_msi_address=ROOT_PORT ? msi_address : 0;
+    assign root_msi_data=ROOT_PORT ? {16'b0,msi_data} : 0;
     assign csr_rdata=ROOT_PORT ? cfg_rdata : 0;
 
     pcie_config #(.ROOT_PORT(ROOT_PORT),.LANES(LANES),.MAX_GEN(MAX_GEN),

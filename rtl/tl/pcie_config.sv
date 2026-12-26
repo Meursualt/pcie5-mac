@@ -22,7 +22,6 @@ module pcie_config #(
     input  logic [2:0] eq_event,
     input  logic [1:0] enhanced_rx, bw_event,
     input  logic gen2_deemphasis,
-    output logic eq_irq,
     input  logic [1:0] retimers,
     input  logic [LANES-1:0] lane_error, parity_error,
     input  logic [LANES-1:0] first_parity_error, second_parity_error,
@@ -33,7 +32,7 @@ module pcie_config #(
     input  logic rx_poison, rx_poison_cpl, signaled_ca, received_ca, received_ur, sent_serr, pme,
     input  logic [15:0] pme_id,
     input  logic [2:0] remote_errors, report,
-    output logic pme_irq, pme_full, system_error,
+    output logic pme_full, system_error, legacy_irq, root_msi_write,
     input  logic [LANES*16-1:0] margin_status,
     input  logic [9:0] slot_power,
     output logic [LANES*16-1:0] margin_control,
@@ -48,7 +47,7 @@ module pcie_config #(
     output logic force_eq, disable_bypass, enter_compliance, modified_compliance, compliance_sos,
     output logic [3:0] compliance_preset,
     output logic [2:0] tx_margin,
-    output logic select_deemphasis, auto_speed_disable, bw_irq, link_change_irq,
+    output logic select_deemphasis, auto_speed_disable,
     output logic msi_enable,
     output logic [63:0] msi_address,
     output logic [15:0] msi_data
@@ -71,7 +70,6 @@ module pcie_config #(
     logic eq_irq_enable, eq_phase_q;
     wire first_phase=state==(ROOT_PORT ? EQ1 : EQ0);
     wire [2:0] clear_eq=first_phase && !eq_phase_q ? 3'd1<<(gen-3) : 0;
-    assign eq_irq=eq_irq_enable && |eq_requests;
     logic was_l0, retrain_busy;
     logic active_q, active_changed, notify_change;
     logic [3:0] root_control;
@@ -82,7 +80,6 @@ module pcie_config #(
         received_ur,received_ca,signaled_ca,2'b0,
         rx_poison_cpl && (ROOT_PORT ? bridge_parity : command[6]),8'b0};
     assign pme_full=pme_pending;
-    assign pme_irq=pme_status && root_control[3];
     // Base 5.0 Fig. 6-3. Secondary errors pass the bridge forwarding
     // gate first. Device Status records locally detected errors only.
     wire [2:0] forwarded=bridge_serr ? remote_errors &
@@ -118,14 +115,29 @@ module pcie_config #(
     assign modified_compliance=link_ctl2[10];
     assign compliance_sos=link_ctl2[11];
     assign compliance_preset=link_ctl2[15:12];
-    assign bw_irq=|(bandwidth & link_ctl[11:10]);
-    assign link_change_irq=active_changed && notify_change;
+    wire [2:0] clear_request={offset==12'h1ac && clear_bits[4],
+        offset==12'h16c && clear_bits[4],offset==12'h090 && clear_bits[21]};
+    wire [1:0] clear_bandwidth=offset==12'h070 ? clear_bits[31:30] : 0;
+    wire clear_change=offset==12'h078 && clear_bits[24];
+    wire clear_pme=offset==12'h080 && clear_bits[16];
+    // One vector, independent edges. Clearing a queued PME can expose
+    // the next requester without a low cycle on the status bit.
+    wire [6:0] causes={eq_requests & {3{eq_irq_enable}},bandwidth & link_ctl[11:10],
+                       active_changed && notify_change,pme_status && root_control[3]};
+    logic [6:0] previous_causes;
+    wire int_pending=ROOT_PORT && !msi_enable && |causes;
+    assign legacy_irq=int_pending && !command[10];
+    assign root_msi_write=ROOT_PORT && msi_enable && |(causes & ~previous_causes);
+    always_ff @(posedge clk)
+        if (!rst_n || hot_reset || !msi_enable) previous_causes<=0;
+        else previous_causes<=causes & ~{clear_request | clear_eq,clear_bandwidth,clear_change,clear_pme};
 
     always @* begin
         rdata=0;
         case (offset)
             12'h000: rdata={DEVICE_ID,VENDOR_ID};
-            12'h004: rdata={16'h0010 | (ROOT_PORT ? {1'b0,primary_serr,14'b0} : pci_status),command};
+            12'h004: rdata={16'h0010 | (ROOT_PORT ?
+                {1'b0,primary_serr,10'b0,int_pending,3'b0} : pci_status),command};
             12'h008: rdata={ROOT_PORT ? 24'h060400 : CLASS_CODE,8'h01};
             12'h00c: rdata=ROOT_PORT ? 32'h00010000 : 0;
             12'h010: if (!ROOT_PORT) rdata=bar0[31:0] | 32'hc;
@@ -138,7 +150,8 @@ module pcie_config #(
             12'h028: if (ROOT_PORT) rdata=pref_upper_base;
             12'h02c: rdata=ROOT_PORT ? pref_upper_limit : {DEVICE_ID,VENDOR_ID};
             12'h034: rdata=32'h40;
-            12'h03c: rdata={9'b0,bridge_reset,3'b0,isa_enable,bridge_serr,bridge_parity,8'b0,interrupt_line};
+            12'h03c: rdata={9'b0,bridge_reset,3'b0,isa_enable,bridge_serr,bridge_parity,
+                           7'b0,ROOT_PORT,interrupt_line};
             // PCI Power Management v3, D0 and D3hot, No_Soft_Reset.
             12'h040: rdata=ROOT_PORT ? 32'h48135001 : 32'h00135001;
             12'h044: rdata={23'b0,pme_enable,4'b0,1'b1,1'b0,{2{d3hot}}};
@@ -207,8 +220,7 @@ module pcie_config #(
         end
         else begin
             eq_phase_q<=first_phase;
-            eq_requests<=(eq_requests & ~clear_eq & ~{offset==12'h1ac && clear_bits[4],
-                         offset==12'h16c && clear_bits[4],offset==12'h090 && clear_bits[21]}) | eq_event;
+            eq_requests<=(eq_requests & ~clear_eq & ~clear_request) | eq_event;
             lane_status<=(lane_status & ~(offset==12'h128 ? clear_bits[LANES-1:0] : '0)) |
                          lane_error | (gen==3 ? parity_error : '0);
             local_parity<=(local_parity & ~(offset==12'h170 ? clear_bits[LANES-1:0] : '0)) |
@@ -265,8 +277,8 @@ module pcie_config #(
                 else if (offset==12'h004 && clear_bits[30]) primary_serr<=0;
                 active_q<=dl_active;
                 if (dl_active!=active_q) active_changed<=1;
-                else if (offset==12'h078 && clear_bits[24]) active_changed<=0;
-                if (offset==12'h080 && clear_bits[16]) begin
+                else if (clear_change) active_changed<=0;
+                if (clear_pme) begin
                     pme_status<=pme_pending || pme;
                     pme_pending<=pme_pending && pme;
                     if (pme_pending) pme_source<=next_pme;
@@ -283,7 +295,7 @@ module pcie_config #(
                 retrain<=0;
                 retrain_busy<=dl_up;
             end else if (trained || !dl_up) retrain_busy<=0;
-            if (BW) bandwidth<=(bandwidth & ~(offset==12'h070 ? clear_bits[31:30] : 2'b0)) |
+            if (BW) bandwidth<=(bandwidth & ~clear_bandwidth) |
                 (dl_up ? (bw_event | {1'b0,trained && retrain_busy}) : 2'b0);
             if (write) begin
                 if (!ROOT_PORT) bdf<={target_id[15:3],3'b000};

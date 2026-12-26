@@ -104,6 +104,15 @@
 
 不同物理通道数也可配对。数字通道模型中，Gen5 ×2 RP 与 Gen4 ×1 EP 反接后选择 Gen4 ×1，Gen5 ×1 RP 与 Gen5 ×2 EP 反接后选择 Gen5 ×1。两次都保留了较宽端口的 12 ms 重复检测等待，较窄端口先进入 Polling.Active。两次都完成了数据传输、错误注入和电源切换。
 
+### 最大有效载荷
+
+`tb_controller` 的 `PAYLOAD` 对应两端的 `MAX_PAYLOAD`，单位为字节。选用大于 128 的值时，激励写两端的 Device Control，设置 MPS 和 4096 B 的 MRRS。两个方向在同一时刻分别发出一笔带 3 DW、4 DW 包头的内存写，写入互为反码的递增数据。随后同时读回，核对每个方向的整包写入次数、数据、Cookie、低位地址、剩余字节数和最后一包标志。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{N=1; G=1; W=32; PAYLOAD=4096; RP_CPL=32; POWER=0}
+./sim/run.ps1 controller -Parameters @{N=4; G=5; W=32; PAYLOAD=4096; RP_CPL=32; REVERSE=1; WINDOW_GUARD=1; PM_RESTART=1}
+```
+
 ### 带宽设置与通知
 
 RP 通过偏移 090h 的 Target Link Speed 指定代际上限。Polling 与初始通道编号交换通告全部硬件能力。从 Configuration.Complete 起锁存速率限制，在同一次 Recovery 的连续训练序列中保持速率掩码。偏移 070h 的第 5 位写 1 可要求重训练，第 27 位反映待开始或正在执行的训练。

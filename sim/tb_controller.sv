@@ -1,7 +1,7 @@
 module tb_controller #(
     parameter int N=1, RP_LANES=N, EP_LANES=N,
     parameter int CONNECTED=RP_LANES<EP_LANES ? RP_LANES : EP_LANES,
-    parameter int W=32, G=5, FLOOR=62500, MANAGE=0,
+    parameter int W=32, G=5, FLOOR=62500, MANAGE=0, PAYLOAD=128,
     parameter int RP_INVERT=0, EP_INVERT=0,
     parameter bit LATE_INVERT=0, CHECK_HINTS=0, REMOTE_WAKE=0, PM_RESTART=0, WINDOW_GUARD=0,
     parameter int RP_MAX=G, EP_MAX=G, BOOT_SPEED=0, RP_CPL=64,
@@ -16,6 +16,7 @@ module tb_controller #(
     localparam int COMMON=BOOT_SPEED!=0 && BOOT_SPEED<FASTEST ? BOOT_SPEED : FASTEST;
     localparam int PINS=RP_LANES>EP_LANES ? RP_LANES : EP_LANES;
     localparam int D=PINS*W, B=D/8;
+    localparam int APP_W=8*PAYLOAD, MPS_CODE=$clog2(PAYLOAD/128);
     localparam int BAD_LANE=CONNECTED>=4 ? 2 : CONNECTED-1;
     localparam logic [47:0] HINTS=48'o0123456012345601;
     localparam logic [PINS-1:0] ATTACHED={PINS{1'b1}}>>(PINS-CONNECTED);
@@ -31,7 +32,7 @@ module tb_controller #(
     bit [63:0] req_addr[2];
     bit [10:0] req_len[2];
     bit [15:0] cookie[2];
-    bit [1023:0] req_data[2];
+    bit [APP_W-1:0] req_data[2];
     wire [1:0] link, l0, dl, req_ready, req_error, rsp_valid, rsp_last, irq_ready, ack, d3;
     wire [1:0] root_irq;
     wire [PINS-1:0] detect[2], tx_idle[2], tx_valid[2], tx_start[2];
@@ -48,13 +49,14 @@ module tb_controller #(
     wire [15:0] bdf[2], rsp_cookie[2];
     wire [31:0] csr_rdata[2];
     wire [63:0] bar0[2];
-    wire [1023:0] rsp_data[2];
+    wire [APP_W-1:0] rsp_data[2];
     int cycles=0, stage=0, last_progress=0, msi_seen=0;
     bit inject_idle;
     int frame_faults;
     bit [1:0] flipped;
     int bad_packets, bad_controls, naks, timeouts, replays, duplicates, accepted_writes;
     int blocked_writes;
+    int full_writes[2];
     int interruptions;
     int root_vectors;
     bit [1:0] saw_control;
@@ -155,9 +157,9 @@ module tb_controller #(
         wire [10:0] mem_len;
         wire [3:0] mem_first_be, mem_last_be;
         wire [63:0] mem_addr;
-        wire [1023:0] mem_wdata;
+        wire [APP_W-1:0] mem_wdata;
         bit mem_rsp_valid;
-        bit [1023:0] mem_rdata;
+        bit [APP_W-1:0] mem_rdata;
         bit [31:0] ram[0:1023];
         wire mem_ready=cycles%7!=1 && cycles%7!=3;
         pipe_channel #(.N(PINS),.W(W),.REVERSE(REVERSE),.HANDSHAKE_ALL_RATES(ALL_RATES)) channel(
@@ -200,7 +202,7 @@ module tb_controller #(
         pcie_controller #(.LANES(L),.PIPE_WIDTH(W),.MAX_GEN(p==0 ? RP_MAX : EP_MAX),.PCLK_MIN_KHZ(FLOOR),
             .GEN3_RX_HINTS(p==0 && CHECK_HINTS ? HINTS[3*L-1:0] : {3*L{1'b0}}),
             .PCLK_GEN1_KHZ(F1),.PCLK_GEN2_KHZ(F2),.PCLK_GEN3_KHZ(F3),.PCLK_GEN4_KHZ(F4),
-            .HANDSHAKE_ALL_RATES(ALL_RATES),
+            .HANDSHAKE_ALL_RATES(ALL_RATES),.MAX_PAYLOAD(PAYLOAD),
             .ROOT_PORT(p==0),.CPL_DEPTH(p==0 ? RP_CPL : 64),.REQUEST_PRECODE(p==0 ? RP_PRECODE : EP_PRECODE)) dut(
             .clk,.rst_n,.enable(1'b1),.wake(restore_link && p==0),
             .phy_status(phy_status[S+:L]),.rx_valid(rx_valid[S+:L]),.rx_data_valid(rx_data_valid[S+:L]),
@@ -279,6 +281,10 @@ module tb_controller #(
             end
             if (mem_rsp_valid && mem_rsp_ready) mem_rsp_valid<=0;
             if (mem_valid && mem_ready) begin
+                if (stage==21 && mem_write) begin
+                    if (mem_len!=PAYLOAD/4) $fatal(1,"write was split at %0d DW",mem_len);
+                    full_writes[p]++;
+                end
                 if (p==1 && (stage==14 || stage==15 || stage==17) && mem_write) accepted_writes++;
                 if (mem_first_be!=15 || mem_last_be!=(mem_len==1 ? 0 : 15)) $fatal(1,"byte enables");
                 if (p==0 && mem_addr==64'hfee00000 && mem_write) begin
@@ -319,7 +325,7 @@ module tb_controller #(
         @(negedge clk); csr_write=0;
     endtask
     task automatic issue(input int p, op, input logic [63:0] addr,
-                         input int size, input logic [1023:0] data);
+                         input int size, input logic [APP_W-1:0] data);
         req_op[p]=op; req_addr[p]=addr; req_data[p]=data; req_len[p]=size;
         cookie[p]++; req_valid[p]=1;
         do @(posedge clk); while (!req_ready[p]);
@@ -332,7 +338,7 @@ module tb_controller #(
         if (remaining!=0 && (rsp_bytes[p]!==remaining[12:0] || rsp_lower[p]!==0))
             $fatal(1,"split completion p%0d byte count %0d lower %0d",p,rsp_bytes[p],rsp_lower[p]);
         if (rsp_status[p]!==0 || rsp_len[p]!==words || rsp_last[p]!==last ||
-            rsp_cookie[p]!==cookie[p] || rsp_data[p]!==data)
+            rsp_cookie[p]!==cookie[p] || rsp_data[p]!==APP_W'(data))
             $fatal(1,"stage%0d p%0d status %h words %0d last %b data %h expected %h",
                    stage,p,rsp_status[p],rsp_len[p],rsp_last[p],rsp_data[p],data);
         rsp_ready[p]=1; @(negedge clk); rsp_ready[p]=0; last_progress=cycles;
@@ -473,6 +479,30 @@ module tb_controller #(
             cfg(0,EM,32'h0f160f10);
             if (csr_rdata[0]!==32'h0f110f10) $fatal(1,"RP margin stop");
             cfg(1,12'h090,EP_MAX); csr(12'h090,speed);
+        end
+        if (PAYLOAD>128) begin
+            logic [APP_W-1:0] contents;
+            stage=21;
+            csr(12'h068,32'h5810 | (MPS_CODE<<5));
+            cfg(1,12'h068,32'h5810 | (MPS_CODE<<5));
+            for (int i=0;i<PAYLOAD/4;i++) contents[32*i+:32]=32'h51aa0000+i;
+            // Opposite directions use 4-DW and 3-DW headers respectively.
+            fork
+                issue(0,MWR,BASE,PAYLOAD/4,contents);
+                issue(1,MWR,64'h42001000,PAYLOAD/4,~contents);
+            join
+            fork
+                issue(0,MRD,BASE,PAYLOAD/4,0);
+                issue(1,MRD,64'h42001000,PAYLOAD/4,0);
+            join
+            for (int i=0;i<PAYLOAD/128;i++) fork
+                receive_data(0,32,i==PAYLOAD/128-1,contents[1024*i+:1024],PAYLOAD-128*i);
+                receive_data(1,32,i==PAYLOAD/128-1,~contents[1024*i+:1024],PAYLOAD-128*i);
+            join
+            if (full_writes[0]!=1 || full_writes[1]!=1) $fatal(1,"write count");
+            $display("PASS MPS %0d B: concurrent writes, ordered reads, %0d Completions per direction",
+                     PAYLOAD,PAYLOAD/128);
+            stage=4;
         end
         if (STRESS) begin
             for (int i=0;i<32;i++) issue(0,MWR,BASE+i*128,32,pattern+i);

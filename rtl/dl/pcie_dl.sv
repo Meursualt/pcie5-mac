@@ -55,11 +55,23 @@ module pcie_dl #(
     // wait for a Posted credit. Retry and DLLP traffic still progress.
     wire [2:0] eligible=credit_ok & tx_valid & (block_tlp ? 3'd0 : aspm_reject ? 3'd1 : 3'd7);
     logic [1:0] rr, selected;
-    logic [4:0] ack_age;
-    logic priority_fc;
-    wire urgent=ack_dllp[7:0]==NAK || duplicate || ack_age>=12;
-    wire choose_ack=!ack_only && ack_valid && (urgent || !(fc_valid || pending_tlp || pm_valid));
-    wire choose_fc=!ack_only && !choose_ack && fc_valid && (priority_fc || !pending_tlp || !dl_active);
+    // With traffic in both directions, a single cumulative Ack or
+    // UpdateFC can cover several TLPs. Empty transmit slots still serve
+    // control immediately. The shortest Ack limit is 48 / 99 / 144
+    // symbol times respectively (Base 5.0 Tables 3-7 through 3-9).
+    logic [5:0] ack_age, fc_age;
+    wire [5:0] budget=gen==1 ? 6'd12 : gen==2 ? 6'd24 : 6'd32;
+    wire prompt=ack_dllp[7:0]==NAK || duplicate;
+    wire urgent=prompt || ack_age>=budget;
+    wire priority_fc=fc_age>=budget;
+    // At x16 W32, each DLLP leaves three idle symbol times. Two
+    // intervening DLLPs would make the legacy PM gap 9 instead of <=8.
+    logic pm_turn;
+    wire pm_priority=ack_only || (pm_valid && pm_turn);
+    wire choose_ack=!pm_priority && ack_valid && (urgent || !(fc_valid || pending_tlp || pm_valid));
+    // Continuous credit returns must leave a slot for PM_Enter_L1/L23.
+    wire choose_fc=!pm_priority && !choose_ack && fc_valid &&
+                   (priority_fc || !(pending_tlp || pm_valid) || !dl_active);
     wire choose_pm=!choose_ack && !choose_fc && pm_valid && dl_active;
     wire send_control=choose_ack || choose_fc || choose_pm;
     wire [31:0] control=choose_ack ? ack_dllp : choose_fc ? fc_dllp : {24'b0,pm_type};
@@ -80,13 +92,15 @@ module pcie_dl #(
             if (eligible[(int'(rr)+i)%3]) selected=2'((int'(rr)+i)%3);
     end
     always_ff @(posedge clk) begin
-        if (!rst_n || !link_up) begin rr<=0; priority_fc<=1; ack_age<=0; end
+        if (!rst_n || !link_up) begin rr<=0; fc_age<=0; ack_age<=0; pm_turn<=0; end
         else begin
             if (|tx_ready) rr<=selected==2 ? 0 : selected+1'b1;
-            if (fc_grant) priority_fc<=0;
-            else if (tx_grant && !send_control && pending_tlp) priority_fc<=1;
-            if (ack_grant || !ack_valid) ack_age<=0;
-            else if (symbol_step && ack_age<12) ack_age<=ack_age+5'(PIPE_WIDTH/8);
+            if (!pm_valid || tx_grant) pm_turn<=pm_valid && (choose_ack || choose_fc);
+            if (!fc_valid || fc_grant) fc_age<=0;
+            else if (symbol_step && !priority_fc) fc_age<=fc_age+6'(PIPE_WIDTH/8);
+            if (!ack_valid || ack_grant) ack_age<=0;
+            else if (prompt) ack_age<=budget;
+            else if (symbol_step && !urgent) ack_age<=ack_age+6'(PIPE_WIDTH/8);
         end
     end
     always @* begin

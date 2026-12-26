@@ -103,10 +103,11 @@ module pcie_controller #(
     wire enter_compliance, modified_compliance, compliance_sos, select_deemphasis, auto_speed_disable;
     wire recovery_req, stream_paused, pause_req, tx_take, symbol_step, capture_data;
     wire data_valid, block_start, os_boundary, rx_error, tx_precode;
-    wire feature_valid, outstanding, have_fc, pm_valid, pm_received, got_eios, turn_off_seen;
+    wire feature_valid, outstanding, have_fc, pm_valid, got_eios, turn_off_seen;
+    wire rx_pm_l1, rx_pm_l23, rx_pm_ack, rx_pm_aspm, aspm_reject;
     wire hold_dllp, received_dllp;
     wire enter_sleep, enter_l2, block_tlp, ack_only;
-    wire [7:0] pm_type, pm_rx_type;
+    wire [7:0] pm_type;
     wire [2:0] tx_valid, tx_ready, rx_tlp_valid, rx_ready;
     wire [TLP_W*3-1:0] tx_tlp, rx_tlp;
     wire [32:0] tx_dwords, rx_dwords;
@@ -181,7 +182,8 @@ module pcie_controller #(
         .*,.in_l0(in_l0 && !hold_dllp && !enter_sleep),.pclk_rate(timer_pclk),.feature_enable(1'b1),
         .tx_data(data_in),.tx_k(k_in),
         .rx_valid(data_valid),.rx_data(data_out),.rx_k(k_out),.scaled(),.pm_ready());
-    pcie_pm #(.ROOT_PORT(ROOT_PORT)) pm(.*,.idle_reached(state==L1_ENTRY || state==L2_IDLE));
+    pcie_pm #(.ROOT_PORT(ROOT_PORT)) pm(.*,.pclk_rate(timer_pclk),
+        .reply_ready(tx_ready[0]),.idle_reached(state==L1_ENTRY || state==L2_IDLE));
     pcie_tl #(.ROOT_PORT(ROOT_PORT),.REQUEST_PRECODE(REQUEST_PRECODE),.LANES(LANES),
         .MAX_GEN(MAX_GEN),.MAX_PAYLOAD(MAX_PAYLOAD),.BAR0_BYTES(BAR0_BYTES),
         .TAGS(TAGS),.CPL_DEPTH(CPL_DEPTH),.VENDOR_ID(VENDOR_ID),.DEVICE_ID(DEVICE_ID),

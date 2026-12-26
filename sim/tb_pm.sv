@@ -3,15 +3,19 @@ module tb_pm;
     bit clk, rst_n, dl_active, in_l0, d3hot, have_fc;
     bit tl_pending, turn_off_seen, turn_off_ack, interrupted;
     bit [1:0] outstanding;
-    wire [1:0] hold, send, only_ack, sleep_request, l2;
+    wire [1:0] hold, send, only_ack, sleep_request, l2, reject;
     wire [7:0] packet[2];
     bit eios, idle_reached;
     always #5 clk=!clk;
     for (genvar p=0;p<2;p++) begin : side
+        wire received=send[1-p] && !interrupted;
         pcie_pm #(.ROOT_PORT(p==0)) dut(.clk,.rst_n,.tick_us(1'b1),.dl_active,.in_l0,
             .d3hot(d3hot && p==1),.turn_off_seen,.turn_off_ack,.tl_pending,.have_fc,
             .outstanding(outstanding[p]),.transactions_pending(1'b0),
-            .pm_received(send[1-p] && !interrupted),.pm_rx_type(packet[1-p]),
+            .rx_pm_l1(received && packet[1-p]==PM_L1),.rx_pm_l23(received && packet[1-p]==PM_L23),
+            .rx_pm_ack(received && packet[1-p]==PM_ACK),.rx_pm_aspm(p==1 && in_l0),
+            .aspm_reject(reject[p]),
+            .pclk_rate(5'd0),.reply_ready(1'b0),
             .got_eios(eios),.idle_reached,.block_tlp(hold[p]),.pm_valid(send[p]),.ack_only(only_ack[p]),
             .enter_sleep(sleep_request[p]),.enter_l2(l2[p]),.pm_type(packet[p]));
     end
@@ -22,7 +26,7 @@ module tb_pm;
         repeat(2) advance();
         rst_n=1; dl_active=1; in_l0=1; d3hot=1; outstanding=3;
         repeat(5) advance();
-        if (|hold || |send) $fatal(1,"credit gate");
+        if (|hold || |send || |reject) $fatal(1,"credit gate or wrong role ASPM response");
         have_fc=1; tl_pending=1; advance();
         if (|hold) $fatal(1,"blocked PMCSR completion");
         tl_pending=0; repeat(4) advance();

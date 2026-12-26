@@ -25,7 +25,7 @@ module tb_max_packet #(parameter bit ENABLE_DLF=1);
         .os_boundary(1'b0),.rx_error(1'b0),.rx_data,.rx_k(16'd0),.feature_enable(ENABLE_DLF),
         .extended_sync(1'b0),.dl_active,.scaled,.tx_valid,.tx_ready,
         .tx_tlp({{2*T{1'b0}},submitted}),.tx_dwords(33'd1028),.rx_tlp_valid,.rx_tlp,.rx_dwords,
-        .rx_ready,.pm_valid(1'b0),.pm_type(8'd0),.block_tlp(1'b0),.ack_only(1'b0),
+        .rx_ready,.aspm_reject(1'b0),.pm_valid(1'b0),.pm_type(8'd0),.block_tlp(1'b0),.ack_only(1'b0),
         .recovery_req,.outstanding,.bad_tlp,.bad_dllp,.fc_error,.overflow,.replay_timeout,
         .protocol_error,.malformed_tlp);
     always @(posedge clk) begin

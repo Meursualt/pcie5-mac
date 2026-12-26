@@ -6,7 +6,7 @@ module pcie_messages #(parameter bit ROOT_PORT=0) (
     input  logic message_valid,
     input  logic [159:0] message,
     input  logic [2:0] report,
-    input  logic turn_off, quiescent,
+    input  logic turn_off, quiescent, aspm_reject,
     output logic turn_off_seen, turn_off_ack,
     output logic [3:0] intx,
     output logic [9:0] slot_power,
@@ -48,8 +48,9 @@ module pcie_messages #(parameter bit ROOT_PORT=0) (
     wire [2:0] selected=pending[2] ? 4 : pending[1] ? 2 : pending[0] ? 1 : 0;
     wire [7:0] error_code=pending[2] ? 8'h33 : pending[1] ? 8'h31 : 8'h30;
     wire send_ack=ack_queued && quiescent && pending==0;
-    assign valid=dl_up && ((off_queued && quiescent) || send_ack || |pending);
-    assign packet=off_queued ? message_header(bdf,3,8'h19) :
+    assign valid=dl_up && (aspm_reject || (off_queued && quiescent) || send_ack || |pending);
+    assign packet=aspm_reject ? message_header(bdf,4,8'h14) :
+                  off_queued ? message_header(bdf,3,8'h19) :
                   send_ack ? message_header(bdf,5,8'h1b) : message_header(bdf,0,error_code);
 
     always_ff @(posedge clk) begin
@@ -66,7 +67,7 @@ module pcie_messages #(parameter bit ROOT_PORT=0) (
             end
             if (good && off_msg) begin turn_off_seen<=1; ack_queued<=1; end
             if (good && ack_msg) turn_off_ack<=1;
-            if (valid && ready) begin
+            if (valid && ready && !aspm_reject) begin
                 if (off_queued) off_queued<=0;
                 if (send_ack) begin ack_queued<=0; turn_off_ack<=1; end
             end

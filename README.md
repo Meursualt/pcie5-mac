@@ -48,6 +48,7 @@
 | v0.35.0 | 低功耗双向电气空闲握手、P2 停钟与恢复、保留关机准备阶段的链路状态 | [tb_pipe](sim/tb_pipe.sv)、[tb_recovery](sim/tb_recovery.sv)、[tb_controller](sim/tb_controller.sv) |
 | v0.36.0 | 低功耗确认同拍停止发新包，重训练后恢复协商并放行延迟请求 | [tb_pm](sim/tb_pm.sv)、[tb_controller](sim/tb_controller.sv) |
 | v0.37.0 | 接收队列满时保留已交付包的进度，按线序接收剩余容量内的包 | [tb_traffic](sim/tb_traffic.sv)、[tb_burst](sim/tb_burst.sv) |
+| v0.38.0 | 主机拒绝未启用的 ASPM L1 请求，保留同拍合法的电源管理消息 | [tb_aspm](sim/tb_aspm.sv)、[tb_pm](sim/tb_pm.sv)、[tb_tl](sim/tb_tl.sv) |
 
 ## PIPE 参数
 

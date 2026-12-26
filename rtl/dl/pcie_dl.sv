@@ -25,11 +25,10 @@ module pcie_dl #(
     output logic [3*TLP_W-1:0] rx_tlp,
     output logic [32:0] rx_dwords,
     input  logic [2:0] rx_ready,
-    input  logic pm_valid, block_tlp, ack_only,
+    input  logic pm_valid, block_tlp, ack_only, aspm_reject,
     output logic have_fc,
     input  logic [7:0] pm_type,
-    output logic pm_ready, pm_received,
-    output logic [7:0] pm_rx_type,
+    output logic pm_ready, rx_pm_l1, rx_pm_l23, rx_pm_ack, rx_pm_aspm,
     output logic recovery_req, outstanding,
     output logic bad_tlp, bad_dllp, replay_timeout, replay_rollover, protocol_error,
     output logic fc_error, overflow, framing_error, malformed_tlp,
@@ -52,7 +51,9 @@ module pcie_dl #(
     wire [TLP_W-1:0] packet;
     wire [10:0] length;
     wire [11:0] seq;
-    wire [2:0] eligible=credit_ok & tx_valid & {3{!block_tlp}};
+    // A pending ASPM rejection is the next new TLP, even if it must
+    // wait for a Posted credit. Retry and DLLP traffic still progress.
+    wire [2:0] eligible=credit_ok & tx_valid & (block_tlp ? 3'd0 : aspm_reject ? 3'd1 : 3'd7);
     logic [1:0] rr, selected;
     logic [4:0] ack_age;
     logic priority_fc;
@@ -89,12 +90,18 @@ module pcie_dl #(
         end
     end
     always @* begin
-        pm_received=0; pm_rx_type=0;
-        for (int i=0;i<ND;i++)
-            if (dv[i] && dllps[i*32+4+:4]==2) begin
-                pm_received=1;
-                pm_rx_type=dllps[i*32+:8];
-            end
+        // Decode every DLLP in wire order. Reserved types never cancel
+        // a valid power management event earlier in the same beat.
+        rx_pm_l1=0; rx_pm_l23=0; rx_pm_ack=0; rx_pm_aspm=0;
+        for (int i=0;i<ND;i++) if (dv[i]) begin
+            case (dllps[i*32+:8])
+                PM_L1:  if (!rx_pm_l23) rx_pm_l1=1;
+                PM_L23: if (!rx_pm_l1) rx_pm_l23=1;
+                PM_ACK: rx_pm_ack=1;
+                PM_ASPM: rx_pm_aspm=1;
+                default: ;
+            endcase
+        end
     end
 
     pcie_rx_framer #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.MAX_PAYLOAD(MAX_PAYLOAD)) deframe(

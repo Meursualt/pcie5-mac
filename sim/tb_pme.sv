@@ -22,7 +22,7 @@ module tb_pme;
         .valid(rx_tlp_valid),.ready(rx_ready),.data(rx_tlp),.dwords(rx_dwords),
         .overflow,.malformed_tlp(malformed));
     pcie_tl #(.ROOT_PORT(1),.LANES(1)) rp(
-        .clk,.rst_n,.tick_us(1'b0),.link_up(rst_n),.dl_active(rst_n),.dl_up(rst_n),.outstanding(1'b0),
+        .clk,.rst_n,.aspm_reject(1'b0),.tick_us(1'b0),.link_up(rst_n),.dl_active(rst_n),.dl_up(rst_n),.outstanding(1'b0),
         .state(pcie_pkg::L0),.gen(3'd5),.link_width(5'd1),.tx_precode(1'b0),.feature_valid(1'b0),
         .eq_status(12'hfff),.retimers(2'b0),.remote_features(23'd0),.lane_error(1'b0),
         .eq_event(3'd0),.enhanced_rx(2'd0),.bw_event(2'd0),.gen2_deemphasis(1'b0),

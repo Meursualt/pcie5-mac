@@ -16,7 +16,7 @@ module loss_scenario #(parameter bit ROOT=0) (input logic clk, output logic done
     wire [63:0] bar0;
     wire ready, rejected, rsp_valid, rsp_last, irq, ack, busy;
     pcie_tl #(.ROOT_PORT(ROOT),.LANES(1)) dut(
-        .clk,.rst_n,.tick_us(1'b1),.link_up(up),.dl_up(up),.dl_active(up),.outstanding(1'b0),
+        .clk,.rst_n,.aspm_reject(1'b0),.tick_us(1'b1),.link_up(up),.dl_up(up),.dl_active(up),.outstanding(1'b0),
         .state(up ? pcie_pkg::L0 : pcie_pkg::DET_QUIET),.gen(3'd1),.link_width(5'd1),.tx_precode(1'b0),
         .feature_valid(1'b0),.eq_status(12'd0),.retimers(2'd0),.remote_features(23'd0),
         .eq_event(3'd0),.enhanced_rx(2'd0),.bw_event(2'd0),.gen2_deemphasis(1'b0),

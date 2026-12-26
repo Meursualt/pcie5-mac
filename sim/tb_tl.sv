@@ -26,8 +26,9 @@ module tl_events #(parameter bit ROOT=0)(input logic clk,output logic done);
     bit [1:0] bw_event;
     bit [2:0] eq_event;
     bit connected=1;
+    bit aspm_reject;
     pcie_tl #(.ROOT_PORT(ROOT),.LANES(1)) dut(
-        .clk,.rst_n,.tick_us(1'b0),.link_up(connected),.dl_active(connected),.dl_up(connected),.outstanding,
+        .clk,.rst_n,.aspm_reject,.tick_us(1'b0),.link_up(connected),.dl_active(connected),.dl_up(connected),.outstanding,
         .state(connected ? pcie_pkg::L0 : pcie_pkg::DET_QUIET),
         .gen(3'd5),.link_width(5'd1),.tx_precode(1'b0),.feature_valid(1'b0),
         .eq_status(12'hfff),.retimers(2'b0),.remote_features(23'd0),.lane_error(1'b0),
@@ -250,7 +251,12 @@ module tl_events #(parameter bit ROOT=0)(input logic clk,output logic done);
             #1; if (!req_error || |tx_valid) $fatal(1,"ISA alias");
             address=64'h1400;
             #1; if (req_error || !tx_valid[1]) $fatal(1,"ISA forwarding");
-            req_valid=0; tx_ready=7; operation=MWR;
+            operation=MWR; address=0; tx_ready=7; aspm_reject=1; #1;
+            if (req_ready || req_error || tx_valid!=1 || tx_tlp[127:0]!==message_header(0,4,8'h14))
+                $fatal(1,"ASPM rejection consumed pending write");
+            @(negedge clk); aspm_reject=0; #1;
+            if (!req_ready || req_error || tx_tlp[127:96]!==32'hfeedface) $fatal(1,"lost write");
+            @(negedge clk); req_valid=0;
             outstanding=1; turn_off=1;
             repeat(3) @(negedge clk);
             if (|tx_valid) $fatal(1,"TurnOff sent before drain");

@@ -38,10 +38,10 @@ module tb_rx_limits;
         .rx_data(external_tx ? rx_data : tx_data),.rx_k(external_tx ? rx_k : tx_k),
         .feature_enable(1'b0),.extended_sync(1'b0),.dl_up,.dl_active,
         .tx_valid(3'b0),.tx_tlp({3*T{1'b0}}),.tx_dwords(33'd0),
-        .rx_tlp_valid,.rx_tlp,.rx_dwords,.rx_ready,.pm_valid(1'b0),.pm_type(8'd0),
+        .rx_tlp_valid,.rx_tlp,.rx_dwords,.rx_ready,.aspm_reject(1'b0),.pm_valid(1'b0),.pm_type(8'd0),
         .block_tlp(1'b0),.ack_only(1'b0),.recovery_req,.bad_tlp,.malformed_tlp);
     pcie_tl #(.ROOT_PORT(1),.LANES(1)) tl(
-        .clk,.rst_n,.tick_us(1'b0),.link_up(rst_n),.dl_active,.dl_up,.outstanding(1'b0),
+        .clk,.rst_n,.aspm_reject(1'b0),.tick_us(1'b0),.link_up(rst_n),.dl_active,.dl_up,.outstanding(1'b0),
         .state(pcie_pkg::L0),.gen(legacy ? 3'd1 : 3'd5),.link_width(5'd1),
         .tx_precode(1'b0),.feature_valid(1'b0),.eq_status(12'hfff),.retimers(2'b0),
         .remote_features(23'd0),.lane_error(1'b0),.eq_event(3'd0),.enhanced_rx(2'd0),.bw_event(2'd0),

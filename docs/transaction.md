@@ -59,6 +59,8 @@ RP 的 Bridge Control 位于配置偏移 03Eh。bit 0 控制 Secondary Status �
 
 EP 识别 PM_Active_State_Nak 和 Unlock，并检查这两类消息使用 TC0。当前固定接线模型未启用 ASPM 和锁定事务，收到这两类合法消息时保持当前工作状态。Set_Slot_Power_Limit 的值和比例存入 Device Capabilities 的位 27 至 18。测试覆盖毒化和错误 TC 的消息到达时寄存器保持原值。
 
+RP 收到 PM_Active_State_Request_L1 后优先发送 TC0、路由 100b、消息码 14h 的 PM_Active_State_Nak。按 Base 5.0 §2.2.8.2、§3.6.2.2、§5.4.1.2.1，同拍的保留 DLLP 编码会被忽略。请求之间按 L0 中的 9.5 μs 静默间隔区分。Posted 额度用尽时保留待发消息，继续处理重发与额度更新。`tb_aspm` 在 Gen1、Gen5 的 ×16 接口验证两种定界方式、重复请求、关机消息和其他 TLP 等待期间的交付顺序。
+
 ## 依据与功能验证
 
 Base 5.0 第 2 章规定包格式、路由、字节使能和完成规则，第 5 章定义电源管理，第 6、7 章定义错误与配置行为。

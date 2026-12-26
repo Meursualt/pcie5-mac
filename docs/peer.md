@@ -123,6 +123,16 @@ python sim/peer.py --pipe --gen 5 --root-port --lanes 2 --dynamic --invert --pre
 
 测试 PHY 对奇偶物理通道提供不同的全摆幅、低频摆幅和预设系数。参考端按布线顺序还原物理通道号，逐一核对 Phase 0、Phase 1 和 P6 反馈。上述两种角色实测在 Gen3、Gen4、Gen5 分别共同空闲 1172、804、802 ns。测试 PHY 在 Gen3 的查询耗时增加了空闲时间。
 
+### 保留预设与拒绝反馈
+
+```sh
+python sim/peer.py --pipe --gen 3 --reserved
+python sim/peer.py --pipe --gen 5 --reserved --direct --dynamic --lanes 2 --reverse
+python sim/peer.py --pipe --gen 5 --lanes 2 --reserved --dynamic --precode tx --invert
+```
+
+参考主机在初始 EQ TS2 中发送保留编码 15，检查设备的 Phase 0 拒绝位、反馈编号和实际系数。随后又请求保留编码 13，先核对拒绝结果，再发送合法 P6 并检查调整生效。逐级切速时还会读回 Gen3 和 Gen4 的预设记录。
+
 ### 连续帧和作废包
 
 ×8 和 ×16 会继续执行一组连续传输。先单独发送 EDB 和取反后的 LCRC，等待 256 个符号时间，核对没有 ACK、NAK 或内存写入。再只改变一个 LCRC 位，确认控制器返回上一正确序号的 NAK 并报告 Bad TLP。

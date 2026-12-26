@@ -67,6 +67,7 @@ module pcie_equalizer #(
     logic [3:0] start_preset[0:2];
     logic was_equalizing;
     logic reject, loop_deemphasis;
+    logic [21:0] rejected;
     logic compare_preset;
     logic [3:0] accepted_preset;
     assign setting_error=!ROOT_PORT && compare_preset && state==RC_LOCK &&
@@ -101,10 +102,12 @@ module pcie_equalizer #(
             eq[14]=gen==5 && tx_precode;
             eq[21:16]=state==EQ1 ? LF : setting[11:6];
             eq[29:24]=setting[17:12];
+            // Preserve the received identifier with P4 coefficients when
+            // Phase 0 follows a reserved starting preset (Base 5.0 p353).
+            if (!ROOT_PORT && state==EQ0 && preset>10) eq[30]=1;
             if (responder && reject) begin
                 eq[30]=1;
-                if (ts[55]) eq[6:3]=requested;
-                else begin eq[13:8]=pre; eq[21:16]=main; eq[29:24]=post; end
+                {eq[6:3],eq[29:24],eq[21:16],eq[13:8]}=rejected;
             end
         end
         if (state==RC_LOCK && ROOT_PORT && preset_exchange) begin
@@ -169,7 +172,9 @@ module pcie_equalizer #(
             if (!responder) reject<=0;
             else if (match_phase) begin
                 reject<=!supported;
-                if (supported) begin
+                if (!supported)
+                    rejected<=ts[55] ? {requested,setting} : {preset,post,main,pre};
+                else begin
                     if (ts[55]) preset<=requested;
                     setting<=ts[55] ? coeff[requested] : {post,main,pre};
                 end

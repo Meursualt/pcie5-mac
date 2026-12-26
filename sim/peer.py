@@ -414,9 +414,9 @@ class PipeLink(Link):
         rates = self.rates(identifier, change)
         preset = identifier
         if change and self.goal >= 3 and not self.root:
-            preset = 0xa0
+            preset = 0x80 | self.initial << 3
         if change and self.goal == 5 and identifier == self.TS2:
-            preset = 0xa0 | self.pre_tx
+            preset = 0x80 | self.initial << 3 | self.pre_tx
         ctrl = 0x40 if self.direct and not self.recovery else 0
         block = bytes([0xbc, link, lane, 32, rates, ctrl, preset] + [identifier]*9)
         self.ordered(block, keys)
@@ -839,9 +839,11 @@ class BlockLink(PipeLink):
                 fs, lf = self.profile(lane)
                 values = row[7] & 63, row[8], row[9] & 0x7f
                 if row[6] & 3 == 0 and not self.phase_count[1]:
-                    assert row[6] == 0x20 and values == (0, fs, 0), (lane, row.hex(), fs)
+                    expected = 0x40 if self.initial > 10 else 0
+                    assert row[6] == self.initial << 3 and values == (0, fs, expected), (lane, row.hex(), fs)
+                    self.saw_initial = True
                 if row[6] & 3 == 1:
-                    assert row[6] == 0x21 and values == (fs, lf, 0), (lane, row.hex(), fs, lf)
+                    assert row[6] == self.initial << 3 | 1 and values == (fs, lf, 0), (lane, row.hex(), fs, lf)
             if raw[0] == 0x1e:
                 self.last_ts1 = decoded
                 ec = ts[6] & 3
@@ -893,7 +895,7 @@ class BlockLink(PipeLink):
             self.block([codec.exit() for codec in self.encoders])
         self.ts_interval = 0
 
-    def ts(self, identifier, link, lane, change, ec=0, request=False):
+    def ts(self, identifier, link, lane, change, ec=0, request=None):
         if self.speed < 3:
             super().ts(identifier, link, lane, change)
             return
@@ -906,7 +908,7 @@ class BlockLink(PipeLink):
         if first:
             # Advertise full swing and P4. Ask the DUT to move its transmitter
             # to P6 so that an unchanged P4 response will fail the check.
-            data[6] = ec | (0xb4 if request else 0x20)
+            data[6] = ec | (0x20 if request is None else 0x84 | request << 3)
             if change and not self.root:
                 data[6] |= 0x80
             data[7:10] = bytes([40, 12, 0] if ec == 1 else [0, 40, 0])
@@ -916,7 +918,7 @@ class BlockLink(PipeLink):
         else:
             data[6] = 0
             if change:
-                data[7] = 0xa0 | (self.pre_tx and self.goal == 5)
+                data[7] = 0x80 | self.initial << 3 | (self.pre_tx and self.goal == 5)
         self.ts_interval += 1
         blocks = []
         for lane, codec in enumerate(self.encoders):
@@ -944,18 +946,20 @@ class BlockLink(PipeLink):
     def request_preset(self, phase):
         # Send a continuous request for at least one microsecond, including
         # 500 ns of settling and the PIPE round trip before evaluating it.
-        for _ in range(64 << (self.speed-3)):
-            self.ts(self.TS1, self.number, 0, 0, ec=phase, request=True)
-        assert self.consecutive >= 2 and self.identity[2] & 3 == phase
-        for lane, ts in enumerate(self.last_ts1):
-            fs, _ = self.profile(lane)
-            pre = (fs+4)//8
-            assert ts[6] >> 3 & 15 == 6
-            assert (ts[7] & 63, ts[8], ts[9] & 0x7f) == (pre, fs-pre, 0), (lane, ts.hex())
+        for request in ((13, 6) if self.initial > 10 else (6,)):
+            for _ in range(64 << (self.speed-3)):
+                self.ts(self.TS1, self.number, 0, 0, ec=phase, request=request)
+            assert self.consecutive >= 2 and self.identity[2] & 3 == phase
+            for lane, ts in enumerate(self.last_ts1):
+                fs, _ = self.profile(lane)
+                pre = (fs+4)//8
+                assert ts[6] >> 3 & 15 == request
+                expected = (0, fs, 0x40) if request == 13 else (pre, fs-pre, 0)
+                assert (ts[7] & 63, ts[8], ts[9] & 0x7f) == expected, (lane, ts.hex())
 
     def reset_blocks(self):
         self.in_count = self.exits = 0
-        self.sds_seen = self.control_seen = False
+        self.sds_seen = self.control_seen = self.saw_initial = False
         self.stream_skips = self.sent_skips = 0
         self.stream = self.tx_stream = self.ended = self.sending_cfg = self.saw_request = False
         self.phase_count = [0]*4
@@ -979,6 +983,7 @@ class BlockLink(PipeLink):
             self.phase(3, 0)
         else:
             self.phase(1, 1)
+            assert self.saw_initial
             self.phase(2, 3)
             self.request_preset(3)
         assert self.saw_request and all(self.phase_count[1:]), self.phase_count
@@ -1034,7 +1039,11 @@ def endpoint(link):
         if link.speed == 5:
             status = 15 | link.direct << 6 | link.pre_tx << 8 | link.pre_rx << 9
             assert link.cfg(0x1ac) == status
-            assert link.cfg(0x1c0) & 255 == 0x40
+            assert link.cfg(0x1c0) & 255 == link.initial << 4
+        if link.initial > 10 and not link.direct:
+            assert link.cfg(0x12c) >> 8 & 15 == link.initial
+            if link.speed >= 4:
+                assert link.cfg(0x180) >> 4 & 15 == link.initial
     # The first Type 0 write assigns the bus number. Subsequent writes
     # can renumber the bus, including while the Link remains in L0.
     temporary = PcieId(7, 0, 0)
@@ -1186,6 +1195,8 @@ if __name__ == "__main__":
     parser.add_argument("--timing", choices=("normal", "extended"),
                         help="Measure ACK and replay delay at the PIPE boundary")
     parser.add_argument("--dynamic", action="store_true", help="Exercise per-lane PHY preset discovery")
+    parser.add_argument("--reserved", action="store_true",
+                        help="Send a reserved initial preset and a rejected adjustment to the Endpoint")
     args = parser.parse_args()
     if args.timing and not args.pipe:
         parser.error("--timing requires --pipe")
@@ -1195,6 +1206,8 @@ if __name__ == "__main__":
         parser.error("--reverse requires a multi-lane PIPE Endpoint")
     lanes, reverse = args.lanes, int(args.reverse)
     gen, root, pipe = args.gen or (1 if args.pipe else 5), int(args.root_port), int(args.pipe)
+    if args.reserved and not (pipe and gen >= 3 and not root):
+        parser.error("--reserved requires a Gen3+ PIPE Endpoint")
     if args.dynamic and not (pipe and gen >= 3):
         parser.error("--dynamic requires --pipe at Gen3 or higher")
     if (args.direct or args.precode) and not (pipe and gen == 5):
@@ -1222,6 +1235,7 @@ if __name__ == "__main__":
             link = partner(proc, gen)
             if pipe:
                 link.dynamic, link.reverse = args.dynamic, args.reverse
+                link.initial = 15 if args.reserved else 4
                 link.train(root, args.invert, args.direct, pre_tx, pre_rx, lanes)
                 for goal in range(5 if args.direct else 3, gen+1):
                     link.high_speed(goal)

@@ -4,6 +4,7 @@
 
 | 版本 | 已交付功能 | 对应的模块功能测试或说明 |
 | --- | --- | --- |
+| v0.56.0 | 保留初始预设编号并采用 P4，拒绝反馈保持到新请求连续匹配两次 | [dynamic](sim/tb_dynamic.sv)、[独立参考端](docs/peer.md) |
 | v0.55.0 | PIPE 动态预设表、每通道 FS 和 LF、可配 FOM 阈值与变速后生效等待 | [dynamic](sim/tb_dynamic.sv)、[独立参考端](docs/peer.md) |
 | v0.54.0 | 按实际通道数选择逐字节或逐 DW 定界，定位跨拍包头与提前作废后的非法符号 | [token_edges](sim/tb_token_edges.sv)、[spans](sim/tb_spans.sv) |
 | v0.53.0 | 每拍按包并行计算 LCRC 与 DLLP CRC，保留跨拍余数和作废包语义 | [spans](sim/tb_spans.sv)、[数据链路层](docs/data-link.md) |

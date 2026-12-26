@@ -81,10 +81,17 @@ module tb_dynamic;
         state=EQ2; ts=0; ts[49:48]=2;
         for (int p=0;p<11;p++) adjustment(1,p,0);
         adjustment(1,12,1);
+        ts[54:51]=6; run=1; @(negedge clk);
+        if (!eq[30] || eq[6:3]!=12 || model.taps!==deemph)
+            $fatal(1,"one TS1 replaced the rejected preset");
         ts[61:56]=fs/4+1; ts[69:64]=fs-ts[61:56]; adjustment(0,0,1);
         ts[61:56]=0; ts[69:64]=fs-1; adjustment(0,0,1);
         ts[77:72]=(fs-lf)/2+1; ts[69:64]=fs-ts[77:72]; adjustment(0,0,1);
-        ts[77:72]=(fs-lf)/2; ts[69:64]=fs-ts[77:72]; adjustment(0,0,0);
+        ts[77:72]=(fs-lf)/2; ts[69:64]=fs-ts[77:72]; run=1;
+        @(negedge clk);
+        if (!eq[30] || eq[29:24]!=(fs-lf)/2+1 || eq[21:16]!=fs-(fs-lf)/2-1)
+            $fatal(1,"one TS1 replaced rejected coefficients");
+        adjustment(0,0,0);
 
         state=EQ3; ts=0; ts[49:48]=3; ts[54:51]=4; run=2;
         wait(eq[6:3]==5); @(negedge clk); ts[54:51]=5;

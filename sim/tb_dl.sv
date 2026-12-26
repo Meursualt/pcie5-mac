@@ -50,7 +50,7 @@ module dl_scenario #(parameter int N=1, G=1, parameter bit BOTH_FEATURES=1)
             .clk,.rst_n,.link_up(up),.in_l0(up),.capture_data(up),.gen(3'(G)),
             .link_width(5'(N)),.pclk_rate(G<3 ? 5'd0 : 5'd4),.symbol_step(up),.tx_take(up),
             .pause_req(1'b0),.block_offset(offset),.tx_data(line[p]),.tx_k(keys[p]),
-            .rx_valid(up),.block_start(head),.after_skp(1'b0),.rx_error(1'b0),
+            .rx_valid(up),.block_start(head),.os_boundary(1'b0),.rx_error(1'b0),
             .rx_data(wire_d[1-p]),.rx_k(wire_k[1-p]),
             .feature_enable(BOTH_FEATURES || p==0),.extended_sync(1'b0),.mps(3'd0),
             .dl_up(dl_up[p]),.dl_active(dl_active[p]),.scaled(scaled[p]),

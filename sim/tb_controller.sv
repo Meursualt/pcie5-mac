@@ -1,12 +1,14 @@
 module tb_controller #(
-    parameter int N=1, W=32, G=5, FLOOR=62500, MANAGE=0,
+    parameter int N=1, CONNECTED=N, W=32, G=5, FLOOR=62500, MANAGE=0,
     parameter int F1=0, F2=0, F3=0, F4=0,
-    parameter bit ALL_RATES=0, EQ_REPAIR=0, SEQUENTIAL=0,
+    parameter bit ALL_RATES=0, EQ_REPAIR=0, SEQUENTIAL=0, FAULT=0,
     parameter bit REVERSE=0, TRACE=0, POWER=1, STRESS=0, EQ_CHANGE=0
 );
     import pcie_pkg::*;
     import pcie_tlp_pkg::*;
     localparam int D=N*W, B=D/8;
+    localparam int BAD_LANE=CONNECTED>=4 ? 2 : CONNECTED-1;
+    localparam logic [N-1:0] ATTACHED={N{1'b1}}>>(N-CONNECTED);
     localparam int SCALE=(32/W)*((F1>FLOOR ? F1 : FLOOR)/62500);
     localparam logic [63:0] BASE=64'h1_90000000;
     bit clk, rst_n, wake, turn_off, csr_write, irq;
@@ -34,11 +36,14 @@ module tb_controller #(
     wire [63:0] bar0[2];
     wire [1023:0] rsp_data[2];
     int cycles=0, stage=0, last_progress=0, msi_seen=0;
+    bit inject_idle;
+    int frame_faults;
     bit [1:0] saw_control;
     int eq_entries[2];
     always #5 clk=!clk;
     for (genvar p=0;p<2;p++) begin : port
         localparam int R=1-p;
+        localparam logic [N-1:0] PRESENT=p==1 && REVERSE ? ATTACHED<<(N-CONNECTED) : ATTACHED;
         wire [N-1:0] phy_status, rx_valid, rx_data_valid, rx_start, rx_idle;
         wire [N-1:0] pclk_change_ok, pclk_change_ack;
         wire [4:0] pclk_rate;
@@ -67,7 +72,9 @@ module tb_controller #(
             end
             assign channel_data=tx_data[R] ^ (change && !tx_start[R][0] ?
                 D'((128'h00000000_00008000_00080000_00000000>>offset) & W'(-1)) : '0);
-        end else assign channel_data=tx_data[R];
+        end else if (p==1 && FAULT)
+            assign channel_data=tx_data[R] ^ (inject_idle ? D'(1)<<(BAD_LANE*W) : 0);
+        else assign channel_data=tx_data[R];
         wire mem_valid, mem_write, mem_rsp_ready;
         wire [10:0] mem_len;
         wire [3:0] mem_first_be, mem_last_be;
@@ -78,7 +85,7 @@ module tb_controller #(
         bit [31:0] ram[0:1023];
         wire mem_ready=cycles%7!=1 && cycles%7!=3;
         pipe_channel #(.N(N),.W(W),.REVERSE(REVERSE),.HANDSHAKE_ALL_RATES(ALL_RATES)) channel(
-            .clk,.rst_n,.wake,.present({N{1'b1}}),.local_rate(rate[p]),.local_power(power[p]),
+            .clk,.rst_n,.wake,.present(PRESENT),.local_rate(rate[p]),.local_power(power[p]),
             .pclk_rate,.pclk_change_ok,.pclk_change_ack,
             .remote_rate(rate[R]),.remote_power(power[R]),.detect(detect[p]),
             .tx_idle(tx_idle[R]),.tx_valid(tx_valid[R]),.tx_start(tx_start[R]),
@@ -119,6 +126,8 @@ module tb_controller #(
             if (state[p]==EQ1 && dut.phy.training.ticks==0 && dut.phy.training.prescale==0)
                 eq_entries[p]++;
             if (l0[p]) begin
+                if (dut.phy.active!==PRESENT || (tx_idle[p] & ~PRESENT)!==~PRESENT)
+                    $fatal(1,"active lanes p%0d mask %b idle %b",p,dut.phy.active,tx_idle[p]);
                 case (gen[p])
                     1: if (F1 && (62500<<pclk_rate)!=F1) $fatal(1,"G1 clock");
                     2: if (F2 && (62500<<pclk_rate)!=F2) $fatal(1,"G2 clock");
@@ -140,7 +149,8 @@ module tb_controller #(
                     if (!mem_write) mem_rsp_valid<=1;
                 end
             end
-            if (rst_n && (|errors[p])) $fatal(1,
+            if (rst_n && stage==13 && p==1 && dut.framing_error && errors[p]==1) frame_faults++;
+            else if (rst_n && (|errors[p])) $fatal(1,
                 "port%0d stage%0d cycle%0d errors=%b state=%0d bad_tlp/dllp/replay/protocol/flow/overflow/frame/rx=%b",
                 p,stage,cycles,errors[p],state[p],{dut.bad_tlp,dut.bad_dllp,dut.replay_timeout,
                 dut.protocol_error,dut.fc_error,dut.overflow,dut.framing_error,dut.rx_error});
@@ -183,7 +193,7 @@ module tb_controller #(
         if (EQ_CHANGE) csr(12'h124,2);
         wait (&dl && &l0 && gen[0]==G && gen[1]==G);
         @(negedge clk);
-        if (width[0]!==N || width[1]!==N) $fatal(1,"width");
+        if (width[0]!==CONNECTED || width[1]!==CONNECTED) $fatal(1,"width");
         if (G>=3 && (!(&saw_control) || eq_entries[0]!=(G==5 && !SEQUENTIAL ? 1 : G-2) ||
             eq_entries[0]!=eq_entries[1])) $fatal(1,"initial EQ count %0d/%0d",eq_entries[0],eq_entries[1]);
         stage=1;
@@ -245,6 +255,19 @@ module tb_controller #(
                 issue(0,MRD,BASE+i*128,32,0);
                 receive_data(0,32,1,pattern+i);
             end
+        end
+        if (FAULT) begin
+            stage=13;
+            wait(!port[0].dut.outstanding && !port[1].dut.outstanding);
+            repeat(32) @(negedge clk);
+            while (!port[0].dut.tx_take || |port[0].dut.data_in) @(negedge clk);
+            inject_idle=1; @(negedge clk); inject_idle=0;
+            wait(!l0[1]); wait(&l0); repeat(4) @(negedge clk);
+            if (frame_faults!=1 || !(&dl)) $fatal(1,"framing error recovery");
+            cfg(0,12'h128,1<<(REVERSE ? N-1-BAD_LANE : BAD_LANE));
+            cfg(1,12'h128,'1); cfg(0,12'h128,0);
+            issue(0,MWR,BASE+64,4,pattern); issue(0,MRD,BASE+64,4,0);
+            receive_data(0,4,1,pattern[127:0]);
         end
         if (MANAGE!=0) begin
             stage=8;
@@ -325,12 +348,13 @@ module tb_controller #(
         end
         if (msi_seen!=1) $fatal(1,"MSI count");
         $display("PASS controller Gen%0d x%0d W%0d reverse=%b: enumeration, BAR, RCB, DMA, MSI, margin=%b, PM=%b stress=%b management=%0d",
-                 G,N,W,REVERSE,G>=4,POWER,STRESS,MANAGE);
+                 G,CONNECTED,W,REVERSE,G>=4,POWER,STRESS,MANAGE);
         $finish;
     end
     always @(posedge clk) begin
         cycles<=cycles+1;
-        if (cycles>900000*SCALE || cycles-last_progress>(stage==10 ? 140000 : 18000)*SCALE)
+        if (cycles>1800000*SCALE || cycles-last_progress>
+            (state[0]==DET_WAIT || state[1]==DET_WAIT ? 760000 : stage==10 ? 140000 : 18000)*SCALE)
             $fatal(1,"stage=%0d, states=%0d/%0d G=%0d/%0d FC=%0d/%0d PM=%0d/%0d TLP valid=%b/%b outstanding=%b/%b",
                 stage,state[0],state[1],gen[0],gen[1],port[0].dut.dl.flow.state,port[1].dut.dl.flow.state,
                 port[0].dut.pm.phase,port[1].dut.pm.phase,port[0].dut.tx_valid,port[1].dut.tx_valid,

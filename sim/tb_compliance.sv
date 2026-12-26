@@ -89,6 +89,7 @@ module tb_compliance #(parameter int G=5, DELAY=0, F1=62500, parameter bit UPSTR
         .tx_data,.tx_k,.tx_header,.tx_detect_rx(detect),.tx_elec_idle(tx_idle),
         .tx_data_valid(tx_valid),.tx_start_block(tx_start),.rate,.power_down(power),.pclk_rate,
         .tx_deemph,.eval_done(1'b0),.eval_good(1'b0),.tx_margin_cmd(15'h4e38),
+        .framing_lane(1'b0),
         .data_in(32'd0),.k_in(4'd0),.stream_paused(1'b0),.state,.gen);
     int exits, ts_before, cycles;
     always @(posedge clk) begin

@@ -6,28 +6,28 @@ module pcie_deskew #(
     parameter int DEPTH=64
 ) (
     input  logic clk, rst_n, clear,
-    input  logic [LANES-1:0] active, start_block, after_skp,
+    input  logic [LANES-1:0] active, start_block, ordered,
     input  logic [4:0] link_width,
     input  logic [3:0] lane_base,
     input  logic reversed,
     input  logic [LANES*PIPE_WIDTH-1:0] data_in,
     input  logic [LANES*PIPE_WIDTH/8-1:0] data_k, keep,
-    output logic valid, block_start, resumed, error,
+    output logic valid, block_start, os_boundary, error,
     output logic [LANES*PIPE_WIDTH-1:0] data_out,
     output logic [LANES*PIPE_WIDTH/8-1:0] k_out
 );
     localparam int B=PIPE_WIDTH/8;
     localparam int A=$clog2(DEPTH);
-    wire [LANES-1:0] available, head, resume_marker, overflow;
+    wire [LANES-1:0] available, head, marker, overflow;
     wire [LANES*PIPE_WIDTH-1:0] lanes;
     wire [LANES*B-1:0] codes;
     wire pop = !clear && |active && &(available | ~active);
     wire mismatch = (|(head & active) && |(~head & active)) ||
-                    (|(resume_marker & active) && |(~resume_marker & active));
+                    (|(marker & active) && |(~marker & active));
     assign error = |overflow || (pop && mismatch);
-    assign valid = pop && !error;
+    assign os_boundary = pop && !error && |(marker & active);
+    assign valid = pop && !error && !os_boundary;
     assign block_start = valid && |(head & active);
-    assign resumed = valid && |(resume_marker & active);
 
     for (genvar lane=0;lane<LANES;lane++) begin : fifo
         logic [10:0] mem [0:DEPTH-1];
@@ -39,7 +39,7 @@ module pcie_deskew #(
         assign overflow[lane]=!clear && active[lane] && used>(A+1)'(DEPTH);
         assign available[lane]=level>=(A+1)'(B);
         assign head[lane]=mem[rp][9];
-        assign resume_marker[lane]=mem[rp][10];
+        assign marker[lane]=mem[rp][10];
         for (genvar i=0;i<B;i++) begin : queue
             wire [A-1:0] index=rp+A'(i);
             wire [A-1:0] dest=wp+A'($countones(mask & B'((1<<i)-1)));
@@ -48,7 +48,7 @@ module pcie_deskew #(
             assign codes[J]=mem[index][8];
             always_ff @(posedge clk)
                 if (active[lane] && mask[i])
-                    mem[dest]<={i==0 && after_skp[lane],i==0 && start_block[lane],
+                    mem[dest]<={i==0 && ordered[lane],i==0 && start_block[lane],
                                 data_k[J],data_in[8*J+:8]};
         end
         always_ff @(posedge clk or negedge rst_n) begin

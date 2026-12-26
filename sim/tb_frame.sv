@@ -3,7 +3,7 @@ module frame_scenario #(parameter int N=1, W=8) (input logic clk, output logic d
     localparam logic [95:0] MEM=96'h00100000_0f563412_01000000;
     localparam logic [159:0] READ={32'h59a91fa1,MEM,32'hbc6a005f};
     localparam logic [63:0] ACK={16'had90,32'hbc0a0000,16'hacf0};
-    logic rst_n, legacy, valid, is_dllp, step, pause_req, clear, raw, after_skp;
+    logic rst_n, legacy, valid, is_dllp, step, pause_req, clear, raw, os_boundary;
     logic [TW-1:0] packet;
     logic [10:0] dwords;
     logic [11:0] seq;
@@ -21,13 +21,14 @@ module frame_scenario #(parameter int N=1, W=8) (input logic clk, output logic d
     wire [D-1:0] dv;
     wire [D*32-1:0] dllp;
     wire bad_dllp, framing_error, stream_end;
+    wire [N-1:0] framing_lane;
     wire [4:0] lanes=N;
     pcie_tx_framer #(.LANES(N),.PIPE_WIDTH(W)) tx(.*, .link_up(!clear), .link_width(lanes),
         .block_offset(offset));
     pcie_rx_framer #(.LANES(N),.PIPE_WIDTH(W)) rx(.clk,.rst_n,.clear,.legacy,.link_width(lanes),
-        .valid(step),.block_start(offset==0),.after_skp,.data(raw?injected:data),
+        .valid(step),.block_start(offset==0),.os_boundary,.data(raw?injected:data),
         .data_k(raw?injected_k:data_k),.tlp_valid(tv),.bad_tlp(bad),.tlp(payload),
-        .dwords(length),.seq(number),.dllp_valid(dv),.dllp,.bad_dllp,.framing_error,.stream_end);
+        .dwords(length),.seq(number),.dllp_valid(dv),.dllp,.bad_dllp,.framing_error,.stream_end,.framing_lane);
     int tlps, dllps, corrupt, ferrors, crc_errors, ends;
     logic [TW-1:0] expected;
     logic [11:0] expected_seq;
@@ -90,7 +91,7 @@ module frame_scenario #(parameter int N=1, W=8) (input logic clk, output logic d
 
     initial begin
         logic [175:0] cut;
-        done=0; step=0; clear=1; rst_n=0; legacy=1; valid=0; raw=0; after_skp=0;
+        done=0; step=0; clear=1; rst_n=0; legacy=1; valid=0; raw=0; os_boundary=0;
         injected=0; injected_k=0; offset=0; pause_req=0;
         tlps=0; dllps=0; ferrors=0; corrupt=0; crc_errors=0; ends=0;
         repeat(2) @(negedge clk);
@@ -131,7 +132,7 @@ module frame_scenario #(parameter int N=1, W=8) (input logic clk, output logic d
             tick();
         end
         if (ends!=1 || ferrors) $fatal(1,"%m EDS");
-        pause_req=0; after_skp=1; tick(); after_skp=0;
+        pause_req=0; os_boundary=1; step=0; tick(); os_boundary=0; step=1; tick();
         raw=1;
         expected=MEM; expected_seq=12'habc; expected_len=3;
         inject(READ^(160'd1<<84),20);
@@ -150,6 +151,20 @@ module frame_scenario #(parameter int N=1, W=8) (input logic clk, output logic d
         clear=1; tick(); clear=0;
         inject(64'h000000000090801f,4);
         if (ferrors!=2) $fatal(1,"%m misplaced EDS");
+        clear=1; tick(); clear=0;
+        os_boundary=1; step=0; tick(); os_boundary=0; step=1;
+        if (ferrors!=3) $fatal(1,"%m ordered set without EDS");
+        clear=1; tick(); clear=0;
+        pause_req=1; raw=0;
+        repeat(16/(W/8)) tick();
+        if (ends!=2 || ferrors!=3) $fatal(1,"%m valid last-DW EDS");
+        pause_req=0; raw=1; injected=0; tick();
+        if (ferrors!=4 || framing_lane!=={N{1'b1}}) $fatal(1,"%m missing ordered set");
+        if (N>=2) begin
+            clear=1; tick(); clear=0;
+            injected=16'h0f00; tick();
+            if (ferrors!=5 || framing_lane!==N'(2)) $fatal(1,"%m Lane 1 after IDL");
+        end
         done=1;
     end
 endmodule

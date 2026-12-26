@@ -25,6 +25,7 @@
 | v0.12.1 | 调整环回判断信号的声明顺序，解决 v0.12.0 在 Icarus 与 slang 的编译问题 | 顶层展开与后续版本的双端功能测试 |
 | v0.13.0 | 按速率选择独立的 PIPE 时钟、同频切速握手 | [tb_controller](sim/tb_controller.sv) |
 | v0.14.0 | 自主均衡完成后启动链路层、按速率保存设置、自动清除均衡请求 | [tb_eq_cache](sim/tb_eq_cache.sv)、[tb_controller](sim/tb_controller.sv) |
+| v0.15.0 | 有序集与数据流的边界、错误通道定位、链路恢复后的读写 | [tb_stream_rules](sim/tb_stream_rules.sv)、[tb_frame](sim/tb_frame.sv)、[tb_controller](sim/tb_controller.sv) |
 
 ## PIPE 参数
 

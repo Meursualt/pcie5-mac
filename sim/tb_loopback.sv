@@ -79,6 +79,7 @@ module tb_loopback #(parameter int G=3, N=1, parameter bit EQ=0, ROOT=0, FAST=0,
         .rx_header({N{2'b01}}),.rx_status,.rx_data({N{active ? word : physical}}),.rx_k({N{active ? keys : train_k}}),
         .tx_detect_rx(detect_loop),.tx_elec_idle(tx_idle),.rate,.power_down(power),.pclk_rate,
         .tx_data,.tx_header,.tx_data_valid,.tx_start_block,
+        .framing_lane({N{1'b0}}),
         .tx_deemph,.eval_req,.eval_done(eval_req),.eval_good({N{1'b1}}),.tx_margin_cmd({N{15'h4e38}}),
         .data_in({N{32'b0}}),.k_in({N{4'd0}}),.stream_paused(1'b0),.block_align_control(align),.state,.gen,.link_up);
     for (genvar i=1;i<N;i++) begin : other_lane

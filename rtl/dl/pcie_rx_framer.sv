@@ -7,7 +7,7 @@ module pcie_rx_framer #(
 ) (
     input  logic clk, rst_n, clear, legacy,
     input  logic [4:0] link_width,
-    input  logic valid, block_start, after_skp,
+    input  logic valid, block_start, os_boundary,
     input  logic [BYTES*8-1:0] data,
     input  logic [BYTES-1:0] data_k,
     output logic [NT-1:0] tlp_valid, bad_tlp,
@@ -16,7 +16,8 @@ module pcie_rx_framer #(
     output logic [NT*12-1:0] seq,
     output logic [ND-1:0] dllp_valid,
     output logic [ND*32-1:0] dllp,
-    output logic bad_dllp, framing_error, stream_end, receiving_tlp
+    output logic bad_dllp, framing_error, stream_end, receiving_tlp,
+    output logic [LANES-1:0] framing_lane
 );
     import pcie_pkg::*;
     import pcie_dl_pkg::*;
@@ -47,21 +48,25 @@ module pcie_rx_framer #(
     logic [ND-1:0] dl_emit;
     logic [ND*32-1:0] dl_data;
     logic malformed, dl_error, ended;
+    logic [LANES-1:0] faults;
 
     always @* begin : parse
         logic [7:0] ch;
         logic [31:0] token;
         logic [10:0] length;
         logic k, complete, nullify, finish_dl;
+        logic [1:0] idle_pad;
         int t, f;
         d=q;
         origin=0; emit=0; corrupt=0; numbers=0; sizes=0;
         dl_emit=0; dl_data=0; malformed=0; dl_error=0; ended=0;
-        t=0; f=0; ch=0; token=0; length=0; k=0;
+        t=0; f=0; ch=0; token=0; length=0; k=0; idle_pad=0; faults=0;
         complete=0; nullify=0; finish_dl=0;
-        if (!legacy && block_start) begin
-            if (q.expect_os!=after_skp) malformed=1;
+        if (!legacy && os_boundary) begin
+            if (!q.expect_os) malformed=1;
             d.expect_os=0;
+        end else if (!legacy && block_start && valid) begin
+            if (q.expect_os) begin malformed=1; faults='1; end
             d.block_left=link_width*16;
         end
         for (int i=0;i<BYTES;i++) begin
@@ -86,12 +91,16 @@ module pcie_rx_framer #(
                                 d.mode=LEGACY_TLP;
                             end else if (k && ch==SDP) d.mode=DLLP_BODY;
                             else if (k && ch!=PAD) malformed=1;
+                        end else if (idle_pad!=0) begin
+                            if (ch!=0) malformed=1;
+                            idle_pad=idle_pad-1'b1;
                         end else if (ch[3:0]==4'hf) begin
                             d.token[7:0]=ch;
                             d.count=1;
                             d.mode=STP_HEADER;
                         end else if (ch==SDP_TOKEN[7:0]) d.mode=SDP_HEADER;
                         else if (ch!=0) malformed=1;
+                        else idle_pad=link_width>=4 ? 3 : link_width==2 ? 1 : 0;
                     end
                     LEGACY_TLP: begin
                         if (!k) begin
@@ -175,6 +184,7 @@ module pcie_rx_framer #(
                     origin[A*t+:A]=A'(HIST+i-4-d.length*4);
                     t=t+1;
                 end
+                if (malformed) faults[i & (int'(link_width)-1)]=1;
                 if (!legacy) d.block_left=d.block_left-1'b1;
             end
         end
@@ -193,14 +203,16 @@ module pcie_rx_framer #(
         if (!rst_n) begin
             q<='0; tlp_valid<=0; bad_tlp<=0; dllp_valid<=0;
             bad_dllp<=0; framing_error<=0; stream_end<=0;
+            framing_lane<=0;
         end else begin
             if (clear) q<='0;
-            else if (valid) q<=d;
+            else if (valid || os_boundary) q<=d;
             tlp_valid<=valid && !clear ? emit : 0;
             bad_tlp<=valid && !clear ? corrupt : 0;
             dllp_valid<=valid && !clear ? dl_emit : 0;
             bad_dllp<=valid && !clear && dl_error;
-            framing_error<=valid && !clear && malformed && q.mode!=DISCARD;
+            framing_error<=(valid || os_boundary) && !clear && malformed && q.mode!=DISCARD;
+            framing_lane<=valid && !clear && q.mode!=DISCARD ? faults : 0;
             stream_end<=valid && !clear && ended;
         end
     end

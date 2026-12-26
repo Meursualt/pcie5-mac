@@ -11,7 +11,7 @@ module pcie_dl #(
     output logic stream_paused,
     output logic [8*BYTES-1:0] tx_data,
     output logic [BYTES-1:0] tx_k,
-    input  logic rx_valid, block_start, after_skp, rx_error,
+    input  logic rx_valid, block_start, os_boundary, rx_error,
     input  logic [8*BYTES-1:0] rx_data,
     input  logic [BYTES-1:0] rx_k,
     input  logic feature_enable, extended_sync,
@@ -32,7 +32,8 @@ module pcie_dl #(
     output logic [7:0] pm_rx_type,
     output logic recovery_req, outstanding,
     output logic bad_tlp, bad_dllp, replay_timeout, replay_rollover, protocol_error,
-    output logic fc_error, overflow, framing_error
+    output logic fc_error, overflow, framing_error,
+    output logic [LANES-1:0] framing_lane
 );
     import pcie_dl_pkg::*;
     localparam int NT=(BYTES+19)/20, ND=(BYTES+7)/8;
@@ -98,9 +99,9 @@ module pcie_dl #(
 
     pcie_rx_framer #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.MAX_PAYLOAD(MAX_PAYLOAD)) deframe(
         .clk,.rst_n,.clear(!capture_data || rx_error),.legacy,.link_width,.valid(rx_valid),
-        .block_start,.after_skp,.data(rx_data),.data_k(rx_k),.tlp_valid(tv),.bad_tlp(bad),
+        .block_start,.os_boundary,.data(rx_data),.data_k(rx_k),.tlp_valid(tv),.bad_tlp(bad),
         .tlp(packets),.dwords(sizes),.seq(numbers),.dllp_valid(dv),.dllp(dllps),
-        .bad_dllp,.framing_error,.stream_end(),.receiving_tlp(receiving));
+        .bad_dllp,.framing_error,.framing_lane,.stream_end(),.receiving_tlp(receiving));
     pcie_sequence_rx #(.NT(NT)) seq_check(
         .clk,.rst_n,.link_up(dl_up),.receiver_error(rx_error && receiving),.ack_grant,
         .valid(tv),.corrupt(bad),.seq(numbers),.accept,.ack_valid,.bad_tlp,.duplicate,.ack_dllp);

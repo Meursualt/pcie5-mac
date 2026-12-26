@@ -25,7 +25,7 @@ module pcie_phy_rx #(
     output logic [LANES-1:0] lane_error, block_align_control,
     output logic [LANES-1:0] first_parity_error, second_parity_error,
     output logic [LANES-1:0] loop_end,
-    output logic stream_valid, block_start, after_skp, rx_error,
+    output logic stream_valid, block_start, os_boundary, rx_error,
     output logic [LANES*PIPE_WIDTH-1:0] stream_data,
     output logic [LANES*PIPE_WIDTH/8-1:0] stream_k
 );
@@ -33,7 +33,7 @@ module pcie_phy_rx #(
     localparam int B=PIPE_WIDTH/8;
     wire [LANES*PIPE_WIDTH-1:0] data;
     wire [LANES*B-1:0] keep, aligned;
-    wire [LANES-1:0] bad, resume_marker, data_stream;
+    wire [LANES-1:0] bad, ordered, data_stream;
     wire deskew_error;
     wire legacy=gen<3;
     for (genvar i=0;i<LANES;i++) begin : lane
@@ -70,8 +70,12 @@ module pcie_phy_rx #(
             .receive_error(decode_error),.raw(rx_data[i*PIPE_WIDTH+:PIPE_WIDTH]),
             .decoded(data[i*PIPE_WIDTH+:PIPE_WIDTH]),.data_k(keys),.keep(keep[B*i+:B]),
             .status(pattern_status[8*i+:8]));
-        assign bad[i]=decode_error || (os_valid[i] && os_kind[4*i+:4]==OS_BAD);
-        assign lane_error[i]=active[i] && (decode_error ||
+        wire [7:0] id=rx_data[i*PIPE_WIDTH+:8];
+        wire invalid_order=ordered[i] && id!=skp_id(gen) && id!=EIEOS && id!=EIOS;
+        wire config_decode=legacy && state>=CFG_WIDTH_START && state<=CFG_IDLE && decode_error;
+        assign bad[i]=config_decode || (capture_data && (decode_error || invalid_order ||
+                       (os_valid[i] && os_kind[4*i+:4]==OS_BAD)));
+        assign lane_error[i]=active[i] && (bad[i] ||
             (os_valid[i] && os_kind[4*i+:4]==OS_CTL && !margin_valid[i]));
         pcie_ts_watch #(.PIPE_WIDTH(PIPE_WIDTH)) watch(
             .clk,.rst_n,.clear(clear_runs || idle || decode_error),.legacy,.state,
@@ -83,26 +87,23 @@ module pcie_phy_rx #(
         // independently on each physical lane, before removing lane skew.
         logic started;
         wire start=os_valid[i] && os_kind[4*i+:4]==(legacy ? OS_TS2 : OS_SDS);
+        wire closing=os_valid[i] && (os_kind[4*i+:4]==OS_TS1 ||
+                     os_kind[4*i+:4]==OS_EIEOS || os_kind[4*i+:4]==OS_EIOS);
         always_ff @(posedge clk or negedge rst_n)
             if (!rst_n) started<=0;
-            else if (!capture_data || idle || deskew_error ||
-                     (os_valid[i] && (os_kind[4*i+:4]==OS_TS1 ||
-                     os_kind[4*i+:4]==OS_EIEOS || os_kind[4*i+:4]==OS_EIOS))) started<=0;
+            else if (!capture_data || idle || deskew_error || closing) started<=0;
             else if (start) started<=1;
-        assign data_stream[i]=started || start;
-        assign aligned[B*i+:B]=(started || start) ? keep[B*i+:B] : 0;
-        logic skipped;
-        wire skip=os_valid[i] && (os_kind[4*i+:4]==OS_SKP || os_kind[4*i+:4]==OS_CTL);
-        assign resume_marker[i]=!legacy && started && (skipped || skip);
-        always_ff @(posedge clk or negedge rst_n)
-            if (!rst_n) skipped<=0;
-            else if (!started || |keep[B*i+:B]) skipped<=0;
-            else if (skip) skipped<=1;
+        // Queue one marker at the first beat of an ordered set. It
+        // reaches the framer after every preceding data beat on every lane.
+        assign data_stream[i]=(started || start) && !closing;
+        assign ordered[i]=!legacy && step && rx_start_block[i] && data_stream[i] &&
+                          rx_header[2*i+:2]==HDR_OS;
+        assign aligned[B*i+:B]=ordered[i] ? '1 : data_stream[i] ? keep[B*i+:B] : 0;
     end
     pcie_deskew #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH)) deskew(
         .clk,.rst_n,.clear(!capture_data),.active, .start_block(rx_start_block & {LANES{!legacy}}),
         .link_width,.lane_base,.reversed,.data_in(data),.data_k(legacy ? rx_k : {LANES*B{1'b0}}),
-        .keep(aligned),.after_skp(resume_marker),.resumed(after_skp),
+        .keep(aligned),.ordered,.os_boundary,
         .valid(stream_valid),.block_start,.error(deskew_error),
         .data_out(stream_data),.k_out(stream_k));
     assign block_align_control={LANES{!legacy && state!=LB_ACTIVE && !(|(data_stream & active))}};

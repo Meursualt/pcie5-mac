@@ -11,6 +11,7 @@ module pcie_phy #(
     input  logic [2:0] target_speed,
     input  logic retrain, link_disable, hot_reset, dl_active, recovery_req,
     input  logic received_dllp,
+    input  logic [LANES-1:0] framing_lane,
     output logic hold_dllp,
     input  logic disable_bypass, auto_speed_disable, extended_sync, force_eq, select_deemphasis,
     input  logic enter_compliance, modified_compliance, compliance_sos,
@@ -52,7 +53,7 @@ module pcie_phy #(
     output logic [3:0] block_offset,
     output logic [LANES*PIPE_WIDTH-1:0] data_out,
     output logic [LANES*PIPE_WIDTH/8-1:0] k_out,
-    output logic data_valid, block_start, after_skp, rx_error,
+    output logic data_valid, block_start, os_boundary, rx_error,
     output logic [5:0] state,
     output logic [2:0] gen, eq_done,
     output logic [11:0] eq_status,
@@ -80,6 +81,12 @@ module pcie_phy #(
     wire [LANES-1:0] jitter;
     wire [LANES-1:0] loop_end, loop_noise, detect_pins;
     wire [LANES-1:0] setting_error;
+    wire [LANES-1:0] local_error;
+    logic recover_after_idle;
+    always_ff @(posedge clk) begin
+        if (!rst_n || in_l0 || state==RC_LOCK || state==DET_QUIET) recover_after_idle<=0;
+        else if (gen>=3 && capture_data && (rx_error || recovery_req)) recover_after_idle<=1;
+    end
     wire request_eq, preset_exchange, restore_eq, restart_eq;
     assign tx_detect_rx=state==LB_ACTIVE ? active & ~tx_elec_idle : detect_pins;
     wire modified, sos;
@@ -102,9 +109,12 @@ module pcie_phy #(
     pcie_ltssm #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.MAX_GEN(MAX_GEN),
         .ROOT_PORT(ROOT_PORT),.LINK_NUMBER(LINK_NUMBER)) training(
         .*,.pclk_rate(timer_pclk),.packet_start(data_valid && |packet_mark),
-        .recovery_req(recovery_req || rx_error || |(active & ~rx_valid & ~rx_elec_idle)));
+        .recovery_req(recover_after_idle || recovery_req || rx_error || |(active & ~rx_valid & ~rx_elec_idle)));
 
     for (genvar i=0;i<LANES;i++) begin : adapt
+        if (LANES==1) assign lane_error[i]=local_error[i] || (active[i] && framing_lane[0]);
+        else assign lane_error[i]=local_error[i] ||
+            (active[i] && framing_lane[lane_id[8*i+:$clog2(LANES)]]);
         pcie_equalizer #(.ROOT_PORT(ROOT_PORT),.REQUEST_PRECODE(REQUEST_PRECODE)) tuner(
             .clk,.rst_n,.state,.gen,.proposed_gen,.speed_change(rates[7]),.active(active[i]),
             .select_deemphasis(gen2_deemphasis),.test_preset(test_preset[4*i+:4]),
@@ -136,6 +146,7 @@ module pcie_phy #(
         .margin(tx_margin_cmd), .stream_data(striped), .stream_k(striped_k), .stream_last(tx_last));
     pcie_phy_rx #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH)) receive_path(
         .*, .precode(REQUEST_PRECODE && gen==5 && state!=POLL_COMPLIANCE),
+        .lane_error(local_error),
         .check_pattern(state==POLL_COMPLIANCE && modified),.margin(rx_margin_cmd),
         .margin_valid(rx_margin_valid), .stream_valid(data_valid),
         .stream_data(data_out), .stream_k(k_out));

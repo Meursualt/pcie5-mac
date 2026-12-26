@@ -78,6 +78,7 @@ module pcie_controller #(
     import pcie_pkg::*;
     wire [LANES-1:0] eval_req, eval_done, eval_good, rx_polarity, block_align_control;
     wire [LANES-1:0] lane_error, parity_error, rx_margin_valid;
+    wire [LANES-1:0] framing_lane;
     wire [LANES-1:0] first_parity_error, second_parity_error;
     wire [18*LANES-1:0] tx_deemph;
     wire [12*LANES-1:0] peer_limits, trained_presets;
@@ -96,7 +97,7 @@ module pcie_controller #(
     wire retrain, link_disable, bridge_reset, extended_sync, force_eq, disable_bypass;
     wire enter_compliance, modified_compliance, compliance_sos, select_deemphasis, auto_speed_disable;
     wire recovery_req, stream_paused, pause_req, tx_take, symbol_step, capture_data;
-    wire data_valid, block_start, after_skp, rx_error, tx_precode;
+    wire data_valid, block_start, os_boundary, rx_error, tx_precode;
     wire feature_valid, outstanding, have_fc, pm_valid, pm_received, got_eios, turn_off_seen;
     wire hold_dllp, received_dllp;
     wire enter_sleep, enter_l2, block_tlp, ack_only;
@@ -107,7 +108,7 @@ module pcie_controller #(
     wire bad_tlp, bad_dllp, replay_timeout, replay_rollover, protocol_error;
     wire fc_error, overflow, framing_error;
     wire correctable=bad_tlp || bad_dllp || replay_timeout || replay_rollover ||
-                     (in_l0 && (rx_error || framing_error));
+                     framing_error || rx_error;
     wire fatal_error=protocol_error || fc_error || overflow;
     wire tl_pending=|tx_valid;
     wire in_recovery=state==RC_EXIT || (state>=RC_LOCK && state<=EQ3);

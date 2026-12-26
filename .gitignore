@@ -1,0 +1,9 @@
+/build/
+/.local/
+/tmp/
+__pycache__/
+*.vvp
+*.vcd
+*.fst
+*.pdf
+*.zip

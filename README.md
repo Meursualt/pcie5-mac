@@ -1,0 +1,44 @@
+# pcie5-mac
+
+面向 PCI Express 5.0 的开源 SystemVerilog 控制器。设计目标为可配置的 Endpoint 和 Root Port，包含逻辑物理层、数据链路层、事务层与配置空间。下接 Original PIPE PHY，由 PHY 提供 PCLK。
+
+**当前为开发版本。** 下表只记录已有的 RTL 和功能验证。完整控制器的一致性仍需按 PCI-SIG 的规范、勘误和测试规范验收。
+
+| 版本 | 已交付功能 | 对应的模块功能测试 |
+| --- | --- | --- |
+| v0.1.0 | PIPE 接收检测、功耗和速率切换、并行接口节拍 | [tb_pipe](sim/tb_pipe.sv) |
+
+## PIPE 参数
+
+| 参数 | 含义 | 可选值 |
+| --- | --- | --- |
+| `LANES` | 物理通道数量 | 1、2、4、8、16 |
+| `PIPE_WIDTH` | 每条通道每拍的有效数据位数 | 8、16、32 |
+| `PCLK_MIN_KHZ` | PHY 输出 PCLK 的最低频率，单位 kHz | 从 62500 开始按 2 倍递增。8、16、32 位模式的上限依次为 4000000、500000、250000 |
+
+下表给出每条通道使用原生数据节拍时的时钟。设置更高的时钟下限时，使用 PIPE 允许的有效拍间隔。以 32 位 Gen1 为例，下限选为 125 MHz 时，PCLK 实际选为 250 MHz，每 4 拍传一次数据。
+
+| 速率 | 8 位 | 16 位 | 32 位 |
+| --- | ---: | ---: | ---: |
+| Gen1 · 2.5 GT/s | 250 MHz | 125 MHz | 62.5 MHz |
+| Gen2 · 5 GT/s | 500 MHz | 250 MHz | 125 MHz |
+| Gen3 · 8 GT/s | 1 GHz | 500 MHz | 250 MHz |
+| Gen4 · 16 GT/s | 2 GHz | 1 GHz | 500 MHz |
+| Gen5 · 32 GT/s | 4 GHz | 2 GHz | 1 GHz |
+
+频率是 PHY 接口需求。目标工艺和板级时序需要另外实测。Gen5 ×16 单向扣除 128b/130b 编码后约为 63.02 GB/s，实际有效载荷还受分组开销、流控和实现吞吐量影响。
+
+## 运行模块功能测试
+
+在项目根目录用 Icarus Verilog 执行对应模块的命令。
+
+```sh
+iverilog -g2012 -s tb_pipe -o pipe.vvp rtl/phy/pcie_pipe.sv sim/tb_pipe.sv
+vvp pipe.vvp
+```
+
+## 规范依据
+
+- [PCI Express Base Specification 5.0 v1.0](https://pcisig.com/PCIExpress/Specs/Base/_5.0_1.0)，2019-05-22 版本。[2022-01-07 勘误](https://pcisig.com/PCIExpress/Errata/Base/_5.0)待逐项核对。
+- [Intel PIPE 5.1](https://www.intel.com/content/dam/www/public/us/en/documents/white-papers/phy-interface-pci-express-sata-usb30-architectures-3.1.pdf)，表 3-1、第 6 章、§8.2、§8.3、§8.6、§8.9、§8.19、§8.26 和第 10 章。
+- [MIT 许可证](LICENSE)适用于本项目源码。规范文档由各发布方提供。

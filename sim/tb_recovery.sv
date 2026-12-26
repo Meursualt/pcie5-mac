@@ -1,6 +1,6 @@
 // A training partner that can withdraw a speed, withhold idle, or
 // acknowledge a directed Hot Reset. Uses the real LTSSM timeout counters.
-module tb_recovery #(parameter bit TIMING=0);
+module tb_recovery #(parameter bit TIMING=0, TAIL=0);
     import pcie_pkg::*;
     bit clk, rst_n, retrain, dl_active, hot_reset, idle_ok=1, pause_grant, acknowledge;
     bit [2:0] target_speed=1, gen=1;
@@ -27,9 +27,13 @@ module tb_recovery #(parameter bit TIMING=0);
     wire [79:0] ts={30'b0,ec,peer_control,peer_rates,32'h0};
     bit [1:0] beat;
     wire finished=tx_enable && (beat==3 || (request==OS_DATA && gen<3));
+    bit tail_done;
+    wire pending=TAIL && state==RC_EIOS && gen==2 && !tail_done;
+    wire [3:0] sent=pending ? OS_TS2 : request;
     always #5 clk=!clk;
     always @(posedge clk) begin
         gen<=target_gen;
+        if (pending && finished) tail_done<=1;
         beat<=!tx_enable || finished ? 0 : beat+1'b1;
         if (!rst_n) begin managed=0; autonomous=0; end
         else begin
@@ -50,7 +54,7 @@ module tb_recovery #(parameter bit TIMING=0);
         .link_pad(both),.lane_pad,.os_kind(inject_exit ? pcie_pkg::OS_EIEOS : drop ? pcie_pkg::OS_EIOS :
             ts2 ? pcie_pkg::OS_TS2 : pcie_pkg::OS_TS1),
         .run(train ? 4'd8 : 4'd0),.idles(idle_ok ? 4'd8 : 4'd0),.last_ts(ts),
-        .finished,.stream_paused(pause_grant),.packet_start(1'b0),.sent(request),.eq_accepted(1'b1),
+        .finished,.stream_paused(pause_grant),.packet_start(1'b0),.sent,.eq_accepted(1'b1),
         .received_dllp(1'b0),.setting_error(1'b0),.state,.target_gen,.detect,.tx_enable,
         .link_up,.in_l0,.request,.rates,.control,.stop_stream);
     task automatic restart;
@@ -91,6 +95,23 @@ module tb_recovery #(parameter bit TIMING=0);
         if (gen!=1 || !link_up) $fatal(1,"lost link");
     endtask
     initial begin
+        if (TAIL) begin
+            int eios;
+            restart();
+            target_speed=2; dl_active=1; pause_grant=1;
+            wait(gen==2 && in_l0); @(negedge clk);
+            abort_cfg=1; recovery_req=1; @(negedge clk); recovery_req=0;
+            wait(state==RC_EIOS); @(negedge clk); abort_cfg=0;
+            while (state==RC_EIOS) begin
+                if (finished && sent==OS_EIOS) eios++;
+                @(negedge clk);
+            end
+            if (!tail_done || eios!=2 || state!=RC_WAIT) $fatal(1,"Gen2 EIOSQ %d",eios);
+            wait(in_l0);
+            if (gen!=1) $fatal(1,"failed speed abort");
+            $display("PASS Gen2 abort: trailing TS2 followed by two EIOS before rate switch");
+            $finish;
+        end
         if (TIMING) begin
             quiet_window(0);
             quiet_window(1);

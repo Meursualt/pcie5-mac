@@ -17,7 +17,7 @@ module tb_skip_schedule;
         .ready,.sent_tlp,.step(stream_step),.pause_req,.block_offset,.paused(stream_paused),
         .data(stream_data),.data_k(stream_k));
     pcie_phy_tx #(.LANES(1)) tx(
-        .clk,.rst_n,.step(rst_n),.gen,.idle(!rst_n),.request(pcie_pkg::OS_DATA),
+        .clk,.rst_n,.step(rst_n),.gen,.state(pcie_pkg::L0),.idle(!rst_n),.request(pcie_pkg::OS_DATA),
         .force_exit(1'b0),.reset_interval(1'b0),.in_stream(rst_n),.stop_stream(1'b0),.stream_paused,
         .link_id(8'd0),.n_fts(8'd0),.rates(8'd0),.control(8'd0),.pad_link(1'b0),.pad_lane(1'b0),
         .lane_id(8'd0),.eq(31'd0),.margin(15'd0),.test_preset(4'd4),.pattern_status(8'd0),

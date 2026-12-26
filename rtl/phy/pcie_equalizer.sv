@@ -84,6 +84,8 @@ module pcie_equalizer #(
                 eq[15:8]={1'b1,4'd4,2'b0,REQUEST_PRECODE && proposed_gen==5};
         end else if (gen>=3 && (state==RC_LOCK || (state>=EQ0 && state<=EQ3))) begin
             eq[1:0]=phase;
+            // Keep a continuous scrambled sequence during receiver evaluation.
+            eq[2]=requester && !accepted;
             eq[6:3]=requester ? trial : preset;
             eq[7]=requester;
             eq[13:8]=state==EQ1 ? FS : setting[5:0];

@@ -5,6 +5,7 @@ module pcie_phy_tx #(
     parameter int LANES=4, PIPE_WIDTH=32
 ) (
     input  logic clk, rst_n, step,
+    input  logic [5:0] state,
     input  logic [2:0] gen,
     input  logic [LANES-1:0] idle,
     input  logic [3:0] request,
@@ -37,11 +38,16 @@ module pcie_phy_tx #(
     wire legacy=gen<3;
     logic [3:0] offset, current;
     logic [5:0] ts_count;
+    logic [16:0] since_exit;
     logic [12:0] symbols;
     logic [2:0] pending_skips;
     logic second_exit, next_control, after_data, grant_skip;
     wire training=request==OS_TS1 || request==OS_TS2;
-    wire need_exit=gen>1 && training && (force_exit || second_exit || ts_count>=32);
+    // Base 5.0 section 4.2.4.3. A peer can postpone the regular
+    // interval during equalization, but not the 65536-TS1 limit.
+    wire periodic=!legacy || state==CFG_WIDTH_START || state==RC_LOCK || state==RC_CONFIG;
+    wire need_exit=second_exit || (gen>1 && training && (force_exit || since_exit[16] ||
+                   (periodic && ts_count>=32 && !reset_interval)));
     wire skip_due=|pending_skips && !stop_stream;
     wire first=offset==0;
     wire [12:0] interval=legacy ? 13'd1280 : 13'd5952; // 372 blocks
@@ -74,10 +80,10 @@ module pcie_phy_tx #(
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            offset<=0; current<=0; ts_count<=0; symbols<=0;
+            offset<=0; current<=0; ts_count<=0; symbols<=0; since_exit<=0;
             pending_skips<=0; second_exit<=0; next_control<=0; after_data<=0;
         end else if (&idle) begin
-            offset<=0; ts_count<=0; symbols<=0; pending_skips<=0;
+            offset<=0; ts_count<=0; symbols<=0; pending_skips<=0; since_exit<=0;
             second_exit<=0; next_control<=0; after_data<=0;
         end else begin
             if (step) begin
@@ -92,9 +98,10 @@ module pcie_phy_tx #(
             end
             if (finished) begin
                 after_data<=sent==OS_DATA;
-                if (sent==OS_TS1 || sent==OS_TS2) ts_count<=ts_count+1'b1;
+                if (periodic && (sent==OS_TS1 || sent==OS_TS2)) ts_count<=ts_count+1'b1;
+                if (!legacy && sent==OS_TS1) since_exit<=since_exit+1'b1;
                 if (sent==OS_EIEOS) begin
-                    ts_count<=0;
+                    ts_count<=0; since_exit<=0;
                     second_exit<=gen==5 && !second_exit;
                 end
                 if (sent==OS_CTL || sent==OS_SDS) next_control<=0;

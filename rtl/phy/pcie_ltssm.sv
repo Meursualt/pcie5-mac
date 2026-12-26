@@ -115,6 +115,8 @@ module pcie_ltssm #(
     logic got_train, got_exit, got_skip, peer_disable, peer_reset, reset_pair, peer_config, saw_idle;
     logic lock_speed, lock_width;
     logic [LANES-1:0] change_ts2;
+    logic [LANES-1:0] new_ts1;
+    logic extend_training;
     logic [LANES-1:0] peer_request;
     logic [1:0] retimer_flags;
     logic [2:0] peer_eq_request, seen_request;
@@ -124,12 +126,15 @@ module pcie_ltssm #(
     logic loop_eq, loop_fast, loop_pattern;
     logic [4:0] shared_rates;
     wire high_rate=ROOT_PORT ? rate_cap>1 : MAX_GEN>1;
+    // Align the event with the updated run and last_ts from the watcher.
+    for (genvar i=0;i<LANES;i++)
+        always_ff @(posedge clk) new_ts1[i]<=os_valid[i] && os_kind[4*i+:4]==OS_TS1;
     always @* begin : qualify
         logic [79:0] t;
         logic [3:0] n, os;
         logic addr, both_pad, agree, ts1, change, all_eight;
         got_eios=0; got_train=0; got_exit=0; got_skip=0; peer_disable=0; peer_reset=0;
-        lock_speed=0; lock_width=0;
+        lock_speed=0; lock_width=0; extend_training=0;
         retimer_flags=0; peer_eq_request=0;
         saw_idle=0; reset_pair=0; peer_config=0; shared_rates=rate_mask(MAX_GEN[2:0]);
         for (int i=0;i<LANES;i++) begin
@@ -172,6 +177,7 @@ module pcie_ltssm #(
             loop_request[i]=loop_ts[i] && t[42];
             loop_enhanced[i]=MAX_GEN==5 && loop_request[i] && t[47:46]==1 && t[37];
             if (active[i]) begin
+                if (new_ts1[i] && ts1 && n>=2 && t[50]) extend_training=1;
                 if (agree && n!=0) begin
                     if (all_eight && change && (gen>1 || (high_rate && |t[37:34]))) lock_speed=1;
                     if ((!speed_change && !change) || (gen==1 && (!high_rate || t[37:34]==0))) lock_width=1;
@@ -301,7 +307,9 @@ module pcie_ltssm #(
     assign detect=state==DET_ACTIVE || state==DET_REPEAT;
     assign clear_runs=state!=next && next!=CFG_LANE_ACCEPT && next!=CFG_COMPLETE &&
                       next!=RC_CONFIG && next!=RC_IDLE && next!=CFG_IDLE;
-    assign reset_interval=(state==RC_CONFIG || state==CFG_COMPLETE) && rx_first && !received;
+    assign reset_interval=((state==RC_CONFIG || (!legacy && state==CFG_COMPLETE)) &&
+                           rx_first && !received) ||
+                          (state==(ROOT_PORT ? EQ2 : EQ3) && extend_training);
 
     wire disable_sent=count>=(gen==2 ? 18 : 17);
     wire ts2_sent=finished && sent==OS_TS2;
@@ -706,7 +714,9 @@ module pcie_ltssm #(
                 if (state==HOT_RESET && !ROOT_PORT && reset_pair && got_train) begin
                     prescale<=0; ticks<=0;
                 end
-                if ((sent_ts || (finished && sent==OS_EIOS)) && !(&count)) count<=count+1'b1;
+                // A trailing TS2 after an abort is not the first Gen2 EIOS.
+                if (sent==request && (sent_ts || (finished && sent==OS_EIOS)) && !(&count))
+                    count<=count+1'b1;
                 if (at_idle) begin
                     got_idle<=got_idle | idle_ok;
                     if (saw_idle) idle_seen<=1;
@@ -828,7 +838,8 @@ module pcie_ltssm #(
                 need_eq<=0;
                 if (next==RC_LOCK) eq_done[gen-3]<=1;
             end
-            if (state!=next && (next==RC_LOCK || next==CFG_WIDTH_START || state==LB_CHANGE))
+            if (state!=next && (next==RC_LOCK || next==CFG_WIDTH_START || state==LB_CHANGE ||
+                               state==DIRECT_EXIT))
                 force_exit<=gen>1;
             else if (finished && sent==OS_EIEOS) force_exit<=0;
             if (state!=next && (next==CFG_IDLE || next==RC_IDLE)) begin

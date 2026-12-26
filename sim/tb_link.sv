@@ -20,6 +20,7 @@ module tb_link #(
     localparam int COMMON=MAX_GEN<PEER_GEN ? MAX_GEN : PEER_GEN;
     int cycles=0, last_change=0;
     bit [4:0] entered[2];
+    bit [1:0] extended;
     for (genvar p=0;p<2;p++) begin : port
         localparam int R=1-p;
         wire [N-1:0] phy_status, rx_valid, rx_data_valid, rx_start, rx_idle, eval_done;
@@ -64,8 +65,15 @@ module tb_link #(
             .data_out(dout[p]),.k_out(kout[p]),.data_valid(data_valid[p]),.rx_error(rx_error[p]),
             .state(state[p]),.gen(gen[p]),.link_width(width[p]),.link_up(link_up[p]),.in_l0(l0[p]),
             .eq_done(eq_done[p]),.reversed(reversed[p]),.tx_precode(precoded[p]));
+        int consecutive;
         always @(posedge clk) begin
             if (state[p]==L0) entered[p][gen[p]-1]<=1;
+            if (state[p]!=(p==0 ? EQ2 : EQ3) || (dut.finished && dut.sent==OS_EIEOS))
+                consecutive<=0;
+            else if (dut.finished && dut.sent==OS_TS1) begin
+                consecutive<=consecutive+1;
+                if (gen[p]==COMMON && consecutive>=32) extended[p]<=1;
+            end
             if (rst_n && rx_error[p] && l0[p]) $fatal(1,"%m unexpected error in L0");
         end
         always @(state[p]) begin
@@ -140,6 +148,7 @@ module tb_link #(
         exchange(COMMON);
         if (SILENCE) lose_signal();
         if (!entered[0][0] || !entered[1][0]) $fatal(1,"initial link rate");
+        if (COMMON>=3 && !(&extended)) $fatal(1,"short EQ training %b",extended);
         if (COMMON==5 && (eq_done[0]!==(BYPASS ? 4 : 7) || eq_done[1]!==eq_done[0] || !(&precoded)))
             $fatal(1,"incomplete EQ or precoding");
         if (BYPASS && COMMON==5 && |(entered[0][3:1] | entered[1][3:1]))

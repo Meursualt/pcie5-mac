@@ -32,7 +32,7 @@ module pcie_config #(
     input  logic rx_poison, rx_poison_cpl, signaled_ca, received_ca, received_ur, sent_serr, pme,
     input  logic [15:0] pme_id,
     input  logic [2:0] remote_errors, report,
-    output logic pme_full, system_error, legacy_irq, root_msi_write,
+    output logic system_error, legacy_irq, root_msi_write,
     input  logic [LANES*16-1:0] margin_status,
     input  logic [9:0] slot_power,
     output logic [LANES*16-1:0] margin_control,
@@ -79,7 +79,6 @@ module pcie_config #(
     wire [15:0] pci_events={rx_poison,ROOT_PORT ? |remote_errors[2:1] : sent_serr,
         received_ur,received_ca,signaled_ca,2'b0,
         rx_poison_cpl && (ROOT_PORT ? bridge_parity : command[6]),8'b0};
-    assign pme_full=pme_pending;
     // Base 5.0 Fig. 6-3. Secondary errors pass the bridge forwarding
     // gate first. Device Status records locally detected errors only.
     wire [2:0] forwarded=bridge_serr ? remote_errors &
@@ -278,6 +277,8 @@ module pcie_config #(
                 active_q<=dl_active;
                 if (dl_active!=active_q) active_changed<=1;
                 else if (clear_change) active_changed<=0;
+                // 5.3.3.3.1. Accept and discard overflow PMEs without
+                // blocking Posted traffic or a following PMCSR Completion.
                 if (clear_pme) begin
                     pme_status<=pme_pending || pme;
                     pme_pending<=pme_pending && pme;

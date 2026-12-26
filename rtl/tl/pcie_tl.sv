@@ -101,13 +101,9 @@ module pcie_tl #(
     wire [127:0] msg;
     wire [2:0] remote_errors;
     wire [15:0] pme_id;
-    wire pme, pme_full, legacy_irq, completer_busy, rq_can_take;
-    wire hold_pme=ROOT_PORT && pme_full && rx_tlp[7:0]==8'h30 && rx_tlp[63:56]==8'h18 &&
-                  rx_tlp[14:12]==0 && rx_dwords[10:0]==packet_dw(rx_tlp[31:0]);
-    wire [1:0] request_ready;
+    wire pme, legacy_irq, completer_busy, rq_can_take;
     wire stop_app=turn_off_seen || (ROOT_PORT && turn_off);
     assign req_ready=rq_can_take && !stop_app;
-    assign rx_ready[1:0]={request_ready[1],request_ready[0] && !hold_pme};
     wire [11:0] cfg_addr;
     wire [3:0] cfg_be;
     wire [31:0] cfg_wdata, cfg_rdata;
@@ -158,7 +154,7 @@ module pcie_tl #(
         .cpl(rx_tlp[2*TLP_W+:TLP_W]),.cpl_len(rx_dwords[32:22]));
     pcie_completer #(.ROOT_PORT(ROOT_PORT),.MAX_PAYLOAD(MAX_PAYLOAD),
         .BAR0_BYTES(BAR0_BYTES)) completer(
-        .*,.rx_valid({rx_tlp_valid[1],rx_tlp_valid[0] && !hold_pme}),.rx_ready(request_ready),
+        .*,.rx_valid(rx_tlp_valid[1:0]),.rx_ready(rx_ready[1:0]),
         .rx_tlp(rx_tlp[2*TLP_W-1:0]),.rx_len(rx_dwords[21:0]),
         .cpl_valid(tx_valid[2]),.cpl_ready(tx_ready[2]),.cpl(tx_tlp[2*TLP_W+:TLP_W]),
         .cpl_len(tx_dwords[32:22]));

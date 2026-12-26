@@ -90,7 +90,7 @@ module pcie_controller #(
     wire [2:0] target_speed, tx_margin, drive_margin, mps;
     wire [11:0] eq_status;
     wire [2:0] eq_event;
-    wire [1:0] enhanced_rx;
+    wire [1:0] enhanced_rx, bw_event;
     wire gen2_deemphasis;
     wire [1:0] retimers;
     wire [22:0] remote_features;

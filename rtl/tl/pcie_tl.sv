@@ -14,7 +14,7 @@ module pcie_tl #(
     input  logic tx_precode, feature_valid,
     input  logic [11:0] eq_status,
     input  logic [2:0] eq_event,
-    input  logic [1:0] enhanced_rx,
+    input  logic [1:0] enhanced_rx, bw_event,
     input  logic gen2_deemphasis,
     input  logic [1:0] retimers,
     input  logic [22:0] remote_features,

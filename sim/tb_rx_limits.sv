@@ -44,7 +44,7 @@ module tb_rx_limits;
         .clk,.rst_n,.tick_us(1'b0),.link_up(rst_n),.dl_active,.dl_up,.outstanding(1'b0),
         .state(pcie_pkg::L0),.gen(legacy ? 3'd1 : 3'd5),.link_width(5'd1),
         .tx_precode(1'b0),.feature_valid(1'b0),.eq_status(12'hfff),.retimers(2'b0),
-        .remote_features(23'd0),.lane_error(1'b0),.eq_event(3'd0),.enhanced_rx(2'd0),
+        .remote_features(23'd0),.lane_error(1'b0),.eq_event(3'd0),.enhanced_rx(2'd0),.bw_event(2'd0),
         .gen2_deemphasis(1'b0),.parity_error(1'b0),.first_parity_error(1'b0),
         .second_parity_error(1'b0),.trained_presets(12'h444),.margin_status(16'h9c38),
         .correctable(bad_tlp),.fatal_error(malformed_tlp),.tx_ready(3'b111),.rx_tlp_valid,.rx_ready,

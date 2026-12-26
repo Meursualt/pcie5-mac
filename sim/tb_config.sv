@@ -1,7 +1,9 @@
 module cfg_scenario #(parameter bit ROOT=0, parameter int N=16, MAX_GEN=5)
     (input logic clk, output logic done);
     import pcie_pkg::*;
-    bit rst_n, write, hot_reset, dl_active=1;
+    bit rst_n, write, hot_reset, dl_active=1, dl_up=1;
+    bit [1:0] bw_event;
+    wire bw_irq;
     bit [11:0] addr;
     bit [3:0] be, errors;
     bit [31:0] wdata;
@@ -17,9 +19,9 @@ module cfg_scenario #(parameter bit ROOT=0, parameter int N=16, MAX_GEN=5)
     wire [N*16-1:0] margin_control;
     pcie_config #(.ROOT_PORT(ROOT),.LANES(N),.MAX_GEN(MAX_GEN),.MAX_PAYLOAD(256)) cfg(
         .clk,.rst_n,.state,.write,.addr,.be,.wdata,.hot_reset,.target_id(16'h4200),.rdata,
-        .gen(3'(MAX_GEN)),.link_width(5'(N)),.link_up(1'b1),.dl_active,
+        .gen(3'(MAX_GEN)),.link_width(5'(N)),.link_up(1'b1),.dl_up,.dl_active,
         .tx_precode(1'b0),.eq_status(12'hfff),.retimers(2'b11),.lane_error({N{1'b0}}),
-        .eq_event(3'd0),.enhanced_rx(2'd0),.gen2_deemphasis(1'b0),
+        .eq_event(3'd0),.enhanced_rx(2'd0),.bw_event,.bw_irq,.gen2_deemphasis(1'b0),
         .parity_error,.trained_presets({N{12'h444}}),.feature_valid(1'b1),
         .first_parity_error({N{1'b0}}),.second_parity_error({N{1'b0}}),
         .transactions_pending(1'b0),.remote_features(23'd1),.errors,.margin_status({N{16'h1809}}),
@@ -73,6 +75,20 @@ module cfg_scenario #(parameter bit ROOT=0, parameter int N=16, MAX_GEN=5)
             wr(12'h03c,32'h00400000,4);
             if (!bridge_reset) $fatal(1,"%m secondary reset");
             wr(12'h03c,0,4);
+            wr(12'h070,32'hc00,2);
+            dl_up=0; dl_active=0; bw_event=3; @(negedge clk);
+            dl_up=1; dl_active=1; bw_event=0;
+            read_check(12'h070,0,32'hc0000000);
+            if (bw_irq) $fatal(1,"initial speed change reported");
+            bw_event=2; @(negedge clk); bw_event=0;
+            read_check(12'h070,32'h80000000,32'hc0000000);
+            if (!bw_irq) $fatal(1,"missing autonomous IRQ");
+            wr(12'h070,32'h80000000,8);
+            if (bw_irq) $fatal(1,"autonomous IRQ remained");
+            bw_event=1; @(negedge clk); bw_event=0;
+            read_check(12'h070,32'h40000000,32'hc0000000);
+            wr(12'h070,32'h40000000,8);
+            if (bw_irq) $fatal(1,"managed IRQ remained");
         end else begin
             wr(12'h010,'1,15); wr(12'h014,'1,15);
             read_check(12'h010,32'hfffff00c,'1);

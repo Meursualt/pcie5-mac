@@ -17,10 +17,10 @@ module pcie_config #(
     input  logic [5:0] state,
     input  logic [2:0] gen,
     input  logic [4:0] link_width,
-    input  logic link_up, dl_active, tx_precode,
+    input  logic link_up, dl_up, dl_active, tx_precode,
     input  logic [11:0] eq_status,
     input  logic [2:0] eq_event,
-    input  logic [1:0] enhanced_rx,
+    input  logic [1:0] enhanced_rx, bw_event,
     input  logic gen2_deemphasis,
     output logic eq_irq,
     input  logic [1:0] retimers,
@@ -72,8 +72,6 @@ module pcie_config #(
     wire first_phase=state==(ROOT_PORT ? EQ1 : EQ0);
     wire [2:0] clear_eq=first_phase && !eq_phase_q ? 3'd1<<(gen-3) : 0;
     assign eq_irq=eq_irq_enable && |eq_requests;
-    logic [2:0] last_gen;
-    logic [4:0] last_width;
     logic was_l0, retrain_busy;
     logic active_q, active_changed, notify_change;
     logic [3:0] root_control;
@@ -253,7 +251,7 @@ module pcie_config #(
             pci_status<=0; pme_status<=0; pme_pending<=0; pme_source<=0; next_pme<=0;
             link_ctl<=ROOT_PORT ? 16'h0008 : 0;
             retrain<=0; retrain_busy<=0; force_eq<=0; eq_irq_enable<=0;
-            was_l0<=0; last_gen<=0; last_width<=0; bandwidth<=0;
+            was_l0<=0; bandwidth<=0;
             active_q<=0; active_changed<=0; notify_change<=0;
             msi_enable<=0; msi_address<=0; msi_data<=0;
             margin_control<={LANES{16'h9c38}};
@@ -283,19 +281,10 @@ module pcie_config #(
             dev_status<=(dev_status & ~(offset==12'h068 ? clear_bits[19:16] : 4'h0)) | errors;
             if (retrain && state==L0) begin
                 retrain<=0;
-                retrain_busy<=1;
-            end
-            if (!link_up) begin last_gen<=0; last_width<=0; retrain_busy<=0; end
-            if (trained) begin
-                last_gen<=gen; last_width<=link_width;
-                retrain_busy<=0;
-            end
-            if (BW) begin
-                if (offset==12'h070) bandwidth<=bandwidth & ~clear_bits[31:30];
-                if (trained && retrain_busy) bandwidth[0]<=1;
-                else if (trained && last_gen!=0 && (last_gen!=gen || last_width!=link_width))
-                    bandwidth[1]<=1;
-            end
+                retrain_busy<=dl_up;
+            end else if (trained || !dl_up) retrain_busy<=0;
+            if (BW) bandwidth<=(bandwidth & ~(offset==12'h070 ? clear_bits[31:30] : 2'b0)) |
+                (dl_up ? (bw_event | {1'b0,trained && retrain_busy}) : 2'b0);
             if (write) begin
                 if (!ROOT_PORT) bdf<={target_id[15:3],3'b000};
                 case (offset)

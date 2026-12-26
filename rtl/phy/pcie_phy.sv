@@ -58,7 +58,7 @@ module pcie_phy #(
     output logic [2:0] gen, eq_done,
     output logic [11:0] eq_status,
     output logic [2:0] eq_event,
-    output logic [1:0] enhanced_rx,
+    output logic [1:0] enhanced_rx, bw_event,
     output logic gen2_deemphasis,
     output logic [1:0] retimers,
     output logic [LANES*12-1:0] trained_presets,

@@ -34,7 +34,7 @@ module pcie_ltssm #(
     input  logic [LANES-1:0] eq_accepted, setting_error,
     output logic request_eq, gen2_deemphasis,
     output logic [2:0] eq_event,
-    output logic [1:0] enhanced_rx,
+    output logic [1:0] enhanced_rx, bw_event,
     output logic [5:0] state,
     output logic [2:0] target_gen, proposed_gen,
     output logic [3:0] target_power,
@@ -195,7 +195,11 @@ module pcie_ltssm #(
     wire need_lower=gen>capped && capped>=3 && !eq_done[capped-3];
     wire [2:0] goal=need_lower ? 1 : bypass && !disable_bypass && capped==5 ? 5 :
                     (capped>step_up && gen<5) ? step_up : capped;
-    wire [2:0] advertise=ROOT_PORT && (speed_change || limit_rates) ? proposed_gen : MAX_GEN[2:0];
+    // Polling and initial lane numbering announce every supported speed.
+    // Freeze the selected mask through each TS2 and Recovery exchange.
+    logic [2:0] rate_cap;
+    wire apply_cap=state==CFG_COMPLETE || state==RC_LOCK || state==RC_CONFIG || in_eq;
+    wire [2:0] advertise=ROOT_PORT && apply_cap ? rate_cap : MAX_GEN[2:0];
     wire [4:0] tx_rates=rate_mask(advertise);
     wire [2:0] agreed=max_rate(shared_rates & tx_rates);
     wire [LANES-1:0] needed=state==POLL_CONFIG || state==POLL_ACTIVE ? present : active;
@@ -223,6 +227,28 @@ module pcie_ltssm #(
     wire speed_abort=gen>1 && !received && !rx_first &&
                     (got_eios || quiet>=(gen==2 ? 16 : 250000));
     wire fallback=state!=RC_CONFIG || speed_abort;
+    wire [2:0] negotiated_rate=fallback ? (gen==stable_gen ? 3'd1 : stable_gen) : agreed;
+    wire peer_auto=last_ts[80*lane_base+38];
+    logic local_auto, width_repair;
+    logic [1:0] speed_event;
+    logic [4:0] old_width;
+    always_ff @(posedge clk) begin
+        if (!rst_n) rate_cap<=MAX_GEN[2:0];
+        else if (state!=CFG_COMPLETE && next==CFG_COMPLETE) rate_cap<=target_speed;
+        else if (state!=RC_LOCK && !in_eq && next==RC_LOCK)
+            rate_cap<=speed_change || limit_rates ? proposed_gen : target_speed;
+        if (state==L0) local_auto<=role_speed && !retrain && !directed_steps;
+        if (state!=RC_EIOS && next==RC_EIOS)
+            speed_event<=negotiated_rate==gen ? 0 : !fallback && (local_auto || peer_auto) ? 2 : 1;
+        if (state!=CFG_WIDTH_START && next==CFG_WIDTH_START) begin
+            old_width<=link_width;
+            width_repair<=state==RC_LOCK && exit_timeout;
+        end
+    end
+    wire width_changed=state==CFG_LANE_ACCEPT && next==CFG_COMPLETE && link_width!=old_width;
+    assign bw_event=!ROOT_PORT || !link_up ? 2'b00 :
+                    state==RC_SPEED && next==RC_LOCK ? speed_event :
+                    width_changed ? (width_repair || !peer_auto ? 2'b01 : 2'b10) : 2'b00;
     wire [2:0] next_rate=change_to;
     // Table 4-16. Round the inference windows up to a whole 16 ns tick.
     wire [7:0] infer_wait=failed ? (gen==1 ? 50 : gen==2 ? 200 : gen==3 ? 125 :
@@ -683,7 +709,8 @@ module pcie_ltssm #(
                 link_up<=1;
                 best_gen<=common;
                 disable_scramble<=legacy && &(disable_scr | ~active);
-                for (int i=0;i<LANES;i++) seed_index[3*i+:3]<=lane_id[8*i+:3];
+                if (!link_up)
+                    for (int i=0;i<LANES;i++) seed_index[3*i+:3]<=lane_id[8*i+:3];
             end
             if (state==RC_CONFIG && next==RC_IDLE && config_complete) best_gen<=common;
             if (next==HOT_RESET || next==DISABLED || next==L2_IDLE ||
@@ -709,11 +736,16 @@ module pcie_ltssm #(
             if (state!=RC_CONFIG) received_preset<=0;
             else if (|(fresh_preset & active)) received_preset<=1;
             if (next==L0) begin limit_rates<=0; pending_redo<=0; end
-            if (next==CFG_WIDTH_START) speed_change<=0;
+            if (next==CFG_WIDTH_START) begin
+                speed_change<=0;
+                // Width upconfiguration is not advertised. Only the lanes
+                // of the last configured link can participate on re-entry.
+                if (link_up && state!=CFG_WIDTH_START) present<=active;
+            end
             if (next==RC_EIOS) begin
                 if (state!=RC_EIOS) begin
                     failed<=fallback;
-                    change_to<=fallback ? (gen==stable_gen ? 3'd1 : stable_gen) : agreed;
+                    change_to<=negotiated_rate;
                     speed_change<=0;
                     if (fallback) retry_blocked<=1;
                     use_initial<=!fallback && agreed>=3 &&

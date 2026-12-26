@@ -2,7 +2,7 @@ module tb_controller #(
     parameter int N=1, RP_LANES=N, EP_LANES=N,
     parameter int CONNECTED=RP_LANES<EP_LANES ? RP_LANES : EP_LANES,
     parameter int W=32, G=5, FLOOR=62500, MANAGE=0,
-    parameter int RP_MAX=G, EP_MAX=G,
+    parameter int RP_MAX=G, EP_MAX=G, BOOT_SPEED=0,
     parameter int F1=0, F2=0, F3=0, F4=0,
     parameter bit ALL_RATES=0, EQ_REPAIR=0, SEQUENTIAL=0, FAULT=0, WIRE_ERRORS=0,
     parameter bit REVERSE=0, TRACE=0, POWER=1, STRESS=0, EQ_CHANGE=0,
@@ -10,7 +10,8 @@ module tb_controller #(
 );
     import pcie_pkg::*;
     import pcie_tlp_pkg::*;
-    localparam int COMMON=RP_MAX<EP_MAX ? RP_MAX : EP_MAX;
+    localparam int FASTEST=RP_MAX<EP_MAX ? RP_MAX : EP_MAX;
+    localparam int COMMON=BOOT_SPEED!=0 && BOOT_SPEED<FASTEST ? BOOT_SPEED : FASTEST;
     localparam int PINS=RP_LANES>EP_LANES ? RP_LANES : EP_LANES;
     localparam int D=PINS*W, B=D/8;
     localparam int BAD_LANE=CONNECTED>=4 ? 2 : CONNECTED-1;
@@ -181,6 +182,12 @@ module tb_controller #(
             .irq_valid(irq && p==1),.irq_ready(irq_ready[p]),.root_irq(root_irq[p]),.turn_off(turn_off && p==0),
             .turn_off_ack(ack[p]),.bdf(bdf[p]),.bar0(bar0[p]),.errors(errors[p]));
         always @(posedge clk) begin
+            if (p==0 && BOOT_SPEED!=0 && stage==0) begin
+                if (state[p]==POLL_ACTIVE && dut.phy.rates[5:1]!=rate_mask(RP_MAX))
+                    $fatal(1,"Polling did not advertise full capabilities");
+                if (state[p]==CFG_COMPLETE && dut.phy.rates[5:1]!=rate_mask(BOOT_SPEED))
+                    $fatal(1,"initial speed limit");
+            end
             if (dut.dl.tx_grant && dut.dl.send_control && !saw_control[p]) begin
                 if (COMMON>=3 && gen[p]!=COMMON) $fatal(1,"DLLP before autonomous EQ completed");
                 if (p==1 && COMMON>=3 && !saw_control[0]) $fatal(1,"EP sent first DLLP");
@@ -265,11 +272,15 @@ module tb_controller #(
         for (int i=0;i<32;i++) pattern[32*i+:32]=32'h01020304+32'h01010101*i;
         repeat(4) @(negedge clk); rst_n=1; wake=1;
         repeat(5) @(negedge clk); wake=0;
+        if (BOOT_SPEED!=0) csr(12'h090,BOOT_SPEED);
         if (SEQUENTIAL) csr(12'h1a8,1);
         if (EQ_CHANGE) csr(12'h124,2);
         wait (&dl && &l0 && gen[0]==COMMON && gen[1]==COMMON);
         @(negedge clk);
         if (width[0]!==CONNECTED || width[1]!==CONNECTED) $fatal(1,"width");
+        csr_addr=12'h070; #1;
+        if (COMMON!=2 && csr_rdata[0][31:30]!=0) $fatal(1,"bandwidth event during initialization");
+        @(negedge clk);
         if (COMMON>=3 && (!(&saw_control) || eq_entries[0]!=(COMMON==5 && !SEQUENTIAL ? 1 : COMMON-2) ||
             eq_entries[0]!=eq_entries[1])) $fatal(1,"initial EQ count %0d/%0d",eq_entries[0],eq_entries[1]);
         stage=1;
@@ -389,7 +400,26 @@ module tb_controller #(
             end
             $display("PASS PIPE errors: TLP corruption, NAK, lost ACK, timeout, duplicate filtering, exact write count");
         end
-        if (MANAGE!=0) begin
+        if (MANAGE==5) begin
+            stage=18;
+            csr(12'h070,32'hc0000800);
+            csr(12'h090,FASTEST);
+            wait(&l0 && gen[0]==FASTEST && gen[1]==FASTEST); @(negedge clk);
+            csr_addr=12'h070; #1;
+            if (!root_irq[0] || csr_rdata[0][31:30]!=2) $fatal(1,"autonomous speed event");
+            @(negedge clk);
+            csr(12'h070,32'h80000400);
+            if (root_irq[0]) $fatal(1,"autonomous status clear");
+            csr(12'h090,33);
+            csr(12'h070,32'h420);
+            if (!csr_rdata[0][27]) $fatal(1,"training not pending");
+            wait(&l0 && gen[0]==1 && gen[1]==1); repeat(2) @(negedge clk);
+            if (!root_irq[0] || csr_rdata[0][31:30]!=1 || csr_rdata[0][27])
+                $fatal(1,"directed speed event");
+            csr(12'h070,32'h40000000);
+            if (root_irq[0]) $fatal(1,"directed status clear");
+            cfg(0,12'h010,BASE[31:0] | 12);
+        end else if (MANAGE!=0) begin
             stage=8;
             issue(0,MWR,BASE+128,32,pattern);
             csr(12'h070,32'h20);

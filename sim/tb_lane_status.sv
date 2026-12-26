@@ -20,8 +20,8 @@ module lane_events #(parameter int W=32) (input logic clk, output logic done);
         .reversed(1'b1),.clear_runs(1'b0),.capture_data(1'b1),
         .lane_error,.parity_error,.first_parity_error,.second_parity_error,.rx_error);
     pcie_config #(.LANES(4)) cfg(.clk,.rst_n,.hot_reset,.addr,.write,.be(4'hf),.wdata,
-        .state(pcie_pkg::L0),.gen,.dl_active(1'b1),.link_up(1'b1),.link_width(5'd4),
-        .eq_event(3'd0),.enhanced_rx(2'd0),.gen2_deemphasis(1'b0),
+        .state(pcie_pkg::L0),.gen,.dl_active(1'b1),.dl_up(1'b1),.link_up(1'b1),.link_width(5'd4),
+        .eq_event(3'd0),.enhanced_rx(2'd0),.bw_event(2'd0),.gen2_deemphasis(1'b0),
         .lane_error,.parity_error,.first_parity_error,.second_parity_error,.rdata);
     always @(posedge clk) if (rst_n && rx_error) $fatal(1,"parity forced recovery");
     task automatic send(input logic [1:0] hdr, input logic [511:0] payload);

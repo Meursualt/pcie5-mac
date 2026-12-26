@@ -26,6 +26,23 @@
 5. RP 自身的 MSI 送到主机的中断接收器。每个 `root_msi_write` 为高的 PCLK 上升沿，接收器采样 `root_msi_address` 和 `root_msi_data`，连续两拍代表两笔写。设备发往主机的 MSI 则由 `mem_*` 接口接收。详见[中断与状态](transaction.md)。
 6. 使用 PMCSR 进入 D3hot 时，EP 发送配置写完成，等待信用和确认后请求 L1。RP 以 PM_Request_Ack 响应。L1 保留链路层状态。新请求或 `wake` 触发唤醒。RP 用 `turn_off` 发起关机并等待 `turn_off_ack`，两端完成 L2/L3 Ready 握手后才由平台处理主电源与时钟。
 
+## 停钟与唤醒
+
+按 Base 5.0 §3.2、§4.2.6.5、§5.3.2 和 PIPE 5.1 §8.3，发起端送完 EIOSQ 后先关闭发送，接收端在 P0 等待对端的 EIOS。握手后，L1.Idle 使用 P1，保持 PCLK。进入 L2/L3 Ready 后使用 P2，等待平台实际移除电源、复位或恢复链路。准备期间 `link_up`、`dl_active` 和配置保持，业务传输暂停。
+
+将 `pclk_stop_ok` 和 `pclk_wake_req` 接到独立供电、独立时钟的外部时钟管理器。
+
+1. 每条通道完成 P2 的 PhyStatus 握手后，控制器在 PCLK 上升沿置位 `pclk_stop_ok`。外部时钟管理器确认许可、复位已解除且无唤醒请求后，使用无毛刺时钟门控停止 PCLK。
+2. `pclk_wake_req` 是异步电平。P2 期间，本地 `wake`、`enable` 撤销或活动通道的 RxElecIdle 下降会触发此请求。外部常开逻辑负责捕获唤醒并恢复稳定时钟。请求优先于停钟许可，复位期间也要恢复 PCLK。
+3. 保持本地唤醒请求到停钟许可撤销。对于短促的外部唤醒，平台在常开域锁存请求并驱动 `wake`。恢复 PCLK 后，控制器同步采样唤醒输入，进入 Detect、清除链路状态，并按 P2 → P0 → 切回 Gen1（如需）→ P1 的顺序执行命令。
+
+`tb_recovery POWER=1` 覆盖对端 EIOS 早到、迟到和丢失。持续静默达到 128 μs 后进入 Recovery。`tb_pipe` 逐通道错开 PhyStatus 验证电源切换。`tb_controller` 在两端都允许停钟后暂停仿真时钟，并检查状态、地址和唤醒。默认使用主机唤醒，`REMOTE_WAKE=1` 保持主机唤醒为低，仅模拟对端 Beacon 引起的 RxElecIdle 变化。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{N=2; G=2; W=16; REVERSE=1; ALL_RATES=1}
+./sim/run.ps1 controller -Parameters @{N=1; G=5; W=32; REMOTE_WAKE=1}
+```
+
 ## PHY 要求
 
 训练采用静态全摆幅系数表和 FOM 评价。Gen4、Gen5 的接收裕量测量采用独立误差采样器，左右、上下各支持 32 步，范围分别为 20% UI 和 50 mV。PHY 经 PIPE 5.1 §8.29 的消息上报采样数与错误数。接入不同 PHY 时，应按供应商的实参调整 `pcie_margin` 的步数、范围和 `pcie_equalizer` 的系数表，并据实设置能力位。裕量寄存器使用物理通道编号。

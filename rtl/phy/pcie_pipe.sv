@@ -9,7 +9,7 @@ module pcie_pipe #(
 ) (
     input  logic clk, rst_n,
     input  logic [2:0] target_gen,       // 1..5
-    input  logic [3:0] target_power,     // P0, P0s or P1
+    input  logic [3:0] target_power,     // P0, P0s, P1 or P2
     input  logic detect,
     input  logic [LANES-1:0] tx_enable,
     input  logic [LANES-1:0] phy_status,
@@ -103,7 +103,10 @@ module pcie_pipe #(
                         rate <= {1'b0, target_gen} - 4'd1;
                         state <= RATE_CHANGE;
                     end else begin
-                        power_down <= changing_rate ? P0 : target_power;
+                        // PIPE 5.1 section 8.3. Return through P0 between
+                        // lower power states, including P2 to Detect (P1).
+                        power_down <= changing_rate || (power_down!=P0 && target_power!=P0) ?
+                                      P0 : target_power;
                         state <= POWER_CHANGE;
                     end
                     pending <= '1;

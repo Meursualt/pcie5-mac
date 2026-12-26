@@ -1,12 +1,15 @@
 // A training partner that can withdraw a speed, withhold idle, or
 // acknowledge a directed Hot Reset. Uses the real LTSSM timeout counters.
-module tb_recovery #(parameter bit TIMING=0, TAIL=0);
+module tb_recovery #(parameter bit TIMING=0, TAIL=0, POWER=0);
     import pcie_pkg::*;
     bit clk, rst_n, retrain, dl_active, hot_reset, idle_ok=1, pause_grant, acknowledge;
     bit [2:0] target_speed=1, gen=1;
     bit [4:0] offered=7;
     bit peer_change, peer_auto, abort_cfg, recovery_req;
     bit mute_cfg, inject_exit, inject_ts;
+    bit enter_sleep, enter_l2, wake_link, peer_idle;
+    wire [3:0] target_power;
+    wire pclk_stop_ok;
     wire [1:0] bw_event;
     int managed, autonomous;
     wire [5:0] state;
@@ -20,6 +23,7 @@ module tb_recovery #(parameter bit TIMING=0, TAIL=0);
     wire lane_pad=both || state==CFG_WIDTH_START || state==CFG_WIDTH_ACCEPT;
     wire drop=abort_cfg && state==RC_CONFIG;
     wire train=tx_enable && state!=L0 && state!=RC_IDLE && state!=CFG_IDLE &&
+               state!=PM_EXIT && state!=PM_EIOS &&
                !drop && !(mute_cfg && state==RC_CONFIG);
     wire [7:0] peer_control=state==HOT_RESET && acknowledge ? 8'h01 : 8'h00;
     wire [7:0] peer_rates={rates[7] || peer_change,peer_auto,offered,1'b0};
@@ -47,11 +51,13 @@ module tb_recovery #(parameter bit TIMING=0, TAIL=0);
         .extended_sync(1'b0),.force_eq(1'b0),.select_deemphasis(1'b0),
         .enter_compliance(1'b0),.modified_compliance(1'b0),.compliance_sos(1'b0),
         .compliance_preset(4'd0),.tx_margin(3'd0),.loop_end(1'b0),
-        .enter_sleep(1'b0),.enter_l2(1'b0),.wake_link(1'b0),
+        .enter_sleep,.enter_l2,.wake_link,.target_power,.pclk_stop_ok,
         .pclk_rate,.gen,.pipe_ready(1'b1),.detect_done(detect),.detected(1'b1),
-        .rx_elec_idle(state==pcie_pkg::RC_WAIT && gen==1),.rx_valid(1'b1),
-        .os_valid(train || drop || inject_exit || inject_ts),.inverted(1'b0),.ts2,
-        .link_pad(both),.lane_pad,.os_kind(inject_exit ? pcie_pkg::OS_EIEOS : drop ? pcie_pkg::OS_EIOS :
+        .rx_elec_idle((state==pcie_pkg::RC_WAIT && gen==1) || state==pcie_pkg::L1_IDLE ||
+                      state==pcie_pkg::L2_IDLE),.rx_valid(1'b1),
+        .os_valid(train || drop || inject_exit || inject_ts || peer_idle),.inverted(1'b0),.ts2,
+        .link_pad(both),.lane_pad,.os_kind(inject_exit ? pcie_pkg::OS_EIEOS :
+            drop || peer_idle ? pcie_pkg::OS_EIOS :
             ts2 ? pcie_pkg::OS_TS2 : pcie_pkg::OS_TS1),
         .run(train ? 4'd8 : 4'd0),.idles(idle_ok ? 4'd8 : 4'd0),.last_ts(ts),
         .finished,.stream_paused(pause_grant),.packet_start(1'b0),.sent,.eq_accepted(1'b1),
@@ -94,7 +100,40 @@ module tb_recovery #(parameter bit TIMING=0, TAIL=0);
         wait(in_l0); @(negedge clk);
         if (gen!=1 || !link_up) $fatal(1,"lost link");
     endtask
+    task automatic sleep_exchange(input bit l2, early, lost);
+        restart(); pause_grant=1; dl_active=1;
+        enter_l2=l2; enter_sleep=1; peer_idle=early;
+        @(negedge clk); enter_sleep=0; peer_idle=0;
+        if (!early) begin
+            wait(state==PM_WAIT); @(negedge clk);
+            repeat(lost ? 8000 : 57) begin
+                if (state!=PM_WAIT || tx_enable || target_power!=0 || !link_up)
+                    $fatal(1,"did not wait in P0 for peer EIOS");
+                @(negedge clk);
+            end
+            if (!lost) begin peer_idle=1; @(negedge clk); peer_idle=0; end
+        end
+        if (lost) begin
+            if (state!=RC_LOCK || !link_up) $fatal(1,"missing EIOS recovery");
+            wait(in_l0);
+        end else begin
+            wait(state==(l2 ? L2_IDLE : L1_IDLE));
+            repeat(12) @(negedge clk);
+            if (!link_up || target_power!=(l2 ? 3 : 2) || tx_enable || pclk_stop_ok!==l2)
+                $fatal(1,"link power state");
+            wake_link=1; @(negedge clk); wake_link=0;
+            if (l2 ? (state!=DET_QUIET || link_up) : (state!=RC_LOCK || !link_up))
+                $fatal(1,"wrong power exit");
+        end
+    endtask
     initial begin
+        if (POWER) begin
+            sleep_exchange(0,0,0); sleep_exchange(0,1,0);
+            sleep_exchange(1,0,0); sleep_exchange(1,1,0);
+            sleep_exchange(0,0,1);
+            $display("PASS L1 and L2/L3 Ready: early, delayed and missing peer EIOS, link retention, restore");
+            $finish;
+        end
         if (TAIL) begin
             int eios;
             restart();

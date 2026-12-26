@@ -3,7 +3,7 @@ module tb_controller #(
     parameter int CONNECTED=RP_LANES<EP_LANES ? RP_LANES : EP_LANES,
     parameter int W=32, G=5, FLOOR=62500, MANAGE=0,
     parameter int RP_INVERT=0, EP_INVERT=0,
-    parameter bit LATE_INVERT=0, CHECK_HINTS=0,
+    parameter bit LATE_INVERT=0, CHECK_HINTS=0, REMOTE_WAKE=0,
     parameter int RP_MAX=G, EP_MAX=G, BOOT_SPEED=0, RP_CPL=64,
     parameter int F1=0, F2=0, F3=0, F4=0,
     parameter bit ALL_RATES=0, EQ_REPAIR=0, SEQUENTIAL=0, FAULT=0, WIRE_ERRORS=0,
@@ -21,7 +21,9 @@ module tb_controller #(
     localparam logic [PINS-1:0] ATTACHED={PINS{1'b1}}>>(PINS-CONNECTED);
     localparam int SCALE=(32/W)*((F1>FLOOR ? F1 : FLOOR)/62500);
     localparam logic [63:0] BASE=64'h1_90000000;
-    bit clk, rst_n, wake, turn_off, csr_write, irq;
+    bit clk, rst_n, wake, turn_off, csr_write, irq, restore_link;
+    bit stopped, beacon;
+    wire [1:0] stop_ok, wake_req;
     bit [11:0] csr_addr;
     bit [31:0] csr_wdata;
     bit [1:0] req_valid, rsp_ready;
@@ -56,7 +58,7 @@ module tb_controller #(
     int root_vectors;
     bit [1:0] saw_control;
     int eq_entries[2];
-    always #5 clk=!clk;
+    always #5 if (!stopped) clk=!clk;
     for (genvar p=0;p<2;p++) begin : port
         localparam int R=1-p, L=p==0 ? RP_LANES : EP_LANES;
         // The channel is sized to the larger port. Reversed cabling
@@ -158,7 +160,8 @@ module tb_controller #(
         bit [31:0] ram[0:1023];
         wire mem_ready=cycles%7!=1 && cycles%7!=3;
         pipe_channel #(.N(PINS),.W(W),.REVERSE(REVERSE),.HANDSHAKE_ALL_RATES(ALL_RATES)) channel(
-            .clk,.rst_n,.wake,.present(PRESENT),.local_rate(rate[p]),.local_power(power[p]),
+            .clk,.rst_n,.wake(wake || (beacon && p==0)),.present(PRESENT),
+            .local_rate(rate[p]),.local_power(power[p]),
             .pclk_rate,.pclk_change_ok,.pclk_change_ack,
             .remote_rate(rate[R]),.remote_power(power[R]),.detect(detect[p]),
             .tx_idle(tx_idle[R]),.tx_valid(tx_valid[R]),.tx_start(tx_start[R]),
@@ -198,11 +201,11 @@ module tb_controller #(
             .PCLK_GEN1_KHZ(F1),.PCLK_GEN2_KHZ(F2),.PCLK_GEN3_KHZ(F3),.PCLK_GEN4_KHZ(F4),
             .HANDSHAKE_ALL_RATES(ALL_RATES),
             .ROOT_PORT(p==0),.CPL_DEPTH(p==0 ? RP_CPL : 64),.REQUEST_PRECODE(p==0 ? RP_PRECODE : EP_PRECODE)) dut(
-            .clk,.rst_n,.enable(1'b1),.wake(1'b0),
+            .clk,.rst_n,.enable(1'b1),.wake(restore_link && p==0),
             .phy_status(phy_status[S+:L]),.rx_valid(rx_valid[S+:L]),.rx_data_valid(rx_data_valid[S+:L]),
             .rx_start_block(rx_start[S+:L]),.rx_elec_idle(rx_idle[S+:L]),
             .pclk_rate,.pclk_change_ok(pclk_change_ok[S+:L]),.pclk_change_ack(clock_ack),
-            .clock_request,.clock_switched,
+            .clock_request,.clock_switched,.pclk_stop_ok(stop_ok[p]),.pclk_wake_req(wake_req[p]),
             .rx_header(rx_header[2*S+:2*L]),.rx_data(corrected),.rx_k(rx_k[S*K+:L*K]),
             .rx_status(rx_status[3*S+:3*L]),.tx_data(data),.tx_k(keys),
             .tx_header(header),.tx_detect_rx(det),.tx_elec_idle(idle),
@@ -222,7 +225,20 @@ module tb_controller #(
             .irq_valid(irq && p==1),.irq_ready(irq_ready[p]),.root_irq(root_irq[p]),.turn_off(turn_off && p==0),
             .root_msi_write,.root_msi_address,.root_msi_data,
             .turn_off_ack(ack[p]),.bdf(bdf[p]),.bar0(bar0[p]),.errors(errors[p]));
+        bit peer_idle;
+        int sent_idle;
         always @(posedge clk) begin
+            if (l0[p]) begin peer_idle<=dut.got_eios; sent_idle<=0; end
+            else if (dut.got_eios) peer_idle<=1;
+            if (state[p]==PM_EIOS && dut.phy.finished && dut.phy.sent==OS_EIOS)
+                sent_idle<=sent_idle+1;
+            if (state[p]==PM_WAIT && (power[p]!=0 || !link[p] || !dl[p]))
+                $fatal(1,"p%0d disabled RX before peer EIOS",p);
+            if (stop_ok[p] && (state[p]!=L2_IDLE || power[p]!=3 || !dut.phy.pipe_ready))
+                $fatal(1,"p%0d early PCLK removal",p);
+            if ((state[p]==L1_ENTRY || state[p]==L2_IDLE) &&
+                (!peer_idle || sent_idle!=(gen[p]==2 ? 2 : 1)))
+                $fatal(1,"p%0d entered low power without EIOS exchange",p);
             if (root_msi_write) begin
                 if (p!=0 || MANAGE!=6 || root_msi_address!==64'h1_fee01000 || root_msi_data!==32'hcafe)
                     $fatal(1,"root vector delivery");
@@ -542,7 +558,9 @@ module tb_controller #(
                 wait(state[1]==DET_QUIET);
                 wake=1; repeat(6) @(negedge clk); wake=0;
                 wait(&dl && &l0); @(negedge clk);
-                cfg(0,4,32'h00100000);
+                enumerate_ep();
+                issue(0,MWR,BASE+128,32,~pattern);
+                issue(0,MRD,BASE+128,32,0); receive_data(0,32,1,~pattern);
                 stage=11;
                 csr(12'h070,16);
                 wait(state[0]==DISABLED && state[1]==DISABLED);
@@ -553,7 +571,9 @@ module tb_controller #(
                 wait(state[0]==DET_QUIET); wake=1;
                 repeat(12) @(negedge clk); wake=0;
                 wait(&dl && &l0); @(negedge clk);
-                cfg(0,0,32'h00051234);
+                enumerate_ep();
+                issue(0,MWR,BASE+128,32,pattern);
+                issue(0,MRD,BASE+128,32,0); receive_data(0,32,1,pattern);
             end
             if (MANAGE==3 || MANAGE==4) begin
                 int before_return;
@@ -588,8 +608,22 @@ module tb_controller #(
             turn_off=1; @(negedge clk); turn_off=0;
             wait(&ack);
             wait(state[0]==L2_IDLE && state[1]==L2_IDLE);
-            @(negedge clk);
-            if (|link || |dl) $fatal(1,"L2 retained DL");
+            wait(&stop_ok); @(negedge clk); stopped=1;
+            #103;
+            if (!(&link) || !(&dl) || !(&ack) || bar0[1]!==BASE || |wake_req ||
+                power[0]!=3 || power[1]!=3 || !(&tx_idle[0]) || !(&tx_idle[1]))
+                $fatal(1,"P2 retention link=%b dl=%b ack=%b BAR=%h power=%d/%d wake=%b",
+                       link,dl,ack,bar0[1],power[0],power[1],wake_req);
+            if (REMOTE_WAKE) beacon=1; else restore_link=1;
+            #3;
+            if (clk || wake_req!==1 || !(&stop_ok)) $fatal(1,"no wake while PCLK stopped");
+            stopped=0; wait(state[0]==DET_QUIET); @(negedge clk);
+            beacon=0; restore_link=0;
+            if (link[0] || dl[0] || stop_ok[0]) $fatal(1,"restoration failed to drop LinkUp");
+            wait(power[0]!=3);
+            if (power[0]!=0) $fatal(1,"illegal P2 exit");
+            wait(power[0]==2 && port[0].dut.phy.pipe_ready);
+            if (gen[0]!=1) $fatal(1,"Detect at the wrong rate");
         end
         if (msi_seen!=1) $fatal(1,"MSI count");
         $display("PASS controller Gen%0d x%0d W%0d reverse=%b: enumeration, BAR, RCB, DMA, MSI, margin=%b, PM=%b stress=%b management=%0d",

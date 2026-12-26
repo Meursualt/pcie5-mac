@@ -22,7 +22,7 @@ module pcie_ltssm #(
     input  logic [LANES-1:0] loop_end,
     output logic [LANES-1:0] loop_noise,
     input  logic enter_sleep, enter_l2, wake_link,
-    output logic got_eios,
+    output logic got_eios, pclk_stop_ok,
     input  logic [4:0] pclk_rate,
     input  logic [2:0] gen,
     input  logic pipe_ready, detect_done,
@@ -262,12 +262,13 @@ module pcie_ltssm #(
     // Base 5.0 Table 4-16. Count quarter-nanoseconds independently of
     // the state timeout so a mid-tick activity restarts the entire window.
     wire [23:0] quiet_next=quiet+24'(step_time);
-    wire [23:0] quiet_limit=state==L0 ? 512000 :
+    wire watch_skp=state==L0 || state==PM_WAIT;
+    wire [23:0] quiet_limit=watch_skp ? 512000 :
         state==RC_CONFIG ? (gen==1 ? 2048 : gen==2 ? 1024 : 16000000) :
         failed ? (gen==1 ? 3200 : gen==2 ? 12800 : gen==3 ? 8000 : gen==4 ? 4000 : 2000) :
                  (gen==1 ? 2048 : gen==2 ? 1024 : gen==3 ? 2340 : gen==4 ? 1170 : 585);
     wire exit_seen=gen==1 ? |(rx_valid & ~rx_elec_idle & active) : got_exit;
-    wire activity=state==L0 ? got_skip : state==RC_WAIT && failed ? exit_seen : got_train;
+    wire activity=watch_skp ? got_skip : state==RC_WAIT && failed ? exit_seen : got_train;
     wire inferred_idle=!activity && quiet_next>=quiet_limit;
     wire speed_abort=(gen>1 || changed_rate) && !received && !rx_first && (got_eios || inferred_idle);
     wire fallback=state!=RC_CONFIG || speed_abort;
@@ -299,7 +300,13 @@ module pcie_ltssm #(
     assign stop_stream=state==RC_EXIT || state==PM_EXIT || state==DIRECT_EXIT;
     assign capture_data=driving || at_idle || state==CFG_COMPLETE || state==RC_CONFIG ||
                         (state==RC_LOCK && link_up && !(&(ts_any | ~active)));
-    assign target_power=in_detect || state==L1_IDLE || state==L2_IDLE ? 4'd2 : 4'd0;
+    assign target_power=state==L2_IDLE && ticks>=4 ? 4'd3 :
+                        in_detect || state==L1_IDLE ? 4'd2 : 4'd0;
+    // Sample the acknowledgement of P2 on a running clock. The grant
+    // stays stable while the external clock manager removes PCLK.
+    always_ff @(posedge clk or negedge rst_n)
+        if (!rst_n) pclk_stop_ok<=0;
+        else pclk_stop_ok<=state==L2_IDLE && next==L2_IDLE && ticks>=4 && pipe_ready;
     wire [2:0] requested_gen, test_gen;
     assign target_gen=in_detect || state==POLL_RETURN ? 3'd1 :
                       state==LB_CHANGE ? loop_rate : state==POLL_CHANGE ? test_gen :
@@ -329,7 +336,7 @@ module pcie_ltssm #(
                 gen2_deemphasis<=select_deemphasis;
             else if (!ROOT_PORT && state==RC_CONFIG && speed_change && speed_ok)
                 gen2_deemphasis<=speed_offer[5];
-            if (next==DET_QUIET || next==HOT_RESET || next==DISABLED || next==L2_IDLE ||
+            if (next==DET_QUIET || next==HOT_RESET || next==DISABLED ||
                 loop_from_config || next==LB_ENTRY)
                 enhanced_rx<=0;
             else if (MAX_GEN==5 && state>=POLL_ACTIVE && state<=CFG_COMPLETE && |(ts_any & active))
@@ -453,6 +460,7 @@ module pcie_ltssm #(
         end
     end
 
+    wire [5:0] sleep_target=enter_l2 ? L2_IDLE : L1_ENTRY;
     // A state change that replaces a training set takes effect at its
     // boundary. Electrical idle and PHY handshakes have their own exits.
     always @* begin
@@ -525,7 +533,14 @@ module pcie_ltssm #(
             end
             PM_EXIT: if (stream_paused) next=PM_EIOS;
             PM_EIOS: if (finished && sent==OS_EIOS && (gen!=2 || count!=0))
-                next=enter_l2 ? L2_IDLE : L1_ENTRY;
+                next=idle_seen || got_eios ? sleep_target : PM_WAIT;
+            // The initiator keeps RX in P0 until the other end has sent
+            // its EIOS. A broken negotiation restarts through Recovery.
+            PM_WAIT: begin
+                if (got_eios) next=sleep_target;
+                else if (got_train || (!legacy && got_exit) || inferred_idle || recovery_req)
+                    next=RC_LOCK;
+            end
             L1_ENTRY: if (ticks>=4) next=L1_IDLE;
             L1_IDLE: if (pipe_ready && (gen==1 || ticks>=3) &&
                         (wake_link || retrain || hot_reset || link_disable || |(~rx_elec_idle & active)))
@@ -636,7 +651,7 @@ module pcie_ltssm #(
         request=OS_TS1;
         case (state)
             DET_QUIET,DET_ACTIVE,DET_WAIT,DET_REPEAT,RC_WAIT,RC_SPEED,
-            L1_ENTRY,L1_IDLE,L2_IDLE,POLL_CHANGE,POLL_RETURN,LB_CHANGE,LB_EXIT: tx_enable='0;
+            PM_WAIT,L1_ENTRY,L1_IDLE,L2_IDLE,POLL_CHANGE,POLL_RETURN,LB_CHANGE,LB_EXIT: tx_enable='0;
             POLL_ACTIVE,POLL_CONFIG: begin
                 tx_enable=state==POLL_ACTIVE && enter_compliance && force_on_entry ? '0 : present;
                 pad_lane='1; pad_link='1;
@@ -704,11 +719,11 @@ module pcie_ltssm #(
             if (state!=next) begin
                 prescale<=0; ticks<=0; quiet<=0; count<=0; post_count<=0;
                 received<=0; trained<=0; got_idle<=0;
-                idle_seen<=(next==RC_WAIT && (idle_seen || got_eios)) ||
-                           (next==RC_EIOS && got_eios);
+                idle_seen<=((next==RC_WAIT || next==PM_EIOS) && (idle_seen || got_eios)) ||
+                           ((next==RC_EIOS || next==PM_EXIT) && got_eios);
             end else begin
                 if (activity) quiet<=0;
-                else if (!inferred_idle && (state==L0 || state==RC_CONFIG || state==RC_WAIT))
+                else if (!inferred_idle && (watch_skp || state==RC_CONFIG || state==RC_WAIT))
                     quiet<=quiet_next;
                 prescale<=elapsed[5:0];
                 if (elapsed[6] && !(&ticks)) ticks<=ticks+1'b1;
@@ -727,7 +742,7 @@ module pcie_ltssm #(
                     if (rx_first) received<=1;
                     if (state==RC_CONFIG && finished && sent==OS_EIEOS) post_count<=0;
                     else if (received && sent_ts && !(&post_count)) post_count<=post_count+1'b1;
-                    if (state==RC_EIOS && got_eios) idle_seen<=1;
+                    if ((state==RC_EIOS || state==PM_EXIT || state==PM_EIOS) && got_eios) idle_seen<=1;
                     trained<=trained | idle_cfg;
                 end
             end
@@ -794,7 +809,9 @@ module pcie_ltssm #(
                     for (int i=0;i<LANES;i++) seed_index[3*i+:3]<=lane_id[8*i+:3];
             end
             if (state==RC_CONFIG && next==RC_IDLE && config_complete) best_gen<=common;
-            if (next==HOT_RESET || next==DISABLED || next==L2_IDLE ||
+            // L2/L3 Ready precedes platform power removal. Hold LinkUp
+            // until Detect, disable or reset actually takes the link down.
+            if (next==HOT_RESET || next==DISABLED ||
                 loop_from_config || next==LB_ENTRY) link_up<=0;
             if (next==L0) stable_gen<=gen;
             if (state==L0 && (capped==gen || retry_blocked)) directed_steps<=0;

@@ -151,6 +151,19 @@ module pipe_scenario #(
         @(negedge clk);
         respond(0);
         if (!ready || power_down!=2) $fatal(1,"%m P1");
+        // Exercise transitions with no rate change: each lane must
+        // acknowledge P0 before proceeding to the other sleep state.
+        for (int i=0;i<2;i++) begin
+            target_power=i ? 2 : 3;
+            @(negedge clk);
+            if (power_down!=0 || rate!=0) $fatal(1,"%m missing P0 bridge");
+            respond(0);
+            if (ready) $fatal(1,"%m partial power transition");
+            @(negedge clk);
+            if (power_down!=target_power) $fatal(1,"%m wrong low-power command");
+            respond(0);
+            if (!ready) $fatal(1,"%m missing final acknowledgement");
+        end
         done=1;
     end
 endmodule
@@ -167,7 +180,7 @@ module tb_pipe;
     pipe_scenario #(4,32,125000) x32(clk,done[17]);
     initial begin
         wait (&done);
-        $display("PASS PIPE: x1/x2/x4/x8/x16, Gen1-5, 8/16/32 bits, strobe and change handshakes");
+        $display("PASS PIPE: x1/x2/x4/x8/x16, Gen1-5, 8/16/32 bits, strobes, rate and P2 handshakes");
         $finish;
     end
     initial #200000 $fatal(1,"PIPE timeout");

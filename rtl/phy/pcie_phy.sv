@@ -21,7 +21,8 @@ module pcie_phy #(
     output logic [2:0] drive_margin,
     output logic [LANES-1:0] tx_compliance,
     input  logic enter_sleep, enter_l2, wake_link,
-    output logic got_eios,
+    output logic got_eios, pclk_stop_ok,
+    output logic [LANES-1:0] active,
     input  logic [LANES-1:0] phy_status, rx_valid, rx_data_valid, rx_start_block, rx_elec_idle,
     input  logic [LANES-1:0] pclk_change_ok,
     input  logic clock_switched,
@@ -71,7 +72,7 @@ module pcie_phy #(
     wire [2:0] target_gen, proposed_gen;
     wire [3:0] target_power, lane_base, request, sent;
     wire detect, detect_done, pipe_ready, tx_step, finished, stream_step;
-    wire [LANES-1:0] detected, tx_enable, active, os_valid, inverted, ts2;
+    wire [LANES-1:0] detected, tx_enable, os_valid, inverted, ts2;
     wire [LANES-1:0] link_pad, lane_pad, pad_link, pad_lane, eq_accepted;
     wire [LANES*4-1:0] os_kind, run, idles;
     wire [LANES*80-1:0] last_ts;

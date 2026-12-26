@@ -16,7 +16,7 @@ module pcie_controller #(
     input  logic [LANES-1:0] phy_status, rx_valid, rx_data_valid, rx_start_block, rx_elec_idle,
     input  logic [LANES-1:0] pclk_change_ok,
     input  logic clock_switched,
-    output logic clock_request,
+    output logic clock_request, pclk_stop_ok, pclk_wake_req,
     output logic [LANES-1:0] pclk_change_ack,
     input  logic [LANES*2-1:0] rx_header,
     input  logic [LANES*3-1:0] rx_status,
@@ -117,7 +117,12 @@ module pcie_controller #(
     wire fatal_error=protocol_error || fc_error || overflow || malformed_tlp;
     wire tl_pending=|tx_valid;
     wire in_recovery=state==RC_EXIT || (state>=RC_LOCK && state<=EQ3);
-    wire wake_link=wake || (state==L1_IDLE && (req_valid || tl_pending || irq_valid || turn_off));
+    wire [LANES-1:0] active;
+    (* async_reg="true" *) logic wake_meta, wake_sync;
+    // The always-on clock manager must see a beacon while PCLK is off.
+    // Only the synchronized copy is used by the LTSSM after restart.
+    assign pclk_wake_req=power_down==3 && (wake || !enable || |(~rx_elec_idle & active));
+    wire wake_link=wake_sync || (state==L1_IDLE && (req_valid || tl_pending || irq_valid || turn_off));
 
     // Quarter-nanoseconds per PCLK are integral at all seven clock rates.
     wire [4:0] timer_pclk;
@@ -126,8 +131,10 @@ module pcie_controller #(
     wire tick_us=elapsed>=4000;
     (* async_reg="true" *) logic [LANES-1:0] idle_meta, idle_sync;
     always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin fraction<=0; idle_meta<='1; idle_sync<='1; end
+        if (!rst_n) begin fraction<=0; idle_meta<='1; idle_sync<='1; wake_meta<=0; wake_sync<=0; end
         else begin
+            wake_meta<=wake;
+            wake_sync<=wake_meta;
             fraction<=tick_us ? elapsed-12'd4000 : elapsed;
             idle_meta<=rx_elec_idle;
             idle_sync<=idle_meta;

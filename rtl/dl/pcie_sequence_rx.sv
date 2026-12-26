@@ -27,7 +27,9 @@ module pcie_sequence_rx #(
             distance=next-seq[i*12+:12];
             if (valid[i] && link_up) begin
                 if (corrupt[i] || distance>2048) begin
-                    invalid=1;
+                    // Report a missing sequence once per gap. A separate
+                    // LCRC fault is reportable even while a NAK is pending.
+                    if (corrupt[i] || !scheduled_d) invalid=1;
                     if (!scheduled_d) begin
                         pending=1;
                         need_nak=1;

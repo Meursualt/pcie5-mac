@@ -45,7 +45,7 @@ module pcie_dl #(
     wire [ND-1:0] dv;
     assign received_dllp=|dv;
     wire [32*ND-1:0] dllps;
-    wire receiving, ack_valid, duplicate, fc_valid, pending_tlp, new_ready, sent_tlp, ready;
+    wire receiving, interrupted_tlp, ack_valid, duplicate, fc_valid, pending_tlp, new_ready, sent_tlp, ready;
     wire [31:0] ack_dllp, fc_dllp, lcrc;
     wire [2:0] credit_ok;
     wire [26:0] costs, returned;
@@ -101,9 +101,9 @@ module pcie_dl #(
         .clk,.rst_n,.clear(!capture_data || rx_error),.legacy,.link_width,.valid(rx_valid),
         .block_start,.os_boundary,.data(rx_data),.data_k(rx_k),.tlp_valid(tv),.bad_tlp(bad),
         .tlp(packets),.dwords(sizes),.seq(numbers),.dllp_valid(dv),.dllp(dllps),
-        .bad_dllp,.framing_error,.framing_lane,.stream_end(),.receiving_tlp(receiving));
+        .bad_dllp,.framing_error,.framing_lane,.stream_end(),.receiving_tlp(receiving),.interrupted_tlp);
     pcie_sequence_rx #(.NT(NT)) seq_check(
-        .clk,.rst_n,.link_up(dl_up),.receiver_error(rx_error && receiving),.ack_grant,
+        .clk,.rst_n,.link_up(dl_up),.receiver_error((rx_error && receiving) || interrupted_tlp),.ack_grant,
         .valid(tv),.corrupt(bad),.seq(numbers),.accept,.ack_valid,.bad_tlp,.duplicate,.ack_dllp);
     pcie_rx_queues #(.TLP_W(TLP_W),.NT(NT),.DEPTH(RX_DEPTH),.CPL_DEPTH(CPL_DEPTH)) store(
         .clk,.rst_n,.link_up(dl_up),.accept,.packets,.sizes,.valid(rx_tlp_valid),

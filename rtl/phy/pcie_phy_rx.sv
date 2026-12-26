@@ -73,7 +73,10 @@ module pcie_phy_rx #(
         wire [7:0] id=rx_data[i*PIPE_WIDTH+:8];
         wire invalid_order=ordered[i] && id!=skp_id(gen) && id!=EIEOS && id!=EIOS;
         wire config_decode=legacy && state>=CFG_WIDTH_START && state<=CFG_IDLE && decode_error;
-        assign bad[i]=config_decode || (capture_data && (decode_error || invalid_order ||
+        // Initial lock may expose an incomplete training set. Check
+        // framing while processing a stream or after arrival in L0.
+        wire checking=capture_data && (data_stream[i] || state==L0);
+        assign bad[i]=config_decode || (checking && (decode_error || invalid_order ||
                        (os_valid[i] && os_kind[4*i+:4]==OS_BAD)));
         assign lane_error[i]=active[i] && (bad[i] ||
             (os_valid[i] && os_kind[4*i+:4]==OS_CTL && !margin_valid[i]));

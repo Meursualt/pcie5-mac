@@ -16,7 +16,7 @@ module pcie_rx_framer #(
     output logic [NT*12-1:0] seq,
     output logic [ND-1:0] dllp_valid,
     output logic [ND*32-1:0] dllp,
-    output logic bad_dllp, framing_error, stream_end, receiving_tlp,
+    output logic bad_dllp, framing_error, stream_end, receiving_tlp, interrupted_tlp,
     output logic [LANES-1:0] framing_lane
 );
     import pcie_pkg::*;
@@ -47,7 +47,7 @@ module pcie_rx_framer #(
     logic [NT*12-1:0] numbers;
     logic [ND-1:0] dl_emit;
     logic [ND*32-1:0] dl_data;
-    logic malformed, dl_error, ended;
+    logic malformed, dl_error, ended, interrupted;
     logic [LANES-1:0] faults;
 
     always @* begin : parse
@@ -59,7 +59,7 @@ module pcie_rx_framer #(
         int t, f;
         d=q;
         origin=0; emit=0; corrupt=0; numbers=0; sizes=0;
-        dl_emit=0; dl_data=0; malformed=0; dl_error=0; ended=0;
+        dl_emit=0; dl_data=0; malformed=0; dl_error=0; ended=0; interrupted=0;
         t=0; f=0; ch=0; token=0; length=0; k=0; idle_pad=0; faults=0;
         complete=0; nullify=0; finish_dl=0;
         if (!legacy && os_boundary) begin
@@ -190,7 +190,10 @@ module pcie_rx_framer #(
                 if (!legacy) d.block_left=d.block_left-1'b1;
             end
         end
-        if (malformed) d.mode=DISCARD;
+        if (malformed) begin
+            interrupted=d.mode==LEGACY_TLP;
+            d.mode=DISCARD;
+        end
     end
 
     always_ff @(posedge clk)
@@ -206,7 +209,7 @@ module pcie_rx_framer #(
         if (!rst_n) begin
             q<='0; tlp_valid<=0; bad_tlp<=0; dllp_valid<=0;
             bad_dllp<=0; framing_error<=0; stream_end<=0;
-            framing_lane<=0;
+            framing_lane<=0; interrupted_tlp<=0;
         end else begin
             if (clear) q<='0;
             else if (valid || os_boundary) q<=d;
@@ -216,6 +219,7 @@ module pcie_rx_framer #(
             bad_dllp<=valid && !clear && dl_error;
             framing_error<=(valid || os_boundary) && !clear && malformed && q.mode!=DISCARD;
             framing_lane<=valid && !clear && q.mode!=DISCARD ? faults : 0;
+            interrupted_tlp<=valid && !clear && interrupted;
             stream_end<=valid && !clear && ended;
         end
     end

@@ -29,6 +29,7 @@
 | v0.16.0 | 识别非法包类型与超长包，按完整性、序号和事务格式分层处理 | [tb_rx_limits](sim/tb_rx_limits.sv) |
 | v0.17.0 | 锁定读、原子请求的异常完成、配置探测值与分段完成匹配 | [tb_completer](sim/tb_completer.sv)、[tb_requester](sim/tb_requester.sv) |
 | v0.18.0 | 按角色报告错误、同拍多类错误、毒化数据与消息类型检查 | [tb_tl](sim/tb_tl.sv) |
+| v0.19.0 | 重发期间的 ACK / NAK 处理、传统编码的传输中断、从 L1 恢复时的锁定检查 | [tb_replay](sim/tb_replay.sv)、[tb_stream_rules](sim/tb_stream_rules.sv)、[tb_controller](sim/tb_controller.sv) |
 
 ## PIPE 参数
 

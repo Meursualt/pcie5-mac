@@ -1,7 +1,7 @@
 module tb_controller #(
     parameter int N=1, CONNECTED=N, W=32, G=5, FLOOR=62500, MANAGE=0,
     parameter int F1=0, F2=0, F3=0, F4=0,
-    parameter bit ALL_RATES=0, EQ_REPAIR=0, SEQUENTIAL=0, FAULT=0,
+    parameter bit ALL_RATES=0, EQ_REPAIR=0, SEQUENTIAL=0, FAULT=0, WIRE_ERRORS=0,
     parameter bit REVERSE=0, TRACE=0, POWER=1, STRESS=0, EQ_CHANGE=0
 );
     import pcie_pkg::*;
@@ -38,6 +38,9 @@ module tb_controller #(
     int cycles=0, stage=0, last_progress=0, msi_seen=0;
     bit inject_idle;
     int frame_faults;
+    bit [1:0] flipped;
+    int bad_packets, bad_controls, naks, timeouts, replays, duplicates, accepted_writes;
+    int interruptions;
     bit [1:0] saw_control;
     int eq_entries[2];
     always #5 clk=!clk;
@@ -55,7 +58,8 @@ module tb_controller #(
         wire [B-1:0] rx_k;
         wire [N*2-1:0] rx_header;
         wire [N*8-1:0] m2p,p2m;
-        wire [D-1:0] channel_data;
+        wire [D-1:0] channel_data, training_data;
+        wire [B-1:0] channel_keys;
         if (p==1 && EQ_CHANGE) begin : change_preset
             // After Phase 2, make a valid, but different, TS1 preset
             // echo. Change the field and its parity in the wire payload.
@@ -70,11 +74,33 @@ module tb_controller #(
                     end else offset<=offset+W;
                 end
             end
-            assign channel_data=tx_data[R] ^ (change && !tx_start[R][0] ?
+            assign training_data=tx_data[R] ^ (change && !tx_start[R][0] ?
                 D'((128'h00000000_00008000_00080000_00000000>>offset) & W'(-1)) : '0);
-        end else if (p==1 && FAULT)
-            assign channel_data=tx_data[R] ^ (inject_idle ? D'(1)<<(BAD_LANE*W) : 0);
-        else assign channel_data=tx_data[R];
+        end else assign training_data=tx_data[R];
+        wire [D-1:0] idle_mask=p==1 && inject_idle ? D'(1)<<(BAD_LANE*W) : 0;
+        if (WIRE_ERRORS) begin : perturb
+            // Offset 32 is inside the MWr data. Offset 4 is inside the
+            // return Ack. Apply the error after scrambling and precoding.
+            localparam int INDEX=p==1 ? 32 : 4;
+            localparam int BEAT=INDEX/(CONNECTED*W/8);
+            localparam int PIN=p==0 && REVERSE ? N-1-INDEX%CONNECTED : INDEX%CONNECTED;
+            localparam int POS=PIN*W+8*((INDEX/CONNECTED)%(W/8));
+            int left;
+            wire first=p==1 ? ((stage==14 && !flipped[p]) || stage==17) && port[R].dut.dl.retry.fresh :
+                stage==15 && !flipped[p] && port[R].dut.dl.ack_grant && port[R].dut.dl.ack_dllp[7:0]==0;
+            wire flip=port[R].dut.tx_take && (BEAT==0 ? first : left==1);
+            always @(posedge clk) begin
+                if (first) left<=BEAT;
+                else if (port[R].dut.tx_take && left!=0) left<=left-1;
+                if (flip) flipped[p]<=1;
+            end
+            wire [7:0] delta=stage==17 ? training_data[POS+:8]^PAD : 1;
+            assign channel_data=training_data ^ idle_mask ^ (flip ? D'(delta)<<POS : 0);
+            assign channel_keys=tx_k[R] | (flip && stage==17 ? B'(1)<<(POS/8) : 0);
+        end else begin
+            assign channel_data=training_data ^ idle_mask;
+            assign channel_keys=tx_k[R];
+        end
         wire mem_valid, mem_write, mem_rsp_ready;
         wire [10:0] mem_len;
         wire [3:0] mem_first_be, mem_last_be;
@@ -89,7 +115,7 @@ module tb_controller #(
             .pclk_rate,.pclk_change_ok,.pclk_change_ack,
             .remote_rate(rate[R]),.remote_power(power[R]),.detect(detect[p]),
             .tx_idle(tx_idle[R]),.tx_valid(tx_valid[R]),.tx_start(tx_start[R]),
-            .tx_header(tx_header[R]),.tx_data(channel_data),.tx_k(tx_k[R]),.eval_req({N{1'b0}}),
+            .tx_header(tx_header[R]),.tx_data(channel_data),.tx_k(channel_keys),.eval_req({N{1'b0}}),
             .phy_status,.rx_valid,.rx_data_valid,.rx_start,.rx_idle,.rx_status,.rx_data,.rx_k,.rx_header);
         for (genvar j=0;j<N;j++) begin : lane
             pipe_sideband bus(.clk,.rst_n,.m2p(m2p[j*8+:8]),.p2m(p2m[j*8+:8]));
@@ -138,6 +164,7 @@ module tb_controller #(
             end
             if (mem_rsp_valid && mem_rsp_ready) mem_rsp_valid<=0;
             if (mem_valid && mem_ready) begin
+                if (p==1 && (stage==14 || stage==15 || stage==17) && mem_write) accepted_writes++;
                 if (mem_first_be!=15 || mem_last_be!=(mem_len==1 ? 0 : 15)) $fatal(1,"byte enables");
                 if (p==0 && mem_addr==64'hfee00000 && mem_write) begin
                     if (mem_wdata[31:0]!==32'ha55a || mem_len!=1) $fatal(1,"bad MSI");
@@ -149,7 +176,17 @@ module tb_controller #(
                     if (!mem_write) mem_rsp_valid<=1;
                 end
             end
-            if (rst_n && stage==13 && p==1 && dut.framing_error && errors[p]==1) frame_faults++;
+            if (stage==14 || stage==15 || stage==17) begin
+                if ((!l0[p] && stage!=17) || !dl[p]) $fatal(1,"unexpected link loss on wire error");
+                if (p==0 && dut.dl.retry.accepted && dut.dl.retry.replaying) replays++;
+                if (p==1 && dut.dl.ack_grant && dut.dl.ack_dllp[7:0]==8'h10) naks++;
+                if (p==1 && dut.dl.duplicate) duplicates++;
+            end
+            if (stage==14 && p==1 && dut.bad_tlp && errors[p]==1) bad_packets++;
+            else if (stage==15 && p==0 && dut.bad_dllp && errors[p]==1) bad_controls++;
+            else if (stage==15 && p==0 && dut.replay_timeout && errors[p]==1) timeouts++;
+            else if (stage==17 && p==1 && dut.dl.interrupted_tlp && errors[p]==1) interruptions++;
+            else if (rst_n && stage==13 && p==1 && dut.framing_error && errors[p]==1) frame_faults++;
             else if (rst_n && (|errors[p])) $fatal(1,
                 "port%0d stage%0d cycle%0d errors=%b state=%0d bad_tlp/dllp/replay/protocol/flow/overflow/frame/rx=%b",
                 p,stage,cycles,errors[p],state[p],{dut.bad_tlp,dut.bad_dllp,dut.replay_timeout,
@@ -268,6 +305,50 @@ module tb_controller #(
             cfg(1,12'h128,'1); cfg(0,12'h128,0);
             issue(0,MWR,BASE+64,4,pattern); issue(0,MRD,BASE+64,4,0);
             receive_data(0,4,1,pattern[127:0]);
+        end
+        if (WIRE_ERRORS) begin
+            wait(!port[0].dut.outstanding && !port[1].dut.outstanding);
+            repeat(32) @(negedge clk);
+            for (int pass=0;pass<2;pass++) begin
+                stage=14+pass;
+                issue(0,MWR,BASE+1024,32,pattern+pass);
+                wait(!port[0].dut.outstanding); repeat(8) @(negedge clk);
+                if (bad_packets!=1 || naks!=1 || bad_controls!=pass || timeouts!=pass ||
+                    replays!=pass+1 || duplicates!=pass || accepted_writes!=pass+1)
+                    $fatal(1,"pass%0d bad=%0d/%0d NAK=%0d timeout=%0d replays=%0d duplicates=%0d writes=%0d",
+                        pass,bad_packets,bad_controls,naks,timeouts,replays,duplicates,accepted_writes);
+                stage=16;
+                issue(0,MRD,BASE+1024,32,0);
+                receive_data(0,32,1,pattern+pass);
+                wait(!port[1].dut.outstanding); repeat(8) @(negedge clk);
+            end
+            if (G>=3) begin
+                // A flipped pre-coded bit changes two data bits before
+                // parity is computed. At the other rates it changes one.
+                logic [11:0] status_addr;
+                logic [31:0] ep_mask, rp_mask;
+                status_addr=G==3 ? 12'h128 : 12'h170;
+                ep_mask=G==5 && !EQ_CHANGE ? 0 : 1<<(REVERSE ? N-1 : 0);
+                rp_mask=G==5 && !EQ_CHANGE ? 0 : 1<<(4%CONNECTED);
+                cfg(0,status_addr,ep_mask);
+                csr_addr=status_addr; #1;
+                if (csr_rdata[0]!==rp_mask) $fatal(1,"RP parity %h expected %h",csr_rdata[0],rp_mask);
+                @(negedge clk);
+                if (G>=4) begin
+                    cfg(0,12'h174,ep_mask);
+                    cfg(0,12'h178,ep_mask);
+                end
+            end else begin
+                stage=17;
+                issue(0,MWR,BASE+1024,32,~pattern);
+                wait(!l0[1]); wait(&l0 && !port[0].dut.outstanding); repeat(8) @(negedge clk);
+                if (interruptions!=1 || naks!=2 || replays!=3 || accepted_writes!=3)
+                    $fatal(1,"interrupted TLP events %0d/%0d/%0d/%0d",interruptions,naks,replays,accepted_writes);
+                stage=16;
+                issue(0,MRD,BASE+1024,32,0);
+                receive_data(0,32,1,~pattern);
+            end
+            $display("PASS PIPE errors: TLP corruption, NAK, lost ACK, timeout, duplicate filtering, exact write count");
         end
         if (MANAGE!=0) begin
             stage=8;

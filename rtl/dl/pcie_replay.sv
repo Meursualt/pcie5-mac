@@ -26,7 +26,7 @@ module pcie_replay #(
     logic [11:0] next_seq, acked, cursor, ack_d;
     logic [1:0] retries;
     logic [16:0] timer;
-    logic timer_on, nak, invalid, wait_first, first_started;
+    logic timer_on, nak, invalid, wait_first, first_started, deferred;
     wire [11:0] used=next_seq-acked-1'b1;
     wire [11:0] live=next_seq-ack_d-1'b1;
     wire [11:0] offset=cursor-ack_d-1'b1;
@@ -34,7 +34,10 @@ module pcie_replay #(
     wire [16:0] limit=extended_sync ? 17'd90000 : 17'd27000;
     wire tick=symbol_step && in_l0 && timer_on;
     wire expired=tick && timer>=limit-17'(PIPE_WIDTH/8) && !progress;
-    wire start_retry=(nak || expired) && live!=0;
+    // Finish this pass in order. An advancing ACK supersedes a NAK
+    // received during replay, even if the two arrive in different beats.
+    wire requested=(nak || expired || (deferred && !progress)) && live!=0;
+    wire start_retry=requested && !replaying;
     wire can_issue=link_up && in_l0 && !retrain && !start_retry;
     wire room=used<12'(DEPTH);
     wire accepted=grant && valid;
@@ -76,11 +79,12 @@ module pcie_replay #(
         if (!rst_n || !link_up) begin
             next_seq<=0; acked<=12'hfff; cursor<=0; retries<=0;
             timer<=0; timer_on<=0; replaying<=0; retrain<=0;
-            wait_first<=0; first_started<=0;
+            wait_first<=0; first_started<=0; deferred<=0;
             protocol_error<=0; timeout<=0;
         end else begin
             protocol_error<=invalid;
             timeout<=expired;
+            deferred<=replaying && requested;
             acked<=ack_d;
             if (fresh) next_seq<=next_seq+1'b1;
             if (progress) retries<=0;
@@ -102,7 +106,7 @@ module pcie_replay #(
             end else if (first_end) wait_first<=0;
             else if (accepted && replaying) first_started<=1;
 
-            if (start_retry || (live==0 && !fresh)) begin
+            if (start_retry || expired || (live==0 && !fresh)) begin
                 timer<=0;
                 timer_on<=0;
             end else if (progress || first_end || (sent_tlp && !timer_on && !wait_first)) begin

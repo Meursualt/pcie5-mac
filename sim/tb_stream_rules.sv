@@ -26,7 +26,8 @@ module tb_stream_rules;
         .rx_valid(4'hf),.rx_data_valid({4{strobe}}),.rx_start_block({4{start}}),
         .rx_elec_idle(4'd0),.rx_header({4{hdr}}),.rx_status,.rx_data(line_data),.lane_error,
         .rx_k(16'd0),.active(4'hf),.link_width(5'd4),.lane_base(4'd0),.reversed(1'b0),
-        .clear_runs(1'b0),.capture_data(rst_n && (state==L0 || state==RC_IDLE)),.stream_data(stream),.stream_k,
+        .clear_runs(1'b0),.capture_data(rst_n && (state==L0 || state==RC_IDLE || state==RC_LOCK)),
+        .stream_data(stream),.stream_k,
         .stream_valid(valid),.block_start,.os_boundary,.rx_error);
     pcie_rx_framer parse(.clk,.rst_n,.clear(rx_error),.legacy(1'b0),.link_width(5'd4),
         .valid,.block_start,.os_boundary,.data(stream),.data_k(stream_k),
@@ -89,6 +90,11 @@ module tb_stream_rules;
         @(negedge clk); strobe=0; start=0;
         check(1,0,0);
         if (faulty!=4) $fatal(1,"IDL lane record");
+        state=RC_LOCK;
+        rst_n=0; repeat(2) @(negedge clk); rst_n=1;
+        emit(HDR_OS,EXIT ^ 128'h01000000,0);
+        emit(HDR_OS,EXIT,0);
+        check(0,0,0);
         state=RC_IDLE;
         begin_stream();
         emit(2'b11,0,0);

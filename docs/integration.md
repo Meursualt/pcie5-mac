@@ -56,3 +56,9 @@
 `tb_pm` 覆盖链路恢复打断 L1 协商的情况。`tb_margin` 验证独立左右 / 上下步进、超限回退、清除误码、转发 Retimer 反馈和速率变化时停止采样。
 
 顶层使用整包并行接口，组合路径包含包解析、数据选择和校验。升高时钟频率或通道数会提高实现难度。Yosys 的通用综合与结构检查只验证 RTL 转换和连接，未给出工艺库、布线后的最高时钟，也未测量应用持续吞吐量。
+
+对 Gen5 ×16、32 位 PIPE 的 RP 执行了以下通用综合和结构检查。宽数据通道在展开接收逻辑时需要调高 slang 的循环展开上限。
+
+```sh
+yosys -p 'read_slang --unroll-limit=50000 --top pcie_controller -G ROOT_PORT=1 -G LANES=16 -G PIPE_WIDTH=32 -f rtl/files.f; hierarchy -check -top pcie_controller; proc; opt; memory -nomap; opt; check -assert; stat'
+```

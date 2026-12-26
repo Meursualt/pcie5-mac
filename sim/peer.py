@@ -27,12 +27,13 @@ def stp(length, seq):
                   crc << 4 | seq >> 8, seq & 255])
 
 
-def frame(packet, seq, legacy):
+def frame(packet, seq, legacy, nullify=False):
     number = seq.to_bytes(2, "big")
-    trailer = zlib.crc32(number + packet).to_bytes(4, "little")
+    crc = zlib.crc32(number + packet) ^ (0xffffffff if nullify else 0)
+    trailer = crc.to_bytes(4, "little")
     if legacy:
-        return b"\xfb" + number + packet + trailer + b"\xfd"
-    return stp(len(packet) // 4 + 2, seq) + packet + trailer
+        return b"\xfb" + number + packet + trailer + (b"\xfe" if nullify else b"\xfd")
+    return stp(len(packet) // 4 + 2, seq) + packet + trailer + (b"\xc0"*4 if nullify else b"")
 
 
 def command(op, address, data=0, target=EP, words=1):
@@ -166,6 +167,13 @@ class Link:
                 assert (d.hdr_fc, d.data_fc) == expected, d
         self.until(lambda: self.flags & 1)
 
+    def charge(self, packet):
+        # Only the original non-Completion TLP spends finite credits.
+        if not packet.is_completion():
+            pool = D.UPDATE_FC_P if packet.is_posted() else D.UPDATE_FC_NP
+            headers, data = self.expected[pool]
+            self.expected[pool] = headers+1, data+packet.get_data_credits()
+
     def request(self, packet, inject=False):
         assert packet.check()
         wire = frame(packet.pack(), self.seq, self.legacy)
@@ -175,12 +183,7 @@ class Link:
             self.send(damaged)
             self.until(lambda: self.dllps[-1].type == D.NAK)
             assert self.dllps[-1].seq == (self.seq-1) % 4096 and self.bad == 1 and not self.writes
-        # Only the original non-Completion TLP spends finite credits.
-        # The short exchange remains below both modulo wrap points.
-        if not packet.is_completion():
-            pool = D.UPDATE_FC_P if packet.is_posted() else D.UPDATE_FC_NP
-            headers, data = self.expected[pool]
-            self.expected[pool] = headers+1, data+packet.get_data_credits()
+        self.charge(packet)
         for _ in range(2 if inject else 1):
             start = len(self.dllps)
             self.send(wire)
@@ -580,15 +583,84 @@ class PipeLink(Link):
         self.data_word(bytes(self.size), command=word)
 
     def send(self, data, command=0):
+        self.send_frames([data], command)
+
+    def send_frames(self, frames, command=0):
         self.skip()
         start = self.offset*self.lanes
         self.offset = (self.offset+1) % 4
-        end = start+len(data)
-        pad = -end % self.lanes if self.legacy else 0
-        keys = (1 << start | ((2 << pad)-1) << (end-1)) if self.legacy else 0
-        data = bytes(start) + data + bytes([self.PAD])*pad + bytes(-(end+pad) % self.size)
+        data = bytearray(start)
+        keys = 0
+        for packet in frames:
+            if self.legacy:
+                keys |= 1 << len(data) | 1 << (len(data)+len(packet)-1)
+            data.extend(packet)
+        if self.legacy:
+            pad = -len(data) % self.lanes
+            keys |= ((1 << pad)-1) << len(data)
+            data.extend([self.PAD]*pad)
+        data.extend(bytes(-len(data) % self.size))
         for i in range(0, len(data), self.size):
             self.data_word(data[i:i+self.size], keys >> i, command)
+
+    def burst(self):
+        # Spend all eight posted headers in consecutive frames. An extra
+        # nullified write consumes neither a credit nor a sequence number.
+        self.until(lambda: self.limits == self.expected)
+        before, start = self.writes, len(self.dllps)
+        source, dest = (EP, ROOT) if self.root else (ROOT, EP)
+        addr = 0x41000500 if self.root else BASE+0x500
+        image = bytes(range(0xa0, 0xc0))
+        write = Tlp()
+        write.fmt_type = T.MEM_WRITE if self.root else T.MEM_WRITE_64
+        write.requester_id = source
+        write.set_addr_be_data(addr, b"\xff"*4)
+        assert write.check()
+        # Isolate a valid EDB before sending anything with the same sequence.
+        # 256 symbol times cover the x8/x16 ACK limits for MPS=512.
+        cancelled = frame(write.pack(), self.seq, self.legacy, nullify=True)
+        self.send(cancelled)
+        for _ in range(64):
+            self.tick()
+        assert not any(d.type in (D.ACK, D.NAK) for d in self.dllps[start:])
+        assert self.writes == before and self.bad == 1
+        # EDB with an incorrect inverted LCRC is a Bad TLP.
+        damaged = bytearray(cancelled)
+        damaged[-5] ^= 1
+        self.send(damaged)
+        self.until(lambda: any(d.type == D.NAK for d in self.dllps[start:]))
+        nak = next(d for d in self.dllps[start:] if d.type == D.NAK)
+        assert nak.seq == (self.seq-1) % 4096 and self.writes == before and self.bad == 2
+        start = len(self.dllps)
+        frames = []
+        for index in range(8):
+            if index == 3:
+                write.set_addr_be_data(addr, b"\xff"*4)
+                assert write.check()
+                frames.append(frame(write.pack(), self.seq, self.legacy, nullify=True))
+            write.set_addr_be_data(addr+4*index, image[4*index:4*index+4])
+            assert write.check()
+            frames.append(frame(write.pack(), self.seq, self.legacy))
+            self.charge(write)
+            self.seq = (self.seq+1) % 4096
+        # Follow the final posted write with a read, without waiting for ACK.
+        read = Tlp()
+        read.fmt_type = T.MEM_READ if self.root else T.MEM_READ_64
+        read.requester_id, read.tag = source, 0x2c4
+        read.set_addr_be(addr, len(image))
+        assert read.check()
+        frames.append(frame(read.pack(), self.seq, self.legacy))
+        self.charge(read)
+        self.send_frames(frames)
+        self.until(lambda: any(d.type == D.ACK and d.seq == self.seq for d in self.dllps[start:]))
+        assert not any(d.type == D.NAK for d in self.dllps[start:])
+        self.seq = (self.seq+1) % 4096
+        c = self.receive()
+        assert c.fmt_type == T.CPL_DATA and c.status == CplStatus.SC
+        assert (c.completer_id, c.requester_id, c.tag) == (dest, source, read.tag)
+        assert c.lower_address == 0 and c.byte_count == len(image) and c.data == image
+        assert self.writes == before+8 and self.bad == 2
+        print("PIPE burst: isolated EDB, bad EDB NAK, eight writes, inline EDB, ordered read and ACK")
 
 
 class BlockLink(PipeLink):
@@ -1035,6 +1107,8 @@ if __name__ == "__main__":
             if pipe and gen == 2:
                 link.speed_change()
             (root_port if root else endpoint)(link)
+            if pipe and lanes >= 8:
+                link.burst()
             link.until(lambda: link.limits == link.expected)
             assert not link.tlps and not link.results
             proc.stdin.close()

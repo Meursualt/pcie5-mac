@@ -112,4 +112,18 @@ python sim/peer.py --pipe --gen 5 --lanes 2 --root-port --direct --precode rx
 python sim/peer.py --pipe --gen 5 --direct --lanes 16 --reverse --invert
 ```
 
-Gen5 ×16 场景在所有 16 条通道上完成 P6 评估，独立端向设备端发出 28 个新 TLP，收到 26 个，核对两种方向的重发、配置空间、BAR、MSI 和 DMA。真实电气参数与互操作仍需硬件验收。Gen1 和 Gen2 PIPE 采用 8b/10b 编解码之后的符号，带通道间时差的场景见[双端 PIPE 说明](integration.md)。
+Gen5 ×16 的基本场景在所有 16 条通道上完成 P6 评估，独立端向设备端发出 28 个新 TLP，收到 26 个，核对两种方向的重发、配置空间、BAR、MSI 和 DMA。
+
+### 连续帧和作废包
+
+×8 和 ×16 会继续执行一组连续传输。先单独发送 EDB 和取反后的 LCRC，等待 256 个符号时间，核对没有 ACK、NAK 或内存写入。再只改变一个 LCRC 位，确认控制器返回上一正确序号的 NAK 并报告 Bad TLP。
+
+接着连续发送八笔写请求，在其中插入一个作废包，最后紧接一笔读请求。检查最终序号得到累计确认、返回 32 字节内容、内存恰好写入八次，且作废包没有消耗额度。这一步另计九个参考端新 TLP 和一个受测端新 TLP。对应 Base 5.0 §2.6、§3.6、§4.2.1.2 和 §4.2.2.3。
+
+```sh
+python sim/peer.py --pipe --gen 2 --lanes 16 --root-port
+python sim/peer.py --pipe --gen 5 --lanes 8 --reverse --direct --precode tx
+python sim/peer.py --pipe --gen 5 --lanes 16 --root-port --invert --precode both
+```
+
+真实电气参数与互操作仍需硬件验收。Gen1 和 Gen2 PIPE 采用 8b/10b 编解码之后的符号，带通道间时差的场景见[双端 PIPE 说明](integration.md)。

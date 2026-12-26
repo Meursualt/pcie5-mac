@@ -22,7 +22,7 @@ module tb_detect;
         .os_valid(4'b0),.inverted(4'b0),.ts2(4'b0),.link_pad(4'b0),.lane_pad(4'b0),
         .os_kind(16'b0),.run(16'b0),.idles(16'b0),.last_ts(320'b0),.finished(1'b0),
         .stream_paused(1'b0),.packet_start(1'b0),.sent(4'b0),.eq_accepted(4'b0),.state,.detect,.tx_enable,
-        .setting_error(4'd0),.active,.link_width);
+        .received_dllp(1'b0),.setting_error(4'd0),.active,.link_width);
 
     task automatic measure(input logic [3:0] mask);
         wait (detect);

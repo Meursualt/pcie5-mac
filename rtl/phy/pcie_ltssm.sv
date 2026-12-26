@@ -8,6 +8,8 @@ module pcie_ltssm #(
     input  logic clk, rst_n, enable,
     input  logic [2:0] target_speed,
     input  logic retrain, link_disable, hot_reset, dl_active, recovery_req,
+    input  logic received_dllp,
+    output logic hold_dllp, preset_exchange, restore_eq, restart_eq,
     input  logic disable_bypass, auto_speed_disable, extended_sync, force_eq, select_deemphasis,
     input  logic enter_compliance, modified_compliance, compliance_sos,
     input  logic [3:0] compliance_preset,
@@ -79,6 +81,8 @@ module pcie_ltssm #(
     logic [2:0] best_gen, stable_gen, change_to;
     logic speed_change, failed, need_eq, wait_gen1, received, idle_seen, retry_blocked;
     logic bypass, initial_speed, hot_confirmed, disabled_eios, disabled_idle;
+    logic pending_redo, limit_rates, use_initial, received_preset, directed_steps;
+    logic [LANES-1:0] fresh_preset, redo_peer, ec_nonzero;
     logic idle_sds;
     logic [LANES-1:0] accepts_bypass;
     logic [1:0] preamble;
@@ -146,6 +150,9 @@ module pcie_ltssm #(
             ec3[i]=agree && ts1 && n>=2 && t[49:48]==3;
             no_extend[i]=!t[63];
             pre_req[i]=complete[i] && (legacy ? t[55] && t[48] : t[63] && t[56]);
+            fresh_preset[i]=complete[i] && change && (legacy ? t[55] : t[63]);
+            redo_peer[i]=ts1 && all_eight && change && t[55];
+            ec_nonzero[i]=agree && ts1 && all_eight && !change && t[49:48]!=0;
             accepts_bypass[i]=t[47:46]==1 || t[47:46]==2;
             disable_scr[i]=n>=2 && ts2[i] && t[43];
             idle_ok[i]=idles[4*i+:4]>=8;
@@ -185,9 +192,10 @@ module pcie_ltssm #(
     wire [2:0] common=max_rate(shared_rates);
     wire [2:0] capped=best_gen<target_speed ? best_gen : target_speed;
     wire [2:0] step_up=gen<3 ? 3 : gen+1'b1;
-    wire [2:0] goal=bypass && capped==5 ? 5 :
+    wire need_lower=gen>capped && capped>=3 && !eq_done[capped-3];
+    wire [2:0] goal=need_lower ? 1 : bypass && !disable_bypass && capped==5 ? 5 :
                     (capped>step_up && gen<5) ? step_up : capped;
-    wire [2:0] advertise=ROOT_PORT && speed_change ? proposed_gen : MAX_GEN[2:0];
+    wire [2:0] advertise=ROOT_PORT && (speed_change || limit_rates) ? proposed_gen : MAX_GEN[2:0];
     wire [4:0] tx_rates=rate_mask(advertise);
     wire [2:0] agreed=max_rate(shared_rates & tx_rates);
     wire [LANES-1:0] needed=state==POLL_CONFIG || state==POLL_ACTIVE ? present : active;
@@ -199,8 +207,17 @@ module pcie_ltssm #(
     wire idle_complete=!idle_after_timeout && all_idle && idle_seen && sent_idle &&
                        post_count+(legacy ? 11'(B) : 11'd16)>=11'd16 && preamble==0;
     wire eq_ready= &(eq_accepted | ~active) && (gen==3 || &(no_extend | ~active));
-    wire role_speed=ROOT_PORT && !retry_blocked && dl_active && capped!=gen &&
-                    best_gen>1 && (initial_speed || !auto_speed_disable);
+    // Autonomous EQ precedes feature exchange and FC initialization. The
+    // upstream component waits for the first downstream DLLP (4.2.3).
+    wire initial_eq=initial_speed && !retry_blocked && capped>=3 && gen!=capped;
+    assign hold_dllp=ROOT_PORT ? initial_eq : initial_speed && best_gen>=3;
+    wire role_speed=ROOT_PORT && !retry_blocked && (dl_active || initial_eq) &&
+                    capped!=gen && best_gen>1 && (initial_speed || directed_steps || !auto_speed_disable);
+    assign preset_exchange=speed_change && proposed_gen>=3 &&
+        (!eq_done[proposed_gen-3] || pending_redo);
+    assign restore_eq=gen>=3 && eq_done[gen-3] && !use_initial;
+    assign restart_eq=state==RC_LOCK && (next==EQ0 || next==EQ1) &&
+                      gen>=3 && gen==stable_gen && eq_done[gen-3];
     wire wait_all= &(exits | ~present);
     wire exit_timeout=ticks>=22'd1500000;
     wire speed_abort=gen>1 && !received && !rx_first &&
@@ -420,7 +437,7 @@ module pcie_ltssm #(
             RC_EXIT: if (stream_paused) next=RC_LOCK;
             RC_LOCK: begin
                 if (need_eq && gen>=3) next=ROOT_PORT ? EQ1 : EQ0;
-                else if (!ROOT_PORT && gen>=3 && &(ec1 | ~active)) next=EQ0;
+                else if (!ROOT_PORT && gen>=3 && &(ec_nonzero | ~active)) next=EQ0;
                 else if (sent_ts && &(lock_ok | ~active) &&
                          (!extended_sync || count>=1023)) next=RC_CONFIG;
                 else if (exit_timeout) begin
@@ -516,7 +533,8 @@ module pcie_ltssm #(
         rates={speed_change && (state==RC_CONFIG || state==RC_LOCK),1'b0,tx_rates,1'b0};
         if (MAX_GEN>1 && ((state==RC_CONFIG && ROOT_PORT) || (state==RC_LOCK && !ROOT_PORT)))
             rates[6]=select_deemphasis;
-        if (MAX_GEN==5 && !disable_bypass && !link_up && state>=POLL_ACTIVE && state<=CFG_COMPLETE)
+        if (MAX_GEN==5 && !disable_bypass && (!ROOT_PORT || target_speed==5) &&
+            !link_up && state>=POLL_ACTIVE && state<=CFG_COMPLETE)
             control[7:6]=2'b01;
         request=OS_TS1;
         case (state)
@@ -560,11 +578,13 @@ module pcie_ltssm #(
             eq_status<=0; retimers<=0; bypass<=0; initial_speed<=1;
         end else begin
             if (state==CFG_COMPLETE && next==CFG_IDLE && !link_up) begin
-                if (MAX_GEN==5) bypass<=!disable_bypass && common==5 && &(accepts_bypass | ~active);
+                if (MAX_GEN==5) bypass<=!disable_bypass && (!ROOT_PORT || target_speed==5) &&
+                    common==5 && &(accepts_bypass | ~active);
             end
             if (MAX_GEN>=4 && state==CFG_COMPLETE && gen==1)
                 retimers<=retimers | retimer_flags;
-            if (state==L0 && gen==capped) initial_speed<=0;
+            if (ROOT_PORT ? (state==L0 && (gen==capped || retry_blocked)) : received_dllp)
+                initial_speed<=0;
             if (gen>=3 && state!=next && !loop_eq && !loop_from_config) begin
                 if (next==EQ0 || (next==EQ1 && state!=EQ0))
                     eq_status[4*(gen-3)+:4]<=0;
@@ -622,6 +642,7 @@ module pcie_ltssm #(
             best_gen<=1; stable_gen<=1; proposed_gen<=1; change_to<=1;
             wait_gen1<=0; speed_change<=0; failed<=0; need_eq<=0;
             retry_blocked<=0; link_up<=0; disable_scramble<=0; tx_precode<=0;
+            pending_redo<=0; limit_rates<=0; use_initial<=0; received_preset<=0; directed_steps<=0;
             eq_done<=0; force_exit<=0; preamble<=0;
         end else if (next==DET_QUIET) begin
             if (state!=DET_QUIET) wait_gen1<=gen!=1;
@@ -629,6 +650,7 @@ module pcie_ltssm #(
             link_id<=LINK_NUMBER; reversed<=0; seed_index<=0;
             best_gen<=1; stable_gen<=1; proposed_gen<=1; change_to<=1;
             speed_change<=0; failed<=0; need_eq<=0; retry_blocked<=0;
+            pending_redo<=0; limit_rates<=0; use_initial<=0; received_preset<=0; directed_steps<=0;
             link_up<=0; disable_scramble<=0; tx_precode<=0;
             eq_done<=0; force_exit<=0; preamble<=0;
         end else begin
@@ -667,16 +689,26 @@ module pcie_ltssm #(
             if (next==HOT_RESET || next==DISABLED || next==L2_IDLE ||
                 loop_from_config || next==LB_ENTRY) link_up<=0;
             if (next==L0) stable_gen<=gen;
+            if (state==L0 && (capped==gen || retry_blocked)) directed_steps<=0;
             if (state==L0 && next==RC_EXIT) begin
                 speed_change<=role_speed || (ROOT_PORT && retrain && capped!=gen && best_gen>1);
                 need_eq<=ROOT_PORT && retrain && force_eq && capped==gen && gen>=3;
+                pending_redo<=ROOT_PORT && (retrain || directed_steps) && force_eq && goal==capped;
+                limit_rates<=goal>=3 && (role_speed || retrain);
                 proposed_gen<=goal;
-                if (retrain) retry_blocked<=0;
+                if (retrain) begin
+                    retry_blocked<=0;
+                    directed_steps<=ROOT_PORT && goal!=capped;
+                end
             end
             if (state==RC_LOCK && |(speed_peer & active)) begin
                 speed_change<=1;
                 if (!ROOT_PORT) proposed_gen<=common;
+                if (!ROOT_PORT && |(redo_peer & active)) pending_redo<=1;
             end
+            if (state!=RC_CONFIG) received_preset<=0;
+            else if (|(fresh_preset & active)) received_preset<=1;
+            if (next==L0) begin limit_rates<=0; pending_redo<=0; end
             if (next==CFG_WIDTH_START) speed_change<=0;
             if (next==RC_EIOS) begin
                 if (state!=RC_EIOS) begin
@@ -684,11 +716,15 @@ module pcie_ltssm #(
                     change_to<=fallback ? (gen==stable_gen ? 3'd1 : stable_gen) : agreed;
                     speed_change<=0;
                     if (fallback) retry_blocked<=1;
-                    if (!fallback && agreed==5) tx_precode<=&((pre_seen | pre_req) | ~active);
+                    use_initial<=!fallback && agreed>=3 &&
+                        (ROOT_PORT ? !eq_done[agreed-3] || pending_redo :
+                         received_preset || |(fresh_preset & active));
+                    if (!fallback && agreed==5 && (received_preset || |(fresh_preset & active)))
+                        tx_precode<=&((pre_seen | pre_req) | ~active);
                 end
             end
             if (state==RC_SPEED && next==RC_LOCK)
-                need_eq<=!failed && gen>=3 && gen>stable_gen;
+                need_eq<=!failed && gen>=3 && (use_initial || !eq_done[gen-3]);
             if (in_eq) begin
                 need_eq<=0;
                 if (next==RC_LOCK) eq_done[gen-3]<=1;

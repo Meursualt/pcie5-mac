@@ -39,7 +39,7 @@ module tb_compliance #(parameter int G=5, DELAY=0, F1=62500, parameter bit UPSTR
         @(negedge clk); peer_request=0; last_ts=0;
         repeat(11) @(negedge clk); start=1; in_poll=0; force_mode=1;
         @(negedge clk);
-        if (test_gen!=4 || !modified || test_preset[7:0]!=8'h46) $fatal(1,"TS1 settings");
+        if (test_gen!=4 || !modified || test_preset[7:0]!=8'hf6) $fatal(1,"TS1 settings");
         peer_request=0; start=0; poll_config=1; force_mode=0;
         @(negedge clk); poll_config=0; start=1;
         @(negedge clk); start=0;
@@ -79,7 +79,7 @@ module tb_compliance #(parameter int G=5, DELAY=0, F1=62500, parameter bit UPSTR
         .rx_data_valid,.rx_start,.rx_idle,.rx_status,.rx_data,.rx_k,.rx_header);
     pcie_phy #(.LANES(1),.ROOT_PORT(!UPSTREAM),.PCLK_GEN1_KHZ(F1)) dut(
         .clk,.rst_n,.enable(1'b1),.target_speed(3'(G)),.retrain(1'b0),.link_disable(1'b0),
-        .hot_reset(1'b0),.dl_active(1'b0),.recovery_req(1'b0),.disable_bypass(1'b0),
+        .hot_reset(1'b0),.dl_active(1'b0),.received_dllp(1'b0),.recovery_req(1'b0),.disable_bypass(1'b0),
         .auto_speed_disable(1'b0),.extended_sync(1'b0),.force_eq(1'b0),.select_deemphasis(1'b0),
         .enter_compliance(enter),.modified_compliance(MODIFIED),.compliance_sos(1'b0),.parity_error,
         .compliance_preset(G==2 ? 4'd1 : 4'd7),.tx_margin(3'd3),.drive_margin,.tx_compliance,

@@ -68,7 +68,9 @@ module pcie_config #(
     logic [1:0] bandwidth;
     logic [LANES-1:0] lane_status, local_parity, first_parity, second_parity;
     logic [2:0] eq_requests;
-    logic eq_irq_enable;
+    logic eq_irq_enable, eq_phase_q;
+    wire first_phase=state==(ROOT_PORT ? EQ1 : EQ0);
+    wire [2:0] clear_eq=first_phase && !eq_phase_q ? 3'd1<<(gen-3) : 0;
     assign eq_irq=eq_irq_enable && |eq_requests;
     logic [2:0] last_gen;
     logic [4:0] last_width;
@@ -203,9 +205,11 @@ module pcie_config #(
     always_ff @(posedge clk) begin
         if (!rst_n) begin
             lane_status<=0; local_parity<=0; first_parity<=0; second_parity<=0; eq_requests<=0;
+            eq_phase_q<=0;
         end
         else begin
-            eq_requests<=(eq_requests & ~{offset==12'h1ac && clear_bits[4],
+            eq_phase_q<=first_phase;
+            eq_requests<=(eq_requests & ~clear_eq & ~{offset==12'h1ac && clear_bits[4],
                          offset==12'h16c && clear_bits[4],offset==12'h090 && clear_bits[21]}) | eq_event;
             lane_status<=(lane_status & ~(offset==12'h128 ? clear_bits[LANES-1:0] : '0)) |
                          lane_error | (gen==3 ? parity_error : '0);
@@ -255,6 +259,7 @@ module pcie_config #(
             margin_control<={LANES{16'h9c38}};
         end else begin
             was_l0<=state==L0;
+            if (|clear_eq) force_eq<=0;
             pci_status<=(pci_status & ~(offset==(ROOT_PORT ? 12'h01c : 12'h004) ?
                         clear_bits[31:16] : 16'b0)) | pci_events;
             if (ROOT_PORT) begin

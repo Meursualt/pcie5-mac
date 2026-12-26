@@ -43,7 +43,7 @@ module tb_link #(
         pcie_phy #(.LANES(N),.PIPE_WIDTH(W),.MAX_GEN(p==0 ? MAX_GEN : PEER_GEN),
             .PCLK_MIN_KHZ(FLOOR),.ROOT_PORT(p==0),.REQUEST_PRECODE(1)) dut(
             .clk,.rst_n,.enable(1'b1),.target_speed(target),.retrain(retrain && p==0),
-            .link_disable(1'b0),.hot_reset(1'b0),.dl_active(&link_up),.recovery_req(1'b0),
+            .link_disable(1'b0),.hot_reset(1'b0),.dl_active(&link_up),.received_dllp(1'b0),.recovery_req(1'b0),
             .disable_bypass(!BYPASS),.auto_speed_disable(1'b0),.extended_sync(1'b0),
             .force_eq(1'b0),.select_deemphasis(1'b0),
             .enter_compliance(1'b0),.modified_compliance(1'b0),.compliance_sos(1'b0),

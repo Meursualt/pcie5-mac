@@ -1,7 +1,7 @@
 module tb_controller #(
     parameter int N=1, W=32, G=5, FLOOR=62500, MANAGE=0,
     parameter int F1=0, F2=0, F3=0, F4=0,
-    parameter bit ALL_RATES=0,
+    parameter bit ALL_RATES=0, EQ_REPAIR=0, SEQUENTIAL=0,
     parameter bit REVERSE=0, TRACE=0, POWER=1, STRESS=0, EQ_CHANGE=0
 );
     import pcie_pkg::*;
@@ -34,6 +34,8 @@ module tb_controller #(
     wire [63:0] bar0[2];
     wire [1023:0] rsp_data[2];
     int cycles=0, stage=0, last_progress=0, msi_seen=0;
+    bit [1:0] saw_control;
+    int eq_entries[2];
     always #5 clk=!clk;
     for (genvar p=0;p<2;p++) begin : port
         localparam int R=1-p;
@@ -58,7 +60,7 @@ module tb_controller #(
                 if (!tx_idle[R][0] && tx_valid[R][0]) begin
                     if (tx_start[R][0]) begin
                         offset<=W;
-                        change<=gen[R]==G && state[R]==RC_LOCK && port[0].dut.phy.eq_done[G-3] &&
+                        change<=stage==0 && gen[R]==G && state[R]==RC_LOCK && port[0].dut.phy.eq_done[G-3] &&
                                 tx_header[R][1:0]==HDR_OS && tx_data[R][7:0]==TS1;
                     end else offset<=offset+W;
                 end
@@ -109,6 +111,13 @@ module tb_controller #(
             .irq_valid(irq && p==1),.irq_ready(irq_ready[p]),.root_irq(root_irq[p]),.turn_off(turn_off && p==0),
             .turn_off_ack(ack[p]),.bdf(bdf[p]),.bar0(bar0[p]),.errors(errors[p]));
         always @(posedge clk) begin
+            if (dut.dl.tx_grant && dut.dl.send_control && !saw_control[p]) begin
+                if (G>=3 && gen[p]!=G) $fatal(1,"DLLP before autonomous EQ completed");
+                if (p==1 && G>=3 && !saw_control[0]) $fatal(1,"EP sent first DLLP");
+                saw_control[p]<=1;
+            end
+            if (state[p]==EQ1 && dut.phy.training.ticks==0 && dut.phy.training.prescale==0)
+                eq_entries[p]++;
             if (l0[p]) begin
                 case (gen[p])
                     1: if (F1 && (62500<<pclk_rate)!=F1) $fatal(1,"G1 clock");
@@ -170,10 +179,13 @@ module tb_controller #(
         for (int i=0;i<32;i++) pattern[32*i+:32]=32'h01020304+32'h01010101*i;
         repeat(4) @(negedge clk); rst_n=1; wake=1;
         repeat(5) @(negedge clk); wake=0;
+        if (SEQUENTIAL) csr(12'h1a8,1);
         if (EQ_CHANGE) csr(12'h124,2);
         wait (&dl && &l0 && gen[0]==G && gen[1]==G);
         @(negedge clk);
         if (width[0]!==N || width[1]!==N) $fatal(1,"width");
+        if (G>=3 && (!(&saw_control) || eq_entries[0]!=(G==5 && !SEQUENTIAL ? 1 : G-2) ||
+            eq_entries[0]!=eq_entries[1])) $fatal(1,"initial EQ count %0d/%0d",eq_entries[0],eq_entries[1]);
         stage=1;
         csr(12'h018,32'h00010100); csr(12'h024,32'h90019001);
         csr(12'h028,1); csr(12'h02c,1); csr(4,6);
@@ -187,7 +199,17 @@ module tb_controller #(
             if (!root_irq[0] || !csr_rdata[0][G==3 ? 21 : 4])
                 $fatal(1,"missing equalization request G%0d status=%h",G,csr_rdata[0]);
             cfg(0,csr_addr,G==3 ? 32'h003e0003 : G==4 ? 32'h1f : 32'h5f);
-            csr(csr_addr,G==3 ? 32'h00200000 : 16);
+            if (EQ_REPAIR) begin
+                int old_count;
+                old_count=eq_entries[0];
+                csr(12'h124,3); csr(12'h070,32);
+                wait(!l0[0]); wait(&l0); repeat(2) @(negedge clk);
+                csr_addr=12'h124; #1;
+                if (csr_rdata[0]!=2 || eq_entries[0]!=old_count+1 || eq_entries[1]!=eq_entries[0])
+                    $fatal(1,"EQ redo count or command");
+                cfg(0,G==3 ? 12'h090 : G==4 ? 12'h16c : 12'h1ac,
+                    G==3 ? 32'h001e0003 : G==4 ? 32'h0f : 32'h4f);
+            end else csr(csr_addr,G==3 ? 32'h00200000 : 16);
             if (root_irq[0]) $fatal(1,"equalization interrupt remained");
         end
         stage=2;
@@ -233,7 +255,12 @@ module tb_controller #(
             issue(0,MRD,BASE+128,32,0); receive_data(0,32,1,pattern);
             if (G>1) begin
                 stage=9;
-                csr(12'h090,1); csr(12'h070,32'h20);
+                csr(12'h090,MANAGE==4 ? 33 : 1);
+                if (MANAGE==4) begin
+                    repeat(20) @(negedge clk);
+                    if (!(&l0) || gen[0]!=G) $fatal(1,"ignored autonomous speed disable");
+                end
+                csr(12'h070,32'h20);
                 wait(&l0 && gen[0]==1 && gen[1]==1); @(negedge clk);
                 cfg(0,12'h010,BASE[31:0] | 12);
             end
@@ -259,6 +286,21 @@ module tb_controller #(
                 repeat(12) @(negedge clk); wake=0;
                 wait(&dl && &l0); @(negedge clk);
                 cfg(0,0,32'h00051234);
+            end
+            if (MANAGE==3 || MANAGE==4) begin
+                int before_return;
+                before_return=eq_entries[0];
+                stage=12;
+                csr(12'h090,MANAGE==4 ? G+32 : G);
+                if (MANAGE==4) begin
+                    repeat(20) @(negedge clk);
+                    if (!(&l0) || gen[0]!=1) $fatal(1,"uncommanded speed increase");
+                end
+                csr(12'h070,32);
+                wait(&l0 && gen[0]==G && gen[1]==G); repeat(8) @(negedge clk);
+                if (eq_entries[0]!=before_return || eq_entries[1]!=before_return)
+                    $fatal(1,"discarded cached settings");
+                issue(0,MRD,BASE+128,32,0); receive_data(0,32,1,pattern);
             end
         end
         if (POWER) begin

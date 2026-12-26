@@ -15,7 +15,7 @@ module pcie_dl #(
     input  logic [8*BYTES-1:0] rx_data,
     input  logic [BYTES-1:0] rx_k,
     input  logic feature_enable, extended_sync,
-    output logic dl_up, dl_active, scaled, feature_valid,
+    output logic dl_up, dl_active, scaled, feature_valid, received_dllp,
     output logic [22:0] remote_features,
     input  logic [2:0] tx_valid,
     input  logic [3*TLP_W-1:0] tx_tlp,
@@ -42,6 +42,7 @@ module pcie_dl #(
     wire [NT*11-1:0] sizes;
     wire [NT*12-1:0] numbers;
     wire [ND-1:0] dv;
+    assign received_dllp=|dv;
     wire [32*ND-1:0] dllps;
     wire receiving, ack_valid, duplicate, fc_valid, pending_tlp, new_ready, sent_tlp, ready;
     wire [31:0] ack_dllp, fc_dllp, lcrc;

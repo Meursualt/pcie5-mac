@@ -68,7 +68,7 @@ module tb_loopback #(parameter int G=3, N=1, parameter bit EQ=0, ROOT=0, FAST=0,
                               (training || active ? N'(1) : 0);
     pcie_phy #(.LANES(N),.ROOT_PORT(ROOT)) dut(
         .clk,.rst_n,.enable(1'b1),.target_speed(3'd5),.retrain(1'b0),.link_disable(1'b0),
-        .hot_reset(1'b0),.dl_active(1'b0),.recovery_req(1'b0),.disable_bypass(1'b0),
+        .hot_reset(1'b0),.dl_active(1'b0),.received_dllp(1'b0),.recovery_req(1'b0),.disable_bypass(1'b0),
         .auto_speed_disable(1'b0),.extended_sync(1'b0),.force_eq(1'b0),.select_deemphasis(1'b0),
         .enter_compliance(1'b0),.modified_compliance(1'b0),.compliance_sos(1'b0),
         .compliance_preset(4'd0),.tx_margin(3'd0),.enter_sleep(1'b0),.enter_l2(1'b0),

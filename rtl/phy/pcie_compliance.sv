@@ -71,7 +71,7 @@ module pcie_compliance #(
             if (from_load) setting<=setting==MAX_SETTING ? 1 : setting+1'b1;
             for (int i=0;i<LANES;i++) begin
                 test_preset[4*i+:4]<=candidates[i] && requested_gen>=3 &&
-                    hints[16*i+15] && hints[16*i+11+:4]<=10 ? hints[16*i+11+:4] : preset;
+                    hints[16*i+15] ? hints[16*i+11+:4] : preset;
                 jitter[i]<=from_load && (jitter_index==1 || jitter_index==4'(2+i%8));
             end
         end

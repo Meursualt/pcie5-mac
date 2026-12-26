@@ -18,7 +18,7 @@ module pcie_equalizer #(
     input  logic [3:0] run,
     input  logic eval_done, eval_good,
     output logic eval_req, accepted, setting_error,
-    input  logic request_eq,
+    input  logic request_eq, preset_exchange, restore_eq, restart_eq,
     output logic [17:0] deemph,
     output logic [11:0] peer_limits,
     output logic [30:0] eq
@@ -54,6 +54,9 @@ module pcie_equalizer #(
     wire [7:0] hint=gen<3 ? ts[55:48] : ts[63:56];
     logic [3:0] preset, initial_preset, trial;
     logic [17:0] setting;
+    logic [21:0] saved[0:2];
+    logic [3:0] start_preset[0:2];
+    logic was_equalizing;
     logic reject, loop_deemphasis;
     logic compare_preset;
     logic [3:0] accepted_preset;
@@ -74,7 +77,7 @@ module pcie_equalizer #(
                       loop_setting ? loop_deemphasis : select_deemphasis) : 18'd1;
     always @* begin
         eq=0;
-        if (state==RC_CONFIG && speed_change) begin
+        if (state==RC_CONFIG && preset_exchange) begin
             if (gen<3 && proposed_gen==3 && ROOT_PORT) eq[7:0]={1'b1,4'd4,3'b0};
             if (gen<3 && proposed_gen==5) eq[7:0]={1'b1,4'd4,2'b0,REQUEST_PRECODE};
             if ((gen==3 && proposed_gen==4) || (gen==4 && proposed_gen==5))
@@ -93,6 +96,10 @@ module pcie_equalizer #(
                 else begin eq[13:8]=pre; eq[21:16]=main; eq[29:24]=post; end
             end
         end
+        if (state==RC_LOCK && ROOT_PORT && preset_exchange) begin
+            if (gen<3) eq[7:0]={1'b1,4'd4,2'b0,REQUEST_PRECODE && proposed_gen==5};
+            else eq[7]=1;
+        end
         // The request rate uses the non-sequential encoding of Table 4-7.
         if (state==RC_CONFIG && gen>=3 && request_eq) begin
             eq[7]=1;
@@ -102,10 +109,20 @@ module pcie_equalizer #(
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             preset<=4; initial_preset<=4; trial<=4; setting<=coeff(4);
-            loop_deemphasis<=0; compare_preset<=0; accepted_preset<=0;
+            loop_deemphasis<=0; compare_preset<=0; accepted_preset<=0; was_equalizing<=0;
             trained_presets<='1;
             eval_req<=0; accepted<=0; age<=0; reject<=0; peer_limits<=0;
         end else begin
+            was_equalizing<=state>=EQ0 && state<=EQ3;
+            if (state==RC_LOCK && was_equalizing && gen>=3)
+                saved[gen-3]<={preset,setting};
+            // A same-rate redo uses the old starting preset. A plain
+            // speed return uses the final, tuned coefficients instead.
+            if (state==EQ1) start_preset[gen-3]<=preset;
+            if (restart_eq) begin
+                preset<=start_preset[gen-3];
+                setting<=coeff(start_preset[gen-3]);
+            end
             if (state==DET_QUIET) begin
                 initial_preset<=4; preset<=4; setting<=coeff(4);
             end
@@ -114,7 +131,7 @@ module pcie_equalizer #(
             if (state==RC_IDLE) loop_deemphasis<=select_deemphasis;
             if (state==CFG_WIDTH_START && !ts2 && run>=2 && ts[42]) begin
                 loop_deemphasis<=ts[38];
-                if (ts[55] && requested<=10) begin
+                if (ts[55]) begin
                     preset<=requested; setting<=coeff(requested);
                 end
             end
@@ -122,12 +139,17 @@ module pcie_equalizer #(
                 ts[49:48]==(ROOT_PORT ? 2 : 3) && supported)
                 setting<=ts[55] ? coeff(requested) : {post,main,pre};
             if (state==RC_CONFIG && speed_change && ts2 && run>=8) begin
-                initial_preset<=hint[7] && hint[6:3]<=10 ? hint[6:3] : 4;
+                // Reserved presets use P4 coefficients but keep the
+                // received identifier in TS1 (Base 5.0, section 4.2.3).
+                initial_preset<=hint[7] ? hint[6:3] : 4;
                 if (proposed_gen>=3 && hint[7]) trained_presets[4*(proposed_gen-3)+:4]<=hint[6:3];
             end
             if (state==RC_SPEED) begin
-                preset<=initial_preset;
-                setting<=coeff(initial_preset);
+                if (restore_eq) {preset,setting}<=saved[gen-3];
+                else begin
+                    preset<=initial_preset;
+                    setting<=coeff(initial_preset);
+                end
             end
             if ((state==EQ0 || state==EQ1) && !ts2 && run>=2 && ts[49:48]==1)
                 peer_limits<={ts[69:64],ts[61:56]};

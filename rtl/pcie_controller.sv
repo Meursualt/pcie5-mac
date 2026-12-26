@@ -98,6 +98,7 @@ module pcie_controller #(
     wire recovery_req, stream_paused, pause_req, tx_take, symbol_step, capture_data;
     wire data_valid, block_start, after_skp, rx_error, tx_precode;
     wire feature_valid, outstanding, have_fc, pm_valid, pm_received, got_eios, turn_off_seen;
+    wire hold_dllp, received_dllp;
     wire enter_sleep, enter_l2, block_tlp, ack_only;
     wire [7:0] pm_type, pm_rx_type;
     wire [2:0] tx_valid, tx_ready, rx_tlp_valid, rx_ready;
@@ -163,7 +164,8 @@ module pcie_controller #(
     end
     pcie_dl #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.MAX_PAYLOAD(MAX_PAYLOAD),
         .RETRY_DEPTH(RETRY_DEPTH),.RX_DEPTH(RX_DEPTH),.CPL_DEPTH(CPL_DEPTH)) dl(
-        .*,.pclk_rate(timer_pclk),.feature_enable(1'b1),.tx_data(data_in),.tx_k(k_in),
+        .*,.in_l0(in_l0 && !hold_dllp),.pclk_rate(timer_pclk),.feature_enable(1'b1),
+        .tx_data(data_in),.tx_k(k_in),
         .rx_valid(data_valid),.rx_data(data_out),.rx_k(k_out),.scaled(),.pm_ready());
     pcie_pm #(.ROOT_PORT(ROOT_PORT)) pm(.*);
     pcie_tl #(.ROOT_PORT(ROOT_PORT),.REQUEST_PRECODE(REQUEST_PRECODE),.LANES(LANES),

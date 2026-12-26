@@ -10,6 +10,8 @@ module pcie_phy #(
     input  logic clk, rst_n, enable,
     input  logic [2:0] target_speed,
     input  logic retrain, link_disable, hot_reset, dl_active, recovery_req,
+    input  logic received_dllp,
+    output logic hold_dllp,
     input  logic disable_bypass, auto_speed_disable, extended_sync, force_eq, select_deemphasis,
     input  logic enter_compliance, modified_compliance, compliance_sos,
     input  logic [3:0] compliance_preset,
@@ -78,7 +80,7 @@ module pcie_phy #(
     wire [LANES-1:0] jitter;
     wire [LANES-1:0] loop_end, loop_noise, detect_pins;
     wire [LANES-1:0] setting_error;
-    wire request_eq;
+    wire request_eq, preset_exchange, restore_eq, restart_eq;
     assign tx_detect_rx=state==LB_ACTIVE ? active & ~tx_elec_idle : detect_pins;
     wire modified, sos;
     wire [7:0] link_id, rates, control;
@@ -106,7 +108,7 @@ module pcie_phy #(
         pcie_equalizer #(.ROOT_PORT(ROOT_PORT),.REQUEST_PRECODE(REQUEST_PRECODE)) tuner(
             .clk,.rst_n,.state,.gen,.proposed_gen,.speed_change(rates[7]),.active(active[i]),
             .select_deemphasis(gen2_deemphasis),.test_preset(test_preset[4*i+:4]),
-            .setting_error(setting_error[i]),.request_eq,
+            .setting_error(setting_error[i]),.request_eq,.preset_exchange,.restore_eq,.restart_eq,
             .trained_presets(trained_presets[12*i+:12]),
             .pclk_rate(timer_pclk),.tx_precode,.ts(last_ts[80*i+:80]),.ts2(ts2[i]),.run(run[4*i+:4]),
             .eval_done(eval_done[i]),.eval_good(eval_good[i]),.eval_req(eval_req[i]),

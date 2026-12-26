@@ -2,53 +2,16 @@
 
 面向 PCI Express 5.0 的开源 SystemVerilog 控制器。设计目标为可配置的 Endpoint 和 Root Port，包含逻辑物理层、数据链路层、事务层与配置空间。下接 Original PIPE PHY，采用低引脚数接口，外部时钟电路同时驱动 MAC 和 PHY。
 
-**当前为开发版本。** 下表只记录已有的 RTL 和功能验证。完整控制器的一致性仍需按 PCI-SIG 的规范、勘误和测试规范验收。
+**当前为开发版本。** [顶层模块](rtl/pcie_controller.sv)已经连通两种端口角色，双端数字仿真覆盖 Gen1 至 Gen5 和 ×1、×2、×4、×8、×16。目标芯片时序、真实 PHY 互操作、PCI-SIG 勘误与正式一致性验收仍待完成。
 
-从 [pcie_controller.sv](rtl/pcie_controller.sv) 和[接入说明](docs/integration.md)开始。综合文件清单见 [rtl/files.f](rtl/files.f)。
-
-| 版本 | 已交付功能 | 对应的模块功能测试 |
-| --- | --- | --- |
-| v0.1.0 | PIPE 接收检测、功耗和速率切换、并行接口节拍 | [tb_pipe](sim/tb_pipe.sv) |
-| v0.2.0 | 逐通道加扰、解扰、Gen5 预编码、直流平衡、训练序列、时钟补偿序列编解码 | [tb_codec](sim/tb_codec.sv)、[tb_os](sim/tb_os.sv) |
-| v0.3.0 | 端口间训练、通道反转与对齐、升降速、均衡 | [tb_link](sim/tb_link.sv)、[tb_detect](sim/tb_detect.sv)、[tb_equalizer](sim/tb_equalizer.sv) |
-| v0.3.1 | 按 PIPE 5.1 §2 修正 Gen5 时钟方向，加入多通道切频握手和逐通道消息总线模块 | [tb_pipe](sim/tb_pipe.sv)、[tb_pipe_bus](sim/tb_pipe_bus.sv)、[tb_link](sim/tb_link.sv) |
-| v0.4.0 | 两代编码的 TLP/DLLP 成帧、同拍多包接收、校验、撤销包和数据流结束 | [tb_frame](sim/tb_frame.sv) |
-| v0.5.0 | VC0 流控、序号、确认与重发、按类别分队列、两端数据链路互连 | [tb_replay](sim/tb_replay.sv)、[tb_flow](sim/tb_flow.sv)、[tb_dl](sim/tb_dl.sv) |
-| v0.6.0 | Type 0/1 配置寄存器、64 位 BAR、MSI、扩展能力、直接协商 Gen5 均衡 | [tb_config](sim/tb_config.sv)、[tb_link](sim/tb_link.sv) |
-| v0.7.0 | 请求、完成、分段读、超时、消息、配置和应用接口 | [tb_requester](sim/tb_requester.sv)、[tb_completer](sim/tb_completer.sv)、[tb_tl](sim/tb_tl.sv) |
-| v0.8.0 | 四层集成、逐通道裕量测量、PCI-PM、双端枚举和内存读写 | [tb_margin](sim/tb_margin.sv)、[tb_pm](sim/tb_pm.sv)、[tb_controller](sim/tb_controller.sv) |
-| v0.8.1 | 同速重训练、重新协商速率、热复位、禁用与重新建链、异常重试上限 | [tb_recovery](sim/tb_recovery.sv)、[tb_controller](sim/tb_controller.sv) |
-| v0.9.0 | Polling.Compliance、两代基本与修改型码流、抖动码型、锁定和误码状态 | [tb_pattern](sim/tb_pattern.sv)、[tb_compliance](sim/tb_compliance.sv) |
-| v0.10.0 | Loopback Slave、Gen5 单通道均衡、相邻通道测试码型和环回退出 | [tb_loopback](sim/tb_loopback.sv) |
-| v0.11.0 | 断链时的请求收尾、状态通知、EP 配置复位与完成超时控制 | [tb_disconnect](sim/tb_disconnect.sv) |
-| v0.12.0 | 逐通道错误与两级 Retimer 状态、均衡请求、Gen2 去加重、Root 错误报告 | [tb_lane_status](sim/tb_lane_status.sv)、[tb_controller](sim/tb_controller.sv)、[tb_tl](sim/tb_tl.sv) |
-| v0.12.1 | 调整环回判断信号的声明顺序，解决 v0.12.0 在 Icarus 与 slang 的编译问题 | 顶层展开与后续版本的双端功能测试 |
-| v0.13.0 | 按速率选择独立的 PIPE 时钟、同频切速握手 | [tb_controller](sim/tb_controller.sv) |
-| v0.14.0 | 自主均衡完成后启动链路层、按速率保存设置、自动清除均衡请求 | [tb_eq_cache](sim/tb_eq_cache.sv)、[tb_controller](sim/tb_controller.sv) |
-| v0.15.0 | 有序集与数据流的边界、错误通道定位、链路恢复后的读写 | [tb_stream_rules](sim/tb_stream_rules.sv)、[tb_frame](sim/tb_frame.sv)、[tb_controller](sim/tb_controller.sv) |
-| v0.16.0 | 识别非法包类型与超长包，按完整性、序号和事务格式分层处理 | [tb_rx_limits](sim/tb_rx_limits.sv) |
-| v0.17.0 | 锁定读、原子请求的异常完成、配置探测值与分段完成匹配 | [tb_completer](sim/tb_completer.sv)、[tb_requester](sim/tb_requester.sv) |
-| v0.18.0 | 按角色报告错误、同拍多类错误、毒化数据与消息类型检查 | [tb_tl](sim/tb_tl.sv) |
-| v0.19.0 | 重发期间的 ACK / NAK 处理、传统编码的传输中断、从 L1 恢复时的锁定检查 | [tb_replay](sim/tb_replay.sv)、[tb_stream_rules](sim/tb_stream_rules.sv)、[tb_controller](sim/tb_controller.sv) |
-| v0.20.0 | 双向流控额度缩放、普通额度回落、完整 4 KiB 写包的发送与接收 | [tb_fc_window](sim/tb_fc_window.sv)、[tb_flow](sim/tb_flow.sv)、[tb_max_packet](sim/tb_max_packet.sv) |
-| v0.21.0 | 两端不同的速率、通道与预编码设置，均衡评估取消、重启和重新选取预设 | [tb_controller](sim/tb_controller.sv)、[tb_pipe_bus](sim/tb_pipe_bus.sv) |
-| v0.22.0 | 长包后的连续时钟补偿、各通道独立增减补偿符号及接收对齐 | [tb_skip_schedule](sim/tb_skip_schedule.sv)、[tb_skew](sim/tb_skew.sv) |
-| v0.23.0 | 启动速率限制、带宽变化原因与通知、在线缩宽时保留通道种子 | [tb_rewidth](sim/tb_rewidth.sv)、[tb_config](sim/tb_config.sv)、[tb_recovery](sim/tb_recovery.sv)、[tb_controller](sim/tb_controller.sv) |
-| v0.24.0 | 按端口角色预留读响应、双向整页读取和小型 BAR 边界检查 | [tb_requester](sim/tb_requester.sv)、[tb_completer](sim/tb_completer.sv)、[tb_controller](sim/tb_controller.sv) |
-| v0.25.0 | 主机端口独立的 MSI 和传统中断、PME 排队、带宽与均衡事件通知 | [tb_tl](sim/tb_tl.sv)、[tb_controller](sim/tb_controller.sv) |
-| v0.26.0 | L0 静默恢复、切速失败回退、接收锁定超时与通道号核对 | [tb_link](sim/tb_link.sv)、[tb_recovery](sim/tb_recovery.sv)、[tb_rewidth](sim/tb_rewidth.sv) |
-| v0.27.0 | 部分通道完成速率协商，按通道计数 TS2、选择预设与切速参数 | [tb_speed](sim/tb_speed.sv)、[tb_eq_cache](sim/tb_eq_cache.sv)、[tb_controller](sim/tb_controller.sv) |
-| v0.28.0 | 均衡期间延长训练码流、限制最大间隔、保持电气空闲序列完整 | [tb_training_interval](sim/tb_training_interval.sv)、[tb_link](sim/tb_link.sv)、[tb_recovery](sim/tb_recovery.sv) |
-| v0.29.0 | 逐通道接收极性纠正、TS2 才显现的反接、两端完成纠正时间不同 | [tb_controller](sim/tb_controller.sv) |
-| v0.30.0 | 恢复前逐通道确认块对齐、错误封锁、传输中同步头损坏与数据重发 | [tb_alignment](sim/tb_alignment.sv)、[tb_stream_rules](sim/tb_stream_rules.sv)、[tb_controller](sim/tb_controller.sv) |
-| v0.31.0 | PME 溢出时继续交付配置读应答、同拍释放和接收待处理事件 | [tb_pme](sim/tb_pme.sv)、[tb_tl](sim/tb_tl.sv) |
-| v0.32.0 | Gen3 接收预设提示、分通道捕获与配置读回、区分 Gen5 直升 | [tb_controller](sim/tb_controller.sv)、[tb_eq_cache](sim/tb_eq_cache.sv) |
-| v0.33.0 | 桥接读应答的 BCM 字节数处理、配置重试期间的过期应答隔离 | [tb_requester](sim/tb_requester.sv) |
-| v0.34.0 | 丢弃没有映射的流量类别，同拍保留 TC0 数据和顺序 | [tb_traffic](sim/tb_traffic.sv)、[tb_rx_limits](sim/tb_rx_limits.sv) |
-| v0.35.0 | 低功耗双向电气空闲握手、P2 停钟与恢复、保留关机准备阶段的链路状态 | [tb_pipe](sim/tb_pipe.sv)、[tb_recovery](sim/tb_recovery.sv)、[tb_controller](sim/tb_controller.sv) |
-| v0.36.0 | 低功耗确认同拍停止发新包，重训练后恢复协商并放行延迟请求 | [tb_pm](sim/tb_pm.sv)、[tb_controller](sim/tb_controller.sv) |
-| v0.37.0 | 接收队列满时保留已交付包的进度，按线序接收剩余容量内的包 | [tb_traffic](sim/tb_traffic.sv)、[tb_burst](sim/tb_burst.sv) |
-| v0.38.0 | 主机拒绝未启用的 ASPM L1 请求，保留同拍合法的电源管理消息 | [tb_aspm](sim/tb_aspm.sv)、[tb_pm](sim/tb_pm.sv)、[tb_tl](sim/tb_tl.sv) |
+| 要做的事 | 入口 |
+| --- | --- |
+| 集成控制器 | [接入顺序、复位和时钟](docs/integration.md)、[综合文件清单](rtl/files.f) |
+| 选择带宽 | 用 `LANES` 和 `MAX_GEN` 选择通道数与代际上限，用 `ROOT_PORT` 选择角色。工作时由 RP 的 Link Control 2 选择目标速率，读 `link_width` 和 `gen` 获取协商结果 |
+| 连接上层应用 | [事务接口和寄存器行为](docs/transaction.md)、[接收缓冲和重发](docs/data-link.md) |
+| 连接 PIPE PHY | [端口映射、切频、均衡与假设](docs/phy.md) |
+| 核对协议 | [规范条款、RTL 与功能测试](docs/requirements.md) |
+| 查看版本 | [逐版变更与验证记录](CHANGELOG.md) |
 
 ## PIPE 参数
 

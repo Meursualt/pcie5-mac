@@ -45,12 +45,14 @@ module tb_aspm #(parameter int G=5);
         .turn_off_ack,.valid(send_msg),.ready(tx_ready[0]),.packet(msg));
     task automatic inject(input logic [31:0] p);
         // Interleave reserved encodings before and after the real DLLP.
-        for (int i=0;i<8;i++) begin
+        for (int i=0;i<4;i++) begin
             logic [31:0] d;
-            d=i==2 ? p : i==0 ? 32'h22 : 32'h25+i;
-            incoming[64*i+:64]=G==1 ? {8'hfd,dllp_crc(d),d,8'h5c} : {dllp_crc(d),d,SDP_TOKEN};
+            d=i==1+p[0] ? p : i==0 ? 32'h22 : 32'h25+i;
+            // One SDP per Symbol Time. Fill lanes 8 to 15 with PAD or IDL.
+            incoming[128*i+:128]=G==1 ? {{8{8'hf7}},8'hfd,dllp_crc(d),d,8'h5c} :
+                                         {64'b0,dllp_crc(d),d,SDP_TOKEN};
         end
-        keys=G==1 ? {8{8'h81}} : 0;
+        keys=G==1 ? {4{16'hff81}} : 0;
         @(negedge clk); incoming=0; keys=0;
     endtask
     always @(posedge clk) if (rst_n) begin

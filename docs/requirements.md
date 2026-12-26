@@ -1,0 +1,55 @@
+# PCIe 5.0 实现和验证对照
+
+基线为 PCI Express Base Specification Revision 5.0 Version 1.0 和 Intel PIPE 5.1。默认节号指 Base 5.0。这里从协议行为追溯到源码和功能测试，按条款范围组织。测试通过表示所列场景在数字模型中得到预期结果。对外宣称一致性之前，还需完成文末的验收工作。
+
+## 如何复核一项行为
+
+例如核对接收溢出，可先看 §2.6.1.2，再打开 `rx_queues` 查看同一拍内可用槽的计算。在项目根目录运行 `./sim/run.ps1 burst`，对端会在额度耗尽后继续发包。预期结果为接收 4 个读请求、1 个完成包，丢弃多余的 2 个读请求，最后确认到序号 6。
+
+表内链接直接指向文件。执行测试时使用最右栏的短名。带参数的组合见[控制器接入](integration.md)、[物理层](phy.md)、[数据链路层](data-link.md)及[事务接口](transaction.md)。
+
+| 章节 | 核对行为 | RTL | 功能测试 |
+| --- | --- | --- | --- |
+| PIPE 5.1 表 3-1、§6.1、§8.2–3、§8.6、§8.9 | PCLK 与位宽、接收端检测、所有通道确认后切频和切换电源状态 | [pipe](../rtl/phy/pcie_pipe.sv) | [pipe](../sim/tb_pipe.sv)、[detect](../sim/tb_detect.sv)、[controller](../sim/tb_controller.sv) |
+| PIPE 5.1 §6.1.4、第 7 章、§8.17、§8.20、§8.28 | 逐通道消息提交、极性修正、评估应答与中止 | [pipe_bus](../rtl/phy/pcie_pipe_bus.sv) | [pipe_bus](../sim/tb_pipe_bus.sv)、[controller](../sim/tb_controller.sv) |
+| §4.2.1.3、§4.2.2.4–5、附录 C | 每条通道独立加扰、解扰与 Gen5 预编码 | [lane_codec](../rtl/phy/pcie_lane_codec.sv) | [codec](../sim/tb_codec.sv)、[link](../sim/tb_link.sv) |
+| §4.2.2.2、§4.2.4 | 收发有序集、连续匹配、块边界、反接与解偏斜 | [os_tx](../rtl/phy/pcie_os_tx.sv)、[os_rx](../rtl/phy/pcie_os_rx.sv)、[ts_watch](../rtl/phy/pcie_ts_watch.sv)、[deskew](../rtl/phy/pcie_deskew.sv) | [os](../sim/tb_os.sv)、[alignment](../sim/tb_alignment.sv)、[skew](../sim/tb_skew.sv) |
+| §4.2.5、§4.2.6.1–3 | Detect、Polling、Configuration，顺接、反接与部分接线 | [ltssm](../rtl/phy/pcie_ltssm.sv)、[phy](../rtl/phy/pcie_phy.sv) | [detect](../sim/tb_detect.sv)、[link](../sim/tb_link.sv)、[controller](../sim/tb_controller.sv) |
+| §4.2.3、§4.2.6.4、表 8-1 | 端口角色、均衡四阶段、协商预设和系数、分速率保存结果 | [equalizer](../rtl/phy/pcie_equalizer.sv)、[ltssm](../rtl/phy/pcie_ltssm.sv) | [equalizer](../sim/tb_equalizer.sv)、[eq_cache](../sim/tb_eq_cache.sv)、[training_interval](../sim/tb_training_interval.sv) |
+| §4.2.6.4–5 | 链路恢复、升降速、超时回落、部分通道缺少 TS2、在线缩宽 | [ltssm](../rtl/phy/pcie_ltssm.sv)、[phy_rx](../rtl/phy/pcie_phy_rx.sv) | [speed](../sim/tb_speed.sv)、[recovery](../sim/tb_recovery.sv)、[rewidth](../sim/tb_rewidth.sv)、[link](../sim/tb_link.sv) |
+| §4.2.6.2、§4.2.6.10、§4.2.8–12 | 一致性测试状态、测试码型生成及环回从端、退出时序 | [compliance](../rtl/phy/pcie_compliance.sv)、[pattern](../rtl/phy/pcie_pattern.sv)、[loop_exit](../rtl/phy/pcie_loop_exit.sv) | [pattern](../sim/tb_pattern.sv)、[compliance](../sim/tb_compliance.sv)、[loopback](../sim/tb_loopback.sv) |
+| §4.2.6.9、§4.2.6.11、§6.6.1 | 禁用、热复位、配置保持与恢复后重新枚举 | [ltssm](../rtl/phy/pcie_ltssm.sv)、[config](../rtl/tl/pcie_config.sv) | [recovery](../sim/tb_recovery.sv)、[controller](../sim/tb_controller.sv)、[disconnect](../sim/tb_disconnect.sv) |
+| §4.2.7 | 长包推迟的 SKP 调度、独立通道补偿和对齐 | [phy_tx](../rtl/phy/pcie_phy_tx.sv)、[phy_rx](../rtl/phy/pcie_phy_rx.sv)、[deskew](../rtl/phy/pcie_deskew.sv) | [skip_schedule](../sim/tb_skip_schedule.sv)、[skew](../sim/tb_skew.sv)、[stream_rules](../sim/tb_stream_rules.sv) |
+| §4.2.13、§7.7.7、PIPE 5.1 §8.29 | 接收裕量命令、采样与误码计数、Retimer 回报 | [margin](../rtl/phy/pcie_margin.sv)、[pipe_bus](../rtl/phy/pcie_pipe_bus.sv)、[config](../rtl/tl/pcie_config.sv) | [margin](../sim/tb_margin.sv)、[controller](../sim/tb_controller.sv) |
+| §4.2.1.2、§4.2.2.3 | 8b/10b 符号及 128b/130b 块的包边界、撤销包和数据流结束 | [tx_framer](../rtl/dl/pcie_tx_framer.sv)、[rx_framer](../rtl/dl/pcie_rx_framer.sv) | [frame](../sim/tb_frame.sv)、[stream_rules](../sim/tb_stream_rules.sv)、[alignment](../sim/tb_alignment.sv) |
+| §3.2–5、§7.7.4 | DL 状态与特性协商、两阶段 InitFC、UpdateFC 与独立缩放 | [flow](../rtl/dl/pcie_flow.sv)、[dl_pkg](../rtl/dl/pcie_dl_pkg.sv) | [flow](../sim/tb_flow.sv)、[fc_window](../sim/tb_fc_window.sv)、[dl](../sim/tb_dl.sv) |
+| §3.6.2–3 | LCRC、序号回绕、ACK/NAK、重试缓存和重发定时 | [lcrc](../rtl/dl/pcie_lcrc.sv)、[replay](../rtl/dl/pcie_replay.sv)、[sequence_rx](../rtl/dl/pcie_sequence_rx.sv)、[dl](../rtl/dl/pcie_dl.sv) | [replay](../sim/tb_replay.sv)、[dl](../sim/tb_dl.sv)、[controller](../sim/tb_controller.sv) |
+| §2.4–6、§3.4.2 | 三类接收队列、Posted 顺序、额度耗尽及回绕、同拍溢出 | [rx_queues](../rtl/dl/pcie_rx_queues.sv)、[flow](../rtl/dl/pcie_flow.sv) | [traffic](../sim/tb_traffic.sv)、[burst](../sim/tb_burst.sv)、[max_packet](../sim/tb_max_packet.sv)、[fc_window](../sim/tb_fc_window.sv) |
+| §2.2.2–7、§2.3.1 | 请求类型、长度、字节使能、地址窗口、零字节访问 | [tlp_pkg](../rtl/tl/pcie_tlp_pkg.sv)、[requester](../rtl/tl/pcie_requester.sv)、[completer](../rtl/tl/pcie_completer.sv) | [requester](../sim/tb_requester.sv)、[completer](../sim/tb_completer.sv)、[rx_limits](../sim/tb_rx_limits.sv) |
+| §2.2.9、§2.3.1.1、§2.3.2、§2.8–9 | 读边界与分段、Tag、CRS、超时、断链时在途请求的收尾 | [requester](../rtl/tl/pcie_requester.sv)、[completer](../rtl/tl/pcie_completer.sv) | [requester](../sim/tb_requester.sv)、[disconnect](../sim/tb_disconnect.sv)、[controller](../sim/tb_controller.sv) |
+| §2.2.8、§5.3.3、§5.7 | 消息类型与路由、PME 记录及溢出、关机握手 | [messages](../rtl/tl/pcie_messages.sv)、[config](../rtl/tl/pcie_config.sv) | [tl](../sim/tb_tl.sv)、[pme](../sim/tb_pme.sv)、[disconnect](../sim/tb_disconnect.sv) |
+| §2.7.2、§6.2 | 毒化数据、格式错误、基础错误上报与使能位 | [tl](../rtl/tl/pcie_tl.sv)、[config](../rtl/tl/pcie_config.sv) | [tl](../sim/tb_tl.sv)、[rx_limits](../sim/tb_rx_limits.sv)、[controller](../sim/tb_controller.sv) |
+| §5.2、§5.3.1–2、§4.2.6.7–8 | D0、D3hot、L1 和 L2/L3 Ready，协商打断、停钟和唤醒 | [pm](../rtl/dl/pcie_pm.sv)、[ltssm](../rtl/phy/pcie_ltssm.sv)、[controller](../rtl/pcie_controller.sv) | [pm](../sim/tb_pm.sv)、[recovery](../sim/tb_recovery.sv)、[controller](../sim/tb_controller.sv) |
+| §5.4.1.2.1、§2.2.8.2、§3.6.2.2 | ASPM 关闭时回复 PM_Active_State_Nak，同拍忽略保留的 DLLP 类型 | [dl](../rtl/dl/pcie_dl.sv)、[pm](../rtl/dl/pcie_pm.sv)、[messages](../rtl/tl/pcie_messages.sv) | [aspm](../sim/tb_aspm.sv)、[tl](../sim/tb_tl.sv) |
+| §6.1、§7.7.1 | EP 单向量 MSI、RP 本地 MSI 或 INTA、下游 INTx 转发 | [tl](../rtl/tl/pcie_tl.sv)、[config](../rtl/tl/pcie_config.sv)、[messages](../rtl/tl/pcie_messages.sv) | [tl](../sim/tb_tl.sv)、[controller](../sim/tb_controller.sv) |
+| §7.5.1–3 | Type 0/1 配置、EP 的 BAR0、RP 的总线号与转发窗口、链路控制与状态 | [config](../rtl/tl/pcie_config.sv) | [config](../sim/tb_config.sv)、[controller](../sim/tb_controller.sv) |
+| §7.7.3、§7.7.5–6 | 逐通道预设、均衡请求、两级 Retimer 奇偶错误、带宽事件 | [config](../rtl/tl/pcie_config.sv)、[phy](../rtl/phy/pcie_phy.sv) | [lane_status](../sim/tb_lane_status.sv)、[eq_cache](../sim/tb_eq_cache.sv)、[controller](../sim/tb_controller.sv) |
+
+## 应用范围
+
+- 每个实例固定为一个 Root Port 或一个单功能 Endpoint，使用固定连接、TC0 和 VC0。RP 连接一个下游链路，主机处理枚举和地址分配。两端接公共 PCLK 的 Original PIPE PHY。
+- 系统选择 1、2、4、8 或 16 条通道，以及 Gen1 至 Gen5 的速率上限。运行时读实际协商结果。逐代 PCLK 选择受 PIPE 5.1 表 3-1 约束。
+- 采用基础错误报告、一个 MSI 向量和软件发起的 PCI-PM。当前版本未通告 ASPM、L1 子状态、MSI-X、AER、ECRC 生成及检查、原子操作执行等能力。EP 保持 D3hot 上下文。上层应处理毒化标志和失败状态。
+- [能力寄存器](../rtl/tl/pcie_config.sv)和[顶层参数](../rtl/pcie_controller.sv)是评审端口能力的入口。更换 PHY 时需重新核对均衡系数表、消息总线时序、支持的时钟、采样范围和实际可用的功能。
+
+## 仍需验收的工作
+
+| 项目 | 需要的证据 |
+| --- | --- |
+| 规范版本 | 获取 [PCI-SIG 的 5.0 勘误](https://pcisig.com/PCIExpress/Errata/Base/_5.0)、适用的 ECN、目标形态的附加要求和正式测试规范。逐条登记适用性、RTL 位置及验证结果 |
+| 独立协议验证 | 将两种角色分别接入独立 VIP 和参考设备，按所选能力执行协议一致性测试，检查捕获的训练序列、包、异常路径与超时容差 |
+| PHY 接入及电气 | 核对真实 PIPE 宏的信号定义、PCLK 切换与停钟唤醒、接收检测、抖动、均衡和通道损耗。在目标板完成各速率的电气与互操作测试 |
+| 芯片实现 | 按选定工艺、时钟树、存储器和封装约束完成综合、跨时钟与复位域检查、布局布线、各工艺角时序收敛及持续吞吐测量 |
+| 系统流程 | 在主机软件所要求的等待时间下，验证上电、枚举、并发流量、休眠与复位恢复。对外发布认证结论前取得适用的正式测试记录 |
+
+本仓库中的双端仿真共用同一套 RTL。共享的实现错误可能在两端相互抵消。独立向量、错误注入和单侧协议激励用于补充检查。RTL 结构检查针对逻辑连接，芯片的最高可运行频率仍由目标平台的时序报告确定。

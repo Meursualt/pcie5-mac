@@ -23,19 +23,20 @@ module tb_burst;
         .rx_tlp_valid,.rx_tlp,.rx_ready,.aspm_reject(1'b0),.pm_valid(1'b0),.block_tlp(1'b0),
         .ack_only(1'b0),.pm_type(8'd0),.bad_tlp,.bad_dllp,.framing_error,.overflow,.malformed_tlp);
 
-    function automatic logic [63:0] init_fc(input logic [1:0] phase, cls);
+    function automatic logic [127:0] init_fc(input logic [1:0] phase, cls);
         logic [31:0] p;
         p=fc_packet(phase,cls,2,16,0,0);
-        return {dllp_crc(p),p,SDP_TOKEN};
+        return {64'b0,dllp_crc(p),p,SDP_TOKEN};
     endfunction
-    function automatic logic [159:0] frame(input int n);
-        logic [95:0] header;
+    function automatic logic [191:0] frame(input int n);
+        logic [127:0] header;
         logic [31:0] crc;
-        header=96'(request_header(MRD,64'(4*n),0,16'h100,0,8'(n),1,15,0));
+        header=request_header(MRD,n==0 ? 64'h1_00000000 : 64'(4*n),0,16'h100,0,8'(n),1,15,0);
         if (n==4) header=completion_header(header[63:0],16'h200,UR,0,4,0);
         crc=seq_crc(12'(n));
-        for (int i=0;i<12;i++) crc=crc_byte(crc,header[i*8+:8]);
-        return {~crc,header,stp_token(5,12'(n))};
+        for (int i=0;i<(n==0 ? 16 : 12);i++) crc=crc_byte(crc,header[i*8+:8]);
+        if (n==0) return {~crc,header,stp_token(6,0)};
+        return {32'b0,~crc,header[95:0],stp_token(5,12'(n))};
     endfunction
     always @(posedge clk) if (rst_n) begin
         offset<=offset+4;
@@ -48,6 +49,7 @@ module tb_burst;
         if (dut.ack_grant) last_ack=dut.ack_dllp[31:24];
         if (rx_tlp_valid[1] && rx_ready[1]) begin
             if (rx_tlp[T+48+:8]!==(reads<3 ? reads : 6)) $fatal(1,"NP order %0d",reads);
+            if (reads==0 && address_of(rx_tlp[T+:128])!==64'h1_00000000) $fatal(1,"4 DW address");
             reads++;
         end
         if (rx_tlp_valid[2] && rx_ready[2]) begin
@@ -63,7 +65,8 @@ module tb_burst;
         wait(dut.flow.state==3); @(negedge clk);
         rx_data={init_fc(FC2,2),init_fc(FC2,1),init_fc(FC2,0)};
         wait(dl_active); @(negedge clk);
-        stream={32'b0,frame(5),frame(4),frame(3),frame(2),frame(1),frame(0),32'b0};
+        stream=frame(0);
+        for (int i=1;i<=5;i++) stream[192+160*(i-1)+:160]=160'(frame(i));
         rx_data=stream[511:0]; @(negedge clk);
         rx_data=stream[1023:512]; @(negedge clk);
         rx_ready=7; rx_data=frame(6); @(negedge clk);

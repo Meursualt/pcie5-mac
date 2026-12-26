@@ -1,4 +1,4 @@
-// Parallel byte walker. History is shifted once per beat, then each end
+// Parse by negotiated lane width. Shift history once per beat. Each end
 // position selects a complete TLP. Several packets can finish on an x16 beat.
 module pcie_rx_framer #(
     parameter int LANES=4, PIPE_WIDTH=32, MAX_PAYLOAD=128,
@@ -30,7 +30,6 @@ module pcie_rx_framer #(
         logic [12:0] count;
         logic [10:0] length;
         logic [11:0] number;
-        logic [23:0] token;
         logic [8:0] block_left;
         logic expect_os;
     } parse_t;
@@ -54,19 +53,29 @@ module pcie_rx_framer #(
     logic malformed, ended, interrupted;
     logic [LANES-1:0] faults;
 
+    // From x4 up, STP/SDP and the block tokens start on DW-aligned
+    // lanes. At x1/x2 the first byte may be at any symbol time, so the
+    // same parser takes one byte per step after a width reduction.
+    localparam int NARROW=LANES==1 ? B : 2*B;
+    localparam int STEPS=BYTES/4>NARROW ? BYTES/4 : NARROW;
+    wire wide=LANES>=4 && link_width>=4;
+    wire [31:0] stride=wide ? 4 : 1;
+    wire [32*STEPS-1:0] groups=(32*STEPS)'(data);
+    wire [4*STEPS-1:0] marks=(4*STEPS)'(data_k);
+
     always @* begin : parse
-        logic [7:0] ch;
-        logic [31:0] token;
+        logic [7:0] ch, stop;
+        logic [31:0] token, group;
         logic [10:0] length;
-        logic k, complete, nullify, finish_dl;
-        logic [1:0] idle_pad;
-        int t, f;
+        logic [3:0] keys;
+        logic complete, nullify, finish_dl, header;
+        logic idle_pad;
+        int t, f, pos, index, last, bad_pos;
         d=q;
         origin=0; done=0; cancelled=0; numbers=0; sizes=0;
         starts=0; ends={(NT+1){beat_bytes[P-1:0]}}; seeds=0;
         dl_done=0; dl_pos=0; malformed=0; ended=0; interrupted=0;
-        t=0; f=0; ch=0; token=0; length=0; k=0; idle_pad=0; faults=0;
-        complete=0; nullify=0; finish_dl=0;
+        t=0; f=0; idle_pad=0; faults=0;
         if (!legacy && os_boundary) begin
             if (!q.expect_os) malformed=1;
             d.expect_os=0;
@@ -74,13 +83,20 @@ module pcie_rx_framer #(
             if (q.expect_os) begin malformed=1; faults='1; end
             d.block_left=link_width*16;
         end
-        for (int i=0;i<BYTES;i++) begin
-            if (valid && i<beat_bytes && !malformed && d.mode!=DISCARD) begin
-                ch=data[8*i+:8];
-                k=legacy && data_k[i];
-                complete=0; nullify=0; finish_dl=0;
-                // The first byte after a Gen3+ TLP may also begin the next
-                // token. EDB is the only token that nullifies the prior TLP.
+        for (int j=0;j<STEPS;j++) begin
+            pos=wide ? 4*j : j;
+            group=wide ? groups[32*j+:32] : {24'b0,data[8*j+:8]};
+            keys=wide ? marks[4*j+:4] : {3'b0,data_k[j]};
+            ch=group[7:0];
+            token=wide ? group : joined[8*(HIST+j-3)+:32];
+            length={token[14:8],token[7:4]};
+            index=keys[0] ? 0 : keys[1] ? 1 : keys[2] ? 2 : 3;
+            stop=group[8*index+:8];
+            complete=0; nullify=0; finish_dl=0; header=0;
+            last=pos; bad_pos=pos;
+            if (valid && pos<beat_bytes && !malformed && d.mode!=DISCARD) begin
+                // The symbol that decides whether a TLP was nullified can
+                // also be the start of the next packet.
                 if (d.mode==CHECK_END) begin
                     complete=1;
                     nullify=ch==8'hc0;
@@ -91,62 +107,78 @@ module pcie_rx_framer #(
                     TOKEN: begin
                         d.count=0;
                         if (legacy) begin
-                            if (k && ch==STP) begin
-                                starts[P*t+:P]=P'(i+1);
-                                d.mode=LEGACY_TLP;
-                            end else if (k && ch==SDP) d.mode=DLLP_BODY;
-                            else if (k && ch!=PAD) malformed=1;
-                        end else if (idle_pad!=0) begin
+                            if (keys[0] && (ch==STP || ch==SDP)) begin
+                                if (|keys[3:1]) begin
+                                    malformed=1;
+                                    bad_pos=pos+(keys[1] ? 1 : keys[2] ? 2 : 3);
+                                end
+                                d.count=wide ? 3 : 0;
+                                if (ch==STP) begin
+                                    starts[P*t+:P]=P'(pos+1);
+                                    if (wide) d.number={group[11:8],group[23:16]};
+                                    d.mode=LEGACY_TLP;
+                                end else d.mode=DLLP_BODY;
+                            end else begin
+                                for (int k=3;k>=0;k--)
+                                    if (keys[k] && group[8*k+:8]!=PAD) begin
+                                        malformed=1;
+                                        bad_pos=pos+k;
+                                    end
+                            end
+                        end else if (idle_pad) begin
                             if (ch!=0) malformed=1;
-                            idle_pad=idle_pad-1'b1;
+                            idle_pad=0;
                         end else if (ch[3:0]==4'hf) begin
-                            d.token[7:0]=ch;
-                            d.count=1;
-                            d.mode=STP_HEADER;
-                        end else if (ch==SDP_TOKEN[7:0]) d.mode=SDP_HEADER;
-                        else if (ch!=0) malformed=1;
-                        else idle_pad=link_width>=4 ? 3 : link_width==2 ? 1 : 0;
+                            if (wide) header=1;
+                            else begin d.count=1; d.mode=STP_HEADER; end
+                        end else if (ch==SDP_TOKEN[7:0]) begin
+                            if (!wide) d.mode=SDP_HEADER;
+                            else if (group[15:8]!=SDP_TOKEN[15:8]) begin
+                                malformed=1; bad_pos=pos+1;
+                            end else begin d.mode=DLLP_BODY; d.count=2; end
+                        end else if (ch!=0) malformed=1;
+                        else if (!wide) idle_pad=link_width==2;
+                        else for (int k=3;k>=1;k--) if (group[8*k+:8]!=0) begin
+                            malformed=1; bad_pos=pos+k;
+                        end
                     end
                     LEGACY_TLP: begin
-                        if (!k) begin
+                        if (keys==0) begin
                             if (d.count==0) d.number[11:8]=ch[3:0];
                             if (d.count==1) d.number[7:0]=ch;
-                            d.count=d.count+1'b1;
+                            d.count=d.count+13'(stride);
                             if (&d.count) malformed=1;
-                        end else if (d.count>=18 && (ch==EDB || (ch==END_K && d.count[1:0]==2))) begin
-                            d.length=11'((d.count-6)>>2);
-                            complete=1;
-                            nullify=ch==EDB;
-                            d.mode=TOKEN;
-                        end else malformed=1;
+                        end else begin
+                            last=pos+index;
+                            bad_pos=last;
+                            d.count=d.count+13'(index);
+                            if (d.count>=18 && (stop==EDB || (stop==END_K && d.count[1:0]==2))) begin
+                                d.length=11'((d.count-6)>>2);
+                                complete=1;
+                                nullify=stop==EDB;
+                                d.mode=TOKEN;
+                                // A cut-through EDB may end before the last
+                                // byte of the DW. Only PAD may follow as K.
+                                for (int k=3;k>0;k--) if (k>index && keys[k] &&
+                                        group[8*k+:8]!=PAD) begin
+                                    malformed=1; bad_pos=pos+k;
+                                end
+                            end else malformed=1;
+                        end
                     end
                     STP_HEADER: begin
-                        if (d.count==1) d.token[15:8]=ch;
-                        if (d.count==2) d.token[23:16]=ch;
-                        if (d.count==3) begin
-                            token={ch,d.token};
-                            length={d.token[14:8],d.token[7:4]};
-                            d.number={d.token[19:16],ch};
-                            if (token==EDS_TOKEN && d.block_left==1) begin
-                                d.mode=TOKEN; d.expect_os=1; ended=1;
-                            end else if (length<5 || length>=1152 ||
-                                         token!=stp_token(length,d.number)) malformed=1;
-                            else begin
-                                starts[P*t+:P]=P'(i+1);
-                                seeds[12*t+:12]=d.number;
-                                d.count=(13'(length)-1'b1)<<2;
-                                d.length=length-2;
-                                d.mode=TLP_BODY;
-                            end
-                        end else d.count=d.count+1'b1;
+                        if (d.count==3) header=1;
+                        else d.count=d.count+1'b1;
                     end
                     TLP_BODY: begin
-                        d.count=d.count-1'b1;
+                        d.count=d.count-13'(stride);
                         if (d.count==0) d.mode=CHECK_END;
                     end
                     EDB_BODY: begin
-                        if (ch!=8'hc0) malformed=1;
-                        d.count=d.count-1'b1;
+                        for (int k=3;k>=0;k--) if (k<stride && group[8*k+:8]!=8'hc0) begin
+                            malformed=1; bad_pos=pos+k;
+                        end
+                        d.count=d.count-13'(stride);
                         if (d.count==0) d.mode=TOKEN;
                     end
                     SDP_HEADER: begin
@@ -155,15 +187,21 @@ module pcie_rx_framer #(
                         d.count=0;
                     end
                     DLLP_BODY: begin
-                        if (k) malformed=1;
-                        d.count=d.count+1'b1;
-                        if (d.count==6) begin
-                            d.mode=legacy ? DLLP_END : TOKEN;
-                            finish_dl=!legacy;
+                        if (wide) begin
+                            finish_dl=!legacy || (keys==8 && group[31:24]==END_K);
+                            if (!finish_dl) begin malformed=1; bad_pos=pos+index; end
+                            d.mode=TOKEN;
+                        end else begin
+                            if (legacy && keys[0]) malformed=1;
+                            d.count=d.count+1'b1;
+                            if (d.count==6) begin
+                                d.mode=legacy ? DLLP_END : TOKEN;
+                                finish_dl=!legacy;
+                            end
                         end
                     end
                     DLLP_END: begin
-                        if (!k || ch!=END_K) malformed=1;
+                        if (!keys[0] || ch!=END_K) malformed=1;
                         else finish_dl=1;
                         d.mode=TOKEN;
                     end
@@ -171,22 +209,36 @@ module pcie_rx_framer #(
                 endcase
                 if (finish_dl) begin
                     dl_done[f]=1;
-                    dl_pos[P*f+:P]=P'(i)+P'(!legacy);
+                    dl_pos[P*f+:P]=P'(pos+stride)-P'(legacy);
                     f=f+1;
                 end
                 if (complete) begin
                     done[t]=1;
                     cancelled[t]=nullify;
-                    ends[P*t+:P]=P'(i);
+                    ends[P*t+:P]=P'(last);
                     sizes[11*t+:11]=d.length;
                     numbers[12*t+:12]=d.number;
-                    // Long packets keep their true length for rejection
-                    // after link integrity and sequence checks.
-                    if (d.length<=11'(TLP_W/32)) origin[A*t+:A]=A'(HIST+i-4-d.length*4);
+                    if (d.length<=11'(TLP_W/32)) origin[A*t+:A]=A'(HIST+last-4-d.length*4);
                     t=t+1;
                 end
-                if (malformed) faults[i & (int'(link_width)-1)]=1;
-                if (!legacy) d.block_left=d.block_left-1'b1;
+                // Commit the next STP only after capturing the previous
+                // length and sequence, even if both share this DW.
+                if (header) begin
+                    d.number={token[19:16],token[31:24]};
+                    if (token==EDS_TOKEN && d.block_left==9'(stride)) begin
+                        d.mode=TOKEN; d.expect_os=1; ended=1;
+                    end else if (length<5 || length>=1152 || token!=stp_token(length,d.number)) begin
+                        malformed=1; bad_pos=pos+stride-1;
+                    end else begin
+                        starts[P*t+:P]=P'(pos+stride);
+                        seeds[12*t+:12]=d.number;
+                        d.count=(13'(length)-1'b1)<<2;
+                        d.length=length-2;
+                        d.mode=TLP_BODY;
+                    end
+                end
+                if (malformed) faults[bad_pos & (int'(link_width)-1)]=1;
+                if (!legacy) d.block_left=d.block_left-9'(stride);
             end
         end
         tail=T'(t);

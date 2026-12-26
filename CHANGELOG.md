@@ -4,6 +4,7 @@
 
 | 版本 | 已交付功能 | 对应的模块功能测试或说明 |
 | --- | --- | --- |
+| v0.54.0 | 按实际通道数选择逐字节或逐 DW 定界，定位跨拍包头与提前作废后的非法符号 | [token_edges](sim/tb_token_edges.sv)、[spans](sim/tb_spans.sv) |
 | v0.53.0 | 每拍按包并行计算 LCRC 与 DLLP CRC，保留跨拍余数和作废包语义 | [spans](sim/tb_spans.sv)、[数据链路层](docs/data-link.md) |
 | v0.52.0 | 从 PIPE 帧首尾测量 ACK 及重放时限，核对重复 ACK 与扩展同步 | [peer.py](sim/peer.py)、[tb_peer](sim/tb_peer.sv) |
 | v0.51.0 | ×8、×16 连续帧、合法作废包、错误作废包、累计确认和紧随写入的读回 | [peer.py](sim/peer.py)、[tb_peer](sim/tb_peer.sv) |

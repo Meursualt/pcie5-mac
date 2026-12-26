@@ -22,21 +22,23 @@ module pcie_messages #(parameter bit ROOT_PORT=0) (
     wire [7:0] code=message[63:56];
     wire [7:0] kind=message[7:0];
     wire local_msg=kind==8'h34;
-    wire [2:0] route=kind[2:0];
     wire ignored=local_msg && (code==8'h40 || code==8'h41 || code==8'h43 ||
                               code==8'h44 || code==8'h45 || code==8'h47 || code==8'h48);
     wire power_limit=!ROOT_PORT && kind==8'h74 && code==8'h50;
+    wire unlock=!ROOT_PORT && kind==8'h33 && code==0;
+    wire active_nak=!ROOT_PORT && local_msg && code==8'h14;
     wire int_event=ROOT_PORT && local_msg && code[7:3]==5'b00100;
     wire off_msg=!ROOT_PORT && kind==8'h33 && code==8'h19;
     wire ack_msg=ROOT_PORT && kind==8'h35 && code==8'h1b;
     wire pme_msg=ROOT_PORT && kind==8'h30 && code==8'h18;
     wire err_msg=ROOT_PORT && kind==8'h30 && (code==8'h30 || code==8'h31 || code==8'h33);
-    wire silent=ignored || code==8'h7f || (!ROOT_PORT && kind==8'h33 && code==0);
-    wire known=power_limit || int_event || off_msg || ack_msg || pme_msg || err_msg;
-    wire good=message_valid && !malformed_msg;
+    wire silent=ignored || code==8'h7f;
+    wire known=power_limit || unlock || active_nak || int_event || off_msg || ack_msg || pme_msg || err_msg;
+    wire decoded=message_valid && !malformed_msg;
+    wire good=decoded && !(message[6] && message[22]);
     assign malformed_msg=message_valid && ((known && message[14:12]!=0) ||
-                         (power_limit && length_dw(message[31:0])!=1) || (route==5 && !ack_msg));
-    assign unsupported_msg=good && !known && !silent;
+                         (power_limit && length_dw(message[31:0])!=1));
+    assign unsupported_msg=decoded && !known && !silent;
     assign pme=good && pme_msg;
     assign pme_id=swap16(message[47:32]);
     assign remote_errors=good && err_msg ? {code==8'h33,code==8'h31,code==8'h30} : 0;

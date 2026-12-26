@@ -36,7 +36,8 @@ module pcie_completer #(
     input  logic [W-1:0] mem_rdata,
     output logic message_valid,
     output logic [159:0] message,
-    output logic unsupported, malformed, poison, aborted, completer_busy
+    output logic [1:0] unsupported, poison,
+    output logic malformed, aborted, completer_busy
 );
     import pcie_tlp_pkg::*;
     localparam logic [63:0] BAR_MASK=~(64'(BAR0_BYTES)-1'b1);
@@ -90,11 +91,11 @@ module pcie_completer #(
     wire take_p=rx_valid[0] && rx_ready[0];
     assign rx_ready[0]=dl_up && (!post_request || (!choose_np && mem_ready));
     assign rx_ready[1]=dl_up && state==IDLE;
-    assign message_valid=take_p && msg && !bad_p && !bad_data;
+    assign message_valid=take_p && msg && !bad_p;
     assign message=p[159:0];
-    assign unsupported=(take_p && !bad_p && !hit_p && !msg) || (take_np && !bad_np && !support_np);
+    assign unsupported={take_np && !bad_np && !support_np,take_p && !bad_p && !hit_p && !msg};
     assign malformed=(take_p && bad_p) || (take_np && bad_np);
-    assign poison=(take_np && bad_np_data && !bad_np) || (take_p && bad_data && !bad_p);
+    assign poison={take_np && bad_np_data && !bad_np,take_p && bad_data && !bad_p};
     assign aborted=mem_rsp_valid && mem_rsp_ready && mem_abort;
 
     assign cfg_target=swap16(np[79:64]);

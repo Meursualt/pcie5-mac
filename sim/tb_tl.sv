@@ -15,6 +15,11 @@ module tl_events #(parameter bit ROOT=0)(input logic clk,output logic done);
     wire req_ready, req_error, irq_ready, root_irq, system_error, turn_off_ack;
     wire [3:0] intx;
     wire [15:0] bdf;
+    wire [3:0] errors;
+    bit mem_rsp_valid, mem_abort;
+    wire rsp_valid, rsp_poisoned;
+    wire [1023:0] rsp_data;
+    wire [2:0] rsp_status;
     pcie_tl #(.ROOT_PORT(ROOT),.LANES(1)) dut(
         .clk,.rst_n,.tick_us(1'b0),.link_up(1'b1),.dl_active(1'b1),.dl_up(1'b1),.outstanding,
         .state(pcie_pkg::L0),.gen(3'd5),.link_width(5'd1),.tx_precode(1'b0),.feature_valid(1'b0),
@@ -24,10 +29,11 @@ module tl_events #(parameter bit ROOT=0)(input logic clk,output logic done);
         .trained_presets(12'h444),.margin_status(16'h9c38),
         .correctable,.fatal_error,.tx_valid,.tx_ready,.tx_tlp,.rx_tlp_valid,.rx_ready,
         .rx_tlp,.rx_dwords,.csr_write,.csr_addr,.csr_be(4'hf),.csr_wdata,.csr_rdata,
-        .req_valid,.req_op(operation),.req_addr(address),.req_target(16'd0),
+        .req_valid,.req_op(operation),.req_addr(address),.req_target(16'h0100),
         .req_cookie(16'd0),.req_len(11'd1),.req_first_be(4'hf),.req_last_be(4'h0),
         .req_data(1024'hfeedface),.req_ready,.req_error,.rsp_ready(1'b1),.mem_ready(1'b1),
-        .mem_rsp_valid(1'b0),.mem_rdata(1024'd0),.mem_abort(1'b0),.irq_valid,
+        .rsp_valid,.rsp_data,.rsp_status,.rsp_poisoned,.errors,
+        .mem_rsp_valid,.mem_rdata(1024'd0),.mem_abort,.irq_valid,
         .irq_ready,.root_irq,.system_error,.intx,.turn_off,.turn_off_ack,.bdf);
 
     task automatic config_access(input logic [11:0] off,input logic wr, input logic [31:0] value);
@@ -53,6 +59,86 @@ module tl_events #(parameter bit ROOT=0)(input logic clk,output logic done);
         if (!rx_ready[0]) $fatal(1,"unexpected P stall");
         @(negedge clk); rx_tlp_valid=0;
     endtask
+    task automatic accept_rx(input logic [2:0] channels, input logic [3:0] expected);
+        rx_tlp_valid=channels; #1;
+        if ((channels & rx_ready)!==channels || errors!==expected)
+            $fatal(1,"%m ready %b errors %b expected %b",rx_ready,errors,expected);
+        @(negedge clk); rx_tlp_valid=0;
+    endtask
+    task automatic ep_errors;
+        config_access(12'h068,1,32'h000f000f);
+        rx_tlp[T+:128]=request_header(MRD,4096,0,0,0,0,1,15,0); rx_dwords[21:11]=3;
+        accept_rx(2,0);
+        if (tx_valid!==4 || tx_tlp[2*T+53+:3]!=UR) $fatal(1,"advisory UR");
+        rx_tlp[2*T+:96]=completion_header(0,0,SC,1,4,0); rx_dwords[32:22]=4;
+        accept_rx(4,0);
+        if (tx_valid) $fatal(1,"advisory unexpected Completion");
+        config_access(12'h068,0,15);
+        // A CA, a posted UR and a separate receiver error share one clock.
+        rx_tlp[T+:128]=request_header(MRD,0,0,0,0,0,1,15,0);
+        accept_rx(2,0); @(negedge clk);
+        mem_rsp_valid=1; mem_abort=1; correctable=1;
+        rx_tlp[127:0]=message_header(0,0,8'h7e); rx_dwords[10:0]=4;
+        accept_rx(1,4'hb); mem_rsp_valid=0; mem_abort=0; correctable=0;
+        if (tx_valid!==5 || tx_tlp[63:56]!=8'h31 || tx_tlp[2*T+53+:3]!=CA)
+            $fatal(1,"concurrent CA and posted UR");
+        @(negedge clk);
+        if (tx_valid!==1 || tx_tlp[63:56]!=8'h30) $fatal(1,"lost correctable report");
+        @(negedge clk);
+        config_access(12'h068,0,32'h000b000f);
+        // A masked posted UR cannot suppress a poisoned configuration write.
+        config_access(12'h068,1,32'h000f0002);
+        rx_tlp[127:0]=request_header(MWR,8192,0,0,0,0,1,15,0);
+        rx_tlp[T+:128]=request_header(CFG_WR,4,16'h0100,0,0,0,1,15,0);
+        rx_tlp[T+22]=1; rx_dwords[21:11]=4;
+        accept_rx(3,4'ha);
+        if (tx_valid!==5 || tx_tlp[63:56]!=8'h31 || tx_tlp[2*T+53+:3]!=UR)
+            $fatal(1,"poison hidden by UR mask");
+        @(negedge clk);
+        config_access(4,0,32'h88100046);
+        config_access(12'h068,1,32'h000f0000);
+    endtask
+    task automatic rp_errors;
+        logic [127:0] sent;
+        config_access(12'h018,1,32'h00010100);
+        config_access(12'h020,1,0);
+        config_access(12'h068,1,32'h000f000f);
+        for (int i=0;i<2;i++) begin
+            operation=i ? MRD : CFG_RD; req_valid=1; address=0; #1;
+            if (!req_ready || req_error) $fatal(1,"request rejected");
+            sent=tx_tlp[T+:128]; @(negedge clk); req_valid=0;
+            rx_tlp[2*T+:128]={32'h13572468,completion_header(sent[63:0],16'h0100,i ? SC : CA,i,4,0)};
+            rx_tlp[2*T+22]=i; rx_dwords[32:22]=i+3;
+            accept_rx(4,0);
+            if (!rsp_valid || rsp_poisoned!==i[0] || rsp_status!==(i ? SC : CA) ||
+                rsp_data[31:0]!==(i ? 32'h13572468 : 32'hffffffff) || system_error)
+                $fatal(1,"RP CA or forwarded poison");
+            @(negedge clk);
+        end
+        config_access(12'h068,0,15);
+        config_access(12'h01c,0,32'h910001f1);
+        config_access(12'h068,1,0); operation=MWR;
+    endtask
+    task automatic ep_messages;
+        logic [127:0] pkt;
+        rx_dwords[10:0]=4;
+        for (int i=0;i<2;i++) begin
+            pkt=message_header(0,i ? 3 : 4,i ? 0 : 8'h14);
+            rx_tlp[127:0]=pkt; accept_rx(1,0);
+            rx_tlp[12]=1; accept_rx(1,4);
+        end
+        rx_tlp[127:0]=message_header(0,4,8'h48); accept_rx(1,0);
+        rx_tlp[127:0]=message_header(0,2,8'h7f); accept_rx(1,0);
+        rx_tlp[127:0]=message_header(0,5,8'h30); accept_rx(1,4'ha);
+        pkt=message_header(0,4,8'h50); pkt[6]=1; pkt[31:24]=1;
+        rx_dwords[10:0]=5; rx_tlp[159:0]={32'hfffffe5a,pkt};
+        accept_rx(1,0);
+        if (dut.slot_power!==10'h25a) $fatal(1,"power limit");
+        rx_tlp[22]=1; rx_tlp[159:128]=0; accept_rx(1,2);
+        if (dut.slot_power!==10'h25a) $fatal(1,"poisoned slot power");
+        rx_tlp[22]=0; rx_tlp[12]=1; accept_rx(1,4);
+        if (dut.slot_power!==10'h25a) $fatal(1,"invalid TC slot power");
+    endtask
     initial begin
         logic [127:0] h;
         done=0; repeat(2) @(negedge clk); rst_n=1;
@@ -64,6 +150,7 @@ module tl_events #(parameter bit ROOT=0)(input logic clk,output logic done);
             config_access(12'h03c,1,32'h10000);
             config_access(12'h03c,0,32'h10000);
             config_access(12'h07c,1,15);
+            rp_errors();
             post(message_header(16'h0100,4,8'h22));
             if (intx!==4 || !root_irq) $fatal(1,"assert INTC");
             post(message_header(16'h0100,4,8'h26));
@@ -120,6 +207,8 @@ module tl_events #(parameter bit ROOT=0)(input logic clk,output logic done);
             post(message_header(16'h0100,5,8'h1b));
         end else begin
             config_access(4,0,32'h80100046);
+            ep_errors();
+            ep_messages();
             config_access(12'h054,1,32'hfee01000);
             config_access(12'h05c,1,32'h1234);
             config_access(12'h050,1,32'h10000);
@@ -149,7 +238,7 @@ module tb_tl;
     tl_events #(1) rp(clk,done[1]);
     initial begin
         wait(&done);
-        $display("PASS TL events: parity, MSI, INTx, queued PME, SERR routing, ISA, TurnOff and request freeze");
+        $display("PASS TL events: advisory errors, simultaneous faults, poison, MSI, INTx, PME, SERR, ISA and TurnOff");
         $finish;
     end
     initial #3000 $fatal(1,"TL event timeout");

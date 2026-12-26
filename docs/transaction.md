@@ -37,6 +37,14 @@ RP 采用板上固定连接。Slot Status 的 Presence Detect State 恒为 1，D
 
 RP 的 Bridge Control 位于配置偏移 03Eh。bit 0 控制 Secondary Status 中的主设备数据奇偶错误记录，bit 1 控制接收错误消息向上转发，bit 2 控制低 64 KiB 中的 ISA I/O 地址例外。错误报告依次经过转发控制、Device Control 与 Command 的报告使能，以及 Root Control 的系统错误使能。本地检测的错误直接进入报告使能判断。门控和状态记录按 Base 5.0 图 6-3、§6.2.8 和 §7.5.1 实现。
 
+## 错误上报
+
+当前配置使用基础错误报告，未声明 AER。按 Base 5.0 §6.2.3.2.4 与图 6-2，Advisory Non-Fatal 在判断 AER 为否后结束。因此针对 Non-Posted 的 UR、CA 与意外完成包不会产生 ERR_COR 或更新 Device Status。表 7-21 对 UR 状态给出了通用描述，本实现按图 6-2 的专门分支处理。常规 PCI Status / Secondary Status 独立记录目标中止、主设备中止和奇偶错误。Posted UR 仍记录并按报告使能发送消息。
+
+读完成包中的毒化数据连同 `rsp_poisoned` 交付。应用要把这个标记和数据一起处理，隔离出错结果。带毒化标记的配置写、内存写、I/O 写和带数据的控制消息均阻止实际写入。对应的 Non-Posted 请求收到 UR 完成包。对同一报文，格式错误优先于 UR，UR 优先于毒化错误。不同报文在同一拍发生错误时各自判断报告条件。
+
+EP 识别 PM_Active_State_Nak 和 Unlock，并检查这两类消息使用 TC0。当前固定接线模型未启用 ASPM 和锁定事务，收到这两类合法消息时保持当前工作状态。Set_Slot_Power_Limit 的值和比例存入 Device Capabilities 的位 27 至 18。测试覆盖毒化和错误 TC 的消息到达时寄存器保持原值。
+
 ## 依据与功能验证
 
 Base 5.0 第 2 章规定包格式、路由、字节使能和完成规则，第 5 章定义电源管理，第 6、7 章定义错误与配置行为。

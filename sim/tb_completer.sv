@@ -7,7 +7,8 @@ module tb_completer;
     bit [1023:0] mem_rdata;
     wire [1:0] rx_ready;
     wire cpl_valid, cfg_write, mem_valid, mem_write, mem_io, mem_rsp_ready;
-    wire unsupported, malformed, poison, aborted, message_valid, completer_busy;
+    wire [1:0] unsupported, poison;
+    wire malformed, aborted, message_valid, completer_busy;
     wire [1183:0] cpl;
     wire [10:0] cpl_len, mem_len;
     wire [11:0] cfg_addr;
@@ -31,8 +32,8 @@ module tb_completer;
         rx_tlp[1184+96+:32]=hdr[5] ? hdr[127:96] : value;
         rx_len[21:11]=size;
         #1;
-        if (!rx_ready[1] || {malformed,unsupported,poison,cfg_write}!==events)
-            $fatal(1,"%m request classification %b expected %b",{malformed,unsupported,poison,cfg_write},events);
+        if (!rx_ready[1] || {malformed,unsupported[1],poison[1],cfg_write}!==events)
+            $fatal(1,"%m request classification %b expected %b",{malformed,unsupported[1],poison[1],cfg_write},events);
         @(negedge clk);
         rx_valid=0;
     endtask

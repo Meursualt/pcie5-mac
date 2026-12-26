@@ -91,14 +91,16 @@ module pcie_tl #(
     wire [2*TLP_W-1:0] rq_tlp;
     wire [21:0] rq_len;
     wire unexpected_cpl, malformed_cpl, cpl_timeout;
-    wire unsupported, malformed, poison, aborted;
+    wire [1:0] unsupported, poison;
+    wire malformed, aborted;
     wire message_valid, unsupported_msg, malformed_msg, send_msg;
     wire [159:0] message;
     wire [127:0] msg;
     wire [2:0] remote_errors;
     wire [15:0] pme_id;
     wire pme, pme_irq, pme_full, bw_irq, link_change_irq, eq_irq, completer_busy, rq_can_take;
-    wire hold_pme=ROOT_PORT && pme_full && rx_tlp[7:0]==8'h30 && rx_tlp[63:56]==8'h18;
+    wire hold_pme=ROOT_PORT && pme_full && rx_tlp[7:0]==8'h30 && rx_tlp[63:56]==8'h18 &&
+                  rx_tlp[14:12]==0 && rx_dwords[10:0]==packet_dw(rx_tlp[31:0]);
     wire [1:0] request_ready;
     wire stop_app=turn_off_seen || (ROOT_PORT && turn_off);
     assign req_ready=rq_can_take && !stop_app;
@@ -112,16 +114,20 @@ module pcie_tl #(
     wire [2:0] cpl_status=rx_tlp[2*TLP_W+53+:3];
     wire received_ca=got_cpl && cpl_status==CA;
     wire received_ur=got_cpl && cpl_status!=SC && cpl_status!=CA && cpl_status!=CRS;
-    wire rx_poison_cpl=got_cpl && rx_tlp[2*TLP_W+22];
-    wire rx_poison=poison || rx_poison_cpl;
-    wire ur=unsupported || unsupported_msg;
-    wire advisory=(unsupported && rx_tlp_valid[1] && rx_ready[1]) || aborted || unexpected_cpl;
+    wire rx_poison_cpl=got_cpl && rx_tlp[2*TLP_W+6] && rx_tlp[2*TLP_W+22];
+    wire rx_poison=|poison || rx_poison_cpl;
+    // Base 5.0 Fig. 6-2. Without AER, advisory errors end before
+    // Device Status and message generation. Keep independent packets
+    // separate until after applying the precedence rules for each.
+    wire ur=unsupported[0] || unsupported_msg;
+    wire poison_error=(poison[1] && !unsupported[1]) || (poison[0] && !ur && !malformed_msg);
+    wire nonfatal=cpl_timeout || poison_error;
     wire [2:0] report;
     assign errors={ur,fatal_error || malformed || malformed_msg || malformed_cpl,
-                   cpl_timeout || rx_poison || (ur && !advisory),correctable || advisory};
-    assign report[0]=errors[0] && report_enable[0] && (!ur || report_enable[3] || serr_enable);
-    assign report[1]=errors[1] && (report_enable[1] || serr_enable) &&
-                     (!ur || report_enable[3] || serr_enable);
+                   nonfatal || ur,correctable};
+    assign report[0]=correctable && report_enable[0];
+    assign report[1]=(nonfatal || (ur && (report_enable[3] || serr_enable))) &&
+                     (report_enable[1] || serr_enable);
     assign report[2]=errors[2] && (report_enable[2] || serr_enable);
     wire sent_serr=serr_enable && send_msg && tx_ready[0] &&
                    (msg[63:56]==8'h31 || msg[63:56]==8'h33);

@@ -230,6 +230,8 @@ module pcie_ltssm #(
     wire config_complete=all_trained && tx_after_rx && post_count>=15;
     wire can_try_idle=!legacy && idle_retries!=8'hff;
     wire local_direct=ROOT_PORT && (hot_reset || link_disable);
+    wire loop_from_config=state==CFG_WIDTH_START &&
+        (next==LB_EIOS || next==LB_ENTRY || next==EQ0 || next==EQ1);
     // A bad Phase 2 result is reported once on the following RC_CONFIG.
     // The downstream port records the requested rate for software.
     always_ff @(posedge clk) begin
@@ -264,8 +266,6 @@ module pcie_ltssm #(
     wire [79:0] loop_ts1=last_ts[80*test_lane+:80];
     wire [2:0] common_loop=max_rate(loop_ts1[37:33] & rate_mask(MAX_GEN[2:0]));
     wire loop_detected=|loop_enhanced || (|loop_request && !(|(seen_ts1 & ~loop_request)));
-    wire loop_from_config=state==CFG_WIDTH_START &&
-        (next==LB_EIOS || next==LB_ENTRY || next==EQ0 || next==EQ1);
     assign loop_noise=state==LB_ACTIVE && loop_eq && loop_pattern ? present & ~active : '0;
     always_ff @(posedge clk) begin
         if (!rst_n || next==DET_QUIET) begin

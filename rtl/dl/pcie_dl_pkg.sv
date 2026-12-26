@@ -37,13 +37,17 @@ package pcie_dl_pkg;
     function automatic logic [31:0] ack_packet(input logic nak, input logic [11:0] seq);
         return {seq[7:0],4'b0,seq[11:8],8'b0,nak ? NAK : ACK};
     endfunction
-    function automatic logic [31:0] fc_packet(input logic [1:0] phase, cls,
-                                               input logic [7:0] h, input logic [11:0] d,
-                                               input logic scaled);
-        return {d[7:0],h[1:0],1'b0,scaled,d[11:8],1'b0,scaled,h[7:2],phase,cls,4'b0};
-    endfunction
     function automatic logic [2:0] scale_shift(input logic [1:0] encoding);
         return encoding==3 ? 4 : encoding==2 ? 2 : 0;
+    endfunction
+    function automatic logic [31:0] fc_packet(input logic [1:0] phase, cls,
+                                              input logic [11:0] headers, input logic [15:0] data,
+                                              input logic [1:0] hs, ds);
+        logic [7:0] h;
+        logic [11:0] d;
+        h=8'(headers>>scale_shift(hs));
+        d=12'(data>>scale_shift(ds));
+        return {d[7:0],h[1:0],ds,d[11:8],hs,h[7:2],phase,cls,4'b0};
     endfunction
 
     // Base 5.0 Table 2-3. No TLP Prefixes or Trusted Configuration Space.

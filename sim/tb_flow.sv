@@ -49,8 +49,14 @@ module tb_flow;
         repeat (4) @(negedge clk);
         consume=0;
         if (credit_ok!==3'b100) $fatal(1,"scaled exhaustion %b",credit_ok);
-        update(32'h02b08080);
-        if (!credit_ok[0]) $fatal(1,"scaled update");
+        // A change of scale is invalid even before a good UpdateFC in
+        // the same beat. Ignore the stale InitFC2 following both updates.
+        dllp_valid=7; dllp={32'h017080c0,32'h02b08080,32'h02a08080};
+        #1;
+        if (!fc_error) $fatal(1,"earlier scale fault lost");
+        @(negedge clk);
+        dllp_valid=0; #1;
+        if (!credit_ok[0] || fc_error) $fatal(1,"scaled update lost behind late InitFC2");
         dllp_valid=1; dllp[31:0]=32'h02a08080;
         #1;
         if (!fc_error) $fatal(1,"changed scale not caught");

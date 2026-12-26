@@ -37,6 +37,7 @@
 | v0.24.0 | 按端口角色预留读响应、双向整页读取和小型 BAR 边界检查 | [tb_requester](sim/tb_requester.sv)、[tb_completer](sim/tb_completer.sv)、[tb_controller](sim/tb_controller.sv) |
 | v0.25.0 | 主机端口独立的 MSI 和传统中断、PME 排队、带宽与均衡事件通知 | [tb_tl](sim/tb_tl.sv)、[tb_controller](sim/tb_controller.sv) |
 | v0.26.0 | L0 静默恢复、切速失败回退、接收锁定超时与通道号核对 | [tb_link](sim/tb_link.sv)、[tb_recovery](sim/tb_recovery.sv)、[tb_rewidth](sim/tb_rewidth.sv) |
+| v0.27.0 | 部分通道完成速率协商，按通道计数 TS2、选择预设与切速参数 | [tb_speed](sim/tb_speed.sv)、[tb_eq_cache](sim/tb_eq_cache.sv)、[tb_controller](sim/tb_controller.sv) |
 
 ## PIPE 参数
 

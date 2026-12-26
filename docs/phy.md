@@ -73,3 +73,18 @@ Gen3 数据奇偶错误以及裕量校验错误记录在 Lane Error Status。Gen
 - `tb_link SILENCE=1` 先发送超过 128 μs 的正常空闲数据和 SKP，再屏蔽 RP 的全部输入并同时置位 RxElecIdle。测试核对到期拍、两端恢复、LinkUp 保留和恢复后的双向数据。
 - `tb_recovery TIMING=1` 以 Gen3、32 位 PIPE 从 16 ns 计时周期中途重新开始等待，检查 4 ms、4680 UI 和 16000 UI 三个窗口。默认模式还验证从 Gen3 协商至 Gen1 失败后恢复到 Gen3。
 - `tb_rewidth FOREIGN=1` 在 ×4 的四条通道持续送入错误编号，检查 24 ms 后退回 Detect，且带宽状态保持不变。
+
+## 仅部分通道收到 TS2
+
+按 Base 5.0 §4.2.6.4.4，速率协商需要同一条通道的连续 8 个合格 TS2。普通 TS2 有一条通道满足即可。带预设的 EQ TS2 可以在所有已配置通道都合格后继续，或在首条通道合格后等满 1 ms。端口采用合格通道提供的速率、去加重或自主变化信息。没有收到新预设的通道从 P4 开始训练。
+
+发送计数从每条通道收到首个带变速请求的 TS2 开始。使用 8b/10b 时，至少发出 32 个，中途遇到 EIEOS 重新计数。使用 128b/130b 时，至少发出 128 个，允许插入 EIEOS。对端撤回变速请求后，返回 Idle 也要满足连续的发送条件。
+
+`tb_speed` 让通道 0 留下旧速率，通道 1 负责完成协商。`STRAY=1` 还让通道 0 提前发送 4 个请求，检查端口仍按通道 1 的起点等待。两类编码下都检查了标准 TS2 以及部分 EQ TS2 的 1 ms 窗口，核对均衡器分别采用 P4 和 P7 及其对应系数。`PARTIAL_LOCK=1` 覆盖 24 ms 后仅一条通道锁定的情况，`REJECT=1` 覆盖 Gen2 上对端撤回变速的情况。
+
+```powershell
+./sim/run.ps1 speed -Parameters @{START=3; TARGET=4; STRAY=1}
+./sim/run.ps1 speed -Parameters @{START=1; TARGET=5; EQ=1; STRAY=1}
+```
+
+在 `tb_controller` 中，`SEQUENTIAL=1 RETRY_EQ=1` 使模拟 PHY 在每个速率分别拒绝初次或前两次评估。测试核对进入各代 L0 时每条通道的评估次数和最终发送系数，覆盖 ×1 的 8 位接口、反接 ×2 的 16 位接口与反接 ×4 的 32 位接口。×4 同时进行单向预编码、包损坏和丢失 ACK 的故障注入。

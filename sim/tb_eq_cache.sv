@@ -2,7 +2,7 @@
 // final settings, including a reserved initial identifier and explicit FIR.
 module tb_eq_cache;
     import pcie_pkg::*;
-    bit clk, rst_n, ts2, speed_change, preset_exchange, restore_eq, restart_eq;
+    bit clk, rst_n, ts2, preset_valid, preset_exchange, restore_eq, restart_eq;
     bit [2:0] gen=1, proposed_gen;
     bit [5:0] state=DET_QUIET;
     bit [79:0] ts;
@@ -11,18 +11,18 @@ module tb_eq_cache;
     wire [11:0] trained_presets;
     always #5 clk=!clk;
     pcie_equalizer #(.ROOT_PORT(1)) lane(
-        .clk,.rst_n,.active(1'b1),.state,.gen,.proposed_gen,.pclk_rate(5'd3),.speed_change,
+        .clk,.rst_n,.active(1'b1),.state,.gen,.proposed_gen,.pclk_rate(5'd3),.preset_valid,
         .tx_precode(1'b0),.select_deemphasis(1'b1),.test_preset(4'd4),.trained_presets,
         .ts,.ts2,.run(4'd8),.eval_done(1'b0),.eval_good(1'b0),.deemph,.eq,
         .request_eq(1'b0),.preset_exchange,.restore_eq,.restart_eq);
     task automatic start_rate(input logic [2:0] g, input logic [3:0] hint,
                               input logic [17:0] expected);
-        state=RC_CONFIG; proposed_gen=g; speed_change=1; preset_exchange=1; ts2=1;
+        state=RC_CONFIG; proposed_gen=g; preset_valid=1; preset_exchange=1; ts2=1;
         ts=0;
         if (gen<3) ts[55:48]={1'b1,hint,3'b0};
         else ts[63:56]={1'b1,hint,3'b0};
         @(negedge clk);
-        state=RC_SPEED; gen=g; speed_change=0; preset_exchange=0; ts2=0; ts=0;
+        state=RC_SPEED; gen=g; preset_valid=0; preset_exchange=0; ts2=0; ts=0;
         @(negedge clk);
         state=EQ1;
         #1;
@@ -54,7 +54,14 @@ module tb_eq_cache;
         check_rate(3,4,{6'd8,6'd28,6'd4},{6'd0,6'd40,6'd0});
         check_rate(4,6,{6'd7,6'd30,6'd3},{6'd0,6'd35,6'd5});
         check_rate(5,15,{6'd5,6'd30,6'd5},{6'd0,6'd40,6'd0});
-        $display("PASS EQ cache: Gen3/4/5 preset, coefficients, reserved fallback and redo");
+        // An absent Lane cannot contribute the old hint to new training.
+        state=RC_LOCK; gen=4; @(negedge clk);
+        state=RC_CONFIG; ts2=1; ts[63:56]=8'hb8; @(negedge clk);
+        state=RC_SPEED; gen=5; ts2=0; @(negedge clk);
+        state=EQ1; #1;
+        if (eq[6:3]!=4 || deemph!=={6'd0,6'd40,6'd0} || trained_presets!==12'hf64)
+            $fatal(1,"unqualified lane reused stale preset");
+        $display("PASS EQ cache: Gen3/4/5 preset, coefficients, reserved and absent lanes, redo");
         $finish;
     end
 endmodule

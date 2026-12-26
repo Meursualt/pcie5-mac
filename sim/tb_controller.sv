@@ -151,14 +151,14 @@ module tb_controller #(
             localparam bit TUNE=j==(p==1 && REVERSE ? L-1 : 0);
             localparam int FAILS=RETRY_EQ && TUNE ? p+1 : 0;
             pipe_sideband #(.REJECT_EVALS(FAILS)) bus(
-                .clk,.rst_n,.m2p(m2p[j*8+:8]),.p2m(p2m[j*8+:8]));
+                .clk,.rst_n,.link_up(link[p]),.gen(gen[p]),.m2p(m2p[j*8+:8]),.p2m(p2m[j*8+:8]));
             if (RETRY_EQ && LOCAL_PRESENT[j]) begin : tuning
                 localparam logic [17:0] EXPECTED=!TUNE ? {6'd0,6'd40,6'd0} :
                     p==0 ? {6'd0,6'd35,6'd5} : {6'd0,6'd36,6'd4};
-                always @(posedge clk) if (l0[p] && gen[p]==5 &&
-                    (bus.evaluations!=FAILS+1 || bus.taps!==EXPECTED))
-                    $fatal(1,"p%0d lane%0d FOM count %0d taps %h expected %h",
-                        p,j,bus.evaluations,bus.taps,EXPECTED);
+                always @(posedge clk) if (l0[p] && gen[p]>=3 &&
+                    (bus.evaluations[gen[p]]!=FAILS+1 || bus.taps!==EXPECTED))
+                    $fatal(1,"p%0d lane%0d Gen%0d FOM count %0d taps %h expected %h",
+                        p,j,gen[p],bus.evaluations[gen[p]],bus.taps,EXPECTED);
             end
         end
         pcie_controller #(.LANES(L),.PIPE_WIDTH(W),.MAX_GEN(p==0 ? RP_MAX : EP_MAX),.PCLK_MIN_KHZ(FLOOR),

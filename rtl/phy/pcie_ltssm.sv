@@ -10,6 +10,7 @@ module pcie_ltssm #(
     input  logic retrain, link_disable, hot_reset, dl_active, recovery_req,
     input  logic received_dllp,
     output logic hold_dllp, preset_exchange, restore_eq, restart_eq,
+    output logic [LANES-1:0] fresh_preset,
     input  logic disable_bypass, auto_speed_disable, extended_sync, force_eq, select_deemphasis,
     input  logic enter_compliance, modified_compliance, compliance_sos,
     input  logic [3:0] compliance_preset,
@@ -77,13 +78,13 @@ module pcie_ltssm #(
     endfunction
 
     logic [5:0] next, exit_to, idle_target;
-    logic [LANES-1:0] present, exits, trained, got_idle, speed_seen, pre_seen;
+    logic [LANES-1:0] present, exits, trained, got_idle, preset_seen, pre_seen;
     logic [2:0] best_gen, stable_gen, change_to, rate_cap;
     logic changed_rate;
     logic speed_change, failed, need_eq, wait_gen1, received, idle_seen, retry_blocked;
     logic bypass, initial_speed, hot_confirmed, disabled_eios, disabled_idle;
-    logic pending_redo, limit_rates, use_initial, received_preset, directed_steps;
-    logic [LANES-1:0] fresh_preset, redo_peer, ec_nonzero;
+    logic pending_redo, limit_rates, use_initial, directed_steps;
+    logic [LANES-1:0] redo_peer, ec_nonzero;
     logic idle_sds;
     logic [LANES-1:0] accepts_bypass;
     logic [1:0] preamble;
@@ -109,10 +110,11 @@ module pcie_ltssm #(
     // A run is qualified per lane before any cross-lane reduction. This
     // allows the receivers to acquire symbol lock in different clock cycles.
     logic [LANES-1:0] poll_good, poll_cfg, offer, numbered, confirmed, complete;
-    logic [LANES-1:0] lock_ok, speed_peer, speed_cfg, ts_any, any_ts2, idle_ok;
+    logic [LANES-1:0] lock_ok, speed_peer, speed_cfg, idle_cfg, ts_any, any_ts2, idle_ok;
     logic [LANES-1:0] ec0,ec1,ec2,ec3, no_extend, pre_req, disable_scr;
     logic got_train, got_exit, got_skip, peer_disable, peer_reset, reset_pair, peer_config, saw_idle;
     logic lock_speed, lock_width;
+    logic [LANES-1:0] change_ts2;
     logic [LANES-1:0] peer_request;
     logic [1:0] retimer_flags;
     logic [2:0] peer_eq_request, seen_request;
@@ -146,7 +148,10 @@ module pcie_ltssm #(
             confirmed[i]=agree && n>=2 && (ROOT_PORT ? ts1 : ts2[i]);
             complete[i]=agree && all_eight && ts2[i];
             speed_peer[i]=all_eight && ts1 && change;
-            speed_cfg[i]=complete[i] && change;
+            change_ts2[i]=active[i] && agree && change && any_ts2[i];
+            speed_cfg[i]=change_ts2[i] && all_eight;
+            idle_cfg[i]=complete[i] && (state!=RC_CONFIG || !change ||
+                       (gen==1 && (!high_rate || t[37:34]==0)));
             lock_ok[i]=agree && all_eight && change==speed_change &&
                        (legacy || ts2[i] || t[49:48]==0);
             ec0[i]=agree && ts1 && all_eight && t[49:48]==0;
@@ -154,8 +159,8 @@ module pcie_ltssm #(
             ec2[i]=agree && ts1 && n>=2 && t[49:48]==2;
             ec3[i]=agree && ts1 && n>=2 && t[49:48]==3;
             no_extend[i]=!t[63];
-            pre_req[i]=complete[i] && (legacy ? t[55] && t[48] : t[63] && t[56]);
-            fresh_preset[i]=complete[i] && change && (legacy ? t[55] : t[63]);
+            fresh_preset[i]=speed_cfg[i] && (legacy ? t[55] : t[63]);
+            pre_req[i]=fresh_preset[i] && (legacy ? t[48] : t[56]);
             redo_peer[i]=ts1 && all_eight && change && t[55];
             ec_nonzero[i]=agree && ts1 && all_eight && !change && t[49:48]!=0;
             accepts_bypass[i]=t[47:46]==1 || t[47:46]==2;
@@ -211,11 +216,25 @@ module pcie_ltssm #(
     wire apply_cap=state==CFG_COMPLETE || state==RC_LOCK || state==RC_CONFIG || in_eq;
     wire [2:0] advertise=ROOT_PORT && apply_cap ? rate_cap : MAX_GEN[2:0];
     wire [4:0] tx_rates=rate_mask(advertise);
-    wire [2:0] agreed=max_rate(shared_rates & tx_rates);
     wire [LANES-1:0] needed=state==POLL_CONFIG || state==POLL_ACTIVE ? present : active;
     wire rx_first=state==POLL_ACTIVE ? |(ts_any & present) : |(any_ts2 & needed);
-    wire all_trained= &((trained | complete) | ~active);
-    wire speed_ok= &((speed_seen | speed_cfg) | ~active);
+    wire all_trained= &((trained | idle_cfg) | ~active);
+    // Section 4.2.6.4.4. Only a lane with eight matching speed TS2s
+    // supplies the rate and Autonomous Change / De-emphasis bits.
+    logic standard_seen;
+    logic [5:0] saved_offer;
+    logic [3:0] saved_lane;
+    logic [21:0] preset_deadline;
+    wire [LANES-1:0] speed_ready;
+    wire [LANES-1:0] presets=preset_seen | fresh_preset;
+    wire [LANES-1:0] standard=speed_cfg & ~fresh_preset;
+    wire select_offer=!standard_seen && (|standard || (!(|preset_seen) && |fresh_preset));
+    wire [3:0] source_lane=select_offer ? first(|standard ? standard : fresh_preset) : saved_lane;
+    wire [5:0] speed_offer=select_offer ? last_ts[80*source_lane+33+:6] : saved_offer;
+    wire [2:0] agreed=max_rate(speed_offer[4:0] & tx_rates);
+    wire speed_ok=|standard || standard_seen || &(presets | ~active) ||
+                  (|preset_seen && ticks>=preset_deadline);
+    wire speed_sent=|(speed_ready & (LANES'(1)<<source_lane));
     wire tx_after_rx=received && finished && sent==OS_TS2;
     wire all_idle= &((got_idle | idle_ok) | ~active);
     wire idle_complete=!idle_after_timeout && all_idle && idle_seen && sent_idle &&
@@ -258,7 +277,7 @@ module pcie_ltssm #(
             rate_cap<=speed_change || limit_rates ? proposed_gen : target_speed;
         if (state==L0) local_auto<=role_speed && !retrain && !directed_steps;
         if (state!=RC_EIOS && next==RC_EIOS)
-            speed_event<=negotiated_rate==gen ? 0 : !fallback && (local_auto || peer_auto) ? 2 : 1;
+            speed_event<=negotiated_rate==gen ? 0 : !fallback && (local_auto || speed_offer[5]) ? 2 : 1;
         if (state!=CFG_WIDTH_START && next==CFG_WIDTH_START) begin
             old_width<=link_width;
             width_repair<=state==RC_LOCK && exit_timeout;
@@ -301,7 +320,7 @@ module pcie_ltssm #(
             if (state==DET_QUIET || (ROOT_PORT && state==RC_CONFIG))
                 gen2_deemphasis<=select_deemphasis;
             else if (!ROOT_PORT && state==RC_CONFIG && speed_change && speed_ok)
-                gen2_deemphasis<=last_ts[80*lane_base+38];
+                gen2_deemphasis<=speed_offer[5];
             if (next==DET_QUIET || next==HOT_RESET || next==DISABLED || next==L2_IDLE ||
                 loop_from_config || next==LB_ENTRY)
                 enhanced_rx<=0;
@@ -394,6 +413,34 @@ module pcie_ltssm #(
         else begin
             if (got_eios) disabled_eios<=1;
             if (disabled_eios && &(rx_elec_idle | ~active)) disabled_idle<=1;
+        end
+    end
+
+    always_ff @(posedge clk) begin
+        if (!rst_n || state!=RC_CONFIG) begin
+            standard_seen<=0; preset_seen<=0; pre_seen<=0;
+        end else begin
+            if (|standard) standard_seen<=1;
+            if (select_offer) begin saved_lane<=source_lane; saved_offer<=speed_offer; end
+            if (!(|preset_seen) && |fresh_preset)
+                preset_deadline<=ticks+22'd62500+22'(prescale!=0);
+            preset_seen<=presets;
+            pre_seen<=pre_seen | pre_req;
+        end
+    end
+    // Start on the same Lane that qualifies the eight-TS2 offer. A
+    // short run on another Lane must not advance this Lane's response.
+    for (genvar i=0;i<LANES;i++) begin : response
+        logic started;
+        logic [6:0] sent_count;
+        assign speed_ready[i]=started && sent_count>=(legacy ? 31 : 127);
+        always_ff @(posedge clk) begin
+            if (!rst_n || state!=RC_CONFIG) begin started<=0; sent_count<=0; end
+            else begin
+                if (change_ts2[i]) started<=1;
+                if (legacy && finished && sent==OS_EIEOS) sent_count<=0;
+                else if (started && ts2_sent && !(&sent_count)) sent_count<=sent_count+1'b1;
+            end
         end
     end
 
@@ -492,10 +539,9 @@ module pcie_ltssm #(
             RC_CONFIG: begin
                 if (peer_config && ts2_sent && ts2_after_ts1>=15) next=CFG_WIDTH_START;
                 else if (speed_abort) next=RC_EIOS;
-                else if (speed_change && speed_ok && tx_after_rx &&
-                    post_count>=(legacy ? 31 : 127) && (gen>1 || agreed>1)) next=RC_EIOS;
-                else if (config_complete &&
-                         (!speed_change || (gen==1 && agreed==1))) next=RC_IDLE;
+                else if (speed_change && speed_ok && speed_sent && ts2_sent &&
+                         (gen>1 || agreed>1)) next=RC_EIOS;
+                else if (config_complete) next=RC_IDLE;
                 else if (ticks>=3000000) next=can_try_idle ? RC_IDLE : DET_QUIET;
             end
             RC_EIOS: if (finished && sent==OS_EIOS && (gen!=2 || count!=0)) next=RC_WAIT;
@@ -643,12 +689,12 @@ module pcie_ltssm #(
         if (!rst_n) begin
             state<=DET_QUIET;
             prescale<=0; ticks<=0; quiet<=0; count<=0; post_count<=0;
-            received<=0; idle_seen<=0; trained<=0; got_idle<=0; speed_seen<=0; pre_seen<=0;
+            received<=0; idle_seen<=0; trained<=0; got_idle<=0;
         end else begin
             state<=next;
             if (state!=next) begin
                 prescale<=0; ticks<=0; quiet<=0; count<=0; post_count<=0;
-                received<=0; trained<=0; got_idle<=0; speed_seen<=0; pre_seen<=0;
+                received<=0; trained<=0; got_idle<=0;
                 idle_seen<=(next==RC_WAIT && (idle_seen || got_eios)) ||
                            (next==RC_EIOS && got_eios);
             end else begin
@@ -668,11 +714,10 @@ module pcie_ltssm #(
                         post_count<=post_count+(legacy ? 11'(B) : 11'd16);
                 end else begin
                     if (rx_first) received<=1;
-                    if (received && sent_ts && !(&post_count)) post_count<=post_count+1'b1;
+                    if (state==RC_CONFIG && finished && sent==OS_EIEOS) post_count<=0;
+                    else if (received && sent_ts && !(&post_count)) post_count<=post_count+1'b1;
                     if (state==RC_EIOS && got_eios) idle_seen<=1;
-                    trained<=trained | complete;
-                    speed_seen<=speed_seen | speed_cfg;
-                    pre_seen<=pre_seen | pre_req;
+                    trained<=trained | idle_cfg;
                 end
             end
         end
@@ -693,7 +738,7 @@ module pcie_ltssm #(
             best_gen<=1; stable_gen<=1; proposed_gen<=1; change_to<=1;
             wait_gen1<=0; speed_change<=0; failed<=0; need_eq<=0;
             retry_blocked<=0; link_up<=0; disable_scramble<=0; tx_precode<=0;
-            pending_redo<=0; limit_rates<=0; use_initial<=0; received_preset<=0; directed_steps<=0;
+            pending_redo<=0; limit_rates<=0; use_initial<=0; directed_steps<=0;
             eq_done<=0; force_exit<=0; preamble<=0;
         end else if (next==DET_QUIET) begin
             if (state!=DET_QUIET) wait_gen1<=gen!=1;
@@ -701,7 +746,7 @@ module pcie_ltssm #(
             link_id<=LINK_NUMBER; reversed<=0; seed_index<=0;
             best_gen<=1; stable_gen<=1; proposed_gen<=1; change_to<=1;
             speed_change<=0; failed<=0; need_eq<=0; retry_blocked<=0;
-            pending_redo<=0; limit_rates<=0; use_initial<=0; received_preset<=0; directed_steps<=0;
+            pending_redo<=0; limit_rates<=0; use_initial<=0; directed_steps<=0;
             link_up<=0; disable_scramble<=0; tx_precode<=0;
             eq_done<=0; force_exit<=0; preamble<=0;
         end else begin
@@ -753,13 +798,11 @@ module pcie_ltssm #(
                     directed_steps<=ROOT_PORT && goal!=capped;
                 end
             end
-            if (state==RC_LOCK && |(speed_peer & active)) begin
+            if (state==RC_LOCK && (|(speed_peer & active) || (lock_speed && next==RC_CONFIG))) begin
                 speed_change<=1;
                 if (!ROOT_PORT) proposed_gen<=common;
                 if (!ROOT_PORT && |(redo_peer & active)) pending_redo<=1;
             end
-            if (state!=RC_CONFIG) received_preset<=0;
-            else if (|(fresh_preset & active)) received_preset<=1;
             if (next==L0) begin limit_rates<=0; pending_redo<=0; end
             if (next==CFG_WIDTH_START) begin
                 speed_change<=0;
@@ -774,10 +817,9 @@ module pcie_ltssm #(
                     speed_change<=0;
                     if (fallback) retry_blocked<=1;
                     use_initial<=!fallback && agreed>=3 &&
-                        (ROOT_PORT ? !eq_done[agreed-3] || pending_redo :
-                         received_preset || |(fresh_preset & active));
-                    if (!fallback && agreed==5 && (received_preset || |(fresh_preset & active)))
-                        tx_precode<=&((pre_seen | pre_req) | ~active);
+                        (ROOT_PORT ? !eq_done[agreed-3] || pending_redo : |presets);
+                    if (!fallback && agreed==5 && |presets)
+                        tx_precode<=&((pre_seen | pre_req) | ~presets);
                 end
             end
             if (state==RC_SPEED && next==RC_LOCK)

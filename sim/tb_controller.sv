@@ -2,7 +2,7 @@ module tb_controller #(
     parameter int N=1, RP_LANES=N, EP_LANES=N,
     parameter int CONNECTED=RP_LANES<EP_LANES ? RP_LANES : EP_LANES,
     parameter int W=32, G=5, FLOOR=62500, MANAGE=0, PAYLOAD=128,
-    parameter int RP_INVERT=0, EP_INVERT=0,
+    parameter int RP_INVERT=0, EP_INVERT=0, WRITE_COUNT=0,
     parameter bit LATE_INVERT=0, CHECK_HINTS=0, REMOTE_WAKE=0, PM_RESTART=0, WINDOW_GUARD=0,
     parameter int RP_MAX=G, EP_MAX=G, BOOT_SPEED=0, RP_CPL=64,
     parameter int F1=0, F2=0, F3=0, F4=0,
@@ -59,10 +59,17 @@ module tb_controller #(
     int bad_packets, bad_controls, naks, timeouts, replays, duplicates, accepted_writes;
     int blocked_writes;
     int full_writes[2];
+    int first_cycle[2], last_cycle[2], delivered[2];
     int interruptions;
     int root_vectors;
     bit [1:0] saw_control;
     int eq_entries[2];
+    function automatic logic [63:0] write_target(input int sender, index);
+        return (sender==0 ? BASE : 64'h42001000)+64'((index*PAYLOAD)%4096);
+    endfunction
+    function automatic logic [APP_W-1:0] write_data(input int sender, index);
+        for (int i=0;i<PAYLOAD/4;i++) write_data[32*i+:32]={sender[0],index[20:0],i[9:0]};
+    endfunction
     always #5 if (!stopped) clk=!clk;
     for (genvar p=0;p<2;p++) begin : port
         localparam int R=1-p, L=p==0 ? RP_LANES : EP_LANES;
@@ -285,6 +292,17 @@ module tb_controller #(
                     5: if ((62500<<pclk_rate)!=32000000/W) $fatal(1,"G5 clock");
                 endcase
             end
+            if (stage==22) begin
+                if (!l0[p] || !dl[p]) $fatal(1,"p%0d left L0 during writes",p);
+                if (req_valid[p] && req_ready[p] && !first_cycle[p]) first_cycle[p]=cycles;
+                if (mem_valid && mem_ready) begin
+                    if (!mem_write || mem_len!=PAYLOAD/4 || delivered[p]>=WRITE_COUNT ||
+                        mem_addr!==write_target(R,delivered[p]) || mem_wdata!==write_data(R,delivered[p]))
+                        $fatal(1,"p%0d write %0d order, address, length or data",p,delivered[p]);
+                    delivered[p]++;
+                    last_cycle[p]=cycles;
+                end
+            end
             if (mem_rsp_valid && mem_rsp_ready) mem_rsp_valid<=0;
             if (mem_valid && mem_ready) begin
                 if (stage==21 && mem_write) begin
@@ -338,6 +356,10 @@ module tb_controller #(
         do @(posedge clk); while (!req_ready[p]);
         if (req_error[p]) $fatal(1,"rejected op%0d address %h",op,addr);
         @(negedge clk); req_valid[p]=0; last_progress=cycles;
+    endtask
+    task automatic write_stream(input int sender);
+        for (int i=0;i<WRITE_COUNT;i++)
+            issue(sender,MWR,write_target(sender,i),PAYLOAD/4,write_data(sender,i));
     endtask
     task automatic receive_data(input int p, words,input bit last,input logic [APP_W-1:0] data,
                                 input int remaining=0);
@@ -508,6 +530,26 @@ module tb_controller #(
             join
             if (full_writes[0]!=1 || full_writes[1]!=1) $fatal(1,"write count");
             $display("PASS MPS %0d B: one write and one Completion per direction",PAYLOAD);
+            stage=4;
+        end
+        if (WRITE_COUNT>0) begin
+            // Both sources offer writes continuously. Count through
+            // acceptance of the last write at the remote memory port.
+            wait(!port[0].dut.outstanding && !port[1].dut.outstanding);
+            repeat(8) @(negedge clk);
+            stage=22;
+            fork
+                write_stream(0);
+                write_stream(1);
+            join
+            wait(delivered[0]==WRITE_COUNT && delivered[1]==WRITE_COUNT);
+            // A cumulative ACK can precede the remote memory commit.
+            do @(negedge clk); while (port[0].dut.outstanding || port[1].dut.outstanding ||
+                port[0].dut.rx_tlp_valid[0] || port[1].dut.rx_tlp_valid[0] ||
+                port[0].mem_valid || port[1].mem_valid);
+            $display("PASS posted traffic: Gen%0d x%0d W%0d PCLK %0d kHz, %0d bytes each, RP->EP %0d periods, EP->RP %0d periods",
+                     gen[0],width[0],W,62500<<port[0].pclk_rate,PAYLOAD*WRITE_COUNT,
+                     last_cycle[1]-first_cycle[0],last_cycle[0]-first_cycle[1]);
             stage=4;
         end
         if (STRESS) begin

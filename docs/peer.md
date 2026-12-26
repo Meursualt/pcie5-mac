@@ -161,6 +161,24 @@ python sim/peer.py --pipe --gen 5 --lanes 16 --root-port --invert --precode both
 | EP Gen5 ×16 直升，关闭预编码 | 普通 | 9 / 182 | 27423 | 24000 至 31000 |
 | RP Gen5 ×16 逐代均衡，动态预设和双向预编码 | 扩展 | 17 / 182 | 91407 | 80000 至 100000 |
 
+### 连续写入时的累计确认
+
+`--traffic` 在 PIPE 两端同时发起 96 笔单 DW 写入。参考端检查控制器发出的请求者 ID、地址、长度、字节使能和数据，每收到至少 4 笔就发送累计 ACK，收尾时确认剩下的包。反向流量按控制器通告的额度发送，待额度归还后再用三笔 128 B 读请求核对写入结果。
+
+确认时限从**最早尚未确认**的包的最后一个符号算到累计 ACK 的首个符号。按 Base 5.0 §3.6.3.1 表 3-7 至 3-9 选用当前速率、宽度和 128 B MPS 的上限。排除到期时已开始传输的 TLP 或 DLLP 占用的其余时间。重复确认已覆盖的序号，后续包仍按原来的起点计时。
+
+```sh
+python sim/peer.py --pipe --gen 2 --lanes 4 --reverse --invert --traffic
+python sim/peer.py --pipe --gen 3 --lanes 2 --root-port --traffic
+python sim/peer.py --pipe --gen 5 --lanes 16 --reverse --dynamic --traffic --precode both
+```
+
+| v0.70.0 受测端 | 累计 ACK | UpdateFC-P | 最长 ACK 等待 / 上限，单位为符号时间 |
+| --- | ---: | ---: | ---: |
+| EP Gen2 ×4 | 48 | 68 | 28 / 124 |
+| RP Gen3 ×2 | 59 | 76 | 37 / 224 |
+| EP Gen5 ×16 | 30 | 55 | 28 / 144 |
+
 ### 独立对端发起休眠和唤醒
 
 `--power` 单独执行 PCI-PM 流程。先写 PMCSR 请求 D3hot。受测端为 EP 时，参考端扣住配置写完成包的 ACK 约 2.5 μs，检查 EP 仍保持工作，再用 NAK 要求重发。受测端为 RP 时，参考端在收到三次 PM_Request_Ack 后继续保持逻辑空闲，逐个符号时间检查 RP 是否持续确认，随后才发 EIOS。

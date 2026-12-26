@@ -301,6 +301,7 @@ class PipeLink(Link):
     SKP, EIOS = 0x1c1c1cbc, 0x7c7c7cbc
     EXIT2 = bytes([0xbc] + [0xfc]*14 + [0x4a])
     IDLE = 1 << 160
+    BURST = 96
 
     def __init__(self, proc, gen):
         super().__init__(proc, gen)
@@ -315,6 +316,8 @@ class PipeLink(Link):
         self.pm_expected = None
         self.time = 0
         self.intervals = []
+        self.offering = False
+        self.ack_times = None
 
     def observe(self, ts):
         self.idles = 0
@@ -351,7 +354,12 @@ class PipeLink(Link):
             value = word & 0xffffffff | (word >> 34 & 15) << 32
             payload = [value]*self.lanes
         packed = sum(value << (36*i) for i, value in enumerate(payload))
+        if self.offering:
+            word |= 1 << 33 | command(1, self.remote_base+4*self.offer, 0xd7000000+self.offer)
         raw = self.exchange(word | packed << 164)
+        if self.offering and self.flags & 4:
+            self.offer += 1
+            self.offering = self.offer < self.BURST
         if self.power_check:
             assert self.flags & 0x11 == 0x11, "Link or DL dropped during PCI-PM"
             assert not self.flags & (1 << 21) or (self.flags >> 17) & 15 == 3, "early PCLK stop"
@@ -620,6 +628,8 @@ class PipeLink(Link):
                         self.tlp_start, self.tlp_end = self.frame_start, end
                     elif self.dllps[-1].type == D.ACK:
                         self.ack_seq, self.ack_start = self.dllps[-1].seq, self.frame_start
+                        if self.ack_times is not None:
+                            self.ack_times.append((self.ack_seq, self.ack_start))
             previous = value
 
     def data_word(self, data, keys=0, command=0):
@@ -663,6 +673,82 @@ class PipeLink(Link):
         for i in range(0, len(data), self.size):
             self.data_word(data[i:i+self.size], keys >> i, command)
         self.peer_end = self.time-(len(data)-end)//self.lanes
+
+    def traffic(self):
+        # Continuous single-DW writes from both sides. The DUT has
+        # eight posted credits. Our single initial grant covers its burst.
+        self.remote_base = 0x80000000 if self.root else 0x42001000
+        local_base = 0x41000000 if self.root else BASE
+        if self.root:
+            self.tick(1 << 41 | command(0, 0x20, 0x80008000))
+            self.tick(1 << 41 | command(0, 4, 6))
+        else:
+            self.cfg(0x10, BASE & 0xffffffff)
+            self.cfg(0x14, BASE >> 32)
+            self.cfg(4, 6)
+        self.until(lambda: self.limits == self.expected)
+        first, initial = self.seq, self.dut_seq
+        self.ack_times = []
+        self.intervals.clear()
+        ends = []
+        self.offer = 0
+        self.offering = True
+        consumed = 0
+        updates = len(self.dllps)
+        for _ in range(4096):
+            if len(self.tlps) >= 4 or self.tlps and not self.offering:
+                while self.tlps:
+                    seq, pkt = self.tlps.popleft()
+                    assert seq == self.dut_seq and pkt.fmt_type == T.MEM_WRITE
+                    assert pkt.requester_id == (ROOT if self.root else EP)
+                    assert pkt.address == self.remote_base+4*consumed
+                    assert pkt.length == 1 and pkt.first_be == 15 and pkt.last_be == 0
+                    assert pkt.data == (0xd7000000+consumed).to_bytes(4, "little")
+                    self.dut_seq += 1
+                    consumed += 1
+                self.control(Dllp.create_ack(self.dut_seq-1))
+            elif len(ends) < self.BURST and len(ends) < self.limits[D.UPDATE_FC_P][0]:
+                wr = Tlp()
+                wr.fmt_type, wr.requester_id = (T.MEM_WRITE, EP) if self.root else (T.MEM_WRITE_64, ROOT)
+                wr.set_addr_be_data(local_base+4*len(ends), (0x9a000000+len(ends)).to_bytes(4, "little"))
+                self.charge(wr)
+                self.send(frame(wr.pack(), self.seq, self.legacy))
+                ends.append(self.peer_end)
+                self.seq += 1
+            else:
+                self.tick()
+            if (consumed == self.BURST and len(ends) == self.BURST and self.ack_times and
+                    self.ack_times[-1][0] == self.seq-1 and self.limits == self.expected):
+                break
+        else:
+            raise TimeoutError(f"duplex stalled, accepted={self.offer} received={consumed}/{len(ends)}")
+        assert initial+consumed == self.dut_seq and self.writes == self.BURST and not self.offering
+        # First unacknowledged TLP in a group determines the deadline.
+        limit = (237, 128, 73, 67, 48)[self.lanes.bit_length()-1] + (0, 51, 96, 96, 96)[self.speed-1]
+        oldest = maximum = 0
+        for number, at in self.ack_times:
+            if number == (first+oldest-1) % 4096:
+                continue
+            assert oldest <= number-first < len(ends)
+            assert at >= ends[number-first]
+            delay = at-ends[oldest]
+            assert delay <= self.delay_limit(ends[oldest], limit), (oldest, number, delay, limit)
+            maximum = max(maximum, delay)
+            oldest = number-first+1
+        assert oldest == self.BURST
+        count = sum(d.type == D.UPDATE_FC_P for d in self.dllps[updates:])
+        print(f"PIPE traffic: {self.BURST} writes each, {len(self.ack_times)} cumulative ACKs, "
+              f"{count} UpdateFC-P, longest ACK {maximum}/{limit} symbol times")
+        self.ack_times = None
+        for i in range(0, self.BURST, 32):
+            read = Tlp()
+            read.fmt_type, read.requester_id = (T.MEM_READ, EP) if self.root else (T.MEM_READ_64, ROOT)
+            read.set_addr_be(local_base+4*i, 128)
+            self.request(read)
+            c = self.receive()
+            assert c.fmt_type == T.CPL_DATA and c.status == CplStatus.SC and c.byte_count == 128
+            assert c.data == b"".join((0x9a000000+n).to_bytes(4, "little") for n in range(i, i+32))
+        self.until(lambda: self.limits == self.expected)
 
     def pm_config(self, state):
         # Request a D-state change from either side of the PIPE model.
@@ -1374,11 +1460,14 @@ if __name__ == "__main__":
                         help="Gen5 precoding, specified from the DUT's viewpoint (default both)")
     parser.add_argument("--timing", choices=("normal", "extended"),
                         help="Measure ACK and replay delay at the PIPE boundary")
+    parser.add_argument("--traffic", action="store_true", help="Concurrent writes and cumulative ACK deadlines")
     parser.add_argument("--power", action="store_true", help="PCI-PM D3hot, L1 wake and L2/L3 Ready")
     parser.add_argument("--dynamic", action="store_true", help="Exercise per-lane PHY preset discovery")
     parser.add_argument("--reserved", action="store_true",
                         help="Send a reserved initial preset and a rejected adjustment to the Endpoint")
     args = parser.parse_args()
+    if args.traffic and (not args.pipe or args.power or args.timing):
+        parser.error("--traffic requires --pipe and runs separately from --timing or --power")
     if args.power and (not args.pipe or args.timing):
         parser.error("--power requires --pipe and runs separately from --timing")
     if args.timing and not args.pipe:
@@ -1422,12 +1511,16 @@ if __name__ == "__main__":
                 link.train(root, args.invert, args.direct, pre_tx, pre_rx, lanes)
                 for goal in range(5 if args.direct else 3, gen+1):
                     link.high_speed(goal)
+            if args.traffic:
+                link.grant[D.UPDATE_FC_P] = (link.BURST, link.BURST)
             link.initialize(initiate=pipe and gen >= 3 and not root)
             if pipe and gen >= 3:
                 link.cross_skip()
             if pipe and gen == 2:
                 link.speed_change()
-            if args.power:
+            if args.traffic:
+                link.traffic()
+            elif args.power:
                 link.power_exchange()
             else:
                 (root_port if root else endpoint)(link)
@@ -1444,7 +1537,8 @@ if __name__ == "__main__":
             watchdog.cancel()
             if proc.poll() is None:
                 proc.kill()
-    summary = ("D3hot, L1, D0, PME_Turn_Off/Ack and L2/L3 Ready" if args.power else
+    summary = ("continuous writes, readback and ACK latency" if args.traffic else
+               "D3hot, L1, D0, PME_Turn_Off/Ack and L2/L3 Ready" if args.power else
                "both replay directions, configuration, DMA")
     print(f"PASS Gen{gen} x{lanes} {'RP' if root else 'EP'}: {link.seq} peer TLPs, {link.dut_seq} DUT TLPs, "
           f"{summary}, "

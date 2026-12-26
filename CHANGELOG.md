@@ -4,6 +4,7 @@
 
 | 版本 | 已交付功能 | 对应的模块功能测试或说明 |
 | --- | --- | --- |
+| v0.70.0 | 双端连续写入计时，覆盖 Gen5 ×1 至 ×16 和三种包长，独立 PIPE 对端核对双向写入时的累计确认 | [controller](sim/tb_controller.sv)、[peer.py](sim/peer.py)、[周期与吞吐](docs/integration.md)、[确认时限](docs/peer.md) |
 | v0.69.0 | 修正 4 KiB 接收窗口靠近末尾的短包提取，核对有效字节及未用高位 | [framer_cut](sim/tb_framer_cut.sv)、[数据链路层](docs/data-link.md) |
 | v0.68.0 | 用时序归纳证明 4 槽发送缓存的接纳、累计确认、重放次序和存储内容保持 | [形式验证](formal/replay.sv)、[运行入口](formal/replay.ys) |
 | v0.67.0 | Gen5 ×2 单向断线，完整等待锁定超时，退速降宽并恢复至 Gen5 ×1，保留原有数据 | [controller](sim/tb_controller.sv)、[运行与结果](docs/integration.md) |

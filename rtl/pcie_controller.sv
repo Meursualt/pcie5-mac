@@ -9,6 +9,7 @@ module pcie_controller #(
     parameter int PIPE_WIDTH=32, PCLK_MIN_KHZ=62500, RETRY_DEPTH=16, RX_DEPTH=8,
     parameter int PCLK_GEN1_KHZ=0, PCLK_GEN2_KHZ=0, PCLK_GEN3_KHZ=0, PCLK_GEN4_KHZ=0,
     parameter bit HANDSHAKE_ALL_RATES=0,
+    parameter logic [3*LANES-1:0] GEN3_RX_HINTS='0,
     localparam int W=MAX_PAYLOAD*8, TLP_W=W+160, D=LANES*PIPE_WIDTH
 ) (
     input  logic clk, rst_n, enable, wake,
@@ -84,7 +85,8 @@ module pcie_controller #(
     wire [LANES-1:0] framing_lane;
     wire [LANES-1:0] first_parity_error, second_parity_error;
     wire [18*LANES-1:0] tx_deemph;
-    wire [12*LANES-1:0] peer_limits, trained_presets;
+    wire [12*LANES-1:0] peer_limits;
+    wire [15*LANES-1:0] trained_presets;
     wire [15*LANES-1:0] tx_margin_cmd, rx_margin_cmd;
     wire [16*LANES-1:0] margin_control, margin_status;
     wire [D-1:0] data_in, data_out;
@@ -133,6 +135,7 @@ module pcie_controller #(
     end
 
     pcie_phy #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.MAX_GEN(MAX_GEN),
+        .GEN3_RX_HINTS(GEN3_RX_HINTS),
         .PCLK_GEN1_KHZ(PCLK_GEN1_KHZ),.PCLK_GEN2_KHZ(PCLK_GEN2_KHZ),
         .PCLK_GEN3_KHZ(PCLK_GEN3_KHZ),.PCLK_GEN4_KHZ(PCLK_GEN4_KHZ),
         .HANDSHAKE_ALL_RATES(HANDSHAKE_ALL_RATES),

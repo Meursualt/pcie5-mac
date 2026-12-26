@@ -13,6 +13,7 @@
 | TAGS / CPL_DEPTH | 8 / 64 | 在途请求数与读返回缓冲容量，见[事务接口](transaction.md) |
 | RETRY_DEPTH / RX_DEPTH | 16 / 8 | 重传包与接收队列深度，取 2 次幂。见[流控限制](data-link.md) |
 | REQUEST_PRECODE | 0 | 置 1 时请求对端在 Gen5 使用预编码 |
+| GEN3_RX_HINTS | 全 0 | RP 对每条物理通道发送的 Gen3 接收预设提示，通道 0 占最低 3 位。值 0~6 依次表示 −6 至 −12 dB |
 | ROOT_ID | 0 | RP 的请求者总线、设备与功能号 |
 | VENDOR_ID / DEVICE_ID / CLASS_CODE | 1234h / 0005h / FF0000h | 示例标识及 EP 类代码。RP 的类代码固定为 060400h |
 

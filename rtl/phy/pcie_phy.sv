@@ -5,7 +5,8 @@ module pcie_phy #(
     parameter int PCLK_GEN1_KHZ=0, PCLK_GEN2_KHZ=0, PCLK_GEN3_KHZ=0, PCLK_GEN4_KHZ=0,
     parameter bit HANDSHAKE_ALL_RATES=0,
     parameter bit ROOT_PORT=0, REQUEST_PRECODE=0,
-    parameter logic [7:0] LINK_NUMBER=0, N_FTS=32
+    parameter logic [7:0] LINK_NUMBER=0, N_FTS=32,
+    parameter logic [3*LANES-1:0] GEN3_RX_HINTS='0
 ) (
     input  logic clk, rst_n, enable,
     input  logic [2:0] target_speed,
@@ -61,7 +62,7 @@ module pcie_phy #(
     output logic [1:0] enhanced_rx, bw_event,
     output logic gen2_deemphasis,
     output logic [1:0] retimers,
-    output logic [LANES*12-1:0] trained_presets,
+    output logic [LANES*15-1:0] trained_presets,
     output logic [4:0] link_width,
     output logic link_up, in_l0, reversed, tx_precode
 );
@@ -116,11 +117,12 @@ module pcie_phy #(
         if (LANES==1) assign lane_error[i]=local_error[i] || (active[i] && framing_lane[0]);
         else assign lane_error[i]=local_error[i] ||
             (active[i] && framing_lane[lane_id[8*i+:$clog2(LANES)]]);
-        pcie_equalizer #(.ROOT_PORT(ROOT_PORT),.REQUEST_PRECODE(REQUEST_PRECODE)) tuner(
+        pcie_equalizer #(.ROOT_PORT(ROOT_PORT),.REQUEST_PRECODE(REQUEST_PRECODE),
+            .GEN3_RX_HINT(GEN3_RX_HINTS[3*i+:3])) tuner(
             .clk,.rst_n,.state,.gen,.proposed_gen,.preset_valid(rates[7] && fresh_preset[i]),.active(active[i]),
             .select_deemphasis(gen2_deemphasis),.test_preset(test_preset[4*i+:4]),
             .setting_error(setting_error[i]),.request_eq,.preset_exchange,.restore_eq,.restart_eq,
-            .trained_presets(trained_presets[12*i+:12]),
+            .trained_presets(trained_presets[15*i+:15]),
             .pclk_rate(timer_pclk),.tx_precode,.ts(last_ts[80*i+:80]),.ts2(ts2[i]),.run(run[4*i+:4]),
             .eval_done(eval_done[i]),.eval_good(eval_good[i]),.eval_req(eval_req[i]),
             .accepted(eq_accepted[i]),.deemph(tx_deemph[18*i+:18]),

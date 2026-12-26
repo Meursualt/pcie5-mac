@@ -3,7 +3,7 @@ module tb_controller #(
     parameter int CONNECTED=RP_LANES<EP_LANES ? RP_LANES : EP_LANES,
     parameter int W=32, G=5, FLOOR=62500, MANAGE=0,
     parameter int RP_INVERT=0, EP_INVERT=0,
-    parameter bit LATE_INVERT=0,
+    parameter bit LATE_INVERT=0, CHECK_HINTS=0,
     parameter int RP_MAX=G, EP_MAX=G, BOOT_SPEED=0, RP_CPL=64,
     parameter int F1=0, F2=0, F3=0, F4=0,
     parameter bit ALL_RATES=0, EQ_REPAIR=0, SEQUENTIAL=0, FAULT=0, WIRE_ERRORS=0,
@@ -17,6 +17,7 @@ module tb_controller #(
     localparam int PINS=RP_LANES>EP_LANES ? RP_LANES : EP_LANES;
     localparam int D=PINS*W, B=D/8;
     localparam int BAD_LANE=CONNECTED>=4 ? 2 : CONNECTED-1;
+    localparam logic [47:0] HINTS=48'o0123456012345601;
     localparam logic [PINS-1:0] ATTACHED={PINS{1'b1}}>>(PINS-CONNECTED);
     localparam int SCALE=(32/W)*((F1>FLOOR ? F1 : FLOOR)/62500);
     localparam logic [63:0] BASE=64'h1_90000000;
@@ -193,6 +194,7 @@ module tb_controller #(
             end
         end
         pcie_controller #(.LANES(L),.PIPE_WIDTH(W),.MAX_GEN(p==0 ? RP_MAX : EP_MAX),.PCLK_MIN_KHZ(FLOOR),
+            .GEN3_RX_HINTS(p==0 && CHECK_HINTS ? HINTS[3*L-1:0] : {3*L{1'b0}}),
             .PCLK_GEN1_KHZ(F1),.PCLK_GEN2_KHZ(F2),.PCLK_GEN3_KHZ(F3),.PCLK_GEN4_KHZ(F4),
             .HANDSHAKE_ALL_RATES(ALL_RATES),
             .ROOT_PORT(p==0),.CPL_DEPTH(p==0 ? RP_CPL : 64),.REQUEST_PRECODE(p==0 ? RP_PRECODE : EP_PRECODE)) dut(
@@ -315,6 +317,34 @@ module tb_controller #(
         issue(0,wr ? CFG_WR : CFG_RD,addr,1,data);
         receive_data(0,!wr,1,wr ? 0 : data);
     endtask
+    task automatic enumerate_ep;
+        cfg(0,0,32'h00051234); cfg(0,4,32'h00100000);
+        cfg(0,12'h010,12); cfg(0,12'h014,0);
+        cfg(1,12'h010,'1); cfg(0,12'h010,32'hfffff00c);
+        cfg(1,12'h010,BASE[31:0]); cfg(1,12'h014,BASE[63:32]); cfg(1,4,6);
+        if (bar0[1]!==BASE || bdf[1]!==16'h0100) $fatal(1,"BAR or BDF");
+    endtask
+    task automatic lane_hints;
+        logic [31:0] expected;
+        int rp;
+        for (int i=0;i<RP_LANES;i+=2) begin
+            expected=0;
+            for (int j=0;j<2;j++) if (i+j<RP_LANES)
+                expected[16*j+:16]={1'b0,HINTS[3*(i+j)+:3],4'd4,8'h04};
+            csr_addr=12'h12c+2*i; #1;
+            if (csr_rdata[0]!==expected) $fatal(1,"RP Gen3 hint %h expected %h",csr_rdata[0],expected);
+        end
+        @(negedge clk);
+        for (int i=0;i<EP_LANES;i+=2) begin
+            expected=0;
+            for (int j=0;j<2;j++) if (i+j<EP_LANES) begin
+                rp=REVERSE ? EP_LANES-1-i-j : i+j;
+                expected[16*j+:16]=rp<CONNECTED && COMMON>=3 && (COMMON<5 || SEQUENTIAL) ?
+                    {1'b0,HINTS[3*rp+:3],4'd4,8'd0} : 16'h7f00;
+            end
+            cfg(0,12'h12c+2*i,expected);
+        end
+    endtask
     initial begin
         logic [1023:0] pattern;
         for (int i=0;i<32;i++) pattern[32*i+:32]=32'h01020304+32'h01010101*i;
@@ -334,9 +364,8 @@ module tb_controller #(
         stage=1;
         csr(12'h018,32'h00010100); csr(12'h024,32'h90019001);
         csr(12'h028,1); csr(12'h02c,1); csr(4,6);
-        cfg(0,0,32'h00051234); cfg(1,12'h010,'1); cfg(0,12'h010,32'hfffff00c);
-        cfg(1,12'h010,BASE[31:0]); cfg(1,12'h014,BASE[63:32]); cfg(1,4,6);
-        if (bar0[1]!==BASE || bdf[1]!==16'h0100) $fatal(1,"BAR or BDF");
+        enumerate_ep();
+        if (CHECK_HINTS) lane_hints();
         if (COMMON==2) cfg(0,12'h090,32'h00010000 | EP_MAX);
         if (EQ_CHANGE) begin
             csr_addr=COMMON==3 ? 12'h090 : COMMON==4 ? 12'h16c : 12'h1ac;

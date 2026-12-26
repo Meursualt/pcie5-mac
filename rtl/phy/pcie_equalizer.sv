@@ -4,7 +4,8 @@
 module pcie_equalizer #(
     parameter bit ROOT_PORT=0,
     parameter bit REQUEST_PRECODE=0,
-    parameter int ROUND_TRIP_NS=500
+    parameter int ROUND_TRIP_NS=500,
+    parameter logic [2:0] GEN3_RX_HINT=0
 ) (
     input  logic clk, rst_n, active,
     input  logic [5:0] state,
@@ -12,7 +13,7 @@ module pcie_equalizer #(
     input  logic [4:0] pclk_rate,
     input  logic preset_valid, tx_precode, select_deemphasis,
     input  logic [3:0] test_preset,
-    output logic [11:0] trained_presets,
+    output logic [14:0] trained_presets,
     input  logic [79:0] ts,
     input  logic ts2,
     input  logic [3:0] run,
@@ -24,6 +25,7 @@ module pcie_equalizer #(
     output logic [30:0] eq
 );
     import pcie_pkg::*;
+    if (ROOT_PORT && GEN3_RX_HINT==7) initial $fatal(1,"Reserved Gen3 Rx preset hint");
     localparam logic [5:0] FS=40, LF=12;
     function automatic logic [17:0] coeff(input logic [3:0] preset);
         logic [5:0] pre, post;
@@ -78,7 +80,7 @@ module pcie_equalizer #(
     always @* begin
         eq=0;
         if (state==RC_CONFIG && preset_exchange) begin
-            if (gen<3 && proposed_gen==3 && ROOT_PORT) eq[7:0]={1'b1,4'd4,3'b0};
+            if (gen<3 && proposed_gen==3 && ROOT_PORT) eq[7:0]={1'b1,4'd4,GEN3_RX_HINT};
             if (gen<3 && proposed_gen==5) eq[7:0]={1'b1,4'd4,2'b0,REQUEST_PRECODE};
             if ((gen==3 && proposed_gen==4) || (gen==4 && proposed_gen==5))
                 eq[15:8]={1'b1,4'd4,2'b0,REQUEST_PRECODE && proposed_gen==5};
@@ -99,7 +101,7 @@ module pcie_equalizer #(
             end
         end
         if (state==RC_LOCK && ROOT_PORT && preset_exchange) begin
-            if (gen<3) eq[7:0]={1'b1,4'd4,2'b0,REQUEST_PRECODE && proposed_gen==5};
+            if (gen<3) eq[7:0]={1'b1,4'd4,proposed_gen==3 ? GEN3_RX_HINT : {2'b0,REQUEST_PRECODE}};
             else eq[7]=1;
         end
         // The request rate uses the non-sequential encoding of Table 4-7.
@@ -112,7 +114,7 @@ module pcie_equalizer #(
         if (!rst_n) begin
             preset<=4; initial_preset<=4; trial<=4; setting<=coeff(4);
             loop_deemphasis<=0; compare_preset<=0; accepted_preset<=0; was_equalizing<=0;
-            trained_presets<='1;
+            trained_presets<={ROOT_PORT ? GEN3_RX_HINT : 3'b111,12'hfff};
             eval_req<=0; accepted<=0; age<=0; reject<=0; peer_limits<=0;
         end else begin
             was_equalizing<=state>=EQ0 && state<=EQ3;
@@ -141,11 +143,12 @@ module pcie_equalizer #(
                 ts[49:48]==(ROOT_PORT ? 2 : 3) && supported)
                 setting<=ts[55] ? coeff(requested) : {post,main,pre};
             if (state==RC_LOCK) initial_preset<=4;
-            if (state==RC_CONFIG && preset_valid) begin
+            if (state==RC_CONFIG && preset_valid && proposed_gen>=3 && (!ROOT_PORT || proposed_gen>3)) begin
                 // Reserved presets use P4 coefficients but keep the
                 // received identifier in TS1 (Base 5.0, section 4.2.3).
                 initial_preset<=hint[6:3];
-                if (proposed_gen>=3) trained_presets[4*(proposed_gen-3)+:4]<=hint[6:3];
+                trained_presets[4*(proposed_gen-3)+:4]<=hint[6:3];
+                if (gen<3 && proposed_gen==3) trained_presets[14:12]<=hint[2:0];
             end
             if (state==RC_SPEED) begin
                 if (restore_eq) {preset,setting}<=saved[gen-3];

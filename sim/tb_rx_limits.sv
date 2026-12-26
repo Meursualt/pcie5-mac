@@ -46,7 +46,7 @@ module tb_rx_limits;
         .tx_precode(1'b0),.feature_valid(1'b0),.eq_status(12'hfff),.retimers(2'b0),
         .remote_features(23'd0),.lane_error(1'b0),.eq_event(3'd0),.enhanced_rx(2'd0),.bw_event(2'd0),
         .gen2_deemphasis(1'b0),.parity_error(1'b0),.first_parity_error(1'b0),
-        .second_parity_error(1'b0),.trained_presets(12'h444),.margin_status(16'h9c38),
+        .second_parity_error(1'b0),.trained_presets(15'h0444),.margin_status(16'h9c38),
         .correctable(bad_tlp),.fatal_error(malformed_tlp),.tx_ready(3'b111),.rx_tlp_valid,.rx_ready,
         .rx_tlp,.rx_dwords,.csr_write,.csr_addr,.csr_be(4'hf),.csr_wdata(32'd6),.csr_rdata,
         .req_valid(1'b0),.req_op(3'b0),.req_addr(64'd0),.req_target(16'd0),.req_cookie(16'd0),

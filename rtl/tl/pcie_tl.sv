@@ -20,7 +20,7 @@ module pcie_tl #(
     input  logic [22:0] remote_features,
     input  logic [LANES-1:0] lane_error, parity_error,
     input  logic [LANES-1:0] first_parity_error, second_parity_error,
-    input  logic [LANES*12-1:0] trained_presets,
+    input  logic [LANES*15-1:0] trained_presets,
     input  logic [LANES*16-1:0] margin_status,
     output logic [LANES*16-1:0] margin_control,
     input  logic correctable, fatal_error,

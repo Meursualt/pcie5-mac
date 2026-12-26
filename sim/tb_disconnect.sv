@@ -21,7 +21,7 @@ module loss_scenario #(parameter bit ROOT=0) (input logic clk, output logic done
         .feature_valid(1'b0),.eq_status(12'd0),.retimers(2'd0),.remote_features(23'd0),
         .eq_event(3'd0),.enhanced_rx(2'd0),.bw_event(2'd0),.gen2_deemphasis(1'b0),
         .lane_error(1'b0),.parity_error(1'b0),.first_parity_error(1'b0),.second_parity_error(1'b0),
-        .trained_presets(12'h444),.margin_status(16'h0),
+        .trained_presets(15'h0444),.margin_status(16'h0),
         .correctable(1'b0),.fatal_error(1'b0),.target_speed,.tx_valid,.tx_ready({3{up}}),.tx_tlp(tx),
         .rx_tlp_valid(rx_valid),.rx_ready,.rx_tlp(rx),.rx_dwords({11'd0,11'd4,11'd0}),
         .csr_write(write),.csr_addr(addr),.csr_be(4'hf),.csr_wdata(wdata),.csr_rdata(rdata),

@@ -25,7 +25,7 @@ module pcie_config #(
     input  logic [1:0] retimers,
     input  logic [LANES-1:0] lane_error, parity_error,
     input  logic [LANES-1:0] first_parity_error, second_parity_error,
-    input  logic [LANES*12-1:0] trained_presets,
+    input  logic [LANES*15-1:0] trained_presets,
     input  logic feature_valid, transactions_pending,
     input  logic [22:0] remote_features,
     input  logic [3:0] errors,
@@ -197,12 +197,12 @@ module pcie_config #(
             default: begin
                 for (int i=0;i<LANES;i++) begin
                     if (MAX_GEN>=3 && offset==12'h12c+12'(4*(i/2)))
-                        rdata[(i%2)*16+:16]=ROOT_PORT ? 16'h0404 :
-                            {4'b0,trained_presets[12*i+:4],8'b0};
+                        rdata[(i%2)*16+:16]={1'b0,trained_presets[15*i+12+:3],
+                            ROOT_PORT ? 4'd4 : trained_presets[15*i+:4],ROOT_PORT ? 8'h04 : 8'h00};
                     if (MAX_GEN>=4 && offset==12'h180+12'(4*(i/4)))
-                        rdata[(i%4)*8+:8]=ROOT_PORT ? 8'h44 : {trained_presets[12*i+4+:4],4'b0};
+                        rdata[(i%4)*8+:8]=ROOT_PORT ? 8'h44 : {trained_presets[15*i+4+:4],4'b0};
                     if (MAX_GEN>=5 && offset==12'h1c0+12'(4*(i/4)))
-                        rdata[(i%4)*8+:8]=ROOT_PORT ? 8'h44 : {trained_presets[12*i+8+:4],4'b0};
+                        rdata[(i%4)*8+:8]=ROOT_PORT ? 8'h44 : {trained_presets[15*i+8+:4],4'b0};
                     if (MAX_GEN>=4 && offset==12'h1e8+12'(4*i))
                         rdata={margin_status[i*16+:16],margin_control[i*16+:16]};
                 end

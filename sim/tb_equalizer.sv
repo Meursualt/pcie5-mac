@@ -6,7 +6,7 @@ module tb_equalizer;
     wire eval_req, accepted;
     wire [17:0] deemph;
     wire [11:0] peer_limits;
-    wire [11:0] trained_presets;
+    wire [14:0] trained_presets;
     wire [30:0] eq;
     always #1 clk=!clk;
 

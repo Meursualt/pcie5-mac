@@ -1,6 +1,6 @@
 // A Python link partner sends one little-endian x1 PIPE data word per
 // clock. Select the full controller or its post-descrambler boundary.
-module tb_peer #(parameter bit ROOT_PORT=0, PIPE=0);
+module tb_peer #(parameter bit ROOT_PORT=0, PIPE=0, PRECODE=0);
     timeunit 1ps;
     timeprecision 1ps;
     import pcie_pkg::*;
@@ -110,7 +110,8 @@ module tb_peer #(parameter bit ROOT_PORT=0, PIPE=0);
             if (bus.taps!=={6'd0,6'd35,6'd5} || bus.evaluations[trained_gen]!=1)
                 $fatal(1,"P6 or receiver evaluation missing, taps=%h",bus.taps);
         end
-        pcie_controller #(.LANES(1),.MAX_PAYLOAD(512),.ROOT_PORT(ROOT_PORT),.ROOT_ID(16'h0008)) dut(
+        pcie_controller #(.LANES(1),.MAX_PAYLOAD(512),.ROOT_PORT(ROOT_PORT),
+            .REQUEST_PRECODE(PRECODE),.ROOT_ID(16'h0008)) dut(
             .clk,.rst_n,.enable(1'b1),.wake(1'b0),.phy_status,.rx_status,
             .rx_elec_idle(stimulus[160]),.rx_valid(!stimulus[160] && power_down==0),
             .rx_data_valid(!stimulus[161]),.rx_start_block(|stimulus[163:162]),.rx_header(stimulus[163:162]),

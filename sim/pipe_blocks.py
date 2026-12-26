@@ -3,10 +3,14 @@
 
 class BlockCodec:
     SEED = 0x1dbfbc  # Lane 0
-    SDS = b"\xe1" + b"\x55"*15
 
-    def __init__(self, speed):
+    def __init__(self, speed, precode):
         self.speed = speed
+        self.precode = speed == 5 and precode
+        self.previous = 1
+        self.position = 0
+        self.sds_pattern = b"\xe1" + bytes([0x87 if speed == 5 else 0x55])*15
+        self.skp = 0x99 if speed == 5 else 0xaa
         run = 1 << (speed-3)
         self.idle_exit = (bytes(run) + b"\xff"*run)*(8//run)
         self.register = self.SEED
@@ -28,10 +32,27 @@ class BlockCodec:
             result.append(byte)
         return result
 
+    def line(self, value, width, receive):
+        # §4.2.2.5. Encode with prefix XOR in powers of two, decode from
+        # adjacent wire bits. Bit 0 is always first on the wire.
+        if not self.precode:
+            return value
+        if receive:
+            result = value ^ (value << 1 | self.previous)
+            self.previous = value >> (width-1)
+        else:
+            result = value ^ self.previous
+            shift = 1
+            while shift < width:
+                result ^= result << shift
+                shift *= 2
+            self.previous = (result >> (width-1)) & 1
+        return result & ((1 << width)-1)
+
     def train(self, packet, receive=False):
         identifier = {0x1e: 0x4a, 0x2d: 0x45}[packet[0]]
         mask = self.mask(16)
-        mask[0] = 0
+        self.previous = 1
         result = bytearray()
         for i, byte in enumerate(packet):
             if i == 12:
@@ -39,13 +60,16 @@ class BlockCodec:
                 # which, if any, of 14 and 15 bypass scrambling.
                 tail = (0x20, 0x08) if self.balance > 0 else (0xdf, 0xf7)
                 disparity = abs(self.balance)
-            value = byte ^ mask[i]
+            value = byte
             if i >= 14 and disparity > (31 if i == 14 else 15):
                 if receive:
                     assert byte == tail[i-14], ("DC balance", i, packet.hex())
                     value = identifier
                 else:
                     value = tail[i-14]
+            elif i:
+                value = (self.line(byte, 8, True) ^ mask[i] if receive
+                         else self.line(byte ^ mask[i], 8, False))
             result.append(value)
             wire = byte if receive else value
             self.balance = min(511, max(-511, self.balance + 2*wire.bit_count()-8))
@@ -62,13 +86,17 @@ class BlockCodec:
     def sds(self):
         self.mask(16)
         self.parity = 0
-        return self.SDS
+        return self.sds_pattern
 
     def word(self, data, receive=False):
-        result = data ^ int.from_bytes(self.mask(4), "little")
-        self.parity ^= (data if receive else result).bit_count() & 1
+        if not self.position:
+            self.previous = 1
+        self.position = (self.position+1) % 4
+        mask = int.from_bytes(self.mask(4), "little")
+        scrambled = self.line(data, 32, True) if receive else data ^ mask
+        self.parity ^= scrambled.bit_count() & 1
         self.data = True
-        return result
+        return scrambled ^ mask if receive else self.line(scrambled, 32, False)
 
     def skip(self, control=False):
         upper = self.parity if self.data else 1 ^ (self.register >> 22)
@@ -80,4 +108,4 @@ class BlockCodec:
             tail = b"\xe1" + (upper << 23 | self.register).to_bytes(3, "big")
         if control or self.speed == 3:
             self.parity = 0
-        return b"\xaa"*12 + tail
+        return bytes([self.skp])*12 + tail

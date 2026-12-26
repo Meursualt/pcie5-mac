@@ -4,6 +4,7 @@
 
 | 版本 | 已交付功能 | 对应的模块功能测试或说明 |
 | --- | --- | --- |
+| v0.49.0 | 独立 Gen5 ×1 PIPE 对端，直升和逐级均衡、四种收发预编码组合、成对 EIEOS | [peer.py](sim/peer.py)、[pipe_blocks.py](sim/pipe_blocks.py)、[tb_peer](sim/tb_peer.sv) |
 | v0.48.0 | 独立 Gen4 ×1 分级升速、标准和控制 SKP、带 PCLK 换钟的空闲时间 | [peer.py](sim/peer.py)、[pipe_blocks.py](sim/pipe_blocks.py)、[tb_peer](sim/tb_peer.sv) |
 | v0.47.0 | 独立 Gen3 ×1 PIPE 对端，P6 均衡、加扰、SKP、配置动态编号及双向传输 | [peer.py](sim/peer.py)、[pipe_blocks.py](sim/pipe_blocks.py)、[tb_peer](sim/tb_peer.sv) |
 | v0.46.0 | 独立 Gen2 ×1 PIPE 对端，核对升速、空闲时长与训练序列 | [peer.py](sim/peer.py)、[tb_peer](sim/tb_peer.sv) |

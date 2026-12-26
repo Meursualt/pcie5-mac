@@ -85,4 +85,17 @@ python sim/peer.py --pipe --gen 4 --root-port
 
 检查 Control SKP 后立即发送 SDS，数据流内标准和控制 SKP 交替。按 §4.2.7.2 在标准 SKP 后继续累积奇偶位，控制 SKP 后清零。参考端核对 No Command 的载荷、CRC 和奇偶位。设备端另读 Gen4 均衡与本地奇偶错误寄存器，双方分别发出 26 和 24 个新 TLP，Non-Posted 累计通告值为 28 和 17。
 
+### Gen5 升速与独立方向的预编码
+
+```sh
+python sim/peer.py --pipe --gen 5 --direct --invert
+python sim/peer.py --pipe --gen 5 --root-port --direct --precode tx
+python sim/peer.py --pipe --gen 5 --precode rx
+python sim/peer.py --pipe --gen 5 --root-port --invert --precode off
+```
+
+默认依次进行 Gen3、Gen4 和 Gen5 均衡。`--direct` 在 Polling 和 Configuration 通告最高速率均衡旁路，从 Gen1 直接升到 Gen5，只在 32 GT/s 执行均衡。两种路径都在 1 GHz PCLK 上完成 Gen5 训练，测得切入 Gen5 时的共同空闲为 802 ns。
+
+`--precode` 从受测控制器看方向，`tx` 仅发送端开启，`rx` 仅接收端要求对端开启，`both` 两者开启，`off` 全关。Gen5 PIPE 默认 `both`。参考端独立检查 EQ TS2 的请求位、TS1 的发送状态、每块起点的前一位和实际收发字节。校验成对的 EIEOS 以及 32 GT/s 的 SDS 和 SKP 标识。接入 EP 时还读取 32 GT/s 状态和通道均衡寄存器，双方分别发出 28 和 26 个新 TLP，Non-Posted 累计通告值为 30 和 17。
+
 真实电气参数与互操作仍需硬件验收。Gen1 和 Gen2 PIPE 采用 8b/10b 编解码之后的符号，多通道的训练与均衡见[双端 PIPE 场景](integration.md)。

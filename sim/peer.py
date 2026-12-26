@@ -286,8 +286,13 @@ class PipeLink(Link):
         self.idles = 0
         assert ts[3] and ts[4] & 2 and ts[7] in (self.TS1, self.TS2), ts.hex()
         assert ts[7:] == bytes([ts[7]])*9 and (ts[6] == ts[7] or ts[6] & 0x80)
-        if self.recovery and self.goal == 3 and self.root and ts[7] == self.TS2:
-            assert ts[6] == 0xa0, ts.hex()
+        if self.direct and not self.recovery:
+            assert ts[5] >> 6 == 1 and ts[4] & 32, ts.hex()
+        if self.recovery and ts[7] == self.TS2:
+            if self.goal == 3 and self.root:
+                assert ts[6] == 0xa0, ts.hex()
+            if self.goal == 5:
+                assert ts[6] == 0xa0 | self.pre_rx, ts.hex()
         self.record(ts)
         self.rx.reset(15)
 
@@ -314,6 +319,7 @@ class PipeLink(Link):
         self.detects += bool(self.flags & 0x20)
         if self.flags & 0x80:
             assert not self.partial_ts
+            assert self.speed != 5 or not self.exits % 2, "idle inside Gen5 EIEOSQ"
             self.last = None
             return
         if self.speed >= 3:
@@ -377,8 +383,13 @@ class PipeLink(Link):
         self.skip()
         keys = 1 | (link == self.PAD) << 1 | (lane == self.PAD) << 2
         rates = self.rates(identifier, change)
-        preset = 0xa0 if change and self.goal == 3 and not self.root else identifier
-        block = bytes([0xbc, link, lane, 32, rates, 0, preset] + [identifier]*9)
+        preset = identifier
+        if change and self.goal >= 3 and not self.root:
+            preset = 0xa0
+        if change and self.goal == 5 and identifier == self.TS2:
+            preset = 0xa0 | self.pre_tx
+        ctrl = 0x40 if self.direct and not self.recovery else 0
+        block = bytes([0xbc, link, lane, 32, rates, ctrl, preset] + [identifier]*9)
         self.ordered(block, keys)
 
     def respond(self, outbound, expected, count=2):
@@ -388,8 +399,9 @@ class PipeLink(Link):
             self.ts(*outbound)
         raise TimeoutError(f"expected TS {expected}, received {self.counts}")
 
-    def train(self, root, invert):
+    def train(self, root, invert, direct, pre_tx, pre_rx):
         self.root, self.invert, self.corrected = root, invert, False
+        self.direct, self.pre_tx, self.pre_rx = direct, pre_tx, pre_rx
         for _ in range(8):
             self.wire(self.IDLE)
         poll = self.TS1, self.PAD, self.PAD, 0
@@ -554,9 +566,11 @@ class BlockLink(PipeLink):
     def receive_block(self, raw):
         assert not self.stream or self.ended
         if self.ended:
-            assert raw[0] in (0x00, 0x66, 0xaa), raw.hex()
+            assert raw[0] in (0x00, 0x66, self.decoder.skp), raw.hex()
+        if self.speed == 5 and self.exits % 2:
+            assert raw == self.decoder.idle_exit, "Gen5 EIEOSQ interrupted"
         if self.control_seen:
-            assert raw == self.decoder.SDS, "Control SKP must immediately precede SDS"
+            assert raw == self.decoder.sds_pattern, "Control SKP must immediately precede SDS"
         if raw == self.decoder.idle_exit:
             self.decoder.exit()
             self.stream = self.ended = False
@@ -566,12 +580,12 @@ class BlockLink(PipeLink):
         elif raw == b"\x66"*16:
             assert not self.stream
             self.eios += 1
-        elif raw == self.decoder.SDS:
+        elif raw == self.decoder.sds_pattern:
             assert not self.stream and (self.speed == 3 or self.control_seen)
             self.control_seen = False
             self.decoder.sds()
             self.stream = self.sds_seen = True
-        elif raw[0] == 0xaa:
+        elif raw[0] == self.decoder.skp:
             control = self.speed >= 4 and (bool(self.stream_skips % 2) if self.stream else raw[12] == 0x78)
             assert raw == self.decoder.skip(control), raw.hex()
             if self.stream:
@@ -587,6 +601,7 @@ class BlockLink(PipeLink):
             if raw[0] == 0x1e:
                 assert ts[10:] == bytes([self.TS1])*6
                 assert int.from_bytes(ts[6:10], "little").bit_count() % 2 == 0
+                assert bool(ts[7] & 0x40) == self.decoder.precode, ts.hex()
                 ec = ts[6] & 3
                 self.phase_count[ec] += 1
                 if ec == 0 and not self.phase_count[1]:
@@ -597,7 +612,7 @@ class BlockLink(PipeLink):
                     assert ts[6] >> 3 & 15 == 4
                     self.saw_request = True
             else:
-                preset = 0xa0 if ts[4] & 0x80 else self.TS2
+                preset = 0xa0 | (self.pre_rx and self.goal == 5) if ts[4] & 0x80 else self.TS2
                 assert ts[6] == 0 and ts[7] == preset and ts[8:] == bytes([self.TS2])*8, ts.hex()
                 if self.sending_cfg and not self.best_ts2:
                     self.ts_interval = 0
@@ -648,7 +663,8 @@ class BlockLink(PipeLink):
             self.data_word(word)
 
     def exit_sequence(self):
-        self.block(self.encoder.exit())
+        for _ in range(2 if self.speed == 5 else 1):
+            self.block(self.encoder.exit())
         self.ts_interval = 0
 
     def ts(self, identifier, link, lane, change, ec=0, request=False):
@@ -668,11 +684,13 @@ class BlockLink(PipeLink):
             if change and not self.root:
                 data[6] |= 0x80
             data[7:10] = bytes([40, 12, 0] if ec == 1 else [0, 40, 0])
+            if self.encoder.precode:
+                data[7] |= 0x40
             data[9] |= (int.from_bytes(data[6:10], "little").bit_count() & 1) << 7
         else:
             data[6] = 0
             if change:
-                data[7] = 0xa0
+                data[7] = 0xa0 | (self.pre_tx and self.goal == 5)
         self.ts_interval += 1
         self.block(self.encoder.train(data))
 
@@ -690,7 +708,7 @@ class BlockLink(PipeLink):
         for _ in range(64 << (self.speed-3)):
             self.ts(self.TS1, self.number, 0, 0, ec=phase, request=True)
         assert self.consecutive >= 2 and self.identity[2] & 3 == phase
-        assert self.identity[2] >> 3 & 15 == 6 and self.identity[3:5] == bytes([5, 35])
+        assert self.identity[2] >> 3 & 15 == 6 and (self.identity[3] & 63, self.identity[4]) == (5, 35)
         assert self.identity[5] & 0x7f == 0
 
     def reset_blocks(self):
@@ -700,7 +718,8 @@ class BlockLink(PipeLink):
         self.stream = self.tx_stream = self.ended = self.sending_cfg = self.saw_request = False
         self.phase_count = [0]*4
         self.next_skip = 372*4
-        self.encoder, self.decoder = BlockCodec(self.speed), BlockCodec(self.speed)
+        self.encoder = BlockCodec(self.speed, self.pre_rx)
+        self.decoder = BlockCodec(self.speed, self.pre_tx)
 
     def high_speed(self, goal):
         self.goal = goal
@@ -739,7 +758,8 @@ class BlockLink(PipeLink):
             assert not self.dllps, "Upstream DLLP before first Downstream DLLP"
         self.recovery = False
         print(f"PIPE Gen{self.speed}: EQ P6 accepted, EC counts {self.phase_count}, "
-              f"{self.exits} EIEOS, SDS and data")
+              f"{self.exits} EIEOS, SDS and data, DUT precoding "
+              f"TX={int(self.decoder.precode)} RX={int(self.encoder.precode)}")
 
     def cross_skip(self):
         count = 1 if self.speed == 3 else 2
@@ -761,11 +781,16 @@ def check_ur(c, read, target, offset, count):
 def endpoint(link):
     assert link.cfg(0, first=True) == 0x00051234
     if isinstance(link, BlockLink):
-        assert link.cfg(0x90) >> 17 & 15 == 15
+        lower = 0 if link.direct else 15
+        assert link.cfg(0x90) >> 17 & 15 == lower
         assert link.cfg(0x70) >> 16 & 0x3ff == 16 + link.speed
         if link.speed >= 4:
-            assert link.cfg(0x16c) & 31 == 15
+            assert link.cfg(0x16c) & 31 == lower
             assert link.cfg(0x170) == 0
+        if link.speed == 5:
+            status = 15 | link.direct << 6 | link.pre_tx << 8 | link.pre_rx << 9
+            assert link.cfg(0x1ac) == status
+            assert link.cfg(0x1c0) & 255 == 0x40
     # The first Type 0 write assigns the bus number. Subsequent writes
     # can renumber the bus, including while the Link remains in L0.
     temporary = PcieId(7, 0, 0)
@@ -909,20 +934,25 @@ if __name__ == "__main__":
     parser.add_argument("--root-port", action="store_true")
     parser.add_argument("--pipe", action="store_true", help="Use a physical x1 PIPE peer with the full RTL")
     parser.add_argument("--invert", action="store_true", help="Swap the incoming pair during PIPE training")
+    parser.add_argument("--direct", action="store_true", help="Negotiate Gen1 to Gen5 equalization bypass")
+    parser.add_argument("--precode", choices=("off", "tx", "rx", "both"),
+                        help="Gen5 precoding, specified from the DUT's viewpoint (default both)")
     args = parser.parse_args()
     if args.invert and not args.pipe:
         parser.error("--invert requires --pipe")
     gen, root, pipe = args.gen or (1 if args.pipe else 5), int(args.root_port), int(args.pipe)
-    if pipe and gen > 4:
-        parser.error("The PIPE partner supports Gen1 to Gen4")
+    if (args.direct or args.precode) and not (pipe and gen == 5):
+        parser.error("--direct and --precode require --pipe --gen 5")
+    mode = args.precode or ("both" if pipe and gen == 5 else "off")
+    pre_tx, pre_rx = int(mode in ("tx", "both")), int(mode in ("rx", "both"))
     os.chdir(Path(__file__).resolve().parents[1])
     if os.name == "nt":
         subprocess.run(["pwsh", "-NoProfile", "-Command",
-                        f"./sim/run.ps1 peer -CompileOnly -Parameters @{{ROOT_PORT={root}; PIPE={pipe}}}"], check=True)
+                        f"./sim/run.ps1 peer -CompileOnly -Parameters @{{ROOT_PORT={root}; PIPE={pipe}; PRECODE={pre_rx}}}"], check=True)
     else:
         Path("build").mkdir(exist_ok=True)
         subprocess.run(["iverilog", "-g2012", "-s", "tb_peer", f"-Ptb_peer.ROOT_PORT={root}",
-                        f"-Ptb_peer.PIPE={pipe}", "-o", "build/tb_peer.vvp",
+                        f"-Ptb_peer.PIPE={pipe}", f"-Ptb_peer.PRECODE={pre_rx}", "-o", "build/tb_peer.vvp",
                         "-f", "rtl/files.f", "sim/pipe_sideband.sv", "sim/tb_peer.sv"], check=True)
     with subprocess.Popen(["vvp", "-i", "build/tb_peer.vvp", f"+gen={gen}"], text=True,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
@@ -932,8 +962,8 @@ if __name__ == "__main__":
             partner = Link if not pipe else PipeLink if gen < 3 else BlockLink
             link = partner(proc, gen)
             if pipe:
-                link.train(root, args.invert)
-                for goal in range(3, gen+1):
+                link.train(root, args.invert, args.direct, pre_tx, pre_rx)
+                for goal in range(5 if args.direct else 3, gen+1):
                     link.high_speed(goal)
             link.initialize(initiate=pipe and gen >= 3 and not root)
             if pipe and gen >= 3:

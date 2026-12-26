@@ -28,6 +28,7 @@
 | §3.2–5、§7.7.4 | DL 状态与特性协商、两阶段 InitFC、UpdateFC 与独立缩放 | [flow](../rtl/dl/pcie_flow.sv)、[dl_pkg](../rtl/dl/pcie_dl_pkg.sv) | [flow](../sim/tb_flow.sv)、[fc_window](../sim/tb_fc_window.sv)、[dl](../sim/tb_dl.sv) |
 | §3.6.2–3 | LCRC、序号回绕、ACK/NAK、重试缓存和重发定时 | [crc](../rtl/dl/pcie_crc.sv)、[lcrc](../rtl/dl/pcie_lcrc.sv)、[replay](../rtl/dl/pcie_replay.sv)、[sequence_rx](../rtl/dl/pcie_sequence_rx.sv)、[dl](../rtl/dl/pcie_dl.sv) | [spans](../sim/tb_spans.sv)、[replay](../sim/tb_replay.sv)、[dl](../sim/tb_dl.sv)、[controller](../sim/tb_controller.sv) |
 | §3.6.3.1 | 接收序号的模 4096 比较、重复、损坏、缺口、累计应答和暂停 | [sequence_rx](../rtl/dl/pcie_sequence_rx.sv) | [形式验证](../formal/sequence.sv)、[Yosys 脚本](../formal/sequence.ys) |
+| §3.6.2.1–2 | 任意槽内容保持、发送许可、重放进度和累计确认 | [replay](../rtl/dl/pcie_replay.sv) | [形式验证](../formal/replay.sv)、[Yosys 脚本](../formal/replay.ys) |
 | §4.2.1.2、§4.2.2.3 | 多通道定界、跨拍包头、作废包尾和定界错误的通道 | [rx_framer](../rtl/dl/pcie_rx_framer.sv) | [token_edges](../sim/tb_token_edges.sv)、[framer_cut](../sim/tb_framer_cut.sv) |
 | §2.4–6、§3.4.2 | 三类接收队列、Posted 顺序、额度耗尽及回绕、同拍溢出 | [rx_queues](../rtl/dl/pcie_rx_queues.sv)、[flow](../rtl/dl/pcie_flow.sv) | [traffic](../sim/tb_traffic.sv)、[burst](../sim/tb_burst.sv)、[max_packet](../sim/tb_max_packet.sv)、[fc_window](../sim/tb_fc_window.sv) |
 | §2.2.2–7、§2.3.1 | 请求类型、长度、字节使能、地址窗口、零字节访问 | [tlp_pkg](../rtl/tl/pcie_tlp_pkg.sv)、[requester](../rtl/tl/pcie_requester.sv)、[completer](../rtl/tl/pcie_completer.sv) | [requester](../sim/tb_requester.sv)、[completer](../sim/tb_completer.sv)、[rx_limits](../sim/tb_rx_limits.sv) |

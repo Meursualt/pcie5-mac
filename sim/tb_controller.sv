@@ -2,7 +2,7 @@ module tb_controller #(
     parameter int N=1, RP_LANES=N, EP_LANES=N,
     parameter int CONNECTED=RP_LANES<EP_LANES ? RP_LANES : EP_LANES,
     parameter int W=32, G=5, FLOOR=62500, MANAGE=0,
-    parameter int RP_MAX=G, EP_MAX=G, BOOT_SPEED=0,
+    parameter int RP_MAX=G, EP_MAX=G, BOOT_SPEED=0, RP_CPL=64,
     parameter int F1=0, F2=0, F3=0, F4=0,
     parameter bit ALL_RATES=0, EQ_REPAIR=0, SEQUENTIAL=0, FAULT=0, WIRE_ERRORS=0,
     parameter bit REVERSE=0, TRACE=0, POWER=1, STRESS=0, EQ_CHANGE=0,
@@ -38,6 +38,8 @@ module tb_controller #(
     wire [2:0] gen[2], rsp_status[2];
     wire [4:0] width[2];
     wire [10:0] rsp_len[2];
+    wire [12:0] rsp_bytes[2];
+    wire [6:0] rsp_lower[2];
     wire [15:0] bdf[2], rsp_cookie[2];
     wire [31:0] csr_rdata[2];
     wire [63:0] bar0[2];
@@ -158,7 +160,7 @@ module tb_controller #(
         pcie_controller #(.LANES(L),.PIPE_WIDTH(W),.MAX_GEN(p==0 ? RP_MAX : EP_MAX),.PCLK_MIN_KHZ(FLOOR),
             .PCLK_GEN1_KHZ(F1),.PCLK_GEN2_KHZ(F2),.PCLK_GEN3_KHZ(F3),.PCLK_GEN4_KHZ(F4),
             .HANDSHAKE_ALL_RATES(ALL_RATES),
-            .ROOT_PORT(p==0),.REQUEST_PRECODE(p==0 ? RP_PRECODE : EP_PRECODE)) dut(
+            .ROOT_PORT(p==0),.CPL_DEPTH(p==0 ? RP_CPL : 64),.REQUEST_PRECODE(p==0 ? RP_PRECODE : EP_PRECODE)) dut(
             .clk,.rst_n,.enable(1'b1),.wake(1'b0),
             .phy_status(phy_status[S+:L]),.rx_valid(rx_valid[S+:L]),.rx_data_valid(rx_data_valid[S+:L]),
             .rx_start_block(rx_start[S+:L]),.rx_elec_idle(rx_idle[S+:L]),
@@ -177,6 +179,7 @@ module tb_controller #(
             .req_ready(req_ready[p]),.req_error(req_error[p]),.rsp_valid(rsp_valid[p]),
             .rsp_ready(rsp_ready[p]),.rsp_cookie(rsp_cookie[p]),.rsp_status(rsp_status[p]),
             .rsp_len(rsp_len[p]),.rsp_last(rsp_last[p]),.rsp_data(rsp_data[p]),
+            .rsp_byte_count(rsp_bytes[p]),.rsp_lower(rsp_lower[p]),
             .mem_valid,.mem_write,.mem_ready,.mem_addr,.mem_len,.mem_first_be,.mem_last_be,
             .mem_wdata,.mem_rsp_valid,.mem_abort(1'b0),.mem_rsp_ready,.mem_rdata,
             .irq_valid(irq && p==1),.irq_ready(irq_ready[p]),.root_irq(root_irq[p]),.turn_off(turn_off && p==0),
@@ -255,8 +258,11 @@ module tb_controller #(
         if (req_error[p]) $fatal(1,"rejected op%0d address %h",op,addr);
         @(negedge clk); req_valid[p]=0; last_progress=cycles;
     endtask
-    task automatic receive_data(input int p, words,input bit last,input logic [1023:0] data);
+    task automatic receive_data(input int p, words,input bit last,input logic [1023:0] data,
+                                input int remaining=0);
         wait (rsp_valid[p]); repeat(2) @(negedge clk);
+        if (remaining!=0 && (rsp_bytes[p]!==remaining[12:0] || rsp_lower[p]!==0))
+            $fatal(1,"split completion p%0d byte count %0d lower %0d",p,rsp_bytes[p],rsp_lower[p]);
         if (rsp_status[p]!==0 || rsp_len[p]!==words || rsp_last[p]!==last ||
             rsp_cookie[p]!==cookie[p] || rsp_data[p]!==data)
             $fatal(1,"stage%0d p%0d status %h words %0d last %b data %h expected %h",
@@ -342,6 +348,13 @@ module tb_controller #(
                 issue(0,MRD,BASE+i*128,32,0);
                 receive_data(0,32,1,pattern+i);
             end
+            // Raise MRRS to 4096 B while leaving MPS at 128 B.
+            csr(12'h068,32'h5810); cfg(1,12'h068,32'h5810);
+            issue(0,MRD,BASE,1024,0);
+            for (int i=0;i<32;i++) receive_data(0,32,i==31,pattern+i,4096-i*128);
+            for (int i=0;i<32;i++) issue(1,MWR,64'h42001000+i*128,32,(~pattern)+i);
+            issue(1,MRD,64'h42001000,1024,0);
+            for (int i=0;i<32;i++) receive_data(1,32,i==31,(~pattern)+i,4096-i*128);
         end
         if (FAULT) begin
             stage=13;

@@ -41,7 +41,12 @@ module pcie_requester #(
 );
     import pcie_tlp_pkg::*;
     localparam int A=$clog2(TAGS), Q=$clog2(CPL_DEPTH);
-    if (TAGS<2 || TAGS>32 || (TAGS & (TAGS-1))!=0 || CPL_DEPTH<64 ||
+    // Non-RC completers split at 128 B. A requester below the Root
+    // Complex also reserves for a host that splits completions at 64 B.
+    localparam int RCB_BITS=ROOT_PORT ? 7 : 6;
+    localparam int RCB_DW=1<<(RCB_BITS-2);
+    localparam int SLOT_W=$clog2(1024/RCB_DW+1);
+    if (TAGS<2 || TAGS>32 || (TAGS & (TAGS-1))!=0 || CPL_DEPTH<1024/RCB_DW ||
         (CPL_DEPTH & (CPL_DEPTH-1))!=0) initial $fatal(1,"Invalid requester capacity");
 
     logic [TAGS-1:0] busy, retry, expired;
@@ -53,7 +58,8 @@ module pcie_requester #(
     logic [2:0] op[0:TAGS-1];
     logic [10:0] words[0:TAGS-1];
     logic [12:0] bytes_left[0:TAGS-1];
-    logic [6:0] lower[0:TAGS-1], slots[0:TAGS-1];
+    logic [6:0] lower[0:TAGS-1];
+    logic [SLOT_W-1:0] slots[0:TAGS-1];
     logic [19:0] age[0:TAGS-1];
     logic [127:0] cfg_packet[0:TAGS-1];
     logic [Q:0] reserved, queued;
@@ -70,7 +76,8 @@ module pcie_requester #(
     wire routed=(req_addr>=base32 && req_addr<=limit32) || (req_addr>=base64 && req_addr<=limit64);
     wire cross_page={1'b0,req_addr[11:0]}+{req_len,2'b0}>4096;
     wire [10:0] limit_dw=11'd32<<(posted ? mps : mrrs);
-    wire [6:0] need=req_op==MRD ? 7'((req_addr[5:2]+req_len+15)>>4) : 1;
+    wire [SLOT_W-1:0] need=req_op==MRD ?
+        SLOT_W'((req_addr[RCB_BITS-1:2]+req_len+RCB_DW-1)/RCB_DW) : 1;
     wire has_space=(Q+2)'(reserved)+(Q+2)'(queued)+(Q+2)'(need)<=(Q+2)'(CPL_DEPTH);
     wire have_retry=|(retry & ~expired);
     logic invalid;
@@ -137,7 +144,7 @@ module pcie_requester #(
     wire bad_packet=malformed_packet(cpl[31:0],cpl_len,mps);
     wire bad_len=status==SC ? has_data==op[id][0] : has_data;
     wire wrong_data=lo!=lower[id] || (!cpl[52] && remaining!=bytes_left[id]) ||
-        (has_data && (count>words[id] || (!final_part && (next_lo[5:0]!=0 || slots[id]<=1))));
+        (has_data && (count>words[id] || (!final_part && (next_lo[RCB_BITS-1:0]!=0 || slots[id]<=1))));
     wire malformed=cpl[7:0]!=(has_data ? CPLD : CPL) || cpl[14:12]!=0 || cpl[21:20]!=0 || bad_len ||
                    wrong_data || (status==CRS && !is_cfg);
     // One queue write port. A timeout takes a bounded turn even when
@@ -150,7 +157,7 @@ module pcie_requester #(
     wire push=expire || (good && !retry_cfg);
     wire enqueue=push || local_ur;
     wire retire=push && (expire || final_part);
-    wire [6:0] freed=retire ? slots[finish_id] : push ? 1 : 0;
+    wire [SLOT_W-1:0] freed=retire ? slots[finish_id] : SLOT_W'(push);
     wire pop=rsp_valid && rsp_ready;
     assign rsp_valid=queued!=0 && (dl_up || ROOT_PORT);
     assign {rsp_cookie,rsp_status,rsp_len,rsp_byte_count,rsp_lower,rsp_last,rsp_poisoned,
@@ -194,7 +201,7 @@ module pcie_requester #(
                 bytes_left[id]<=bytes_left[id]-covered;
                 slots[id]<=slots[id]-1'b1;
             end
-            reserved<=reserved+(allocate ? need : 0)-freed;
+            reserved<=reserved+(allocate ? (Q+1)'(need) : '0)-(Q+1)'(freed);
             queued<=queued+enqueue-pop;
             if (pop) rp<=rp+1'b1;
             if (enqueue) begin

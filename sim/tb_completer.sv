@@ -21,7 +21,7 @@ module tb_completer;
     localparam logic [63:0] BAR=64'h1_00000000;
     always #5 clk=!clk;
 
-    pcie_completer dut(.*, .bdf(16'h0210), .memory_enable(1'b1), .bus_master(1'b0),
+    pcie_completer #(.BAR0_BYTES(512)) dut(.*, .bdf(16'h0210), .memory_enable(1'b1), .bus_master(1'b0),
         .io_enable(1'b0),.isa_enable(1'b0),.io_base(32'd0),.io_limit(32'd0),
         .bar0(BAR),.mps(3'b0), .cfg_rdata(32'h00051234));
 
@@ -135,6 +135,15 @@ module tb_completer;
         serve(24,1,15,44,0);
         if (cpl[10] || cpl[14:12]!=3 || cpl[21:20]!=3) $fatal(1,"IDO, TC or attribute");
         check_cpl(SC,1,4,24);
+        request(hdr(MRD,BAR+508,1,15),4,0,0);
+        serve(508,1,15,77,0); check_cpl(SC,1,4,124);
+        request(hdr(MRD,BAR+508,2,255),4,0,4);
+        if (mem_valid) $fatal(1,"partial read beyond BAR");
+        check_cpl(UR,0,8,124);
+        rx_tlp[127:0]=hdr(MWR,BAR+508,2,255); rx_len[10:0]=6; rx_valid=1;
+        #1;
+        if (mem_valid || !unsupported[0] || !rx_ready[0] || malformed) $fatal(1,"write beyond BAR");
+        @(negedge clk); rx_valid=0;
         $display("PASS completer: config, poison, 10-bit Tag, RCB split, posted bypass, UR and CA");
         $finish;
     end

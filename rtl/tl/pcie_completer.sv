@@ -54,6 +54,14 @@ module pcie_completer #(
     wire [TLP_W-1:0] p=rx_tlp[0+:TLP_W], np=rx_tlp[TLP_W+:TLP_W];
     wire [10:0] plen=length_dw(p[31:0]), nlen=length_dw(np[31:0]);
     wire [63:0] pa=address_of(p[127:0]), na=address_of(np[127:0]);
+    wire [12:0] p_end={1'b0,pa[11:0]}+{plen,2'b0};
+    wire [12:0] np_end={1'b0,na[11:0]}+{nlen,2'b0};
+    // All BARs are naturally aligned. For a sub-page BAR also check
+    // the exclusive end of the access before issuing its first beat.
+    function automatic logic bar_hit(input logic [63:0] a, input logic [12:0] page_end);
+        return memory_enable && (a & BAR_MASK)==bar0 &&
+               (BAR0_BYTES>=4096 || page_end<=13'(BAR0_BYTES)+13'(bar0[11:0]));
+    endfunction
     wire cfg=np[7:0]==8'h04 || np[7:0]==8'h44;
     wire ioreq=np[7:0]==8'h02 || np[7:0]==8'h42;
     wire load=np[7:0]==8'h00 || np[7:0]==8'h20;
@@ -71,15 +79,13 @@ module pcie_completer #(
     wire [6:0] first_address=read_request ? {na[6:2],first_offset(nf)} : 0;
     wire [3:0] pf=p[59:56], pl=p[63:60];
     wire bad_p=malformed_packet(p[31:0],rx_len[10:0],mps) ||
-        (store && (!legal_be(plen,pa[2],pf,pl) || {1'b0,pa[11:0]}+{plen,2'b0}>4096));
+        (store && (!legal_be(plen,pa[2],pf,pl) || p_end>4096));
     wire bad_np=malformed_packet(np[31:0],rx_len[21:11],mps) ||
         ((cfg || np[4:0]==5 || ioreq) && (nlen!=1 || nl!=0 || np[14:12]!=0 || np[21:20]!=0)) ||
         (atomic && bad_operand) ||
-        (read_request && (!legal_be(nlen,na[2],nf,nl) || {1'b0,na[11:0]}+{nlen,2'b0}>4096));
-    wire hit_p=store && p[19:18]==0 &&
-        (ROOT_PORT ? bus_master : memory_enable && (pa & BAR_MASK)==bar0);
-    wire hit_np=load && np[19:18]==0 &&
-        (ROOT_PORT ? bus_master : memory_enable && (na & BAR_MASK)==bar0);
+        (read_request && (!legal_be(nlen,na[2],nf,nl) || np_end>4096));
+    wire hit_p=store && p[19:18]==0 && (ROOT_PORT ? bus_master : bar_hit(pa,p_end));
+    wire hit_np=load && np[19:18]==0 && (ROOT_PORT ? bus_master : bar_hit(na,np_end));
     wire config_hit=cfg && !ROOT_PORT && cfg_target[2:0]==0;
     wire io_upstream=!io_enable || !io_downstream(na,io_base,io_limit,isa_enable);
     wire support_np=hit_np || config_hit || (ROOT_PORT && ioreq && bus_master && io_upstream);

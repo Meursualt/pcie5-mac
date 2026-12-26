@@ -1,4 +1,4 @@
-module tb_requester;
+module tb_requester #(parameter bit ROOT=1);
     import pcie_tlp_pkg::*;
     bit clk, rst_n, dl_up, dl_active, tick_us;
     always #5 clk=!clk;
@@ -23,7 +23,7 @@ module tb_requester;
     wire [21:0] tx_len;
     bit [1183:0] cpl;
     logic [127:0] sent;
-    pcie_requester #(.ROOT_PORT(1),.TAGS(4)) req(.*,
+    pcie_requester #(.ROOT_PORT(ROOT),.TAGS(4)) req(.*,
         .bdf(16'h0010),.bus_master(1'b1),.memory_enable(1'b1),.io_enable(1'b1),.d3hot(1'b0),.timeout_disable(1'b0),
         .isa_enable(1'b0),.mps(3'd0),.mrrs(3'd5),.secondary_bus(8'd2),.subordinate_bus(8'd3),
         .io_base(32'h00001000),.io_limit(32'h00001fff),
@@ -70,17 +70,34 @@ module tb_requester;
         repeat(3) @(negedge clk);
         rst_n=1; dl_up=1; dl_active=1; tx_ready=3;
         @(negedge clk);
+        if (!ROOT) begin
+            issue(MRD,64'h10000003c,34,8'h3c,17,0);
+            complete(0,SC,1,132,62,1,0);
+            complete(0,SC,32,130,64,2,0);
+            complete(0,SC,1,2,64,3,0);
+            pop(17,1,1,0,SC); pop(17,32,2,0,SC); pop(17,1,3,1,SC);
+            issue(MRD,64'h100001000,1024,8'hff,23,0);
+            req_len=1; req_last_be=0; req_valid=1; #1;
+            if (req_ready || |tx_valid) $fatal(1,"host RCB overcommit");
+            req_valid=0;
+            for (int i=0;i<64;i++)
+                complete(0,SC,16,4096-i*64,(i%2)*64,i,0);
+            for (int i=0;i<64;i++) pop(23,16,i,i==63,SC);
+            if (transactions_pending) $fatal(1,"endpoint tag leak");
+            $display("PASS endpoint requester: host splits at 64 B, mixed boundaries and full reservation");
+            $finish;
+        end
         issue(MRD,32'h8000003c,34,8'h3c,17,0);
         if (sent[95:0]!==96'h3c000080_3c001000_22000000) $fatal(1,"3DW header %h",sent);
         issue(MRD,64'h100001000,1,8'h0f,18,0);
         if (sent!==128'h00100000_01000000_0f011000_01000020) $fatal(1,"4DW header %h",sent);
         complete(1,SC,1,4,0,88,0);
-        complete(0,SC,1,132,62,1,0);
-        complete(0,SC,32,130,64,2,0);
-        complete(0,SC,1,2,64,3,0);
+        complete(0,SC,1,132,62,1,1);
+        complete(0,SC,17,132,62,1,0);
+        complete(0,SC,17,66,0,2,0);
         pop(18,1,88,1,SC);
         if (rsp_byte_count!=132 || rsp_lower!=62) $fatal(1,"split read BE");
-        pop(17,1,1,0,SC); pop(17,32,2,0,SC); pop(17,1,3,1,SC);
+        pop(17,17,1,0,SC); pop(17,17,2,1,SC);
         if (transactions_pending) $fatal(1,"tag leak");
         issue(MWR,32'h80000ffc,2,8'hff,0,1);
         issue(MRD,32'h80000004,2,8'h51,0,1);
@@ -125,15 +142,22 @@ module tb_requester;
         pop(28,1,2,1,SC);
 
         issue(MRD,32'h80001000,1024,8'hff,21,0);
+        issue(MRD,32'h80002000,1024,8'hff,29,0);
         complete(7,SC,1,4,0,0,2);
-        complete(0,SC,16,4095,0,0,1);
-        for (int i=0;i<64;i++)
-            complete(0,SC,16,4096-i*64,(i%2)*64,i,0);
+        complete(0,SC,32,4095,0,0,1);
+        for (int i=0;i<32;i++) begin
+            complete(1,SC,32,4096-i*128,0,100+i,0);
+            complete(0,SC,32,4096-i*128,0,i,0);
+        end
         req_valid=1; req_len=1; req_last_be=0;
         #1;
         if (req_ready || |tx_valid) $fatal(1,"completion storage overcommitted");
         req_valid=0;
-        for (int i=0;i<64;i++) pop(21,16,i,i==63,SC);
+        issue(MWR,32'h80002100,1,15,30,0);
+        for (int i=0;i<32;i++) begin
+            pop(29,32,100+i,i==31,SC);
+            pop(21,32,i,i==31,SC);
+        end
         issue(MRD,32'h80001000,1,0,22,0);
         complete(0,SC,1,1,0,0,0);
         pop(22,1,0,1,SC);

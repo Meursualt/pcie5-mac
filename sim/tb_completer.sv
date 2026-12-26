@@ -19,11 +19,14 @@ module tb_completer;
     wire [1023:0] mem_wdata;
     wire [159:0] message;
     localparam logic [63:0] BAR=64'h1_00000000;
+    bit memory_enable=1;
+    bit [63:0] bar0=BAR;
     always #5 clk=!clk;
 
-    pcie_completer #(.BAR0_BYTES(512)) dut(.*, .bdf(16'h0210), .memory_enable(1'b1), .bus_master(1'b0),
+    pcie_completer #(.BAR0_BYTES(512)) dut(.*, .bdf(16'h0210), .bus_master(1'b0),
         .io_enable(1'b0),.isa_enable(1'b0),.io_base(32'd0),.io_limit(32'd0),
-        .bar0(BAR),.mps(3'b0), .cfg_rdata(32'h00051234));
+        .mem_window(32'd0),.pref_window(32'd0),.pref_upper_base(32'd0),.pref_upper_limit(32'd0),
+        .mps(3'b0), .cfg_rdata(32'h00051234));
 
     task automatic request(input logic [127:0] hdr, input int size,
         input logic [31:0] value, input logic [3:0] events);
@@ -137,6 +140,14 @@ module tb_completer;
         check_cpl(SC,1,4,24);
         request(hdr(MRD,BAR+508,1,15),4,0,0);
         serve(508,1,15,77,0); check_cpl(SC,1,4,124);
+        // The request itself is unchanged across configuration writes.
+        memory_enable=0;
+        request(hdr(MRD,BAR+508,1,15),4,0,4); check_cpl(UR,0,4,124);
+        memory_enable=1; bar0=BAR+512;
+        request(hdr(MRD,BAR+508,1,15),4,0,4); check_cpl(UR,0,4,124);
+        bar0=BAR;
+        request(hdr(MRD,BAR+508,1,15),4,0,0);
+        serve(508,1,15,78,0); check_cpl(SC,1,4,124);
         request(hdr(MRD,BAR+508,2,255),4,0,4);
         if (mem_valid) $fatal(1,"partial read beyond BAR");
         check_cpl(UR,0,8,124);

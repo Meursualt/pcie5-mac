@@ -49,6 +49,14 @@ package pcie_tlp_pkg;
         address=h[5] ? {swap32(h[95:64]),swap32(h[127:96])} : {32'b0,swap32(h[95:64])};
         return {address[63:2],2'b0};
     endfunction
+    // Type 1 memory windows have 1 MiB granularity. Comparing only the
+    // implemented bits also covers a 64-bit window crossing 4 GiB.
+    function automatic logic mem_downstream(input logic [63:0] a,
+        input logic [31:0] mem_window, pref_window, pref_upper_base, pref_upper_limit);
+        return (a[63:32]==0 && a[31:20]>=mem_window[15:4] && a[31:20]<=mem_window[31:20]) ||
+               (a[63:20]>={pref_upper_base,pref_window[15:4]} &&
+                a[63:20]<={pref_upper_limit,pref_window[31:20]});
+    endfunction
     function automatic logic io_downstream(input logic [63:0] a,
                                            input logic [31:0] base, limit, input logic isa);
         return a>=64'(base) && a<=64'(limit) && !(isa && a<65536 && |a[9:8]);

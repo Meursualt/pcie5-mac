@@ -1,0 +1,85 @@
+// Drive both sides of a Type 1 header, including a prefetchable range
+// spanning the upper-address rollover at 8 GiB.
+module tb_windows;
+    import pcie_tlp_pkg::*;
+    localparam int T=1184;
+    bit clk, rst_n, csr_write, req_valid, mem_rsp_valid;
+    bit [11:0] csr_addr;
+    bit [31:0] csr_wdata;
+    bit [63:0] req_addr;
+    bit [2:0] rx_tlp_valid;
+    bit [3*T-1:0] rx_tlp;
+    bit [32:0] rx_dwords;
+    wire [2:0] tx_valid, rx_ready;
+    wire [3*T-1:0] tx_tlp;
+    wire [3:0] errors;
+    wire req_ready, req_error, mem_write, mem_valid, mem_rsp_ready;
+    wire [63:0] mem_addr;
+    wire [1023:0] mem_wdata;
+    always #5 clk=!clk;
+    pcie_tl #(.ROOT_PORT(1),.LANES(1)) rp(
+        .clk,.rst_n,.tick_us(1'b0),.link_up(rst_n),.dl_active(rst_n),.dl_up(rst_n),
+        .outstanding(1'b0),.aspm_reject(1'b0),.state(pcie_pkg::L0),.gen(3'd5),
+        .link_width(5'd1),.tx_precode(1'b0),.feature_valid(1'b0),.eq_status(12'hfff),
+        .retimers(2'b0),.remote_features(23'd0),.lane_error(1'b0),.eq_event(3'd0),
+        .enhanced_rx(2'd0),.bw_event(2'd0),.gen2_deemphasis(1'b0),.parity_error(1'b0),
+        .first_parity_error(1'b0),.second_parity_error(1'b0),.trained_presets(15'h444),
+        .margin_status(16'd0),.correctable(1'b0),.fatal_error(1'b0),
+        .tx_valid,.tx_ready(3'd7),.tx_tlp,.rx_tlp_valid,.rx_ready,.rx_tlp,.rx_dwords,
+        .csr_write,.csr_addr,.csr_be(4'hf),.csr_wdata,.req_valid,.req_op(pcie_tlp_pkg::MWR),
+        .req_addr,.req_target(16'd0),.req_cookie(16'd0),.req_len(11'd1),
+        .req_first_be(4'hf),.req_last_be(4'h0),.req_data(1024'hfedc1234),.req_ready,.req_error,
+        .rsp_ready(1'b1),.mem_valid,.mem_write,.mem_addr,.mem_wdata,.mem_ready(1'b1),
+        .mem_rsp_valid,.mem_rsp_ready,.mem_abort(1'b0),.mem_rdata(1024'h12345678),
+        .irq_valid(1'b0),.turn_off(1'b0),.errors);
+    task automatic write_reg(input logic [11:0] addr,input logic [31:0] value);
+        csr_addr=addr; csr_wdata=value; csr_write=1;
+        @(negedge clk); csr_write=0;
+    endtask
+    task automatic route(input logic [63:0] a,input bit down, up);
+        logic [127:0] wr, rd;
+        req_addr=a; req_valid=1; #1;
+        if (!req_ready || req_error!==!down || tx_valid[0]!==down ||
+            (down && address_of(tx_tlp[127:0])!==a)) $fatal(1,"downstream %h",a);
+        @(negedge clk); req_valid=0;
+        wr=request_header(MWR,a,0,16'h0100,0,0,1,15,0);
+        rd=request_header(MRD,a,0,16'h0100,0,8'h87,1,15,0);
+        rx_tlp=0; rx_tlp[127:0]=wr; rx_tlp[(wr[5] ? 128 : 96)+:32]=32'hcafefeed;
+        rx_dwords[10:0]=4+wr[5]; rx_tlp_valid=1; #1;
+        if (!rx_ready[0] || mem_valid!==up || errors!==(up ? 4'h0 : 4'ha) ||
+            (up && (!mem_write || mem_addr!==a || mem_wdata[31:0]!==32'hcafefeed)))
+            $fatal(1,"upstream write %h MSE=%b BME=%b expected=%b actual=%b errors=%h",
+                   a,rp.memory_enable,rp.bus_master,up,mem_valid,errors);
+        @(negedge clk);
+        rx_tlp[T+:128]=rd; rx_dwords[21:11]=3+rd[5]; rx_tlp_valid=2; #1;
+        if (!rx_ready[1] || errors || mem_valid) $fatal(1,"advisory read %h",a);
+        @(negedge clk); rx_tlp_valid=0;
+        if (mem_valid!==up || (up && (mem_write || mem_addr!==a))) $fatal(1,"upstream read %h",a);
+        if (up) begin
+            @(negedge clk); mem_rsp_valid=1;
+            if (!mem_rsp_ready) $fatal(1,"no response slot");
+            @(negedge clk); mem_rsp_valid=0;
+        end
+        if (tx_valid!==4 || tx_tlp[2*T+53+:3]!==(up ? SC : UR) || tx_tlp[2*T+80+:8]!==8'h87 ||
+            tx_tlp[2*T+6]!==up || (up && tx_tlp[2*T+96+:32]!==32'h12345678))
+            $fatal(1,"read Completion %h",a);
+        @(negedge clk);
+    endtask
+    initial begin
+        repeat(3) @(negedge clk); rst_n=1;
+        write_reg(12'h020,32'h80108000);
+        write_reg(12'h024,32'h0001fff1);
+        write_reg(12'h028,1); write_reg(12'h02c,2); write_reg(4,6);
+        route(64'h7fff_fffc,0,1); route(64'h8000_0000,1,0);
+        route(64'h801f_fffc,1,0); route(64'h8020_0000,0,1);
+        route(64'h1_8000_0000,0,1);
+        route(64'h1_ffef_fffc,0,1); route(64'h1_fff0_0000,1,0);
+        route(64'h1_ffff_fffc,1,0); route(64'h2_0000_0000,1,0);
+        route(64'h2_000f_fffc,1,0); route(64'h2_0010_0000,0,1);
+        write_reg(12'h02c,1); route(64'h1_fff0_0000,0,1);
+        write_reg(4,4); route(64'h8000_0000,0,1);
+        write_reg(4,2); route(64'h8000_0000,1,0); route(64'h8020_0000,0,0);
+        $display("PASS Type 1: 32/64-bit windows, both directions, wrap, disabled windows and command bits");
+        $finish;
+    end
+endmodule

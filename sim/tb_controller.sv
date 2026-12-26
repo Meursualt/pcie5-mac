@@ -3,7 +3,7 @@ module tb_controller #(
     parameter int CONNECTED=RP_LANES<EP_LANES ? RP_LANES : EP_LANES,
     parameter int W=32, G=5, FLOOR=62500, MANAGE=0,
     parameter int RP_INVERT=0, EP_INVERT=0,
-    parameter bit LATE_INVERT=0, CHECK_HINTS=0, REMOTE_WAKE=0, PM_RESTART=0,
+    parameter bit LATE_INVERT=0, CHECK_HINTS=0, REMOTE_WAKE=0, PM_RESTART=0, WINDOW_GUARD=0,
     parameter int RP_MAX=G, EP_MAX=G, BOOT_SPEED=0, RP_CPL=64,
     parameter int F1=0, F2=0, F3=0, F4=0,
     parameter bit ALL_RATES=0, EQ_REPAIR=0, SEQUENTIAL=0, FAULT=0, WIRE_ERRORS=0,
@@ -54,6 +54,7 @@ module tb_controller #(
     int frame_faults;
     bit [1:0] flipped;
     int bad_packets, bad_controls, naks, timeouts, replays, duplicates, accepted_writes;
+    int blocked_writes;
     int interruptions;
     int root_vectors;
     bit [1:0] saw_control;
@@ -302,6 +303,7 @@ module tb_controller #(
             else if (stage==17 && p==1 && errors[p]==1 &&
                      (COMMON<3 ? dut.dl.interrupted_tlp : dut.rx_error && dut.dl.receiving)) interruptions++;
             else if (rst_n && stage==13 && p==1 && dut.framing_error && errors[p]==1) frame_faults++;
+            else if (stage==20 && p==0 && errors[p]==4'ha && dut.tl.unsupported[0]) blocked_writes++;
             else if (rst_n && (|errors[p])) $fatal(1,
                 "port%0d stage%0d cycle%0d errors=%b state=%0d bad_tlp/dllp/replay/protocol/flow/overflow/frame/rx=%b",
                 p,stage,cycles,errors[p],state[p],{dut.bad_tlp,dut.bad_dllp,dut.replay_timeout,
@@ -338,6 +340,13 @@ module tb_controller #(
     task automatic cfg(input bit wr,input logic [11:0] addr,input logic [31:0] data);
         issue(0,wr ? CFG_WR : CFG_RD,addr,1,data);
         receive_data(0,!wr,1,wr ? 0 : data);
+    endtask
+    task automatic rejected_read(input logic [63:0] addr);
+        issue(1,MRD,addr,32,0);
+        wait(rsp_valid[1]); @(negedge clk);
+        if (rsp_status[1]!==UR || rsp_len[1]!==0 || rsp_bytes[1]!==128 ||
+            rsp_cookie[1]!==cookie[1] || !rsp_last[1]) $fatal(1,"expected UR at %h",addr);
+        rsp_ready[1]=1; @(negedge clk); rsp_ready[1]=0;
     endtask
     task automatic enumerate_ep;
         cfg(0,0,32'h00051234); cfg(0,4,32'h00100000);
@@ -415,6 +424,20 @@ module tb_controller #(
         stage=3;
         issue(1,MWR,64'h42001000,32,~pattern);
         issue(1,MRD,64'h42001000,32,0); receive_data(1,32,1,~pattern);
+        if (WINDOW_GUARD) begin
+            stage=20;
+            // Both addresses index the same modeled RAM word. A reflected
+            // write reaching host memory would destroy the original data.
+            issue(1,MWR,BASE,32,pattern);
+            rejected_read(BASE);
+            csr_addr=12'h068; #1;
+            if (blocked_writes!=1 || csr_rdata[0][19:16]!==4'ha) $fatal(1,"posted UR status");
+            @(negedge clk); csr(12'h068,{16'ha,csr_rdata[0][15:0]});
+            csr(4,2); rejected_read(64'h42001000);
+            csr(4,6);
+            issue(1,MRD,64'h42001000,32,0); receive_data(1,32,1,~pattern);
+            $display("PASS Root Port: own-window rejection, blocked DMA and preserved host RAM");
+        end
         cfg(1,12'h054,32'hfee00000); cfg(1,12'h05c,32'ha55a); cfg(1,12'h050,32'h10000);
         irq=1; do @(posedge clk); while (!irq_ready[1]);
         @(negedge clk); irq=0; wait(msi_seen==1); @(negedge clk);

@@ -69,11 +69,7 @@ module pcie_requester #(
     wire mem=req_op==MRD || posted;
     wire cfg=req_op==CFG_RD || req_op==CFG_WR;
     wire type1=req_target[15:8]!=secondary_bus;
-    wire [63:0] base32={32'b0,mem_window[15:4],20'b0};
-    wire [63:0] limit32={32'b0,mem_window[31:20],20'hfffff};
-    wire [63:0] base64={pref_upper_base,pref_window[15:4],20'b0};
-    wire [63:0] limit64={pref_upper_limit,pref_window[31:20],20'hfffff};
-    wire routed=(req_addr>=base32 && req_addr<=limit32) || (req_addr>=base64 && req_addr<=limit64);
+    wire routed=mem_downstream(req_addr,mem_window,pref_window,pref_upper_base,pref_upper_limit);
     wire cross_page={1'b0,req_addr[11:0]}+{req_len,2'b0}>4096;
     wire [10:0] limit_dw=11'd32<<(posted ? mps : mrrs);
     wire [SLOT_W-1:0] need=req_op==MRD ?

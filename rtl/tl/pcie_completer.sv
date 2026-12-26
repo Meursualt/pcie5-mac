@@ -8,7 +8,7 @@ module pcie_completer #(
     input  logic clk, rst_n, dl_up,
     input  logic [15:0] bdf,
     input  logic memory_enable, bus_master, io_enable, isa_enable,
-    input  logic [31:0] io_base, io_limit,
+    input  logic [31:0] io_base, io_limit, mem_window, pref_window, pref_upper_base, pref_upper_limit,
     input  logic [63:0] bar0,
     input  logic [2:0] mps,
     input  logic [1:0] rx_valid,
@@ -56,12 +56,20 @@ module pcie_completer #(
     wire [63:0] pa=address_of(p[127:0]), na=address_of(np[127:0]);
     wire [12:0] p_end={1'b0,pa[11:0]}+{plen,2'b0};
     wire [12:0] np_end={1'b0,na[11:0]}+{nlen,2'b0};
-    // All BARs are naturally aligned. For a sub-page BAR also check
-    // the exclusive end of the access before issuing its first beat.
-    function automatic logic bar_hit(input logic [63:0] a, input logic [12:0] page_end);
-        return memory_enable && (a & BAR_MASK)==bar0 &&
-               (BAR0_BYTES>=4096 || page_end<=13'(BAR0_BYTES)+13'(bar0[11:0]));
-    endfunction
+    wire [1:0] mem_hit;
+    for (genvar i=0;i<2;i++) begin : decode
+        wire [63:0] a=i==0 ? pa : na;
+        if (ROOT_PORT) begin
+            // A request back to the same downstream window is unsupported.
+            assign mem_hit[i]=bus_master && !(memory_enable &&
+                mem_downstream(a,mem_window,pref_window,pref_upper_base,pref_upper_limit));
+        end else begin
+            // For sub-page BARs also check the exclusive end of the request.
+            wire [12:0] page_end=i==0 ? p_end : np_end;
+            assign mem_hit[i]=memory_enable && (a & BAR_MASK)==bar0 &&
+                (BAR0_BYTES>=4096 || page_end<=13'(BAR0_BYTES)+13'(bar0[11:0]));
+        end
+    end
     wire cfg=np[7:0]==8'h04 || np[7:0]==8'h44;
     wire ioreq=np[7:0]==8'h02 || np[7:0]==8'h42;
     wire load=np[7:0]==8'h00 || np[7:0]==8'h20;
@@ -84,8 +92,8 @@ module pcie_completer #(
         ((cfg || np[4:0]==5 || ioreq) && (nlen!=1 || nl!=0 || np[14:12]!=0 || np[21:20]!=0)) ||
         (atomic && bad_operand) ||
         (read_request && (!legal_be(nlen,na[2],nf,nl) || np_end>4096));
-    wire hit_p=store && p[19:18]==0 && (ROOT_PORT ? bus_master : bar_hit(pa,p_end));
-    wire hit_np=load && np[19:18]==0 && (ROOT_PORT ? bus_master : bar_hit(na,np_end));
+    wire hit_p=store && p[19:18]==0 && mem_hit[0];
+    wire hit_np=load && np[19:18]==0 && mem_hit[1];
     wire config_hit=cfg && !ROOT_PORT && cfg_target[2:0]==0;
     wire io_upstream=!io_enable || !io_downstream(na,io_base,io_limit,isa_enable);
     wire support_np=hit_np || config_hit || (ROOT_PORT && ioreq && bus_master && io_upstream);

@@ -4,6 +4,7 @@
 
 | 版本 | 已交付功能 | 对应的模块功能测试或说明 |
 | --- | --- | --- |
+| v0.40.0 | 共用主机内存窗口译码，设备回指本端口时隔离主机内存，配置改变后立即重新判断 | [tb_windows](sim/tb_windows.sv)、[tb_completer](sim/tb_completer.sv)、[tb_controller](sim/tb_controller.sv) |
 | v0.39.0 | 对齐裕量测量的启动、停止和清零应答，两端同时改变测量位置 | [tb_margin](sim/tb_margin.sv)、[tb_margin_bus](sim/tb_margin_bus.sv)、[tb_controller](sim/tb_controller.sv) |
 | v0.38.1 | 规范与实现对照、主机访问时序、×16 激励按符号时间排布及 4 DW 地址边界 | [核对表](docs/requirements.md)、[接入说明](docs/integration.md)、[tb_burst](sim/tb_burst.sv)、[tb_aspm](sim/tb_aspm.sv) |
 | v0.38.0 | 主机拒绝未启用的 ASPM L1 请求，保留同拍合法的电源管理消息 | [tb_aspm](sim/tb_aspm.sv)、[tb_pm](sim/tb_pm.sv)、[tb_tl](sim/tb_tl.sv) |

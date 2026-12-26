@@ -8,7 +8,7 @@ module tb_controller #(
     parameter int F1=0, F2=0, F3=0, F4=0,
     parameter bit ALL_RATES=0, EQ_REPAIR=0, SEQUENTIAL=0, FAULT=0, WIRE_ERRORS=0,
     parameter bit REVERSE=0, TRACE=0, POWER=1, STRESS=0, EQ_CHANGE=0,
-    parameter bit RP_PRECODE=!EQ_CHANGE, EP_PRECODE=!EQ_CHANGE, RETRY_EQ=0
+    parameter bit RP_PRECODE=!EQ_CHANGE, EP_PRECODE=!EQ_CHANGE, RETRY_EQ=0, LANE_LOSS=0
 );
     import pcie_pkg::*;
     import pcie_tlp_pkg::*;
@@ -52,6 +52,7 @@ module tb_controller #(
     wire [APP_W-1:0] rsp_data[2];
     int cycles=0, stage=0, last_progress=0, msi_seen=0;
     bit inject_idle;
+    bit one_way_loss;
     int frame_faults;
     bit [1:0] flipped;
     int bad_packets, bad_controls, naks, timeouts, replays, duplicates, accepted_writes;
@@ -70,6 +71,10 @@ module tb_controller #(
         localparam int K=W/8;
         localparam logic [PINS-1:0] PRESENT=p==1 && REVERSE ? ATTACHED<<(PINS-CONNECTED) : ATTACHED;
         localparam logic [L-1:0] LOCAL_PRESENT=PRESENT[S+:L];
+        localparam logic [PINS-1:0] HIGH_HALF=ATTACHED & ~(ATTACHED>>(CONNECTED/2));
+        localparam logic [PINS-1:0] SURVIVE=p==1 && REVERSE ? PRESENT & (PRESENT>>(CONNECTED/2)) : HIGH_HALF;
+        wire [L-1:0] expected_lanes=one_way_loss && width[p]==CONNECTED/2 ?
+                                    SURVIVE[S+:L] : LOCAL_PRESENT;
         wire [L-1:0] det, idle, send, start, clock_ack;
         wire [L*W-1:0] data;
         wire [L*K-1:0] keys;
@@ -163,7 +168,7 @@ module tb_controller #(
         bit [31:0] ram[0:1023];
         wire mem_ready=cycles%7!=1 && cycles%7!=3;
         pipe_channel #(.N(PINS),.W(W),.REVERSE(REVERSE),.HANDSHAKE_ALL_RATES(ALL_RATES)) channel(
-            .clk,.rst_n,.wake(wake || (beacon && p==0)),.present(PRESENT),
+            .clk,.rst_n,.wake(wake || (beacon && p==0)),.present(one_way_loss && p==0 ? HIGH_HALF : PRESENT),
             .local_rate(rate[p]),.local_power(power[p]),
             .pclk_rate,.pclk_change_ok,.pclk_change_ack,
             .remote_rate(rate[R]),.remote_power(power[R]),.detect(detect[p]),
@@ -269,7 +274,7 @@ module tb_controller #(
             if (l0[p]) begin
                 if (gen[p]==5 && dut.tx_precode!==(p==0 ? EP_PRECODE : RP_PRECODE))
                     $fatal(1,"p%0d transmitter precoding",p);
-                if (dut.phy.active!==LOCAL_PRESENT || (idle & ~LOCAL_PRESENT)!==~LOCAL_PRESENT)
+                if (dut.phy.active!==expected_lanes || (idle & ~expected_lanes)!==~expected_lanes)
                     $fatal(1,"active lanes p%0d mask %b idle %b",p,dut.phy.active,tx_idle[p]);
                 case (gen[p])
                     1: if (F1 && (62500<<pclk_rate)!=F1) $fatal(1,"G1 clock");
@@ -303,6 +308,7 @@ module tb_controller #(
                 if (p==1 && dut.dl.ack_grant && dut.dl.ack_dllp[7:0]==8'h10) naks++;
                 if (p==1 && dut.dl.duplicate) duplicates++;
             end
+            if (stage==19 && (!dl[p] || !link[p])) $fatal(1,"lost DL during width recovery p%0d",p);
             if (stage==14 && p==1 && dut.bad_tlp && errors[p]==1) bad_packets++;
             else if (stage==15 && p==0 && dut.bad_dllp && errors[p]==1) bad_controls++;
             else if (stage==15 && p==0 && dut.replay_timeout && errors[p]==1) timeouts++;
@@ -579,6 +585,28 @@ module tb_controller #(
             end
             $display("PASS PIPE errors: TLP corruption, NAK, lost ACK, timeout, duplicate filtering, exact write count");
         end
+        if (LANE_LOSS) begin
+            stage=19;
+            issue(0,MWR,BASE+64,4,~pattern);
+            wait(!port[0].dut.outstanding && !port[1].dut.outstanding);
+            repeat(32) @(negedge clk);
+            csr(12'h070,32'hc0000400);
+            // Erase only the lower half of the Endpoint-to-Root wires.
+            // The peer still receives all lanes until the change is negotiated.
+            one_way_loss=1;
+            wait(!l0[0]);
+            wait(&l0 && width[0]==CONNECTED/2 && width[1]==CONNECTED/2);
+            repeat(4) @(negedge clk);
+            if (!root_irq[0] || csr_rdata[0][31:30]!==1 || csr_rdata[0][25:20]!=CONNECTED/2)
+                $fatal(1,"width management %h",csr_rdata[0]);
+            csr(12'h070,32'h40000000);
+            if (root_irq[0]) $fatal(1,"width IRQ clear");
+            cfg(0,12'h010,BASE[31:0] | 12);
+            issue(0,MRD,BASE+64,4,0); receive_data(0,4,1,{~pattern[127:0]});
+            issue(1,MWR,64'h42001000,32,pattern);
+            issue(1,MRD,64'h42001000,32,0); receive_data(1,32,1,pattern[1023:0]);
+            $display("PASS unidirectional lane loss: DL retained, narrowed to x%0d, data preserved",width[0]);
+        end
         if (MANAGE==5 || MANAGE==6) begin
             stage=18;
             if (MANAGE==6) begin
@@ -726,7 +754,8 @@ module tb_controller #(
     always @(posedge clk) begin
         cycles<=cycles+1;
         if (cycles>1800000*SCALE || cycles-last_progress>
-            (state[0]==DET_WAIT || state[1]==DET_WAIT ? 760000 : stage==10 ? 140000 : 18000)*SCALE)
+            (stage==19 ? 1520000 : state[0]==DET_WAIT || state[1]==DET_WAIT ? 760000 :
+             stage==10 ? 140000 : 18000)*SCALE)
             $fatal(1,"stage=%0d, states=%0d/%0d Gen=%0d/%0d FC=%0d/%0d PM=%0d/%0d TLP valid=%b/%b outstanding=%b/%b",
                 stage,state[0],state[1],gen[0],gen[1],port[0].dut.dl.flow.state,port[1].dut.dl.flow.state,
                 port[0].dut.pm.phase,port[1].dut.pm.phase,port[0].dut.tx_valid,port[1].dut.tx_valid,

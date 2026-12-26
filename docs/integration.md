@@ -121,6 +121,12 @@ Link Status 的带宽通知按 Base 5.0 §4.2.6 和 §7.5.3.8 区分。第 30 �
 
 `MANAGE=5` 已分别验证从 Gen1 ×1、Gen3 ×2 和 Gen4 ×4 启动，上调至 Gen5 然后用软件重训练到 Gen1。`tb_recovery` 另模拟对端要求自主变速和异常电气空闲导致的降速。`tb_rewidth` 让训练对端从 ×4 缩至高两条通道，再缩至最高一条通道，检查 LinkUp 连续、禁用通道保持空闲以及 §4.2.2.4 规定的初始加扰种子保持。
 
+双端控制器的 `LANE_LOSS=1` 在链路运行时断开 EP 到 RP 方向低半数通道，反方向仍然接通。下面这组 Gen1 ×2 场景保留真实的 Recovery 超时计数。两端通过重新编号恢复为 ×1，整个协商过程保持 LinkUp 和 DL_Active。用例检查带宽中断及清除、故障前写入值、恢复后的双向数据访问，以及 L1 和 L2/L3 Ready 的进入和唤醒。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{N=2; G=1; REVERSE=1; LANE_LOSS=1; RP_INVERT=1; EP_INVERT=2; POWER=1; REMOTE_WAKE=1; TRACE=1}
+```
+
 ```powershell
 ./sim/run.ps1 controller -Parameters @{N=2; G=5; BOOT_SPEED=3; MANAGE=5; REVERSE=1}
 ```

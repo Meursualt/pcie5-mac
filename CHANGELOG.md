@@ -4,6 +4,7 @@
 
 | 版本 | 已交付功能 | 对应的模块功能测试或说明 |
 | --- | --- | --- |
+| v0.59.0 | 单向断线后从 ×2 恢复为 ×1，保持数据链路，检查已有数据、带宽中断和远程唤醒 | [controller](sim/tb_controller.sv)、[控制器接入](docs/integration.md) |
 | v0.58.0 | 合并有序集接收窗口，顺序报告同拍结束的训练及短有序集，报告缺尾的 SKP | [os_events](sim/tb_os_events.sv)、[独立参考端](docs/peer.md) |
 | v0.57.0 | 并行处理序号和 DLLP 校验，明确复位均衡拒绝反馈，覆盖全部序号及双向 4 KiB 传输 | [sequence_space](sim/tb_sequence_space.sv)、[controller](sim/tb_controller.sv) |
 | v0.56.0 | 保留初始预设编号并采用 P4，拒绝反馈保持到新请求连续匹配两次 | [dynamic](sim/tb_dynamic.sv)、[独立参考端](docs/peer.md) |

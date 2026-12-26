@@ -76,6 +76,7 @@ module pcie_controller #(
     import pcie_pkg::*;
     wire [LANES-1:0] eval_req, eval_done, eval_good, rx_polarity, block_align_control;
     wire [LANES-1:0] lane_error, parity_error, rx_margin_valid;
+    wire [LANES-1:0] first_parity_error, second_parity_error;
     wire [18*LANES-1:0] tx_deemph;
     wire [12*LANES-1:0] peer_limits, trained_presets;
     wire [15*LANES-1:0] tx_margin_cmd, rx_margin_cmd;
@@ -85,6 +86,9 @@ module pcie_controller #(
     wire [3:0] block_offset, compliance_preset;
     wire [2:0] target_speed, tx_margin, drive_margin, mps;
     wire [11:0] eq_status;
+    wire [2:0] eq_event;
+    wire [1:0] enhanced_rx;
+    wire gen2_deemphasis;
     wire [1:0] retimers;
     wire [22:0] remote_features;
     wire retrain, link_disable, bridge_reset, extended_sync, force_eq, disable_bypass;

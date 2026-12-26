@@ -17,7 +17,8 @@ module pcie_equalizer #(
     input  logic ts2,
     input  logic [3:0] run,
     input  logic eval_done, eval_good,
-    output logic eval_req, accepted,
+    output logic eval_req, accepted, setting_error,
+    input  logic request_eq,
     output logic [17:0] deemph,
     output logic [11:0] peer_limits,
     output logic [30:0] eq
@@ -54,6 +55,10 @@ module pcie_equalizer #(
     logic [3:0] preset, initial_preset, trial;
     logic [17:0] setting;
     logic reject, loop_deemphasis;
+    logic compare_preset;
+    logic [3:0] accepted_preset;
+    assign setting_error=!ROOT_PORT && compare_preset && state==RC_LOCK &&
+                         !ts2 && run>=8 && ts[49:48]==0 && requested!=accepted_preset;
     logic [22:0] age;
     wire [22:0] settle_cycles=23'(((500+ROUND_TRIP_NS+15)/16))<<pclk_rate;
     wire [22:0] min_cycles=23'd63<<pclk_rate;
@@ -88,17 +93,24 @@ module pcie_equalizer #(
                 else begin eq[13:8]=pre; eq[21:16]=main; eq[29:24]=post; end
             end
         end
+        // The request rate uses the non-sequential encoding of Table 4-7.
+        if (state==RC_CONFIG && gen>=3 && request_eq) begin
+            eq[7]=1;
+            eq[5:4]=gen==3 ? 0 : gen==4 ? 2 : 1;
+        end
     end
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             preset<=4; initial_preset<=4; trial<=4; setting<=coeff(4);
-            loop_deemphasis<=0;
+            loop_deemphasis<=0; compare_preset<=0; accepted_preset<=0;
             trained_presets<='1;
             eval_req<=0; accepted<=0; age<=0; reject<=0; peer_limits<=0;
         end else begin
             if (state==DET_QUIET) begin
                 initial_preset<=4; preset<=4; setting<=coeff(4);
             end
+            if (state==DET_QUIET || state==RC_CONFIG || state==RC_SPEED || state==EQ0)
+                compare_preset<=0;
             if (state==RC_IDLE) loop_deemphasis<=select_deemphasis;
             if (state==CFG_WIDTH_START && !ts2 && run>=2 && ts[42]) begin
                 loop_deemphasis<=ts[38];
@@ -137,6 +149,7 @@ module pcie_equalizer #(
                     age<=0; eval_req<=0;
                 end else if (eval_req && eval_done && eval_good && age>=min_cycles) begin
                     accepted<=1; eval_req<=0;
+                    if (!ROOT_PORT) begin compare_preset<=1; accepted_preset<=trial; end
                 end
             end
         end

@@ -21,6 +21,7 @@
 | v0.9.0 | Polling.Compliance、两代基本与修改型码流、抖动码型、锁定和误码状态 | [tb_pattern](sim/tb_pattern.sv)、[tb_compliance](sim/tb_compliance.sv) |
 | v0.10.0 | Loopback Slave、Gen5 单通道均衡、相邻通道测试码型和环回退出 | [tb_loopback](sim/tb_loopback.sv) |
 | v0.11.0 | 断链时的请求收尾、状态通知、EP 配置复位与完成超时控制 | [tb_disconnect](sim/tb_disconnect.sv) |
+| v0.12.0 | 逐通道错误与两级 Retimer 状态、均衡请求、Gen2 去加重、Root 错误报告 | [tb_lane_status](sim/tb_lane_status.sv)、[tb_controller](sim/tb_controller.sv)、[tb_tl](sim/tb_tl.sv) |
 
 ## PIPE 参数
 

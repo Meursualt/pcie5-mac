@@ -19,11 +19,13 @@ module cfg_scenario #(parameter bit ROOT=0, parameter int N=16, MAX_GEN=5)
         .clk,.rst_n,.state,.write,.addr,.be,.wdata,.hot_reset,.target_id(16'h4200),.rdata,
         .gen(3'(MAX_GEN)),.link_width(5'(N)),.link_up(1'b1),.dl_active,
         .tx_precode(1'b0),.eq_status(12'hfff),.retimers(2'b11),.lane_error({N{1'b0}}),
+        .eq_event(3'd0),.enhanced_rx(2'd0),.gen2_deemphasis(1'b0),
         .parity_error,.trained_presets({N{12'h444}}),.feature_valid(1'b1),
+        .first_parity_error({N{1'b0}}),.second_parity_error({N{1'b0}}),
         .transactions_pending(1'b0),.remote_features(23'd1),.errors,.margin_status({N{16'h1809}}),
         .slot_power(10'b0),.margin_control,.bdf,.bar0,.bus_master,.memory_enable,.msi_enable,
         .rx_poison(1'b0),.rx_poison_cpl(1'b0),.signaled_ca(1'b0),.received_ca(1'b0),.received_ur(1'b0),
-        .sent_serr(1'b0),.pme(1'b0),.pme_id(16'b0),.remote_errors(3'b0),
+        .sent_serr(1'b0),.pme(1'b0),.pme_id(16'b0),.remote_errors(3'b0),.report(3'b0),
         .msi_address,.msi_data,.d3hot,.mps,.mrrs,.target_speed,.retrain,
         .secondary_bus,.subordinate_bus,.mem_window,.bridge_reset);
 

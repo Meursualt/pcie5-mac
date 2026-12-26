@@ -40,6 +40,7 @@ module pcie_phy #(
     input  logic [LANES*15-1:0] tx_margin_cmd,
     output logic [LANES*15-1:0] rx_margin_cmd,
     output logic [LANES-1:0] rx_margin_valid, parity_error, lane_error,
+    output logic [LANES-1:0] first_parity_error, second_parity_error,
     input  logic [LANES*PIPE_WIDTH-1:0] data_in,
     input  logic [LANES*PIPE_WIDTH/8-1:0] k_in,
     input  logic stream_paused,
@@ -51,6 +52,9 @@ module pcie_phy #(
     output logic [5:0] state,
     output logic [2:0] gen, eq_done,
     output logic [11:0] eq_status,
+    output logic [2:0] eq_event,
+    output logic [1:0] enhanced_rx,
+    output logic gen2_deemphasis,
     output logic [1:0] retimers,
     output logic [LANES*12-1:0] trained_presets,
     output logic [4:0] link_width,
@@ -71,6 +75,8 @@ module pcie_phy #(
     wire [LANES*8-1:0] pattern_status;
     wire [LANES-1:0] jitter;
     wire [LANES-1:0] loop_end, loop_noise, detect_pins;
+    wire [LANES-1:0] setting_error;
+    wire request_eq;
     assign tx_detect_rx=state==LB_ACTIVE ? active & ~tx_elec_idle : detect_pins;
     wire modified, sos;
     wire [7:0] link_id, rates, control;
@@ -94,7 +100,8 @@ module pcie_phy #(
     for (genvar i=0;i<LANES;i++) begin : adapt
         pcie_equalizer #(.ROOT_PORT(ROOT_PORT),.REQUEST_PRECODE(REQUEST_PRECODE)) tuner(
             .clk,.rst_n,.state,.gen,.proposed_gen,.speed_change(rates[7]),.active(active[i]),
-            .select_deemphasis,.test_preset(test_preset[4*i+:4]),
+            .select_deemphasis(gen2_deemphasis),.test_preset(test_preset[4*i+:4]),
+            .setting_error(setting_error[i]),.request_eq,
             .trained_presets(trained_presets[12*i+:12]),
             .pclk_rate,.tx_precode,.ts(last_ts[80*i+:80]),.ts2(ts2[i]),.run(run[4*i+:4]),
             .eval_done(eval_done[i]),.eval_good(eval_good[i]),.eval_req(eval_req[i]),

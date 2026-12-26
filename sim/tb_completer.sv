@@ -21,6 +21,7 @@ module tb_completer;
     always #5 clk=!clk;
 
     pcie_completer dut(.*, .bdf(16'h0210), .memory_enable(1'b1), .bus_master(1'b0),
+        .io_enable(1'b0),.isa_enable(1'b0),.io_base(32'd0),.io_limit(32'd0),
         .bar0(BAR),.mps(3'b0), .cfg_rdata(32'h00051234));
 
     task automatic request(input logic [127:0] hdr, input int size,

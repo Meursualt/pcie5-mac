@@ -31,6 +31,8 @@ RP 采用板上固定连接。Slot Status 的 Presence Detect State 恒为 1，D
 
 `tb_disconnect` 在 8 个 Tag 被占用时触发断链，检查每个请求只返回一次 UR、快速重连、断链期间的请求、关机握手、EP 复位和超时开关。
 
+RP 的 Bridge Control 位于配置偏移 03Eh。bit 0 控制 Secondary Status 中的主设备数据奇偶错误记录，bit 1 控制接收错误消息向上转发，bit 2 控制低 64 KiB 中的 ISA I/O 地址例外。错误报告依次经过转发控制、Device Control 与 Command 的报告使能，以及 Root Control 的系统错误使能。本地检测的错误直接进入报告使能判断。门控和状态记录按 Base 5.0 图 6-3、§6.2.8 和 §7.5.1 实现。
+
 ## 依据与功能验证
 
 Base 5.0 第 2 章规定包格式、路由、字节使能和完成规则，第 5 章定义电源管理，第 6、7 章定义错误与配置行为。

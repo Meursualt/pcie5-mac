@@ -13,7 +13,8 @@ module pcie_lane_codec #(
     input  logic [PIPE_WIDTH-1:0] data_in,
     output logic [PIPE_WIDTH-1:0] data_out,
     output logic [22:0] lfsr,
-    output logic parity, parity_error
+    output logic parity, parity_error,
+    output logic [1:0] retimer_error
 );
     import pcie_pkg::*;
     localparam int B = PIPE_WIDTH/8;
@@ -32,7 +33,7 @@ module pcie_lane_codec #(
         logic use_mask, advance, scrambled, wire_bit, k, reset_seed;
         logic signed [10:0] delta;
         kind_d=kind; pos_d=pos; lfsr_d=lfsr; prev_d=prev;
-        parity_d=parity; check_d=check_parity; parity_error=0;
+        parity_d=parity; check_d=check_parity; parity_error=0; retimer_error=0;
         balance_d=balance; correct_d=correct; reduce_d=reduce_ones;
         if (!legacy && start_block) begin
             pos_d=0;
@@ -73,6 +74,8 @@ module pcie_lane_codec #(
                 if (kind_d==SKIPS) begin
                     if (check_d) begin
                         parity_error = RX && step && (gen>=4 || after_data) && sym[7]!=parity_d;
+                        if (RX && step && gen>=4)
+                            retimer_error={sym[5],sym[6]} ^ {2{parity_d}};
                         parity_d=0;
                     end
                     check_d = pos_d[1:0]==0 && (gen==3 ? sym==SKP_END : sym==SKP_CTL);

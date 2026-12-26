@@ -1,7 +1,9 @@
 module tl_events #(parameter bit ROOT=0)(input logic clk,output logic done);
     import pcie_tlp_pkg::*;
     localparam int T=1184;
-    bit rst_n, csr_write, req_valid, irq_valid, turn_off, outstanding;
+    bit rst_n, csr_write, req_valid, irq_valid, turn_off, outstanding, correctable, fatal_error;
+    bit [2:0] operation=MWR;
+    bit [63:0] address=64'h10000;
     bit [11:0] csr_addr;
     bit [31:0] csr_wdata;
     bit [2:0] tx_ready=7, rx_tlp_valid;
@@ -10,19 +12,21 @@ module tl_events #(parameter bit ROOT=0)(input logic clk,output logic done);
     wire [2:0] tx_valid, rx_ready;
     wire [3*T-1:0] tx_tlp;
     wire [31:0] csr_rdata;
-    wire req_ready, irq_ready, root_irq, system_error, turn_off_ack;
+    wire req_ready, req_error, irq_ready, root_irq, system_error, turn_off_ack;
     wire [3:0] intx;
     wire [15:0] bdf;
     pcie_tl #(.ROOT_PORT(ROOT),.LANES(1)) dut(
         .clk,.rst_n,.tick_us(1'b0),.link_up(1'b1),.dl_active(1'b1),.dl_up(1'b1),.outstanding,
         .state(pcie_pkg::L0),.gen(3'd5),.link_width(5'd1),.tx_precode(1'b0),.feature_valid(1'b0),
         .eq_status(12'hfff),.retimers(2'b0),.remote_features(23'd0),.lane_error(1'b0),
-        .parity_error(1'b0),.trained_presets(12'h444),.margin_status(16'h9c38),
-        .correctable(1'b0),.fatal_error(1'b0),.tx_valid,.tx_ready,.tx_tlp,.rx_tlp_valid,.rx_ready,
+        .eq_event(3'd0),.enhanced_rx(2'd0),.gen2_deemphasis(1'b0),
+        .parity_error(1'b0),.first_parity_error(1'b0),.second_parity_error(1'b0),
+        .trained_presets(12'h444),.margin_status(16'h9c38),
+        .correctable,.fatal_error,.tx_valid,.tx_ready,.tx_tlp,.rx_tlp_valid,.rx_ready,
         .rx_tlp,.rx_dwords,.csr_write,.csr_addr,.csr_be(4'hf),.csr_wdata,.csr_rdata,
-        .req_valid,.req_op(pcie_tlp_pkg::MWR),.req_addr(64'h10000),.req_target(16'd0),
+        .req_valid,.req_op(operation),.req_addr(address),.req_target(16'd0),
         .req_cookie(16'd0),.req_len(11'd1),.req_first_be(4'hf),.req_last_be(4'h0),
-        .req_data(1024'hfeedface),.req_ready,.rsp_ready(1'b1),.mem_ready(1'b1),
+        .req_data(1024'hfeedface),.req_ready,.req_error,.rsp_ready(1'b1),.mem_ready(1'b1),
         .mem_rsp_valid(1'b0),.mem_rdata(1024'd0),.mem_abort(1'b0),.irq_valid,
         .irq_ready,.root_irq,.system_error,.intx,.turn_off,.turn_off_ack,.bdf);
 
@@ -79,9 +83,34 @@ module tl_events #(parameter bit ROOT=0)(input logic clk,output logic done);
             config_access(12'h080,0,32'h10300);
             config_access(12'h080,1,32'h10000);
             if (root_irq) $fatal(1,"PME IRQ remained");
-            rx_tlp[127:0]=message_header(16'h0100,0,8'h33); rx_tlp_valid=1; #1;
-            if (!system_error) $fatal(1,"fatal report");
+            config_access(12'h040,0,32'h48135001);
+            config_access(12'h044,1,256); config_access(12'h044,0,264);
+            correctable=1;
+            #1; if (system_error) $fatal(1,"unmasked local report");
+            config_access(12'h068,1,1);
+            #1; if (!system_error) $fatal(1,"local report");
+            correctable=0;
+            config_access(12'h068,1,32'h000f0004);
+            rx_tlp[127:0]=message_header(16'h0100,0,8'h33); rx_tlp_valid=1;
+            #1; if (system_error) $fatal(1,"bridge forwarded without permission");
+            config_access(12'h03c,1,32'h30000);
+            #1; if (!system_error) $fatal(1,"fatal report");
+            config_access(12'h068,1,0);
+            #1; if (system_error) $fatal(1,"primary report gate");
+            config_access(4,1,32'h147);
+            #1; if (!system_error) $fatal(1,"SERR override");
             @(negedge clk); rx_tlp_valid=0;
+            config_access(4,0,32'h40100147);
+            config_access(12'h068,0,0);
+            config_access(4,1,32'h40000147);
+            config_access(4,0,32'h00100147);
+            config_access(12'h01c,1,32'h00001010);
+            config_access(12'h03c,1,32'h70000);
+            tx_ready=0; operation=IO_RD; req_valid=1; address=64'h1100;
+            #1; if (!req_error || |tx_valid) $fatal(1,"ISA alias");
+            address=64'h1400;
+            #1; if (req_error || !tx_valid[1]) $fatal(1,"ISA forwarding");
+            req_valid=0; tx_ready=7; operation=MWR;
             outstanding=1; turn_off=1;
             repeat(3) @(negedge clk);
             if (|tx_valid) $fatal(1,"TurnOff sent before drain");
@@ -120,7 +149,7 @@ module tb_tl;
     tl_events #(1) rp(clk,done[1]);
     initial begin
         wait(&done);
-        $display("PASS TL events: parity, MSI, INTx, queued PME, error, TurnOff and request freeze");
+        $display("PASS TL events: parity, MSI, INTx, queued PME, SERR routing, ISA, TurnOff and request freeze");
         $finish;
     end
     initial #3000 $fatal(1,"TL event timeout");

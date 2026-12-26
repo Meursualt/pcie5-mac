@@ -29,7 +29,10 @@ module pcie_ltssm #(
     input  logic [LANES*80-1:0] last_ts,
     input  logic finished, stream_paused, packet_start,
     input  logic [3:0] sent,
-    input  logic [LANES-1:0] eq_accepted,
+    input  logic [LANES-1:0] eq_accepted, setting_error,
+    output logic request_eq, gen2_deemphasis,
+    output logic [2:0] eq_event,
+    output logic [1:0] enhanced_rx,
     output logic [5:0] state,
     output logic [2:0] target_gen, proposed_gen,
     output logic [3:0] target_power,
@@ -103,6 +106,9 @@ module pcie_ltssm #(
     logic [LANES-1:0] ec0,ec1,ec2,ec3, no_extend, pre_req, disable_scr;
     logic got_train, peer_disable, peer_reset, reset_pair, peer_config, saw_idle;
     logic [LANES-1:0] peer_request;
+    logic [1:0] retimer_flags;
+    logic [2:0] peer_eq_request, seen_request;
+    logic local_mismatch;
     logic [LANES-1:0] loop_request, loop_enhanced, loop_ts, seen_ts1;
     logic [2:0] loop_rate;
     logic loop_eq, loop_fast, loop_pattern;
@@ -112,6 +118,7 @@ module pcie_ltssm #(
         logic [3:0] n, os;
         logic addr, both_pad, agree, ts1, change, all_eight;
         got_eios=0; got_train=0; peer_disable=0; peer_reset=0;
+        retimer_flags=0; peer_eq_request=0;
         saw_idle=0; reset_pair=0; peer_config=0; shared_rates=rate_mask(MAX_GEN[2:0]);
         for (int i=0;i<LANES;i++) begin
             t=last_ts[80*i+:80]; n=run[4*i+:4]; os=os_kind[4*i+:4];
@@ -147,6 +154,15 @@ module pcie_ltssm #(
             loop_request[i]=loop_ts[i] && t[42];
             loop_enhanced[i]=MAX_GEN==5 && loop_request[i] && t[47:46]==1 && t[37];
             if (active[i]) begin
+                if (complete[i] && gen==1) retimer_flags=retimer_flags | t[45:44];
+                if (ROOT_PORT && complete[i] && gen>=3 && t[55]) begin
+                    case (t[53:52])
+                        0: peer_eq_request[0]=1;
+                        2: if (MAX_GEN>=4) peer_eq_request[1]=1;
+                        1: if (MAX_GEN>=5) peer_eq_request[2]=1;
+                        default: ;
+                    endcase
+                end
                 if (ts1 && n>=2 && t[41]) peer_disable=1;
                 if (ts1 && n>=2 && t[40]) peer_reset=1;
                 if (ts1 && n>=2 && t[40] && agree) reset_pair=1;
@@ -214,6 +230,36 @@ module pcie_ltssm #(
     wire config_complete=all_trained && tx_after_rx && post_count>=15;
     wire can_try_idle=!legacy && idle_retries!=8'hff;
     wire local_direct=ROOT_PORT && (hot_reset || link_disable);
+    // A bad Phase 2 result is reported once on the following RC_CONFIG.
+    // The downstream port records the requested rate for software.
+    always_ff @(posedge clk) begin
+        if (!rst_n) begin
+            gen2_deemphasis<=0; enhanced_rx<=0; eq_event<=0;
+            local_mismatch<=0; request_eq<=0; seen_request<=0;
+        end else begin
+            if (state==DET_QUIET || (ROOT_PORT && state==RC_CONFIG))
+                gen2_deemphasis<=select_deemphasis;
+            else if (!ROOT_PORT && state==RC_CONFIG && speed_change && speed_ok)
+                gen2_deemphasis<=last_ts[80*lane_base+38];
+            if (next==DET_QUIET || next==HOT_RESET || next==DISABLED || next==L2_IDLE ||
+                loop_from_config || next==LB_ENTRY)
+                enhanced_rx<=0;
+            else if (MAX_GEN==5 && state>=POLL_ACTIVE && state<=CFG_COMPLETE && |(ts_any & active))
+                enhanced_rx<=last_ts[80*first(ts_any & active)+46+:2];
+            eq_event<=0;
+            if (state==RC_CONFIG) begin
+                seen_request<=seen_request | peer_eq_request;
+                eq_event<=peer_eq_request & ~seen_request;
+            end else seen_request<=0;
+            local_mismatch<=state==RC_LOCK && (local_mismatch || |(setting_error & active));
+            if (next!=RC_CONFIG) request_eq<=0;
+            else if (state==RC_LOCK && gen>=3 && !ROOT_PORT &&
+                     (local_mismatch || |(setting_error & active))) begin
+                request_eq<=1;
+                eq_event<=3'b001<<(gen-3);
+            end
+        end
+    end
     wire [3:0] test_lane=first(|loop_enhanced ? loop_enhanced : loop_request);
     wire [79:0] loop_ts1=last_ts[80*test_lane+:80];
     wire [2:0] common_loop=max_rate(loop_ts1[37:33] & rate_mask(MAX_GEN[2:0]));
@@ -467,7 +513,8 @@ module pcie_ltssm #(
         pad_lane=~active;
         control=0;
         rates={speed_change && (state==RC_CONFIG || state==RC_LOCK),1'b0,tx_rates,1'b0};
-        if (state==RC_CONFIG && ROOT_PORT) rates[6]=select_deemphasis;
+        if (MAX_GEN>1 && ((state==RC_CONFIG && ROOT_PORT) || (state==RC_LOCK && !ROOT_PORT)))
+            rates[6]=select_deemphasis;
         if (MAX_GEN==5 && !disable_bypass && !link_up && state>=POLL_ACTIVE && state<=CFG_COMPLETE)
             control[7:6]=2'b01;
         request=OS_TS1;
@@ -513,8 +560,9 @@ module pcie_ltssm #(
         end else begin
             if (state==CFG_COMPLETE && next==CFG_IDLE && !link_up) begin
                 if (MAX_GEN==5) bypass<=!disable_bypass && common==5 && &(accepts_bypass | ~active);
-                if (MAX_GEN>=4) retimers<=last_ts[lane_base*80+44+:2];
             end
+            if (MAX_GEN>=4 && state==CFG_COMPLETE && gen==1)
+                retimers<=retimers | retimer_flags;
             if (state==L0 && gen==capped) initial_speed<=0;
             if (gen>=3 && state!=next && !loop_eq && !loop_from_config) begin
                 if (next==EQ0 || (next==EQ1 && state!=EQ0))

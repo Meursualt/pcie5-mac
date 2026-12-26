@@ -7,7 +7,8 @@ module pcie_completer #(
 ) (
     input  logic clk, rst_n, dl_up,
     input  logic [15:0] bdf,
-    input  logic memory_enable, bus_master,
+    input  logic memory_enable, bus_master, io_enable, isa_enable,
+    input  logic [31:0] io_base, io_limit,
     input  logic [63:0] bar0,
     input  logic [2:0] mps,
     input  logic [1:0] rx_valid,
@@ -71,7 +72,8 @@ module pcie_completer #(
     wire hit_np=load && np[19:18]==0 &&
         (ROOT_PORT ? bus_master : memory_enable && (na & BAR_MASK)==bar0);
     wire config_hit=cfg && !ROOT_PORT && cfg_target[2:0]==0;
-    wire support_np=hit_np || config_hit || (ROOT_PORT && ioreq && bus_master);
+    wire io_upstream=!io_enable || !io_downstream(na,io_base,io_limit,isa_enable);
+    wire support_np=hit_np || config_hit || (ROOT_PORT && ioreq && bus_master && io_upstream);
     wire bad_data=p[6] && p[22];
     wire bad_np_data=np[6] && np[22];
     wire post_request=rx_valid[0] && hit_p && !bad_p && !bad_data && pf!=0;

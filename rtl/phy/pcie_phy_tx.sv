@@ -138,6 +138,6 @@ module pcie_phy_tx #(
             .clk, .rst_n, .idle(idle[i]), .step, .gen, .seed_index(seed_index[3*i+:3]),
             .disable_scramble(disable_scramble || pattern_mode), .precode, .start_block(first), .header(hdr),
             .data_k(codes), .data_in(raw), .data_out(tx_data[PIPE_WIDTH*i+:PIPE_WIDTH]),
-            .lfsr, .parity, .parity_error());
+            .lfsr, .parity, .parity_error(),.retimer_error());
     end
 endmodule

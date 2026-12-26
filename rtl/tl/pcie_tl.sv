@@ -13,9 +13,13 @@ module pcie_tl #(
     input  logic [4:0] link_width,
     input  logic tx_precode, feature_valid,
     input  logic [11:0] eq_status,
+    input  logic [2:0] eq_event,
+    input  logic [1:0] enhanced_rx,
+    input  logic gen2_deemphasis,
     input  logic [1:0] retimers,
     input  logic [22:0] remote_features,
     input  logic [LANES-1:0] lane_error, parity_error,
+    input  logic [LANES-1:0] first_parity_error, second_parity_error,
     input  logic [LANES*12-1:0] trained_presets,
     input  logic [LANES*16-1:0] margin_status,
     output logic [LANES*16-1:0] margin_control,
@@ -77,7 +81,7 @@ module pcie_tl #(
     import pcie_tlp_pkg::*;
     wire [7:0] secondary_bus, subordinate_bus;
     wire [31:0] io_base, io_limit, mem_window, pref_window, pref_upper_base, pref_upper_limit;
-    wire memory_enable, bus_master, io_enable, serr_enable, msi_enable, timeout_disable;
+    wire memory_enable, bus_master, io_enable, isa_enable, serr_enable, msi_enable, timeout_disable;
     wire [3:0] report_enable;
     wire [2:0] mrrs;
     wire [63:0] msi_address;
@@ -93,7 +97,7 @@ module pcie_tl #(
     wire [127:0] msg;
     wire [2:0] remote_errors;
     wire [15:0] pme_id;
-    wire pme, pme_irq, pme_full, bw_irq, link_change_irq, completer_busy, rq_can_take;
+    wire pme, pme_irq, pme_full, bw_irq, link_change_irq, eq_irq, completer_busy, rq_can_take;
     wire hold_pme=ROOT_PORT && pme_full && rx_tlp[7:0]==8'h30 && rx_tlp[63:56]==8'h18;
     wire [1:0] request_ready;
     wire stop_app=turn_off_seen || (ROOT_PORT && turn_off);
@@ -121,7 +125,7 @@ module pcie_tl #(
     assign report[2]=errors[2] && (report_enable[2] || serr_enable);
     wire sent_serr=serr_enable && send_msg && tx_ready[0] &&
                    (msg[63:56]==8'h31 || msg[63:56]==8'h33);
-    assign root_irq=ROOT_PORT && (pme_irq || bw_irq || link_change_irq || |intx);
+    assign root_irq=ROOT_PORT && (pme_irq || bw_irq || link_change_irq || eq_irq || |intx);
     assign csr_rdata=ROOT_PORT ? cfg_rdata : 0;
 
     pcie_config #(.ROOT_PORT(ROOT_PORT),.LANES(LANES),.MAX_GEN(MAX_GEN),

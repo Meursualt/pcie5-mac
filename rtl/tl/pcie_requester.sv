@@ -8,7 +8,7 @@ module pcie_requester #(
 ) (
     input  logic clk, rst_n, tick_us, dl_active, dl_up,
     input  logic [15:0] bdf,
-    input  logic bus_master, memory_enable, io_enable, d3hot, timeout_disable,
+    input  logic bus_master, memory_enable, io_enable, isa_enable, d3hot, timeout_disable,
     input  logic [2:0] mps, mrrs,
     input  logic [7:0] secondary_bus, subordinate_bus,
     input  logic [31:0] io_base, io_limit, mem_window, pref_window, pref_upper_base, pref_upper_limit,
@@ -83,7 +83,7 @@ module pcie_requester #(
                         secondary_bus==0 || req_target[15:8]<secondary_bus ||
                         req_target[15:8]>subordinate_bus || (!type1 && req_target[7:3]!=0);
         else invalid=invalid || !ROOT_PORT || !io_enable || req_op>IO_WR ||
-                     req_len!=1 || req_addr<64'(io_base) || req_addr>64'(io_limit);
+                     req_len!=1 || !io_downstream(req_addr,io_base,io_limit,isa_enable);
     end
     always @* begin
         free_id=0; retry_id=0; timeout_id=0;

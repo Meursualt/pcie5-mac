@@ -44,6 +44,10 @@ package pcie_tlp_pkg;
         address=h[5] ? {swap32(h[95:64]),swap32(h[127:96])} : {32'b0,swap32(h[95:64])};
         return {address[63:2],2'b0};
     endfunction
+    function automatic logic io_downstream(input logic [63:0] a,
+                                           input logic [31:0] base, limit, input logic isa);
+        return a>=64'(base) && a<=64'(limit) && !(isa && a<65536 && |a[9:8]);
+    endfunction
     function automatic logic [127:0] request_header(
         input logic [2:0] op, input logic [63:0] address,
         input logic [15:0] target, source, input logic type1,

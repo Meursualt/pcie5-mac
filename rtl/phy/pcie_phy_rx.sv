@@ -23,6 +23,7 @@ module pcie_phy_rx #(
     output logic [LANES*15-1:0] margin,
     output logic [LANES-1:0] margin_valid,
     output logic [LANES-1:0] lane_error, block_align_control,
+    output logic [LANES-1:0] first_parity_error, second_parity_error,
     output logic [LANES-1:0] loop_end,
     output logic stream_valid, block_start, after_skp, rx_error,
     output logic [LANES*PIPE_WIDTH-1:0] stream_data,
@@ -41,14 +42,18 @@ module pcie_phy_rx #(
         wire [B-1:0] keys=legacy ? rx_k[B*i+:B] : '0;
         wire [79:0] ts;
         wire parity_fault;
-        assign parity_error[i]=parity_fault && state!=POLL_COMPLIANCE;
+        wire [1:0] retimer_error;
+        wire normal=active[i] && state!=POLL_COMPLIANCE && state!=LB_ACTIVE;
+        assign parity_error[i]=parity_fault && normal;
+        assign first_parity_error[i]=retimer_error[0] && normal;
+        assign second_parity_error[i]=retimer_error[1] && normal;
         wire pl,pn;
         pcie_lane_codec #(.PIPE_WIDTH(PIPE_WIDTH),.RX(1)) codec(
             .clk, .rst_n, .idle, .step, .gen, .seed_index(seed_index[3*i+:3]),
             .disable_scramble, .precode, .start_block(rx_start_block[i]),
             .header(rx_header[2*i+:2]), .data_k(keys),
             .data_in(rx_data[i*PIPE_WIDTH+:PIPE_WIDTH]), .data_out(data[i*PIPE_WIDTH+:PIPE_WIDTH]),
-            .lfsr(), .parity(), .parity_error(parity_fault));
+            .lfsr(), .parity(), .parity_error(parity_fault),.retimer_error);
         pcie_os_rx #(.PIPE_WIDTH(PIPE_WIDTH)) parser(
             .clk,.rst_n,.idle,.step,.gen,.start_block(rx_start_block[i]),
             .header(rx_header[2*i+:2]), .data_in(data[i*PIPE_WIDTH+:PIPE_WIDTH]),

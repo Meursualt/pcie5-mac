@@ -11,9 +11,9 @@ module codec_scenario #(parameter int W = 32) (input logic clk, output logic don
     logic [127:0] actual, result, packet;
     logic fault;
     pcie_lane_codec #(.PIPE_WIDTH(W)) tx (.*, .data_in(din), .data_out(encoded),
-        .lfsr(tx_lfsr), .parity(tx_par), .parity_error());
+        .lfsr(tx_lfsr), .parity(tx_par), .parity_error(),.retimer_error());
     pcie_lane_codec #(.PIPE_WIDTH(W),.RX(1)) rx (.*, .data_in(encoded), .data_out(decoded),
-        .lfsr(rx_lfsr), .parity(rx_par), .parity_error(rx_err));
+        .lfsr(rx_lfsr), .parity(rx_par), .parity_error(rx_err),.retimer_error());
 
     task automatic send(input logic [127:0] block, input logic [15:0] kval,
                         input logic [1:0] hdr, input int bytes);

@@ -3,7 +3,7 @@ module tb_controller #(
     parameter int CONNECTED=RP_LANES<EP_LANES ? RP_LANES : EP_LANES,
     parameter int W=32, G=5, FLOOR=62500, MANAGE=0,
     parameter int RP_INVERT=0, EP_INVERT=0,
-    parameter bit LATE_INVERT=0, CHECK_HINTS=0, REMOTE_WAKE=0,
+    parameter bit LATE_INVERT=0, CHECK_HINTS=0, REMOTE_WAKE=0, PM_RESTART=0,
     parameter int RP_MAX=G, EP_MAX=G, BOOT_SPEED=0, RP_CPL=64,
     parameter int F1=0, F2=0, F3=0, F4=0,
     parameter bit ALL_RATES=0, EQ_REPAIR=0, SEQUENTIAL=0, FAULT=0, WIRE_ERRORS=0,
@@ -232,6 +232,12 @@ module tb_controller #(
             else if (dut.got_eios) peer_idle<=1;
             if (state[p]==PM_EIOS && dut.phy.finished && dut.phy.sent==OS_EIOS)
                 sent_idle<=sent_idle+1;
+            if (l0[p] && dut.enter_sleep && (dut.dl.frame.start || dut.dl.tx_grant))
+                $fatal(1,"p%0d new packet on PM commit",p);
+            if (dut.pm.request_in && p==0 && |dut.tx_ready)
+                $fatal(1,"root accepted new TLP with PM request");
+            if (state[p]==PM_EIOS && dut.dl.frame.busy)
+                $fatal(1,"p%0d EIOS interrupted last DLLP",p);
             if (state[p]==PM_WAIT && (power[p]!=0 || !link[p] || !dl[p]))
                 $fatal(1,"p%0d disabled RX before peer EIOS",p);
             if (stop_ok[p] && (state[p]!=L2_IDLE || power[p]!=3 || !dut.phy.pipe_ready))
@@ -594,6 +600,25 @@ module tb_controller #(
         if (POWER) begin
             stage=5;
             cfg(1,12'h044,3);
+            if (PM_RESTART) begin
+                bit reached_l1;
+                wait(port[0].dut.pm.request_in); @(negedge clk);
+                csr(12'h070,32);
+                wait(state[0]==RC_LOCK);
+                wait(l0[0] && port[0].dut.pm.request_in); @(negedge clk);
+                fork
+                    begin
+                        wait(state[0]==L1_IDLE);
+                        reached_l1=1;
+                    end
+                    begin
+                        issue(0,CFG_RD,12'h044,1,0);
+                        if (!reached_l1 || !(&dl)) $fatal(1,"TLP bypassed L1 negotiation");
+                        receive_data(0,1,1,11);
+                    end
+                join
+                $display("PASS PCI-PM: interrupted L1 agreement, deferred request and automatic wake");
+            end
             wait(state[0]==L1_IDLE && state[1]==L1_IDLE);
             repeat(75) @(negedge clk);
             if (!(&dl) || !d3[1] || power[0]!=2 || power[1]!=2) $fatal(1,"L1 power");

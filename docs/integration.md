@@ -28,6 +28,14 @@
 
 ## 停钟与唤醒
 
+按 Base 5.0 §5.2 和 §5.3.2.1，RP 收到进入请求的当拍停止调度新 TLP。EP 收到 PM_Request_Ack、RP 收到对端 EIOS 的当拍，各自停止发起新 DLLP，发完已经开始的包。协商被 Recovery 打断时，RP 重新等待请求，EP 优先恢复原先的 L1 或 L2/L3 Ready 协商。只有实际完成双向空闲序列交换，才会在后续唤醒时恢复普通业务。
+
+`tb_pm` 分别打断等待链路 ACK、重复进入请求、已确认但尚未收到 EIOS 的阶段。`tb_controller` 的 `PM_RESTART=1` 在 RP 收到第一次请求时发起重训练，在第二次进入请求到达的同一拍排入配置读。Gen1 ×1、反接 Gen2 ×2 和反接 Gen5 ×4 均已检查先进入 L1、再自动唤醒并返回 D3hot 的 PMCSR。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{N=4; G=5; W=32; REVERSE=1; PM_RESTART=1; REMOTE_WAKE=1}
+```
+
 按 Base 5.0 §3.2、§4.2.6.5、§5.3.2 和 PIPE 5.1 §8.3，发起端送完 EIOSQ 后先关闭发送，接收端在 P0 等待对端的 EIOS。握手后，L1.Idle 使用 P1，保持 PCLK。进入 L2/L3 Ready 后使用 P2，等待平台实际移除电源、复位或恢复链路。准备期间 `link_up`、`dl_active` 和配置保持，业务传输暂停。
 
 将 `pclk_stop_ok` 和 `pclk_wake_req` 接到独立供电、独立时钟的外部时钟管理器。

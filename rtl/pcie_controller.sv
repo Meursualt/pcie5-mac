@@ -178,10 +178,10 @@ module pcie_controller #(
     end
     pcie_dl #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.MAX_PAYLOAD(MAX_PAYLOAD),
         .RETRY_DEPTH(RETRY_DEPTH),.RX_DEPTH(RX_DEPTH),.CPL_DEPTH(CPL_DEPTH)) dl(
-        .*,.in_l0(in_l0 && !hold_dllp),.pclk_rate(timer_pclk),.feature_enable(1'b1),
+        .*,.in_l0(in_l0 && !hold_dllp && !enter_sleep),.pclk_rate(timer_pclk),.feature_enable(1'b1),
         .tx_data(data_in),.tx_k(k_in),
         .rx_valid(data_valid),.rx_data(data_out),.rx_k(k_out),.scaled(),.pm_ready());
-    pcie_pm #(.ROOT_PORT(ROOT_PORT)) pm(.*);
+    pcie_pm #(.ROOT_PORT(ROOT_PORT)) pm(.*,.idle_reached(state==L1_ENTRY || state==L2_IDLE));
     pcie_tl #(.ROOT_PORT(ROOT_PORT),.REQUEST_PRECODE(REQUEST_PRECODE),.LANES(LANES),
         .MAX_GEN(MAX_GEN),.MAX_PAYLOAD(MAX_PAYLOAD),.BAR0_BYTES(BAR0_BYTES),
         .TAGS(TAGS),.CPL_DEPTH(CPL_DEPTH),.VENDOR_ID(VENDOR_ID),.DEVICE_ID(DEVICE_ID),

@@ -4,6 +4,7 @@
 
 | 版本 | 已交付功能 | 对应的模块功能测试或说明 |
 | --- | --- | --- |
+| v0.66.0 | 以实际周期核对 140 种时钟组合和两种握手，双端 Gen5 ×16 固定 4 GHz 参数完成逐代训练、传输与恢复 | [clock_plans](sim/tb_clock_plans.sv)、[逻辑物理层](docs/phy.md) |
 | v0.65.0 | 用时序归纳证明 1、2、4 个接收槽的序号、重复、损坏及累计 ACK/NAK 行为 | [形式验证](formal/sequence.sv)、[运行入口](formal/sequence.ys) |
 | v0.64.0 | 按定界符计算包边界，处理同拍好包与坏包、跨拍包头及提前作废 | [framer_cut](sim/tb_framer_cut.sv)、[数据链路层](docs/data-link.md)、[独立参考端](docs/peer.md) |
 | v0.63.0 | 独立 PIPE 对端验证两种角色的 D3hot、L1 及唤醒、反复确认间隔、关机消息和 L2/L3 Ready | [peer.py](sim/peer.py)、[tb_peer](sim/tb_peer.sv)、[使用说明](docs/peer.md) |

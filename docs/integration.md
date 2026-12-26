@@ -127,6 +127,18 @@ Link Status 的带宽通知按 Base 5.0 §4.2.6 和 §7.5.3.8 区分。第 30 �
 ./sim/run.ps1 controller -Parameters @{N=2; G=1; REVERSE=1; LANE_LOSS=1; RP_INVERT=1; EP_INVERT=2; POWER=1; REMOTE_WAKE=1; TRACE=1}
 ```
 
+在 Gen5 ×2 上断开同一方向的一条通道后，RP 先在 1 GHz 的时钟参数下等待 24 ms，再退回 Gen1。在 62.5 MHz 下重试接收锁定，随后重新编号为 ×1。在第 25,509,155 个 PCLK，RP 已进入 Gen1 ×1 的 L0。请求软件重训练后，第 25,510,255 个 PCLK 回到 Gen5 ×1 的 L0。故障前的写入仍能读回，恢复后双向传输和电源切换通过。仿真保留了两次等待的完整计数。按 Base 5.0 §4.2.6.3–4 检查 Recovery、Configuration 和重新协商。
+
+此场景用 Verilator 5.055 的定时模型执行。仿真顶层有固定周期的抽象时钟，状态机依据各代际 PCLK 编码计时。在具备 Verilator 和 C++20 工具链的环境中，可以用下面的命令生成模型。测试平台省略部分无关的输出引脚，参数和任务实参的位宽也可能触发工具警告。
+
+```sh
+verilator --binary --timing -Wno-fatal --top-module tb_controller \
+  -GN=2 -GG=5 -GREVERSE=1 -GLANE_LOSS=1 -GRP_INVERT=1 -GEP_INVERT=2 \
+  -GPOWER=1 -GREMOTE_WAKE=1 -GTRACE=1 -f rtl/files.f \
+  sim/pipe_channel.sv sim/pipe_sideband.sv sim/tb_controller.sv
+./obj_dir/Vtb_controller
+```
+
 ```powershell
 ./sim/run.ps1 controller -Parameters @{N=2; G=5; BOOT_SPEED=3; MANAGE=5; REVERSE=1}
 ```

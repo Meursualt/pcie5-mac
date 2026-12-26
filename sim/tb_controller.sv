@@ -53,6 +53,7 @@ module tb_controller #(
     int cycles=0, stage=0, last_progress=0, msi_seen=0;
     bit inject_idle;
     bit one_way_loss;
+    int rate_recovery_cycles;
     int frame_faults;
     bit [1:0] flipped;
     int bad_packets, bad_controls, naks, timeouts, replays, duplicates, accepted_writes;
@@ -593,6 +594,9 @@ module tb_controller #(
             csr(12'h070,32'hc0000400);
             // Erase only the lower half of the Endpoint-to-Root wires.
             // The peer still receives all lanes until the change is negotiated.
+            // A fast link can spend one 24 ms receiver-lock timeout
+            // at its original clock before returning to Gen1.
+            if (COMMON>1) rate_recovery_cycles=1520000<<port[0].pclk_rate;
             one_way_loss=1;
             wait(!l0[0]);
             wait(&l0 && width[0]==CONNECTED/2 && width[1]==CONNECTED/2);
@@ -601,11 +605,19 @@ module tb_controller #(
                 $fatal(1,"width management %h",csr_rdata[0]);
             csr(12'h070,32'h40000000);
             if (root_irq[0]) $fatal(1,"width IRQ clear");
+            if (COMMON>1) begin
+                if (gen[0]!=1 || gen[1]!=1) $fatal(1,"expected Gen1 width repair");
+                csr(12'h070,32'h20);
+                wait(&l0 && gen[0]==COMMON && gen[1]==COMMON);
+                repeat(4) @(negedge clk);
+                if (width[0]!=CONNECTED/2 || width[1]!=CONNECTED/2)
+                    $fatal(1,"width lost when restoring speed");
+            end
             cfg(0,12'h010,BASE[31:0] | 12);
             issue(0,MRD,BASE+64,4,0); receive_data(0,4,1,{~pattern[127:0]});
             issue(1,MWR,64'h42001000,32,pattern);
             issue(1,MRD,64'h42001000,32,0); receive_data(1,32,1,pattern[1023:0]);
-            $display("PASS unidirectional lane loss: DL retained, narrowed to x%0d, data preserved",width[0]);
+            $display("PASS unidirectional lane loss: DL retained, Gen%0d x%0d, data preserved",gen[0],width[0]);
         end
         if (MANAGE==5 || MANAGE==6) begin
             stage=18;
@@ -753,9 +765,9 @@ module tb_controller #(
     end
     always @(posedge clk) begin
         cycles<=cycles+1;
-        if (cycles>1800000*SCALE || cycles-last_progress>
-            (stage==19 ? 1520000 : state[0]==DET_WAIT || state[1]==DET_WAIT ? 760000 :
-             stage==10 ? 140000 : 18000)*SCALE)
+        if (cycles>1800000*SCALE+rate_recovery_cycles || cycles-last_progress>
+            (stage==19 ? (1520000<<port[0].pclk_rate) :
+            (state[0]==DET_WAIT || state[1]==DET_WAIT ? 760000 : stage==10 ? 140000 : 18000)*SCALE))
             $fatal(1,"stage=%0d, states=%0d/%0d Gen=%0d/%0d FC=%0d/%0d PM=%0d/%0d TLP valid=%b/%b outstanding=%b/%b",
                 stage,state[0],state[1],gen[0],gen[1],port[0].dut.dl.flow.state,port[1].dut.dl.flow.state,
                 port[0].dut.pm.phase,port[1].dut.pm.phase,port[0].dut.tx_valid,port[1].dut.tx_valid,

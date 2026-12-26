@@ -4,6 +4,7 @@
 
 | 版本 | 已交付功能 | 对应的模块功能测试或说明 |
 | --- | --- | --- |
+| v0.67.0 | Gen5 ×2 单向断线，完整等待锁定超时，退速降宽并恢复至 Gen5 ×1，保留原有数据 | [controller](sim/tb_controller.sv)、[运行与结果](docs/integration.md) |
 | v0.66.0 | 以实际周期核对 140 种时钟组合和两种握手，双端 Gen5 ×16 固定 4 GHz 参数完成逐代训练、传输与恢复 | [clock_plans](sim/tb_clock_plans.sv)、[逻辑物理层](docs/phy.md) |
 | v0.65.0 | 用时序归纳证明 1、2、4 个接收槽的序号、重复、损坏及累计 ACK/NAK 行为 | [形式验证](formal/sequence.sv)、[运行入口](formal/sequence.ys) |
 | v0.64.0 | 按定界符计算包边界，处理同拍好包与坏包、跨拍包头及提前作废 | [framer_cut](sim/tb_framer_cut.sv)、[数据链路层](docs/data-link.md)、[独立参考端](docs/peer.md) |

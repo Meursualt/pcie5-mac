@@ -4,6 +4,7 @@
 
 | 版本 | 已交付功能 | 对应的模块功能测试或说明 |
 | --- | --- | --- |
+| v0.69.0 | 修正 4 KiB 接收窗口靠近末尾的短包提取，核对有效字节及未用高位 | [framer_cut](sim/tb_framer_cut.sv)、[数据链路层](docs/data-link.md) |
 | v0.68.0 | 用时序归纳证明 4 槽发送缓存的接纳、累计确认、重放次序和存储内容保持 | [形式验证](formal/replay.sv)、[运行入口](formal/replay.ys) |
 | v0.67.0 | Gen5 ×2 单向断线，完整等待锁定超时，退速降宽并恢复至 Gen5 ×1，保留原有数据 | [controller](sim/tb_controller.sv)、[运行与结果](docs/integration.md) |
 | v0.66.0 | 以实际周期核对 140 种时钟组合和两种握手，双端 Gen5 ×16 固定 4 GHz 参数完成逐代训练、传输与恢复 | [clock_plans](sim/tb_clock_plans.sv)、[逻辑物理层](docs/phy.md) |

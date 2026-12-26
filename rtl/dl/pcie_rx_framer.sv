@@ -300,7 +300,9 @@ module pcie_rx_framer #(
     always_ff @(posedge clk)
         if (valid) history<=joined[8*beat_bytes+:8*HIST];
     for (genvar i=0;i<NT;i++) begin : extract
-        wire [TLP_W-1:0] payload=joined[8*origin[i*A+:A]+:TLP_W];
+        // A short packet starts near the end of joined. A logical shift
+        // pads the high bits even when a maximum-size slice would overrun.
+        wire [TLP_W-1:0] payload=TLP_W'(joined >> {origin[i*A+:A],3'b0});
         always_ff @(posedge clk)
             if (emit[i] && valid)
                 tlp[TLP_W*i+:TLP_W]<=sizes[11*i+:11]>11'(TLP_W/32) ? '0 :

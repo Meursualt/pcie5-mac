@@ -1,9 +1,10 @@
 // Keep every completed frame before the first framing violation, even
 // if good and bad packets occupy a single beat. Ignore the rest until clear.
-module tb_framer_cut #(parameter int W=32);
+module tb_framer_cut #(parameter int W=32, MAX_PAYLOAD=128);
     import pcie_pkg::*;
     import pcie_dl_pkg::*;
     localparam int N=16, B=N*W/8, NT=(B+19)/20, ND=B/8;
+    localparam int T=8*(MAX_PAYLOAD+20);
     bit clk, rst_n, clear, legacy, valid, block_start, os_boundary;
     bit [4:0] link_width;
     bit [8*B-1:0] data;
@@ -11,12 +12,12 @@ module tb_framer_cut #(parameter int W=32);
     wire [NT-1:0] tlp_valid, bad_tlp;
     wire [NT*12-1:0] seq;
     wire [NT*11-1:0] dwords;
-    wire [NT*1184-1:0] tlp;
+    wire [NT*T-1:0] tlp;
     wire [ND-1:0] dllp_valid;
     wire [ND*32-1:0] dllp;
     wire [N-1:0] framing_lane;
     wire bad_dllp, framing_error, stream_end, interrupted_tlp, receiving_tlp;
-    pcie_rx_framer #(.LANES(N),.PIPE_WIDTH(W)) dut(.*);
+    pcie_rx_framer #(.LANES(N),.PIPE_WIDTH(W),.MAX_PAYLOAD(MAX_PAYLOAD)) dut(.*);
     bit [8:0] symbols[0:639];
     bit [11:0] number;
     int size, span, scenarios, faults, seen, controls, packets;
@@ -152,8 +153,8 @@ module tb_framer_cut #(parameter int W=32);
                 len=seen==0 ? 19+extra : seen==1 ? 3 : 4;
                 if (seen>=wanted || seq[12*i+:12]!==12'(12'hffe+seen) || dwords[11*i+:11]!==len)
                     $fatal(1,"x%0d TLP %0d sequence or length",width,seen);
-                for (int k=0;k<148;k++)
-                    if (tlp[1184*i+8*k+:8] !== (k<len*4 ? content(4094+seen,k,len) : 0))
+                for (int k=0;k<T/8;k++)
+                    if (tlp[T*i+8*k+:8] !== (k<len*4 ? content(4094+seen,k,len) : 0))
                         $fatal(1,"x%0d TLP %0d byte %0d",width,seen,k);
                 seen++;
             end
@@ -180,8 +181,8 @@ module tb_framer_cut #(parameter int W=32);
                     for (int len=0;len<(n>=4 ? n/4 : 1);len++)
                         for (int e=0;e<5;e++) run(n,p,len,e);
         end
-        $display("PASS W%0d: %0d streams, %0d TLPs before cut, framing location, interrupt and restart",
-                 W,scenarios,packets);
+        $display("PASS W%0d MAX_PAYLOAD %0d B: %0d streams, %0d TLPs before cut, framing location, interrupt and restart",
+                 W,MAX_PAYLOAD,scenarios,packets);
         $finish;
     end
 endmodule

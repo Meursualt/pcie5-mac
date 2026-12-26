@@ -32,7 +32,7 @@ module pcie_dl #(
     output logic [7:0] pm_rx_type,
     output logic recovery_req, outstanding,
     output logic bad_tlp, bad_dllp, replay_timeout, replay_rollover, protocol_error,
-    output logic fc_error, overflow, framing_error,
+    output logic fc_error, overflow, framing_error, malformed_tlp,
     output logic [LANES-1:0] framing_lane
 );
     import pcie_dl_pkg::*;
@@ -107,7 +107,7 @@ module pcie_dl #(
         .valid(tv),.corrupt(bad),.seq(numbers),.accept,.ack_valid,.bad_tlp,.duplicate,.ack_dllp);
     pcie_rx_queues #(.TLP_W(TLP_W),.NT(NT),.DEPTH(RX_DEPTH),.CPL_DEPTH(CPL_DEPTH)) store(
         .clk,.rst_n,.link_up(dl_up),.accept,.packets,.sizes,.valid(rx_tlp_valid),
-        .ready(rx_ready),.data(rx_tlp),.dwords(rx_dwords),.returned,.overflow);
+        .ready(rx_ready),.data(rx_tlp),.dwords(rx_dwords),.returned,.overflow,.malformed_tlp);
     pcie_flow #(.MAX_PAYLOAD(MAX_PAYLOAD),.RX_DEPTH(RX_DEPTH),.ND(ND)) flow(
         .clk,.rst_n,.link_up,.in_l0,.feature_enable,.extended_sync,.pclk_rate,.mps,
         .dllp_valid(dv),.dllp(dllps),.received_tlp(|tv),.consume(tx_ready),

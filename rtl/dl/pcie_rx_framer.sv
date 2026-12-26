@@ -108,7 +108,7 @@ module pcie_rx_framer #(
                             if (d.count==1) d.number[7:0]=ch;
                             d.crc=crc_byte(d.crc,ch);
                             d.count=d.count+1'b1;
-                            if (d.count>13'(HIST-2)) malformed=1;
+                            if (&d.count) malformed=1;
                         end else if (d.count>=18 && (ch==EDB || (ch==END_K && d.count[1:0]==2))) begin
                             d.length=11'((d.count-6)>>2);
                             complete=1;
@@ -125,7 +125,7 @@ module pcie_rx_framer #(
                             d.number={d.token[19:16],ch};
                             if (token==EDS_TOKEN && d.block_left==1) begin
                                 d.mode=TOKEN; d.expect_os=1; ended=1;
-                            end else if (length<5 || length>11'(TLP_W/32+2) ||
+                            end else if (length<5 || length>=1152 ||
                                          token!=stp_token(length,d.number)) malformed=1;
                             else begin
                                 d.crc=seq_crc(d.number);
@@ -181,7 +181,9 @@ module pcie_rx_framer #(
                     corrupt[t]=nullify || d.crc!=32'hdebb20e3;
                     sizes[11*t+:11]=d.length;
                     numbers[12*t+:12]=d.number;
-                    origin[A*t+:A]=A'(HIST+i-4-d.length*4);
+                    // Long packets keep their true length for rejection
+                    // after link integrity and sequence checks.
+                    if (d.length<=11'(TLP_W/32)) origin[A*t+:A]=A'(HIST+i-4-d.length*4);
                     t=t+1;
                 end
                 if (malformed) faults[i & (int'(link_width)-1)]=1;
@@ -197,7 +199,8 @@ module pcie_rx_framer #(
         wire [TLP_W-1:0] payload=joined[8*origin[i*A+:A]+:TLP_W];
         always_ff @(posedge clk)
             if (emit[i] && valid)
-                tlp[TLP_W*i+:TLP_W]<=payload & ({TLP_W{1'b1}}>>(TLP_W-32*sizes[11*i+:11]));
+                tlp[TLP_W*i+:TLP_W]<=sizes[11*i+:11]>11'(TLP_W/32) ? '0 :
+                    payload & ({TLP_W{1'b1}}>>(TLP_W-32*sizes[11*i+:11]));
     end
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin

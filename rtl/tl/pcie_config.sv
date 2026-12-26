@@ -160,7 +160,7 @@ module pcie_config #(
             12'h078: if (ROOT_PORT) rdata={7'b0,active_changed,1'b0,1'b1,9'b0,notify_change,12'b0};
             12'h07c: if (ROOT_PORT) rdata={28'b0,root_control};
             12'h080: if (ROOT_PORT) rdata={14'b0,pme_pending,pme_status,pme_source};
-            12'h084: rdata=ROOT_PORT ? 32'h00010000 : 32'h00010010;
+            12'h084: rdata=ROOT_PORT ? 32'h00110000 : 32'h00110010;
             12'h088: rdata={27'b0,timeout_disable,4'b0};
             12'h08c: rdata={7'b0,{2{MAX_GEN>=4}},17'b0,rate_mask(MAX_GEN[2:0]),1'b0};
             12'h090: rdata={link_status2,link_ctl2};

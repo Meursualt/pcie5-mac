@@ -13,7 +13,7 @@ module pcie_rx_queues #(
     output logic [3*TLP_W-1:0] data,
     output logic [32:0] dwords,
     output logic [26:0] returned,
-    output logic overflow
+    output logic overflow, malformed_tlp
 );
     import pcie_dl_pkg::*;
     localparam int PA=$clog2(DEPTH);
@@ -22,6 +22,16 @@ module pcie_rx_queues #(
     wire [2:0] pop=valid & ready;
     wire [NT-1:0] pushes[0:2];
     wire [2:0] full;
+    wire [1:0] category[0:NT-1];
+    wire [NT-1:0] reject;
+    // Check only packets accepted after LCRC and sequence validation.
+    // Unknown classes and unbufferable TLPs never release credits (§2.3).
+    for (genvar i=0;i<NT;i++) begin : classify
+        assign category[i]=sizes[11*i+:11]>11'(TLP_W/32) ? INVALID :
+                           credit_class(packets[TLP_W*i+:8]);
+        assign reject[i]=accept[i] && category[i]==INVALID;
+    end
+    assign malformed_tlp=|reject;
     wire [PA:0] posted_level;
     assign overflow=|full;
     for (genvar c=0;c<3;c++) begin : queue
@@ -39,7 +49,7 @@ module pcie_rx_queues #(
         assign returned[9*c+:9]=data_credits(data[c*TLP_W+:32]);
         wire [A-1:0] dest[0:NT-1];
         for (genvar i=0;i<NT;i++) begin : position
-            assign pushes[c][i]=accept[i] && credit_class(packets[TLP_W*i+:8])==c;
+            assign pushes[c][i]=accept[i] && category[i]==c;
             assign dest[i]=write_ptr+A'($countones(pushes[c] & NT'((1<<i)-1)));
         end
         always_ff @(posedge clk) begin

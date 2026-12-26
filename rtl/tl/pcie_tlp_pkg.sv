@@ -18,6 +18,11 @@ package pcie_tlp_pkg;
     function automatic logic [10:0] packet_dw(input logic [31:0] dw0);
         return (dw0[5] ? 11'd4 : 11'd3)+(dw0[6] ? length_dw(dw0) : 0)+11'(dw0[23]);
     endfunction
+    function automatic logic malformed_packet(input logic [31:0] dw0,
+        input logic [10:0] actual_dw, input logic [2:0] mps);
+        return packet_dw(dw0)!=actual_dw ||
+               (dw0[6] && length_dw(dw0)>(11'd32<<mps));
+    endfunction
     function automatic logic [1:0] first_offset(input logic [3:0] first_be);
         if (first_be[0]) return 0;
         if (first_be[1]) return 1;

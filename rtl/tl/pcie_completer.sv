@@ -53,7 +53,6 @@ module pcie_completer #(
     wire [TLP_W-1:0] p=rx_tlp[0+:TLP_W], np=rx_tlp[TLP_W+:TLP_W];
     wire [10:0] plen=length_dw(p[31:0]), nlen=length_dw(np[31:0]);
     wire [63:0] pa=address_of(p[127:0]), na=address_of(np[127:0]);
-    wire [10:0] payload_cap=11'd32<<mps;
     wire cfg=np[7:0]==8'h04 || np[7:0]==8'h44;
     wire ioreq=np[7:0]==8'h02 || np[7:0]==8'h42;
     wire load=np[7:0]==8'h00 || np[7:0]==8'h20;
@@ -62,9 +61,9 @@ module pcie_completer #(
     wire [3:0] nf=load && np[8] ? 4'hf : np[59:56];
     wire [3:0] nl=load && np[8] ? (nlen==1 ? 4'h0 : 4'hf) : np[63:60];
     wire [3:0] pf=p[59:56], pl=p[63:60];
-    wire bad_p=packet_dw(p[31:0])!=rx_len[10:0] || (p[6] && plen>payload_cap) ||
+    wire bad_p=malformed_packet(p[31:0],rx_len[10:0],mps) ||
         (store && (!legal_be(plen,pa[2],pf,pl) || {1'b0,pa[11:0]}+{plen,2'b0}>4096));
-    wire bad_np=packet_dw(np[31:0])!=rx_len[21:11] || (np[6] && nlen>payload_cap) ||
+    wire bad_np=malformed_packet(np[31:0],rx_len[21:11],mps) ||
         ((cfg || ioreq) && (nlen!=1 || nl!=0 || np[14:12]!=0 || np[21:20]!=0)) ||
         (load && (!legal_be(nlen,na[2],nf,nl) || {1'b0,na[11:0]}+{nlen,2'b0}>4096));
     wire hit_p=store && p[19:18]==0 &&

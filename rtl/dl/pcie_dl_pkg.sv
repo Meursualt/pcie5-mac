@@ -4,7 +4,7 @@ package pcie_dl_pkg;
     localparam logic [15:0] SDP_TOKEN=16'hacf0;
     localparam logic [7:0] ACK=8'h00, NAK=8'h10, FEATURE=8'h02,
         PM_L1=8'h20, PM_L23=8'h21, PM_ASPM=8'h23, PM_ACK=8'h24;
-    localparam logic [1:0] POSTED=0, NONPOSTED=1, COMPLETION=2;
+    localparam logic [1:0] POSTED=0, NONPOSTED=1, COMPLETION=2, INVALID=3;
     localparam logic [1:0] FC1=1, UPDATE=2, FC2=3;
 
     // Base 5.0 fig. 4-13. Only the length contributes to the frame CRC.
@@ -46,11 +46,15 @@ package pcie_dl_pkg;
         return encoding==3 ? 4 : encoding==2 ? 2 : 0;
     endfunction
 
-    // Type and Fmt are always in wire byte 0, including completions.
+    // Base 5.0 Table 2-3. No TLP Prefixes or Trusted Configuration Space.
     function automatic logic [1:0] credit_class(input logic [7:0] fmt_type);
-        if (fmt_type[4:1]==4'b0101) return COMPLETION;
-        if (fmt_type[4:3]==2'b10 || (fmt_type[4:0]==0 && fmt_type[6])) return POSTED;
-        return NONPOSTED;
+        casez (fmt_type)
+            8'h40,8'h60,8'b0?11_0???: return POSTED;
+            8'h0a,8'h4a,8'h0b,8'h4b: return COMPLETION;
+            8'h00,8'h20,8'h01,8'h21,8'h02,8'h42,8'h04,8'h44,8'h05,8'h45,
+            8'h4c,8'h6c,8'h4d,8'h6d,8'h4e,8'h6e: return NONPOSTED;
+            default: return INVALID;
+        endcase
     endfunction
     function automatic logic [8:0] data_credits(input logic [31:0] dw0);
         logic [9:0] dwords;

@@ -134,8 +134,8 @@ module pcie_requester #(
     wire [6:0] next_lo={lo[6:2],2'b0}+7'(count*4);
     wire [12:0] covered={count,2'b0}-13'(lo[1:0]);
     wire matched=tag<10'(TAGS) && busy[id] && swap16(cpl[79:64])==source[id];
-    wire bad_len=packet_dw(cpl[31:0])!=cpl_len || (has_data && count>(11'd32<<mps)) ||
-                 (status==SC ? has_data==op[id][0] : has_data);
+    wire bad_packet=malformed_packet(cpl[31:0],cpl_len,mps);
+    wire bad_len=status==SC ? has_data==op[id][0] : has_data;
     wire wrong_data=has_data && (count>words[id] ||
         (!final_part && (next_lo[5:0]!=0 || slots[id]<=1)) ||
         (read_mem && (lo!=lower[id] || (!cpl[52] && remaining!=bytes_left[id]))));
@@ -145,7 +145,7 @@ module pcie_requester #(
     // unrelated tags have a continuous stream of successful Completions.
     wire expire=|expired;
     assign cpl_ready=dl_up && !expire;
-    wire good=cpl_valid && cpl_ready && matched && !malformed;
+    wire good=cpl_valid && cpl_ready && matched && !bad_packet && !malformed;
     wire retry_cfg=good && status==CRS;
     wire [A-1:0] finish_id=expire ? timeout_id : id;
     wire push=expire || (good && !retry_cfg);
@@ -156,8 +156,8 @@ module pcie_requester #(
     assign rsp_valid=queued!=0 && (dl_up || ROOT_PORT);
     assign {rsp_cookie,rsp_status,rsp_len,rsp_byte_count,rsp_lower,rsp_last,rsp_poisoned,
             rsp_data}=responses[rp];
-    assign unexpected_cpl=cpl_valid && cpl_ready && !matched;
-    assign malformed_cpl=cpl_valid && cpl_ready && matched && malformed;
+    assign unexpected_cpl=cpl_valid && cpl_ready && !bad_packet && !matched;
+    assign malformed_cpl=cpl_valid && cpl_ready && (bad_packet || (matched && malformed));
     assign cpl_timeout=expire && !cancel;
 
     always_ff @(posedge clk) begin

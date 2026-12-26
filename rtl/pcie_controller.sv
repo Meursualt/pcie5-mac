@@ -106,10 +106,10 @@ module pcie_controller #(
     wire [TLP_W*3-1:0] tx_tlp, rx_tlp;
     wire [32:0] tx_dwords, rx_dwords;
     wire bad_tlp, bad_dllp, replay_timeout, replay_rollover, protocol_error;
-    wire fc_error, overflow, framing_error;
+    wire fc_error, overflow, framing_error, malformed_tlp;
     wire correctable=bad_tlp || bad_dllp || replay_timeout || replay_rollover ||
                      framing_error || rx_error;
-    wire fatal_error=protocol_error || fc_error || overflow;
+    wire fatal_error=protocol_error || fc_error || overflow || malformed_tlp;
     wire tl_pending=|tx_valid;
     wire in_recovery=state==RC_EXIT || (state>=RC_LOCK && state<=EQ3);
     wire wake_link=wake || (state==L1_IDLE && (req_valid || tl_pending || irq_valid || turn_off));

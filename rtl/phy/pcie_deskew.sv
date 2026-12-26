@@ -25,8 +25,12 @@ module pcie_deskew #(
     wire mismatch = (|(head & active) && |(~head & active)) ||
                     (|(marker & active) && |(~marker & active));
     assign error = |overflow || (pop && mismatch);
-    assign os_boundary = pop && !error && |(marker & active);
-    assign valid = pop && !error && !os_boundary;
+    // A pop frees B slots in every active lane. A beat can write at
+    // most B, so overflow and pop are mutually exclusive. The current
+    // head can retire independently of incoming symbol counts.
+    wire aligned = pop && !mismatch;
+    assign os_boundary = aligned && |(marker & active);
+    assign valid = aligned && !(|(marker & active));
     assign block_start = valid && |(head & active);
 
     for (genvar lane=0;lane<LANES;lane++) begin : fifo

@@ -12,7 +12,7 @@ module tb_peer #(
     bit [3:0] offset;
     // Data and K flags share the command word with an application
     // request. This keeps the packet clock entirely controlled by the peer.
-    bit [163+36*LANES:0] stimulus;
+    bit [165+36*LANES:0] stimulus;
     wire [36*LANES-1:0] output_lanes;
     bit [2:0] gen;
     wire [32*LANES-1:0] tx_data;
@@ -44,7 +44,8 @@ module tb_peer #(
     wire tx_idle, tx_step, detect, link_up, polarity;
     wire tx_start_block;
     wire [1:0] tx_header;
-    wire [3:0] rate;
+    wire [3:0] rate, power_down;
+    wire pclk_stop_ok, turn_off_ack;
     wire switch_now;
     bit [2:0] clock_code;
     always begin
@@ -61,10 +62,9 @@ module tb_peer #(
         .rsp_ready(1'b1),.rsp_valid,.rsp_status,.rsp_last,.rsp_len,.rsp_data, \
         .mem_valid,.mem_ready(1'b1),.mem_addr,.mem_len,.mem_write,.mem_first_be,.mem_last_be, \
         .mem_wdata,.mem_rsp_valid,.mem_rsp_ready,.mem_rdata,.mem_abort(1'b0), \
-        .irq_valid(stimulus[32]),.irq_ready,.turn_off(1'b0)
+        .irq_valid(stimulus[32]),.irq_ready,.turn_off(stimulus[165+36*LANES]),.turn_off_ack
 
     if (PIPE) begin : physical
-        wire [3:0] power_down;
         wire [4:0] pclk_rate;
         wire clock_request, pclk_change_ack;
         bit pclk_change_ok, clock_switched;
@@ -82,7 +82,7 @@ module tb_peer #(
         assign polarity=invert[0];
         assign pclk_change_ack=clock_ack[0];
         wire [2:0] trained_gen;
-        bit [3:0] previous_power, previous_rate;
+        bit [3:0] previous_power, previous_rate, idle_rate;
         bit prev_detect, phy_status;
         bit [2:0] rx_status;
         time idle_start=0;
@@ -112,9 +112,10 @@ module tb_peer #(
                     $fatal(1,"rate change before electrical idle tx_idle=%b rx_idle=%b",tx_idle,receiver_idle);
                 if (clock_request && !pclk_change_ok) $fatal(1,"early clock request");
                 if (link_up && tx_idle && receiver_idle) begin
-                    if (!idle_start) idle_start=$time;
+                    if (!idle_start) begin idle_start=$time; idle_rate=previous_rate; end
                 end else if (idle_start) begin
-                    if ($time-idle_start<800ns || $time-idle_start>1ms)
+                    // L1 idle does not include a rate change.
+                    if (rate!=idle_rate && ($time-idle_start<800ns || $time-idle_start>1ms))
                         $fatal(1,"Recovery.Speed idle %0d ps",$time-idle_start);
                     idle_start=0;
                 end
@@ -141,7 +142,8 @@ module tb_peer #(
         end
         pcie_controller #(.LANES(LANES),.MAX_PAYLOAD(512),.ROOT_PORT(ROOT_PORT),
             .DYNAMIC_PRESETS(DYNAMIC),.MIN_FOM(8'd160),.REQUEST_PRECODE(PRECODE),.ROOT_ID(16'h0008)) dut(
-            .clk,.rst_n,.enable(1'b1),.wake(1'b0),.phy_status({LANES{phy_status}}),.rx_status({LANES{rx_status}}),
+            .clk,.rst_n,.enable(1'b1),.wake(stimulus[164+36*LANES]),.pclk_stop_ok,
+            .phy_status({LANES{phy_status}}),.rx_status({LANES{rx_status}}),
             .rx_elec_idle({LANES{stimulus[160]}}),.rx_valid({LANES{!stimulus[160] && power_down==0}}),
             .rx_data_valid({LANES{!stimulus[161]}}),.rx_start_block({LANES{|stimulus[163:162]}}),
             .rx_header({LANES{stimulus[163:162]}}),.rx_data,.rx_k,
@@ -159,6 +161,8 @@ module tb_peer #(
         assign tx_header=0;
         assign polarity=0;
         assign rate=0;
+        assign power_down=0;
+        assign pclk_stop_ok=0;
         assign switch_now=0;
         assign tx_idle=0;
         assign tx_step=1;
@@ -217,7 +221,8 @@ module tb_peer #(
         while ($fscanf(32'h80000000,"%h",stimulus)==1) begin
             #1;
             $display("%h %h %0d %h",output_lanes,
-                {replay_timeout,tx_start_block,tx_header,switch_now,rate[2:0],polarity,tx_idle,tx_step,detect,link_up,bad_tlp,
+                {turn_off_ack,pclk_stop_ok,power_down,replay_timeout,tx_start_block,tx_header,
+                 switch_now,rate[2:0],polarity,tx_idle,tx_step,detect,link_up,bad_tlp,
                  req_ready,irq_ready,dl_active},writes,result);
             $fflush();
             @(negedge clk);

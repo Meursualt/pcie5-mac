@@ -159,5 +159,21 @@ python sim/peer.py --pipe --gen 5 --lanes 16 --root-port --invert --precode both
 | RP Gen5 ×1 直升 | 扩展 | 11 / 655 | 91405 | 80000 至 100000 |
 | RP Gen5 ×8 直升，仅接收预编码 | 普通 | 12 / 182 | 27426 | 24000 至 31000 |
 | EP Gen5 ×16 直升，关闭预编码 | 普通 | 9 / 182 | 27423 | 24000 至 31000 |
+| RP Gen5 ×16 逐代均衡，动态预设和双向预编码 | 扩展 | 17 / 182 | 91407 | 80000 至 100000 |
+
+### 独立对端发起休眠和唤醒
+
+`--power` 单独执行 PCI-PM 流程。先写 PMCSR 请求 D3hot。受测端为 EP 时，参考端扣住配置写完成包的 ACK 约 2.5 μs，检查 EP 仍保持工作，再用 NAK 要求重发。受测端为 RP 时，参考端在收到三次 PM_Request_Ack 后继续保持逻辑空闲，逐个符号时间检查 RP 是否持续确认，随后才发 EIOS。
+
+参考端检查 L1 对应 PIPE P1。唤醒后重新交换 TS1、TS2，核对原速率、D0 写入和配置访问。随后交换 PME_Turn_Off 与 PME_TO_Ack，按路由和消息码逐字节核对消息头，检查进入 L2/L3 Ready 所需的 P2 和停钟许可。全过程逐拍监控 LinkUp 和 DL_Active。依据为 Base 5.0 §2.2.8.2、§5.3.2 与 §5.3.3.2.1。
+
+```sh
+python sim/peer.py --pipe --gen 1 --power --root-port --lanes 2 --invert
+python sim/peer.py --pipe --gen 3 --power --root-port --lanes 4 --dynamic
+python sim/peer.py --pipe --gen 5 --power --root-port --dynamic --lanes 16 --direct --precode both
+python sim/peer.py --pipe --gen 5 --lanes 4 --reverse --power --dynamic --invert
+```
+
+上述三个 RP 场景在重复确认之间的最长逻辑空闲分别为 0、2、3 个符号时间。Gen5 ×4 EP 的两个请求序列分别观察到 6 次 PM_Enter_L1 和 5 次 PM_Enter_L23，最大空闲都是 2 个符号时间。§5.3.2.1 要求 Gen1、Gen2 的间隔至多为 8 个符号时间，Gen3 至 Gen5 至多为 32 个，其他允许穿插的 DLLP 和 SKP 按规则排除。
 
 真实电气参数与互操作仍需硬件验收。Gen1 和 Gen2 PIPE 采用 8b/10b 编解码之后的符号，带通道间时差的场景见[双端 PIPE 说明](integration.md)。

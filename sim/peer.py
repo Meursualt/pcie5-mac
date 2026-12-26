@@ -41,6 +41,20 @@ def command(op, address, data=0, target=EP, words=1):
             data << 112 | int(target) << 144)
 
 
+class ShutdownMessage(Tlp):
+    """PME_Turn_Off and PME_TO_Ack use 4-DW headers (Base 5.0 §2.2.8.2)."""
+    def __init__(self, ack):
+        super().__init__()
+        self.fmt_type = T.MSG_GATHER if ack else T.MSG_BCAST
+        self.requester_id = EP if ack else ROOT
+
+    def pack(self):
+        # The external TLP codec has no Message header serializer.
+        route, code = (0x35, 0x1b) if self.fmt_type == T.MSG_GATHER else (0x33, 0x19)
+        return (bytes([route, 0, 0, 0]) + int(self.requester_id).to_bytes(2, "big") +
+                bytes([0, code]) + bytes(8))
+
+
 class Link:
     def __init__(self, process, gen):
         self.proc = process
@@ -113,7 +127,7 @@ class Link:
             self.dllps.append(d)
         else:
             assert self.buf == frame(body, seq, self.legacy), "STP or LCRC"
-            packet = Tlp.unpack(body)
+            packet = ShutdownMessage(body[0] == 0x35) if body[0] in (0x33, 0x35) else Tlp.unpack(body)
             assert packet.check() and packet.pack() == body, packet
             self.tlps.append((seq, packet))
         self.buf.clear()
@@ -216,7 +230,7 @@ class Link:
         d.hdr_fc, d.data_fc = self.grant[d.type] = h+1, data+packet.get_data_credits()
         self.control(d, held)
 
-    def cfg(self, offset, value=None, first=False, target=EP):
+    def cfg(self, offset, value=None, first=False, target=EP, hold=0):
         req = Tlp()
         req.fmt_type = T.CFG_READ_0 if value is None else T.CFG_WRITE_0
         req.requester_id, req.completer_id, req.tag = ROOT, target, 0x302
@@ -225,6 +239,13 @@ class Link:
             req.set_data(value.to_bytes(4, "little"))
             self.captured_id = target
         self.request(req)
+        if hold:
+            # Leave the PMCSR Completion unacknowledged past the
+            # initiator's entry delay, then force a data-link replay.
+            self.until(lambda: self.tlps)
+            for _ in range(hold):
+                self.tick()
+            assert not any(d.type == D.PM_ENTER_L1 for d in self.dllps)
         c = self.receive(retry=first)
         assert c.fmt_type == (T.CPL_DATA if value is None else T.CPL)
         assert c.status == CplStatus.SC and c.tag == req.tag and c.requester_id == ROOT
@@ -290,7 +311,8 @@ class PipeLink(Link):
         self.counts = {}
         self.skips = self.sent = self.detects = self.idles = 0
         self.eios = self.exits = 0
-        self.recovery = False
+        self.recovery = self.waking = self.power_check = False
+        self.pm_expected = None
         self.time = 0
         self.intervals = []
 
@@ -330,6 +352,9 @@ class PipeLink(Link):
             payload = [value]*self.lanes
         packed = sum(value << (36*i) for i, value in enumerate(payload))
         raw = self.exchange(word | packed << 164)
+        if self.power_check:
+            assert self.flags & 0x11 == 0x11, "Link or DL dropped during PCI-PM"
+            assert not self.flags & (1 << 21) or (self.flags >> 17) & 15 == 3, "early PCLK stop"
         if self.flags & 0x100:
             assert self.invert, "unexpected polarity inversion"
             self.corrected = True
@@ -572,7 +597,22 @@ class PipeLink(Link):
                 if not self.buf and value:
                     self.frame_start = self.time-3+i//self.lanes
                 packets, controls = len(self.tlps), len(self.dllps)
+                if self.pm_expected and self.pm_count and self.idle_limit and not self.buf and not value:
+                    # Count complete idle symbol times. A packet ending
+                    # mid-stripe at x8/x16 occupies that symbol time.
+                    if self.lanes <= 4 or not i % self.lanes:
+                        self.pm_gap += max(1, 4//self.lanes)
+                        assert self.pm_gap <= self.idle_limit, self.pm_gap
                 self.accept(value)
+                if self.pm_expected:
+                    assert len(self.tlps) == packets, "TLP during PM entry"
+                if self.pm_expected and len(self.dllps) > controls:
+                    if self.dllps[-1].type == self.pm_expected:
+                        self.pm_count += 1
+                        self.max_gap = max(self.max_gap, self.pm_gap)
+                        self.pm_gap = 0
+                    elif self.root and self.pm_count:
+                        raise AssertionError("non-PM DLLP during PM_Request_Ack sequence")
                 if len(self.tlps) > packets or len(self.dllps) > controls:
                     end = self.time-3+(i+3)//self.lanes
                     self.intervals.append((self.frame_start, end))
@@ -623,6 +663,143 @@ class PipeLink(Link):
         for i in range(0, len(data), self.size):
             self.data_word(data[i:i+self.size], keys >> i, command)
         self.peer_end = self.time-(len(data)-end)//self.lanes
+
+    def pm_config(self, state):
+        # Request a D-state change from either side of the PIPE model.
+        if not self.root:
+            self.cfg(0x44, state, first=bool(state), hold=(156 << (self.speed-1)) if state else 0)
+            return
+        req = self.trigger(2, command(3, 0x44, state))
+        assert req.fmt_type == T.CFG_WRITE_0 and (req.requester_id, req.completer_id) == (ROOT, EP)
+        assert req.address == 0x44 and req.data == state.to_bytes(4, "little")
+        self.release(req)
+        c = Tlp.create_completion_for_tlp(req, EP)
+        c.byte_count = 4
+        self.request(c)
+        self.result(0x44, 0, 0)
+
+    def sleep(self, l2):
+        # Monitor the gap in logical idles only. Other DLLPs and SKP
+        # ordered sets do not use the idle allowance in section 5.3.2.1.
+        self.eios = self.pm_count = self.pm_gap = self.max_gap = 0
+        enter = D.PM_ENTER_L23 if l2 else D.PM_ENTER_L1
+        self.pm_expected = D.PM_REQ_ACK if self.root else enter
+        self.idle_limit = 8 if self.legacy else 32
+        outbound = Dllp()
+        outbound.type = enter if self.root else D.PM_REQ_ACK
+        for _ in range(300 << (self.speed-1)):
+            if self.pm_count >= 3:
+                break
+            if self.root:
+                self.control(outbound)
+            else:
+                self.tick()
+        assert self.pm_count >= 3 and not self.eios, (self.pm_expected, self.pm_count, self.flags)
+        if self.root:
+            # Keep the remote transmitter active beyond the gap limit.
+            # The Root Port must keep sending Ack until it sees EIOS.
+            before = self.pm_count
+            for _ in range(2+self.idle_limit//4):
+                self.tick()
+            assert self.pm_count > before and not self.eios
+        self.idle_limit = 0
+        if not self.root:
+            for _ in range(64):
+                self.control(outbound)
+                if self.eios:
+                    break
+            assert self.eios, "Endpoint failed to enter electrical idle after PM_Request_Ack"
+        if self.speed >= 3:
+            self.end_stream()
+            self.tx_stream = False
+            self.block([b"\x66"*16]*self.lanes)
+        else:
+            for _ in range(2 if self.speed == 2 else 1):
+                self.wire(15 << 34 | self.EIOS)
+        power = 3 if l2 else 2
+        for _ in range(512):
+            self.wire(self.IDLE)
+            if (self.flags >> 17) & 15 == power:
+                break
+        else:
+            raise TimeoutError(f"P{power-1} not reached: {self.flags:x}")
+        for _ in range(64):
+            self.wire(self.IDLE)
+            assert self.flags & 0x80 and (self.flags >> 17) & 15 == power
+        assert self.eios == (2 if self.speed == 2 else 1)
+        assert bool(self.flags & (1 << 21)) == l2
+        assert not l2 or self.flags & (1 << 22)
+        name = self.pm_expected.name
+        self.pm_expected = None
+        print(f"PIPE {'L2/L3 Ready' if l2 else 'L1'}: P{power-1}, {self.pm_count} "
+              f"{name}, max idle {self.max_gap} symbol times")
+
+    def resume(self):
+        # Wake a Root Port locally or let the peer leave electrical idle.
+        self.recovery = self.waking = True
+        self.sending_cfg = False
+        self.sent = self.best_ts2 = self.after_first = self.exits = 0
+        lock = self.TS1, self.number, 0, 0
+        self.expected_cfg = cfg = self.TS2, self.number, 0, 0
+        if self.speed >= 3:
+            self.reset_blocks()
+        for _ in range(512):
+            self.wire(self.IDLE | (1 << (164+36*self.lanes)) if self.root else 1 << 161)
+            if not self.flags & 0x80:
+                break
+        else:
+            raise TimeoutError("no transmitter after L1 wake")
+        assert (self.flags >> 17) & 15 == 0
+        if self.speed >= 3:
+            self.exit_sequence()
+        elif self.speed == 2:
+            self.ordered(self.EXIT2, 0x7fff)
+        for _ in range(64):
+            if self.last in (lock, cfg) and self.consecutive >= 8:
+                break
+            self.ts(*lock)
+        else:
+            raise TimeoutError(f"Gen{self.speed} wake failed to lock: {self.counts}")
+        self.exchange_ts2(cfg, 16)
+        if self.speed >= 4:
+            self.block([codec.skip(control=True) for codec in self.encoders])
+        if self.speed >= 3:
+            self.block([codec.sds() for codec in self.encoders])
+            self.tx_stream = True
+        for _ in range(16):
+            self.tick()
+        assert self.flags & 0x11 == 0x11 and self.after_first >= 16
+        assert 1 + ((self.flags >> 9) & 7) == self.speed
+        self.recovery = self.waking = False
+
+    def power_exchange(self):
+        self.power_check = True
+        if self.root:
+            for offset, value in ((0x18, 0x30200), (4, 7)):
+                self.tick(1 << 41 | command(0, offset, value))
+        else:
+            self.cfg(0x10, BASE & 0xffffffff)
+            self.cfg(0x14, BASE >> 32)
+        self.pm_config(3)
+        self.sleep(False)
+        self.resume()
+        self.pm_config(0)
+        if not self.root:
+            assert self.cfg(0x44) & 3 == 0
+            assert self.cfg(0x10) == (BASE & 0xffffffff) | 12
+        self.until(lambda: self.limits == self.expected)
+        if self.root:
+            self.tick(1 << (165+36*self.lanes))
+            msg = self.receive()
+            assert msg.fmt_type == T.MSG_BCAST
+            self.release(msg)
+            self.request(ShutdownMessage(True))
+        else:
+            self.request(ShutdownMessage(False))
+            msg = self.receive()
+            assert msg.fmt_type == T.MSG_GATHER
+            self.release(msg)
+        self.sleep(True)
 
     def delay_limit(self, origin, nominal):
         # Only a TLP or DLLP already in progress at the deadline can
@@ -806,7 +983,8 @@ class BlockLink(PipeLink):
             if not self.sds_seen and not self.expected_cfg[3]:
                 self.after_first = 0
         elif raw == b"\x66"*16:
-            assert not self.stream and all(block == raw for block in blocks)
+            assert all(block == raw for block in blocks)
+            self.stream = self.ended = False
             self.eios += 1
         elif raw == self.decoder.sds_pattern:
             assert not self.stream and (self.speed == 3 or self.control_seen)
@@ -838,7 +1016,9 @@ class BlockLink(PipeLink):
                 assert bool(row[7] & 0x40) == self.decoder.precode, row.hex()
                 fs, lf = self.profile(lane)
                 values = row[7] & 63, row[8], row[9] & 0x7f
-                if row[6] & 3 == 0 and not self.phase_count[1]:
+                if self.waking:
+                    assert row[6] & 3 == 0, "unexpected equalization during wake"
+                elif row[6] & 3 == 0 and not self.phase_count[1]:
                     expected = 0x40 if self.initial > 10 else 0
                     assert row[6] == self.initial << 3 and values == (0, fs, expected), (lane, row.hex(), fs)
                     self.saw_initial = True
@@ -1194,10 +1374,13 @@ if __name__ == "__main__":
                         help="Gen5 precoding, specified from the DUT's viewpoint (default both)")
     parser.add_argument("--timing", choices=("normal", "extended"),
                         help="Measure ACK and replay delay at the PIPE boundary")
+    parser.add_argument("--power", action="store_true", help="PCI-PM D3hot, L1 wake and L2/L3 Ready")
     parser.add_argument("--dynamic", action="store_true", help="Exercise per-lane PHY preset discovery")
     parser.add_argument("--reserved", action="store_true",
                         help="Send a reserved initial preset and a rejected adjustment to the Endpoint")
     args = parser.parse_args()
+    if args.power and (not args.pipe or args.timing):
+        parser.error("--power requires --pipe and runs separately from --timing")
     if args.timing and not args.pipe:
         parser.error("--timing requires --pipe")
     if (args.invert or args.lanes > 1) and not args.pipe:
@@ -1244,12 +1427,15 @@ if __name__ == "__main__":
                 link.cross_skip()
             if pipe and gen == 2:
                 link.speed_change()
-            (root_port if root else endpoint)(link)
-            if pipe and lanes >= 8:
-                link.burst()
-            if args.timing:
-                link.measure(args.timing == "extended")
-            link.until(lambda: link.limits == link.expected)
+            if args.power:
+                link.power_exchange()
+            else:
+                (root_port if root else endpoint)(link)
+                if pipe and lanes >= 8:
+                    link.burst()
+                if args.timing:
+                    link.measure(args.timing == "extended")
+                link.until(lambda: link.limits == link.expected)
             assert not link.tlps and not link.results
             proc.stdin.close()
             if proc.wait(timeout=5):
@@ -1258,6 +1444,8 @@ if __name__ == "__main__":
             watchdog.cancel()
             if proc.poll() is None:
                 proc.kill()
+    summary = ("D3hot, L1, D0, PME_Turn_Off/Ack and L2/L3 Ready" if args.power else
+               "both replay directions, configuration, DMA")
     print(f"PASS Gen{gen} x{lanes} {'RP' if root else 'EP'}: {link.seq} peer TLPs, {link.dut_seq} DUT TLPs, "
-          f"both replay directions, configuration, DMA, "
+          f"{summary}, "
           f"P/NP header and data limits {list(link.limits.values())}")

@@ -4,6 +4,7 @@
 
 | 版本 | 已交付功能 | 对应的模块功能测试或说明 |
 | --- | --- | --- |
+| v0.63.0 | 独立 PIPE 对端验证两种角色的 D3hot、L1 及唤醒、反复确认间隔、关机消息和 L2/L3 Ready | [peer.py](sim/peer.py)、[tb_peer](sim/tb_peer.sv)、[使用说明](docs/peer.md) |
 | v0.62.0 | 收发共用通道映射，分开处理起始位置和反向接线，覆盖全部通道数和位宽组合 | [lane_map](sim/tb_lane_map.sv)、[逻辑物理层](docs/phy.md) |
 | v0.61.0 | Gen1、Gen2 按字节推进扰码，Gen3 以上按整拍计算扰码及下一状态，Gen5 并行预编码 | [codec_words](sim/tb_codec_words.sv)、[逻辑物理层](docs/phy.md) |
 | v0.60.0 | 将解偏斜输出与当拍写入数量分开，覆盖满缓冲连续收发、通道冲突和恢复 | [deskew_full](sim/tb_deskew_full.sv)、[逻辑物理层](docs/phy.md) |

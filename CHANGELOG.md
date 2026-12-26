@@ -4,6 +4,7 @@
 
 | 版本 | 已交付功能 | 对应的模块功能测试或说明 |
 | --- | --- | --- |
+| v0.46.0 | 独立 Gen2 ×1 PIPE 对端，核对升速、空闲时长与训练序列 | [peer.py](sim/peer.py)、[tb_peer](sim/tb_peer.sv) |
 | v0.45.0 | 独立 Gen1 ×1 PIPE 对端，双角色从 Detect 训练到枚举和双向数据 | [peer.py](sim/peer.py)、[tb_peer](sim/tb_peer.sv) |
 | v0.44.0 | 参考端作为设备，核对主机配置路由、CRS 重试、I/O、乱序返回和 DMA | [peer.py](sim/peer.py)、[tb_peer](sim/tb_peer.sv) |
 | v0.43.0 | 用外部 TLP 和 DLLP 模型驱动设备端，检查两类定界、配置、双向重发和流控 | [peer.py](sim/peer.py)、[tb_peer](sim/tb_peer.sv) |

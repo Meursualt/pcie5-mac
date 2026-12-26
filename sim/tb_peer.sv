@@ -1,6 +1,8 @@
 // A Python link partner sends one little-endian x1 PIPE data word per
 // clock. Select the full controller or its post-descrambler boundary.
 module tb_peer #(parameter bit ROOT_PORT=0, PIPE=0);
+    timeunit 1ps;
+    timeprecision 1ps;
     import pcie_pkg::*;
     localparam int W=4096, T=W+160;
     bit clk, rst_n;
@@ -35,8 +37,15 @@ module tb_peer #(parameter bit ROOT_PORT=0, PIPE=0);
     int writes;
     wire [95:0] result=rsp_valid ? {rsp_cookie,4'd0,rsp_last,rsp_status,5'd0,rsp_len,
         3'd0,rsp_byte_count,1'b0,rsp_lower,rsp_data[31:0]} : 0;
-    always #5 clk=!clk;
     wire tx_idle, tx_step, detect, link_up, polarity;
+    wire [3:0] rate;
+    wire switch_now;
+    bit [2:0] clock_code;
+    always begin
+        #(8000 >> clock_code) clk=1;
+        if (switch_now) clock_code=rate[2:0];
+        #(8000 >> clock_code) clk=0;
+    end
 `define APP_PORTS \
         .csr_write(stimulus[41]),.csr_addr(stimulus[59:48]),.csr_be(4'hf),.csr_wdata(stimulus[143:112]), \
         .req_valid(stimulus[33]),.req_ready,.req_error,.req_op(stimulus[40:38]), \
@@ -49,20 +58,43 @@ module tb_peer #(parameter bit ROOT_PORT=0, PIPE=0);
         .irq_valid(stimulus[32]),.irq_ready,.turn_off(1'b0)
 
     if (PIPE) begin : physical
-        wire [3:0] power_down, rate;
+        wire [3:0] power_down;
+        wire [4:0] pclk_rate;
+        wire clock_request, pclk_change_ack;
+        bit pclk_change_ok, clock_switched;
+        assign switch_now=clock_request && clock_switched;
         wire [7:0] m2p, p2m;
         wire [2:0] trained_gen;
-        bit [3:0] previous_power;
+        bit [3:0] previous_power, previous_rate;
         bit prev_detect, phy_status;
         bit [2:0] rx_status;
-        // The PHY acknowledges a power command or Receiver Detect on
-        // the next PCLK. A remote Gen1-only device is always attached.
+        time idle_start=0;
+        // The PHY replies to power and detection on the next beat. Rate
+        // changes include a distinct clock request and acknowledgement.
         always @(posedge clk) begin
             previous_power<=power_down;
+            previous_rate<=rate;
             prev_detect<=detect;
-            phy_status<=!rst_n || previous_power!=power_down || (detect && !prev_detect);
+            clock_switched<=clock_request;
+            if (!rst_n || (phy_status && pclk_change_ack)) pclk_change_ok<=0;
+            else if (rate!=previous_rate) pclk_change_ok<=1;
+            phy_status<=!rst_n || previous_power!=power_down || (detect && !prev_detect) ||
+                        (pclk_change_ok && pclk_change_ack && !phy_status);
             rx_status<=detect ? 3'b011 : 0;
-            if (rst_n && (rate!=0 || (detect && power_down!=2))) $fatal(1,"Gen1 PHY command");
+            if (rst_n) begin
+                if (rate>=gen || pclk_rate!=rate || (detect && power_down!=2))
+                    $fatal(1,"PHY command, rate=%d PCLK=%d power=%d",rate,pclk_rate,power_down);
+                if (rate!=previous_rate && !(tx_idle && stimulus[160]))
+                    $fatal(1,"rate change before electrical idle");
+                if (clock_request && !pclk_change_ok) $fatal(1,"early clock request");
+                if (link_up && tx_idle && stimulus[160]) begin
+                    if (!idle_start) idle_start=$time;
+                end else if (idle_start) begin
+                    if ($time-idle_start<800ns || $time-idle_start>1ms)
+                        $fatal(1,"Recovery.Speed idle %0d ps",$time-idle_start);
+                    idle_start=0;
+                end
+            end
         end
         pipe_sideband bus(.clk,.rst_n,.link_up,.gen(trained_gen),.m2p,.p2m,.polarity);
         pcie_controller #(.LANES(1),.MAX_PAYLOAD(512),.ROOT_PORT(ROOT_PORT),.ROOT_ID(16'h0008)) dut(
@@ -71,12 +103,14 @@ module tb_peer #(parameter bit ROOT_PORT=0, PIPE=0);
             .rx_data_valid(1'b1),.rx_start_block(1'b0),.rx_header(2'b0),
             .rx_data(stimulus[31:0]),.rx_k(stimulus[37:34]),
             .tx_data,.tx_k,.tx_detect_rx(detect),.tx_elec_idle(tx_idle),.tx_data_valid(tx_step),
-            .power_down,.rate,.pclk_change_ok(1'b0),.clock_switched(1'b0),
+            .power_down,.rate,.pclk_rate,.pclk_change_ok,.clock_switched,.clock_request,.pclk_change_ack,
             .m2p,.p2m,.gen(trained_gen),.link_up,.dl_active,.errors,`APP_PORTS);
         assign bad_tlp=dut.bad_tlp;
         assign recovery_req=dut.recovery_req;
     end else begin : stream
         assign polarity=0;
+        assign rate=0;
+        assign switch_now=0;
         assign tx_idle=0;
         assign tx_step=1;
         assign detect=0;
@@ -134,7 +168,8 @@ module tb_peer #(parameter bit ROOT_PORT=0, PIPE=0);
         while ($fscanf(32'h80000000,"%h",stimulus)==1) begin
             #1;
             $display("%09h %h %0d %h",{tx_k,tx_data},
-                {polarity,tx_idle,tx_step,detect,link_up,bad_tlp,req_ready,irq_ready,dl_active},writes,result);
+                {switch_now,rate[2:0],polarity,tx_idle,tx_step,detect,link_up,bad_tlp,
+                 req_ready,irq_ready,dl_active},writes,result);
             $fflush();
             @(negedge clk);
         end

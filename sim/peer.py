@@ -259,18 +259,38 @@ class Gen1Codec:
 
 
 class PipeLink(Link):
-    """Gen1 x1 partner. Only PIPE data, K flags and electrical signals drive training."""
+    """x1 partner. Only PIPE symbols and electrical signals drive training."""
     PAD, TS1, TS2 = 0xf7, 0x4a, 0x45
-    SKP = 0x1c1c1cbc
+    SKP, EIOS = 0x1c1c1cbc, 0x7c7c7cbc
+    EXIT2 = bytes([0xbc] + [0xfc]*14 + [0x4a])
+    IDLE = 1 << 160
 
     def __init__(self, proc, gen):
         super().__init__(proc, gen)
+        self.target, self.speed = gen, 1
         self.tx, self.rx = Gen1Codec(), Gen1Codec()
         self.partial_ts = bytearray()
         self.last, self.consecutive = None, 0
         self.counts = {}
         self.skips = self.sent = self.detects = 0
-        self.in_packet = False
+        self.eios = self.exits = 0
+        self.in_packet = self.recovery = False
+
+    def observe(self, ts):
+        assert ts[3] and ts[4] & 2 and ts[7] in (self.TS1, self.TS2), ts.hex()
+        assert ts[7:] == bytes([ts[7]])*9 and (ts[6] == ts[7] or ts[6] & 0x80)
+        key = ts[7], ts[1], ts[2], ts[4] >> 7
+        identity = ts[4:7]
+        same = self.last == key and self.identity == identity
+        self.consecutive = self.consecutive+1 if same else 1
+        self.identity = identity
+        self.counts[key] = self.counts.get(key, 0)+1
+        self.last = key
+        if key[0] == self.TS2 and self.recovery:
+            assert key == self.expected_cfg and ts[4] & (1 << self.target), ts.hex()
+            self.best_ts2 = max(self.best_ts2, self.consecutive)
+            self.after_first += 1
+        self.rx.reset(15)
 
     def wire(self, word):
         raw = self.exchange(word)
@@ -281,6 +301,8 @@ class PipeLink(Link):
             assert not self.corrected, "polarity correction lost"
         self.detects += bool(self.flags & 0x20)
         if self.flags & 0x80:
+            assert not self.partial_ts
+            self.last = None
             return
         assert self.flags & 0x40
         keys, data = raw >> 32, raw & 0xffffffff
@@ -288,24 +310,28 @@ class PipeLink(Link):
             assert not self.buf and not self.partial_ts
             self.rx.reset()
             self.skips += 1
+        elif keys == 15 and data == self.EIOS:
+            assert not self.buf and not self.partial_ts
+            self.eios += 1
+            self.last = None
         elif self.partial_ts or (keys & 1 and (data & 255) == 0xbc):
-            if self.partial_ts:
-                assert not keys
-            else:
-                self.first_k = keys
+            if not self.partial_ts:
+                self.keys = 0
+            self.keys |= keys << len(self.partial_ts)
             self.partial_ts.extend(data.to_bytes(4, "little"))
             if len(self.partial_ts) == 16:
                 ts = self.partial_ts
-                assert self.first_k == (1 | (ts[1] == self.PAD) << 1 | (ts[2] == self.PAD) << 2)
-                assert ts[3] and ts[4] & 2 and ts[7] in (self.TS1, self.TS2), ts.hex()
-                assert ts[7:] == bytes([ts[7]])*9 and (ts[6] == ts[7] or ts[6] & 0x80)
-                key = ts[7], ts[1], ts[2]
-                self.consecutive = self.consecutive+1 if self.last == key else 1
-                self.counts[key] = self.counts.get(key, 0)+1
-                self.last = key
+                if ts == self.EXIT2:
+                    assert self.keys == 0x7fff and self.speed == 2
+                    self.exits += 1
+                    self.after_first = 0
+                    self.rx.reset(15)
+                else:
+                    assert self.keys == (1 | (ts[1] == self.PAD) << 1 | (ts[2] == self.PAD) << 2)
+                    self.observe(ts)
                 self.partial_ts.clear()
-                self.rx.reset(15)
         else:
+            self.last = None
             self.accept(self.rx.transform(data, keys) | keys << 32)
 
     def skip(self):
@@ -314,63 +340,126 @@ class PipeLink(Link):
             self.tx.reset()
             self.sent -= 319
 
+    def ordered(self, block, keys):
+        for i in range(0, 16, 4):
+            symbols = int.from_bytes(block[i:i+4], "little")
+            if self.invert and not self.corrected and i:
+                symbols ^= 0xffff0000 if i == 4 else 0xffffffff
+            self.wire(symbols | ((keys >> i) & 15) << 34)
+        self.tx.reset(15)
+        self.sent += 4
+
+    def ts(self, identifier, link, lane, change):
+        self.skip()
+        keys = 1 | (link == self.PAD) << 1 | (lane == self.PAD) << 2
+        rates = ((2 << self.target)-2) | (change << 7)
+        if self.recovery and self.root == (identifier == self.TS1):
+            rates |= 0x40
+        block = bytes([0xbc, link, lane, 32, rates, 0] + [identifier]*10)
+        self.ordered(block, keys)
+
+    def respond(self, outbound, expected, count=2):
+        for _ in range(128):
+            if self.last == expected and self.consecutive >= count:
+                return
+            self.ts(*outbound)
+        raise TimeoutError(f"expected TS {expected}, received {self.counts}")
+
     def train(self, root, invert):
-        self.invert, self.corrected = invert, False
+        self.root, self.invert, self.corrected = root, invert, False
         for _ in range(8):
-            self.wire(1 << 160)
-
-        def ts(identifier, link=self.PAD, lane=self.PAD):
-            self.skip()
-            keys = 1 | (link == self.PAD) << 1 | (lane == self.PAD) << 2
-            block = bytes([0xbc, link, lane, 32, 2, 0] + [identifier]*10)
-            for i in range(0, 16, 4):
-                symbols = int.from_bytes(block[i:i+4], "little")
-                if self.invert and not self.corrected and i:
-                    symbols ^= 0xffff0000 if i == 4 else 0xffffffff
-                self.wire(symbols | (keys << 34 if i == 0 else 0))
-            self.tx.reset(15)
-            self.sent += 4
-
-        def respond(outbound, expected, count=2):
-            for _ in range(128):
-                if self.last == expected and self.consecutive >= count:
-                    return
-                ts(*outbound)
-            raise TimeoutError(f"expected TS {expected}, received {self.counts}")
-
-        poll = self.TS1, self.PAD, self.PAD
-        poll2 = self.TS2, self.PAD, self.PAD
+            self.wire(self.IDLE)
+        poll = self.TS1, self.PAD, self.PAD, 0
+        poll2 = self.TS2, self.PAD, self.PAD, 0
         for _ in range(1024):
-            ts(*poll)
-        respond(poll, poll2, 1)
+            self.ts(*poll)
+        self.respond(poll, poll2, 1)
         assert self.counts[poll] >= 1024 and self.detects
         for _ in range(16):
-            ts(*poll2)
+            self.ts(*poll2)
         assert self.corrected == self.invert
-        # A Downstream Port supplies the Link and Lane numbers. Exercise
-        # capture of a nonzero Link number when the DUT is an Endpoint.
-        number = 0 if root else 0x35
-        offer = self.TS1, number, self.PAD
-        lane = self.TS1, number, 0
-        confirm = self.TS2, number, 0
+        # A Downstream Port supplies the Link and Lane numbers.
+        self.number = 0 if root else 0x35
+        offer = self.TS1, self.number, self.PAD, 0
+        lane = self.TS1, self.number, 0, 0
+        confirm = self.TS2, self.number, 0, 0
         if root:
-            respond(poll, offer)
-            respond(offer, lane)
-            respond(lane, confirm)
+            self.respond(poll, offer)
+            self.respond(offer, lane)
+            self.respond(lane, confirm)
         else:
-            respond(offer, offer)
-            respond(lane, lane)
-            respond(confirm, confirm, 1)
+            self.respond(offer, offer)
+            self.respond(lane, lane)
+            self.respond(confirm, confirm, 1)
         for _ in range(16):
-            ts(*confirm)
-        for _ in range(64):
-            self.tick()
-            if self.flags & 0x10:
-                break
-        assert self.flags & 0x10 and self.counts[poll2] >= 16
-        assert self.counts[confirm] >= 16 and self.skips >= 3, self.counts
+            self.ts(*confirm)
+        self.until(lambda: self.flags & 0x10)
+        assert self.counts[poll2] >= 16 and self.counts[confirm] >= 16 and self.skips >= 3
         print(f"PIPE Gen1 trained: {self.counts[poll]} TS1, {self.counts[poll2]} TS2 in Polling, "
-                f"Link {number}, Lane 0, {self.skips} SKP, polarity={int(self.corrected)}")
+              f"Link {self.number}, Lane 0, {self.skips} SKP, polarity={int(self.corrected)}")
+
+    def exchange_ts2(self, cfg, required):
+        # Count full received sets after the last symbol of our first TS2.
+        self.ts(*cfg)
+        self.after_first = 0
+        self.respond(cfg, cfg, 1)
+        for _ in range(required):
+            self.ts(*cfg)
+        assert self.best_ts2 >= 8
+
+    def speed_change(self):
+        self.recovery = True
+        self.best_ts2 = self.after_first = 0
+        lock = self.TS1, self.number, 0, 1
+        cfg = self.TS2, self.number, 0, 1
+        self.expected_cfg = cfg
+        if self.root:
+            self.until(lambda: self.last == lock)
+        # Only the initiating Downstream Port sets speed_change at first.
+        # Its link partner may respond with either TS1 or TS2.
+        for _ in range(128):
+            if self.last in (lock, cfg) and self.consecutive >= 8:
+                break
+            self.ts(self.TS1, self.number, 0, int(not self.root))
+        else:
+            raise TimeoutError(f"speed agreement failed: {self.counts}")
+        self.exchange_ts2(cfg, 32)
+        self.wire(15 << 34 | self.EIOS)
+        for _ in range(128):
+            if self.eios:
+                break
+            self.wire(self.IDLE)
+        sent = self.after_first
+        assert sent >= 32, sent
+        ns = 0
+        while ns <= 1_000_000:
+            self.wire(self.IDLE)
+            if not self.flags & 0x80:
+                break
+            if self.flags & 0x1000:
+                self.speed = 1 + ((self.flags >> 9) & 7)
+            ns += 16 >> (self.speed-1)
+        assert self.eios == 1 and self.speed == 2 and 800 <= ns <= 1_000_000, (self.eios, self.speed, ns)
+        self.sent = 0
+        self.ordered(self.EXIT2, 0x7fff)
+        assert self.exits == 1
+        lock = self.TS1, self.number, 0, 0
+        cfg = self.TS2, self.number, 0, 0
+        self.expected_cfg = cfg
+        self.best_ts2 = 0
+        for _ in range(31):
+            if self.last in (lock, cfg) and self.consecutive >= 8:
+                break
+            self.ts(*lock)
+        else:
+            raise TimeoutError(f"no Gen2 lock: {self.counts}")
+        self.exchange_ts2(cfg, 16)
+        for _ in range(16):
+            self.tick()
+        self.recovery = False
+        assert self.flags & 0x11 == 0x11 and self.after_first >= 16, self.counts
+        print(f"PIPE Gen2: {sent} speed TS2 after partner TS2, "
+              f"{ns} ns idle, EIEOS and return to data")
 
     def tick(self, word=0):
         if not self.in_packet:
@@ -531,14 +620,16 @@ if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("The protocol checks require Python assertions")
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--gen", type=int, choices=range(1, 6), default=5)
+    parser.add_argument("--gen", type=int, choices=range(1, 6))
     parser.add_argument("--root-port", action="store_true")
-    parser.add_argument("--pipe", action="store_true", help="Use a Gen1 x1 PIPE peer with the full RTL")
+    parser.add_argument("--pipe", action="store_true", help="Use a physical x1 PIPE peer with the full RTL")
     parser.add_argument("--invert", action="store_true", help="Swap the incoming pair during PIPE training")
     args = parser.parse_args()
     if args.invert and not args.pipe:
         parser.error("--invert requires --pipe")
-    gen, root, pipe = (1 if args.pipe else args.gen), int(args.root_port), int(args.pipe)
+    gen, root, pipe = args.gen or (1 if args.pipe else 5), int(args.root_port), int(args.pipe)
+    if pipe and gen > 2:
+        parser.error("The PIPE partner supports Gen1 and Gen2")
     os.chdir(Path(__file__).resolve().parents[1])
     if os.name == "nt":
         subprocess.run(["pwsh", "-NoProfile", "-Command",
@@ -557,6 +648,8 @@ if __name__ == "__main__":
             if pipe:
                 link.train(root, args.invert)
             link.initialize()
+            if pipe and gen == 2:
+                link.speed_change()
             (root_port if root else endpoint)(link)
             link.until(lambda: link.limits == link.expected)
             assert not link.tlps and not link.results

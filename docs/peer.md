@@ -52,4 +52,13 @@ python sim/peer.py --pipe --root-port --invert
 
 `--invert` 用互补的 TS 标识模拟接收差分对接反。PHY 模型等到 RxPolarity 命令经过 20 拍才返回纠正后的符号。两个角色都在 Polling 结束前完成纠正，后续事务仍逐包核对。正常极性时也会检查误翻转。
 
-真实电气参数与互操作仍需硬件验收。本文的 Gen1 PIPE 采用 8b/10b 编解码之后的符号，其他速率的训练与均衡见[双端 PIPE 场景](integration.md)。
+### Gen2 切换速率
+
+```sh
+python sim/peer.py --pipe --gen 2 --invert
+python sim/peer.py --pipe --gen 2 --root-port
+```
+
+先完成 Gen1 的数据链路初始化。主机发起速率切换后，参考端按 §4.2.6.4 检查能力位、连续训练序列和 EIOS。计数从发完各阶段第一组 TS2 开始，要求切换前至少 32 组，切换后至少 16 组，遇到 EIEOS 重新计数。数字 PHY 检查双方都进入电气空闲后才改 Rate，完成 PclkChangeOk、外部换钟、PclkChangeAck 和 PhyStatus 握手。仿真时钟由 62.5 MHz 切到 125 MHz，按仿真时间和协议周期分别检查空闲时长。两种角色均观察到 816 ns 共同空闲，随后收到 5 GT/s EIEOS 和新速率的训练序列。回到数据流后继续执行相应角色的全部事务。
+
+真实电气参数与互操作仍需硬件验收。Gen1 和 Gen2 PIPE 采用 8b/10b 编解码之后的符号，其他速率的训练与均衡见[双端 PIPE 场景](integration.md)。

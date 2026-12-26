@@ -56,16 +56,25 @@ module pcie_completer #(
     wire cfg=np[7:0]==8'h04 || np[7:0]==8'h44;
     wire ioreq=np[7:0]==8'h02 || np[7:0]==8'h42;
     wire load=np[7:0]==8'h00 || np[7:0]==8'h20;
+    wire read_request=load || np[4:0]==1;
+    wire atomic=np[4:2]==3'b011;
+    wire cas=np[4:0]==5'h0e;
+    wire [12:0] operand=cas ? {1'b0,nlen,1'b0} : {nlen,2'b0};
+    wire bad_operand=(operand!=4 && operand!=8 && !(cas && operand==16)) ||
+                     (na[3:0] & (operand[3:0]-1'b1))!=0;
     wire store=p[7:0]==8'h40 || p[7:0]==8'h60;
     wire msg=p[7:3]==5'b00110 || p[7:3]==5'b01110;
-    wire [3:0] nf=load && np[8] ? 4'hf : np[59:56];
-    wire [3:0] nl=load && np[8] ? (nlen==1 ? 4'h0 : 4'hf) : np[63:60];
+    wire [3:0] nf=read_request && np[8] ? 4'hf : np[59:56];
+    wire [3:0] nl=read_request && np[8] ? (nlen==1 ? 4'h0 : 4'hf) : np[63:60];
+    wire [12:0] requested_bytes=read_request ? byte_count(nlen,nf,nl) : atomic ? operand : 13'd4;
+    wire [6:0] first_address=read_request ? {na[6:2],first_offset(nf)} : 0;
     wire [3:0] pf=p[59:56], pl=p[63:60];
     wire bad_p=malformed_packet(p[31:0],rx_len[10:0],mps) ||
         (store && (!legal_be(plen,pa[2],pf,pl) || {1'b0,pa[11:0]}+{plen,2'b0}>4096));
     wire bad_np=malformed_packet(np[31:0],rx_len[21:11],mps) ||
-        ((cfg || ioreq) && (nlen!=1 || nl!=0 || np[14:12]!=0 || np[21:20]!=0)) ||
-        (load && (!legal_be(nlen,na[2],nf,nl) || {1'b0,na[11:0]}+{nlen,2'b0}>4096));
+        ((cfg || np[4:0]==5 || ioreq) && (nlen!=1 || nl!=0 || np[14:12]!=0 || np[21:20]!=0)) ||
+        (atomic && bad_operand) ||
+        (read_request && (!legal_be(nlen,na[2],nf,nl) || {1'b0,na[11:0]}+{nlen,2'b0}>4096));
     wire hit_p=store && p[19:18]==0 &&
         (ROOT_PORT ? bus_master : memory_enable && (pa & BAR_MASK)==bar0);
     wire hit_np=load && np[19:18]==0 &&
@@ -118,13 +127,12 @@ module pcie_completer #(
             IDLE: if (take_np && !bad_np) begin
                 original<=np[63:0];
                 address<=na; left<=nlen; first_be<=nf; last_be<=nl;
-                remaining<=load ? byte_count(nlen,nf,nl) : 13'd4;
-                lower<=load ? {na[6:2],first_offset(nf)} : 0;
+                remaining<=requested_bytes;
+                lower<=first_address;
                 io<=ioreq; io_write<=ioreq && np[6]; io_data<=np[127:96];
                 completed<=0;
                 if (!support_np || bad_np_data) begin
-                    cpl<=TLP_W'(completion_header(np[63:0],bdf,UR,0,
-                        load ? byte_count(nlen,nf,nl) : 13'd4,load ? {na[6:2],first_offset(nf)} : 7'd0));
+                    cpl<=TLP_W'(completion_header(np[63:0],bdf,UR,0,requested_bytes,first_address));
                     cpl_len<=3;
                     state<=RETURN;
                 end else if (config_hit || (load && nf==0)) begin

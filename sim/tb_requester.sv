@@ -37,16 +37,18 @@ module tb_requester;
         if (!req_ready || req_error!==rejected || (rejected && |tx_valid))
             $fatal(1,"%m invalid request decision for op=%0d address=%h",operation,address);
         if (!rejected) begin
-            if (tx_valid!==(operation==MWR ? 1 : 2)) $fatal(1,"%m TX class");
+            if (tx_valid!==(!dl_up ? 0 : operation==MWR ? 1 : 2)) $fatal(1,"%m TX class");
             sent=operation==MWR ? tx_tlp[127:0] : tx_tlp[1184+:128];
         end
         @(negedge clk);
         req_valid=0;
     endtask
-    task automatic complete(input int tag, status, words, bytes, lo, value, input int fault);
+    task automatic complete(input int tag, status, words, bytes, lo, value, input int fault,
+                            input logic [2:0] attr=0);
         cpl=0;
         cpl[7:0]=words ? 8'h4a : 8'h0a;
         cpl[31:24]=words;
+        {cpl[10],cpl[21:20]}=attr;
         cpl[47:32]=16'h0002;
         cpl[55:48]={status[2:0],1'b0,bytes[11:8]};
         cpl[63:56]=bytes;
@@ -103,6 +105,24 @@ module tb_requester;
         if (sent[7:0]!=8'h45) $fatal(1,"config type 1");
         complete(0,UR,0,4,0,0,0);
         pop(20,0,0,1,UR);
+        issue(CFG_RD,0,1,15,25,0);
+        complete(0,SC,1,3,0,0,1);
+        complete(0,UR,0,4,0,0,0);
+        if (rsp_data!==1024'hffffffff) $fatal(1,"absent configuration function");
+        pop(25,0,0,1,UR);
+        issue(CFG_RD,0,1,15,26,0);
+        dl_up=0; dl_active=0; @(negedge clk);
+        if (rsp_data!==1024'hffffffff) $fatal(1,"configuration lost link");
+        pop(26,0,0,1,UR);
+        issue(CFG_RD,0,1,15,27,0);
+        if (rsp_data!==1024'hffffffff) $fatal(1,"configuration on down link");
+        pop(27,0,0,1,UR);
+        dl_up=1; dl_active=1; @(negedge clk);
+        issue(MRD,32'h80000014,1,15,28,0);
+        complete(0,SC,1,4,20,1,1,3);
+        complete(0,CA,0,4,0,0,1);
+        complete(0,SC,1,4,20,2,0,4);
+        pop(28,1,2,1,SC);
 
         issue(MRD,32'h80001000,1024,8'hff,21,0);
         complete(7,SC,1,4,0,0,2);

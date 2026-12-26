@@ -78,7 +78,8 @@ package pcie_tlp_pkg;
         logic [95:0] h;
         h=0;
         h[7:0]=words!=0 ? CPLD : CPL;
-        h[15:10]=original[15:10]; // T9, TC, T8 and IDO
+        h[0]=original[4:0]==5'h01; // CplLk for MRdLk
+        h[15:11]=original[15:11]; // Tag extension and TC. IDO is disabled.
         h[21:20]=original[21:20];
         h[17:16]=words[9:8]; h[31:24]=words[7:0];
         h[63:32]={remaining[7:0],status,1'b0,remaining[11:8],swap16(completer)};

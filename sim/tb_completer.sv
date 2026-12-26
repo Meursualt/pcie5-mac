@@ -36,10 +36,10 @@ module tb_completer;
         @(negedge clk);
         rx_valid=0;
     endtask
-    task automatic check_cpl(input int status, words, bytes, lo);
+    task automatic check_cpl(input int status, words, bytes, lo, input bit locked=0);
         #1;
         if (!cpl_valid || cpl[55:53]!==status[2:0] || cpl_len!=3+words ||
-            cpl[7:0]!=(words ? 8'h4a : 8'h0a) || cpl[31:24]!==words[7:0] ||
+            cpl[7:0]!=((words ? 8'h4a : 8'h0a) | locked) || cpl[31:24]!==words[7:0] ||
             {cpl[51:48],cpl[63:56]}!==bytes[11:0] || cpl[94:88]!==lo[6:0] ||
             cpl[47:32]!==16'h1002 || cpl[87:64]!==24'h761000)
             $fatal(1,"%m bad completion %h",cpl[95:0]);
@@ -117,6 +117,23 @@ module tb_completer;
         check_cpl(UR,0,8,0);
         request(hdr(MRD,BAR+4092,2,255),4,0,8);
         if (cpl_valid || mem_valid) $fatal(1,"malformed TLP processed");
+        h=hdr(MRD,BAR+36,3,8'h3e); h[0]=1;
+        request(h,4,0,4);
+        check_cpl(UR,0,9,37,1);
+        h=hdr(MRD,BAR+8,2,0); h[7:0]=8'h6c;
+        request(h,6,0,4);
+        check_cpl(UR,0,8,0);
+        h=hdr(MRD,BAR+16,8,0); h[7:0]=8'h6e;
+        request(h,12,0,4);
+        check_cpl(UR,0,16,0);
+        h=hdr(MRD,BAR+8,8,0); h[7:0]=8'h6e;
+        request(h,12,0,8);
+        if (mem_valid || cpl_valid) $fatal(1,"CAS alignment");
+        h=hdr(MRD,BAR+24,1,8'h37); h[8]=1; h[10]=1; h[14:12]=3; h[21:20]=3;
+        request(h,4,0,0);
+        serve(24,1,15,44,0);
+        if (cpl[10] || cpl[14:12]!=3 || cpl[21:20]!=3) $fatal(1,"IDO, TC or attribute");
+        check_cpl(SC,1,4,24);
         $display("PASS completer: config, poison, 10-bit Tag, RCB split, posted bypass, UR and CA");
         $finish;
     end

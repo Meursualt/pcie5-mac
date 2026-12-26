@@ -136,10 +136,9 @@ module pcie_requester #(
     wire matched=tag<10'(TAGS) && busy[id] && swap16(cpl[79:64])==source[id];
     wire bad_packet=malformed_packet(cpl[31:0],cpl_len,mps);
     wire bad_len=status==SC ? has_data==op[id][0] : has_data;
-    wire wrong_data=has_data && (count>words[id] ||
-        (!final_part && (next_lo[5:0]!=0 || slots[id]<=1)) ||
-        (read_mem && (lo!=lower[id] || (!cpl[52] && remaining!=bytes_left[id]))));
-    wire malformed=cpl[7:0]!=(has_data ? CPLD : CPL) || cpl[14:12]!=0 || bad_len ||
+    wire wrong_data=lo!=lower[id] || (!cpl[52] && remaining!=bytes_left[id]) ||
+        (has_data && (count>words[id] || (!final_part && (next_lo[5:0]!=0 || slots[id]<=1))));
+    wire malformed=cpl[7:0]!=(has_data ? CPLD : CPL) || cpl[14:12]!=0 || cpl[21:20]!=0 || bad_len ||
                    wrong_data || (status==CRS && !is_cfg);
     // One queue write port. A timeout takes a bounded turn even when
     // unrelated tags have a continuous stream of successful Completions.
@@ -159,6 +158,11 @@ module pcie_requester #(
     assign unexpected_cpl=cpl_valid && cpl_ready && !bad_packet && !matched;
     assign malformed_cpl=cpl_valid && cpl_ready && (bad_packet || (matched && malformed));
     assign cpl_timeout=expire && !cancel;
+    // Root software probes absent functions by reading an all-ones ID.
+    // This value is local. A UR/CA Completion carries no data on the Link.
+    localparam logic [W-1:0] ABSENT=W'(32'hffffffff);
+    wire [W-1:0] received_data=op[id]==CFG_RD && status!=SC ? ABSENT :
+        cpl[96+:W] & ({W{1'b1}}>>(W-32*count));
 
     always_ff @(posedge clk) begin
         if (!rst_n || (!ROOT_PORT && !dl_up)) begin
@@ -197,12 +201,14 @@ module pcie_requester #(
                 wp<=wp+1'b1;
                 if (local_ur)
                     responses[wp]<={req_cookie,UR,11'b0,mem ? byte_count(req_len,req_first_be,req_last_be) : 13'd4,
-                                     mem ? {req_addr[6:2],first_offset(req_first_be)} : 7'b0,1'b1,1'b0,{W{1'b0}}};
+                                     mem ? {req_addr[6:2],first_offset(req_first_be)} : 7'b0,1'b1,1'b0,
+                                     req_op==CFG_RD ? ABSENT : {W{1'b0}}};
                 else if (expire)
                     responses[wp]<={cookie[timeout_id],cancel ? UR : TIMEOUT,11'b0,bytes_left[timeout_id],
-                                     lower[timeout_id],1'b1,1'b0,{W{1'b0}}};
-                else responses[wp]<={cookie[id],status,count,remaining,lo,final_part,cpl[22],
-                                     cpl[96+:W] & ({W{1'b1}}>>(W-32*count))};
+                                     lower[timeout_id],1'b1,1'b0,
+                                     cancel && op[timeout_id]==CFG_RD ? ABSENT : {W{1'b0}}};
+                else responses[wp]<={cookie[id],status,count,remaining,lo,final_part,
+                                     has_data && cpl[22],received_data};
             end
         end
     end

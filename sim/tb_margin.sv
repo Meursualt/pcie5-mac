@@ -65,7 +65,14 @@ module tb_margin;
         check(16'h880a,16'h0f11);
         rx_valid=1;
         check(16'h880a,16'h1a0a);
-        rx_valid=0; retimer=0;
+        // Control SKP immediately precedes SDS in Recovery.Idle.
+        // Capture the reply even if the received Usage Model is set.
+        in_l0=0; in_recovery=1;
+        rx_cmd={8'h33,7'h4a};
+        check(16'h880a,16'h334a);
+        rx_valid=0; in_recovery=0; in_l0=1;
+        check(16'h880a,16'h334a);
+        retimer=0;
         check(16'h0219,16'h4019); ack(0);
         in_l0=0; in_recovery=1;
         @(negedge clk);

@@ -4,6 +4,7 @@
 
 | 版本 | 已交付功能 | 对应的模块功能测试或说明 |
 | --- | --- | --- |
+| v0.102.0 | 在 Recovery.Idle 接收 SDS 前中继器发出的有效裕量回报，保留 Usage Model，DL_Down 优先复位 | [tb_margin](sim/tb_margin.sv)、[tb_controller](sim/tb_controller.sv) |
 | v0.101.0 | 在两种配置头实现 0Ch 的 Cache Line Size，核对字节使能、D3hot 保留和复位范围 | [tb_config](sim/tb_config.sv)、[tb_tl](sim/tb_tl.sv)、[tb_controller](sim/tb_controller.sv) |
 | v0.100.0 | 独立对端按多项式核对每条通道的 Control SKP，检查裕量命令、错误隔离和物理通道编号 | [peer.py](sim/peer.py)、[pipe_blocks.py](sim/pipe_blocks.py)、[tb_peer](sim/tb_peer.sv) |
 | v0.99.0 | 超过误码门限后等 PHY 提交最终读数，再报告结束。准备时限包含上一次停止的等待时间，同速 Recovery 期间继续更新状态 | [tb_margin](sim/tb_margin.sv)、[tb_margin_bus](sim/tb_margin_bus.sv)、[tb_controller](sim/tb_controller.sv) |

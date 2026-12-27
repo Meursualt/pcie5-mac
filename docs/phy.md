@@ -76,6 +76,8 @@ Gen4 和 Gen5 支持独立采样器的时间与电压步进。通过物理通道
 
 有 Retimer 时，RP 对广播 Clear Error Log 和 Go to Normal Settings 仍执行本地操作，同时从上行 Control SKP 取回状态。按 §4.2.13.2，检查 Margin CRC 和 Margin Parity 后再更新。双端模型用最后一条逻辑通道的下行广播触发上行回报，模拟第二级 Retimer 的接收器 4。这里验证的是控制器收发行为，模拟对端只实现本用例所需的中继器动作。
 
+从 v0.102.0 起，RP 对目标接收器 2 至 5 的有效回报也在 Recovery 中更新，仍以 DL_Down 复位为先。按 §4.2.13.2，收到回报后 1 μs 内要更新状态。`tb_margin` 核对下一拍生效，并保留回报中的 Usage Model 位。`tb_controller` 在同速重训练时让接收器 2 只在 SDS 前的 Control SKP 给出能力回报。返回 L0 后读到 `170A880Ah`，高半字为回报，低半字为原命令。
+
 `tb_controller` 在两端都支持 Gen4 及以上时用 `MANAGE=2` 测试两级、一级和零级三次协商。先从 RP 本地寄存器和 EP 配置读核对两级标志，再操作裕量、降速、热复位及重新枚举，最后禁用并恢复链路。最后一次在前 7 组 TS2 里注入两级标志，检查寄存器最终清零。
 
 ```powershell

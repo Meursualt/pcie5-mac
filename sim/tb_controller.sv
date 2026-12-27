@@ -16,6 +16,8 @@ module tb_controller #(
     localparam int COMMON=BOOT_SPEED!=0 && BOOT_SPEED<FASTEST ? BOOT_SPEED : FASTEST;
     localparam bit RETIMER_TEST=MANAGE==2 && FASTEST>=4;
     localparam int PINS=RP_LANES>EP_LANES ? RP_LANES : EP_LANES;
+    localparam int RM=12'h1e8+4*(CONNECTED-1);
+    localparam int EP_PIN=REVERSE ? EP_LANES-CONNECTED : CONNECTED-1;
     localparam int D=PINS*W, B=D/8;
     localparam int APP_W=8*PAYLOAD, MPS_CODE=$clog2(PAYLOAD/128);
     localparam int BAD_LANE=CONNECTED>=4 ? 2 : CONNECTED-1;
@@ -153,16 +155,18 @@ module tb_controller #(
             // Retimer Y returns Receiver 4 after seeing the broadcast.
             // Convert upstream No Command 9c381978 to 55140578/0f141e78
             // including Margin CRC and parity. Preserve Data Parity bits.
-            localparam int EP_PIN=REVERSE ? EP_LANES-CONNECTED : CONNECTED-1;
             always @(posedge clk)
                 if (!dl[1]) response<=0;
                 else if (p==0 && port[1].dut.rx_margin_valid[EP_PIN])
                     case (port[1].dut.rx_margin_cmd[15*EP_PIN+:15])
                         {8'h55,7'h10}: response<=32'hc92c1c00;
                         {8'h0f,7'h10}: response<=32'h932c0700;
+                        {8'h88,7'h0a}: response<=32'h8bb20a00;
                         default: response<=0;
                     endcase
-            wire [W-1:0] edit=port[R].dut.phy.sent==OS_CTL && offset>=12 ?
+            // Hold Receiver 2's report until the Control SKP before SDS.
+            wire release_reply=stage!=8 || state[R]==RC_IDLE;
+            wire [W-1:0] edit=release_reply && port[R].dut.phy.sent==OS_CTL && offset>=12 ?
                                W'(response>>(8*offset[1:0])) : 0;
             assign training_data=eq_data ^ (control ? D'(flags)<<POS : D'(edit)<<(PIN*W));
         end else assign training_data=eq_data;
@@ -469,7 +473,6 @@ module tb_controller #(
     // changing the type or payload. No Command separates the steps.
     task automatic margin_pair(input logic [15:0] rp, ep, rp_status, ep_status);
         localparam int EM=12'h1e8+4*(REVERSE ? EP_LANES-1 : 0);
-        localparam int RM=12'h1e8+4*(CONNECTED-1);
         csr(RM,rp);
         cfg(1,EM,ep);
         repeat(44) @(negedge clk);
@@ -846,10 +849,22 @@ module tb_controller #(
             cfg(0,12'h010,BASE[31:0] | 12);
         end else if (MANAGE!=0) begin
             stage=8;
+            if (RETIMER_TEST && COMMON>=4) begin
+                csr(RM,16'h880a);
+                wait (port[1].dut.rx_margin_valid[EP_PIN] &&
+                      port[1].dut.rx_margin_cmd[15*EP_PIN+:15]=={8'h88,7'h0a});
+                @(negedge clk);
+                if (csr_rdata[0]!==32'h9c38880a) $fatal(1,"premature retimer response");
+            end
             issue(0,MWR,BASE+128,32,pattern);
             csr(12'h070,32'h20);
             wait(!l0[0]); wait(&l0 && &dl); repeat(2) @(negedge clk);
             if (csr_rdata[0][30]!==(RP_LANES>1 || RP_MAX>1)) $fatal(1,"retrain management status");
+            if (RETIMER_TEST && COMMON>=4) begin
+                csr_addr=RM; #1;
+                if (csr_rdata[0]!==32'h170a880a) $fatal(1,"Recovery Control SKP %h",csr_rdata[0]);
+                @(negedge clk); csr(RM,16'h9c38);
+            end
             issue(0,MRD,BASE+128,32,0); receive_data(0,32,1,pattern);
             if (COMMON>1) begin
                 stage=9;

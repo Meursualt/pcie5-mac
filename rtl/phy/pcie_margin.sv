@@ -86,7 +86,8 @@ module pcie_margin #(
             phy_control[3:2]<=0;
             if (!clear || !addressed) cleared<=0;
             if (clearing && clear_done) begin clearing<=0; cleared<=1; snapshot<=0; end
-            if (enabled && remote) begin
+            // Recovery.Idle also carries a Control SKP just before SDS.
+            if (gen>=4 && remote) begin
                 if (rx_valid) status<={rx_cmd[14:7],1'b0,rx_cmd[6:0]};
             end else if (enabled && no_cmd) status<=16'h9c38;
             // Keep a retained result visible during same-speed Recovery.

@@ -67,7 +67,7 @@ iverilog -g2012 -s tb_link -Ptb_link.N=16 -Ptb_link.REVERSE=1 -o link.vvp -f rtl
 vvp link.vvp
 ```
 
-用带 `read_slang` 的 Yosys 证明接收序号逻辑。Gen1 和 Gen2 的加扰与解扰、训练序列的直流平衡、发送重放、接收队列和请求端的返回空间另用 `yosys-smtbmc` 和 Bitwuzla 做基础检查与时序归纳。证明范围和 Windows 命令见[物理层](docs/phy.md)、[数据链路层](docs/data-link.md)与[事务接口](docs/transaction.md)。
+用带 `read_slang` 的 Yosys 证明接收序号逻辑。Gen1 和 Gen2 的加扰与解扰、训练序列的直流平衡、发送重放、接收队列、请求端的返回空间和完成端的读分段另用 `yosys-smtbmc` 和 Bitwuzla 做基础检查与时序归纳。证明范围和 Windows 命令见[物理层](docs/phy.md)、[数据链路层](docs/data-link.md)与[事务接口](docs/transaction.md)。
 
 ```sh
 mkdir -p build
@@ -84,6 +84,10 @@ yosys-smtbmc -s bitwuzla -i -t 3 build/replay.smt2
 yosys -s formal/queues.ys
 yosys-smtbmc -s bitwuzla -t 3 build/queues.smt2
 yosys-smtbmc -s bitwuzla -i -t 3 build/queues.smt2
+yosys -s formal/completer.ys
+yosys-smtbmc -s bitwuzla -t 6 build/completer.smt2
+yosys-smtbmc -s bitwuzla -i -t 6 build/completer.smt2
+yosys-smtbmc -s bitwuzla -c -t 10 build/completer.smt2
 yosys -s formal/requester.ys
 for role in ep rp
 do

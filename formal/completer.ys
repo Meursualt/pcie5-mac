@@ -1,0 +1,10 @@
+read_slang --top proof_completer rtl/tl/pcie_tlp_pkg.sv rtl/tl/pcie_completer.sv formal/completer.sv
+hierarchy -top proof_completer
+proc
+flatten
+opt -full
+check -assert
+chformal -lower
+opt_clean
+dffunmap
+write_smt2 build/completer.smt2

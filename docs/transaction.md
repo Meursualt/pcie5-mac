@@ -74,6 +74,23 @@ foreach ($role in 'ep','rp') {
 
 `tb_completer` 在两路同时有效时，依次暂停两路、单独接收写、同拍接收读写、等待读结果时继续写。`tb_windows` 检查 I/O 读写被暂停时的通路。`tb_controller` 设为 `POSTED_BYPASS=1` 时，两端各自等到对端的通知写才允许接收先前的读请求。`sim/peer.py --pipe --page` 另用独立参考端核对被暂停的读请求最终返回的内容。
 
+### 完成端如何拆分内存读
+
+[完成端证明](../formal/completer.sv)使用单功能 EP、4 KiB 的 BAR 和 4096 B 最大载荷。输入是落在该页内的合法内存读。每个请求长度为 1 至 1024 DW，允许选择 3 DW 或 4 DW 地址格式、任意 TC、10 位 Tag、RO 和 No Snoop 属性。TH 置位时按全字节读处理。允许接收请求后改变 MPS、暂停存储器或完成包接口、中止返回、复位及断链。
+
+参考模型记录读区间的起止字节，独立计算当前剩余长度。每个分段都检查访问地址、字节使能、载荷上限、下一处分界和完成包字段。非末段在 128 B 边界结束，发生 CA 后结束当前请求。证明只检验控制与包头，数据值由 `tb_completer`、双端读回和独立对端核对。
+
+基础检查和时序归纳均通过。覆盖搜索分别在第 2、4、7 步找到空字节读、完整 4 KiB 的单个完成包，以及整页请求先返回部分数据再中止的路径。
+
+```powershell
+New-Item -ItemType Directory -Force build | Out-Null
+yosys -s formal/completer.ys
+$checker = Join-Path (Split-Path -Parent (Get-Command yosys-smtbmc).Source) 'yosys-smtbmc-script.py'
+python -B $checker -s bitwuzla --noprogress -t 6 build/completer.smt2
+python -B $checker -s bitwuzla --noprogress -i -t 6 build/completer.smt2
+python -B $checker -s bitwuzla --noprogress -c -t 10 build/completer.smt2
+```
+
 ## 配置头的 Cache Line Size
 
 按 Base 5.0 §7.5.1.1.7，两种角色的偏移 `0Ch` 都保留软件写入的 8 位值，初始为零。它用于兼容传统软件，传输仍按 MPS、MRRS 和完成边界分段。相邻的 Latency Timer 与 BIST 保持零，Header Type 在 EP 上为 0，在 RP 上为 1。

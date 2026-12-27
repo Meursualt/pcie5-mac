@@ -442,7 +442,7 @@ class PipeLink(Link):
             value |= 0x40
         return value
 
-    def ts(self, identifier, link, lane, change):
+    def ts(self, identifier, link, lane, change, retimers=0):
         self.skip()
         keys = 1 | (link == self.PAD) << 1 | (lane == self.PAD) << 2
         rates = self.rates(identifier, change)
@@ -451,7 +451,7 @@ class PipeLink(Link):
             preset = 0x80 | self.initial << 3
         if change and self.goal == 5 and identifier == self.TS2:
             preset = 0x80 | self.initial << 3 | self.pre_tx
-        ctrl = 0x40 if self.direct and not self.recovery else 0
+        ctrl = (0x40 if self.direct and not self.recovery else 0) | retimers << 4
         block = bytes([0xbc, link, lane, 32, rates, ctrl, preset] + [identifier]*9)
         self.ordered(block, keys)
 
@@ -489,9 +489,17 @@ class PipeLink(Link):
         else:
             self.respond(offer, offer)
             self.respond(lane, lane)
-            self.respond(confirm, confirm, 1)
-        for _ in range(16):
-            self.ts(*confirm)
+            if self.retimers:
+                # Only the last run qualifies. Include the first TS2 the
+                # receiver sees while waiting for its Lane assignments.
+                for flags in [0] + [1]*7 + [3]*7 + [1]*8:
+                    PipeLink.ts(self, *confirm, retimers=flags)
+                    assert not self.idles, "premature Idle during Retimer qualification"
+            else:
+                self.respond(confirm, confirm, 1)
+        if not self.retimers:
+            for _ in range(16):
+                self.ts(*confirm)
         self.until(lambda: self.idles >= 8)
         for _ in range(4):
             self.tick()
@@ -1393,6 +1401,10 @@ def check_ur(c, read, target, offset, count):
 
 def endpoint(link):
     assert link.cfg(0, first=True) == 0x00051234
+    if isinstance(link, PipeLink) and link.retimers:
+        assert link.cfg(0x8c) >> 23 & 3 == 3
+        assert link.cfg(0x90) >> 22 & 3 == 1
+        print("PIPE Retimer: 1/7/7/8 TS2 runs, one Retimer in Link Status 2")
     if isinstance(link, BlockLink):
         lower = 0 if link.direct else 15
         assert link.cfg(0x90) >> 17 & 15 == lower
@@ -1557,6 +1569,7 @@ if __name__ == "__main__":
     parser.add_argument("--precode", choices=("off", "tx", "rx", "both"),
                         help="Gen5 precoding, specified from the DUT's viewpoint (default both)")
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--retimers", action="store_true", help="Qualify Retimer presence at the Endpoint")
     modes.add_argument("--page", action="store_true", help="Full-page read, in-flight NAK and masked write")
     modes.add_argument("--timing", choices=("normal", "extended"),
                         help="Measure ACK and replay delay at the PIPE boundary")
@@ -1574,6 +1587,8 @@ if __name__ == "__main__":
         parser.error("--reverse requires a multi-lane PIPE Endpoint")
     lanes, reverse = args.lanes, int(args.reverse)
     gen, root, pipe = args.gen or (1 if args.pipe else 5), int(args.root_port), int(args.pipe)
+    if args.retimers and (root or not pipe):
+        parser.error("--retimers requires a PIPE Endpoint")
     if args.reserved and not (pipe and gen >= 3 and not root):
         parser.error("--reserved requires a Gen3+ PIPE Endpoint")
     if args.dynamic and not (pipe and gen >= 3):
@@ -1602,7 +1617,7 @@ if __name__ == "__main__":
             partner = Link if not pipe else PipeLink if gen < 3 else BlockLink
             link = partner(proc, gen)
             if pipe:
-                link.dynamic, link.reverse = args.dynamic, args.reverse
+                link.dynamic, link.reverse, link.retimers = args.dynamic, args.reverse, args.retimers
                 link.initial = 15 if args.reserved else 4
                 link.train(root, args.invert, args.direct, pre_tx, pre_rx, lanes)
                 for goal in range(5 if args.direct else 3, gen+1):

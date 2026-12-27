@@ -14,6 +14,7 @@ module tb_controller #(
     import pcie_tlp_pkg::*;
     localparam int FASTEST=RP_MAX<EP_MAX ? RP_MAX : EP_MAX;
     localparam int COMMON=BOOT_SPEED!=0 && BOOT_SPEED<FASTEST ? BOOT_SPEED : FASTEST;
+    localparam bit RETIMER_TEST=MANAGE==2 && FASTEST>=4;
     localparam int PINS=RP_LANES>EP_LANES ? RP_LANES : EP_LANES;
     localparam int D=PINS*W, B=D/8;
     localparam int APP_W=8*PAYLOAD, MPS_CODE=$clog2(PAYLOAD/128);
@@ -119,7 +120,7 @@ module tb_controller #(
         wire [B-1:0] rx_k;
         wire [PINS*2-1:0] rx_header;
         wire [L*8-1:0] m2p,p2m;
-        wire [D-1:0] channel_data, training_data;
+        wire [D-1:0] channel_data, training_data, eq_data;
         wire [2*PINS-1:0] channel_header;
         wire [B-1:0] channel_keys;
         if (p==1 && EQ_CHANGE) begin : change_preset
@@ -136,9 +137,35 @@ module tb_controller #(
                     end else offset<=offset+W;
                 end
             end
-            assign training_data=tx_data[R] ^ (change && !tx_start[R][0] ?
+            assign eq_data=tx_data[R] ^ (change && !tx_start[R][0] ?
                 D'((128'h00000000_00008000_00080000_00000000>>offset) & W'(-1)) : '0);
-        end else assign training_data=tx_data[R];
+        end else assign eq_data=tx_data[R];
+        if (RETIMER_TEST) begin : retimer
+            // Insert Retimer Present at symbol 5 on just the last logical
+            // lane. After Link Disable the first seven TS2s still say two.
+            localparam int PIN=R==1 && REVERSE ? PINS-CONNECTED : CONNECTED-1;
+            localparam int POS=PIN*W+(5%K)*8+4;
+            wire control=state[R]==CFG_COMPLETE && gen[R]==1 && port[R].dut.phy.sent==OS_TS2 &&
+                         port[R].dut.phy.block_offset==5/K*K;
+            wire [1:0] flags=stage==10 ? 1 : stage==11 && port[R].dut.phy.training.count>=7 ? 0 : 3;
+            wire [3:0] offset=port[R].dut.phy.block_offset;
+            bit [31:0] response;
+            // Retimer Y returns Receiver 4 after seeing the broadcast.
+            // Convert upstream No Command 9c381978 to 55140578/0f141e78
+            // including Margin CRC and parity. Preserve Data Parity bits.
+            localparam int EP_PIN=REVERSE ? EP_LANES-CONNECTED : CONNECTED-1;
+            always @(posedge clk)
+                if (!dl[1]) response<=0;
+                else if (p==0 && port[1].dut.rx_margin_valid[EP_PIN])
+                    case (port[1].dut.rx_margin_cmd[15*EP_PIN+:15])
+                        {8'h55,7'h10}: response<=32'hc92c1c00;
+                        {8'h0f,7'h10}: response<=32'h932c0700;
+                        default: response<=0;
+                    endcase
+            wire [W-1:0] edit=port[R].dut.phy.sent==OS_CTL && offset>=12 ?
+                               W'(response>>(8*offset[1:0])) : 0;
+            assign training_data=eq_data ^ (control ? D'(flags)<<POS : D'(edit)<<(PIN*W));
+        end else assign training_data=eq_data;
         wire [D-1:0] idle_mask=p==1 && inject_idle ? D'(1)<<(BAD_LANE*W) : 0;
         if (WIRE_ERRORS && COMMON>=3 && p==1 && CONNECTED<=4) begin : bad_sync
             // The first header may arrive before the skew buffer has
@@ -253,6 +280,9 @@ module tb_controller #(
         bit peer_idle;
         int sent_idle, detect_wait;
         always @(posedge clk) begin
+            if (RETIMER_TEST && rst_n && (state[p]==DET_QUIET || state[p]==CFG_COMPLETE) &&
+                dut.retimers!==(stage==10 ? 3 : stage==11 ? 1 : 0))
+                $fatal(1,"p%0d changed Retimer status before negotiation",p);
             if (cycles>1 && !rst_n && term!=='0) $fatal(1,"p%0d reset termination",p);
             if (rst_n && (state[p]==DET_ACTIVE || state[p]==DISABLED || state[p]==L2_IDLE) && term!=='1)
                 $fatal(1,"p%0d missing termination in state %0d",p,state[p]);
@@ -412,6 +442,19 @@ module tb_controller #(
         cfg(1,12'h010,'1); cfg(0,12'h010,32'hfffff00c);
         cfg(1,12'h010,BASE[31:0]); cfg(1,12'h014,BASE[63:32]); cfg(1,4,6);
         if (bar0[1]!==BASE || bdf[1]!==16'h0100) $fatal(1,"BAR or BDF");
+        if (RETIMER_TEST) begin
+            logic [1:0] expected;
+            expected=stage==10 ? 1 : stage==11 ? 0 : 3;
+            csr_addr=12'h090; #1;
+            if (csr_rdata[0][23:22]!==expected) $fatal(1,"RP Retimer status %h",csr_rdata[0]);
+            @(negedge clk);
+            issue(0,CFG_RD,12'h090,1,0);
+            wait(rsp_valid[0]); @(negedge clk);
+            if (rsp_status[0]!=0 || rsp_len[0]!=1 || rsp_data[0][23:22]!==expected)
+                $fatal(1,"EP Retimer status %h",rsp_data[0][31:0]);
+            rsp_ready[0]=1; @(negedge clk); rsp_ready[0]=0;
+            $display("PASS Retimer flags %b in both Link Status 2 registers",expected);
+        end
     endtask
     task automatic lane_hints;
         logic [31:0] expected;
@@ -524,12 +567,14 @@ module tb_controller #(
             cfg(1,EM,32'h5510);
             repeat(44) @(negedge clk);
             cfg(0,EM,32'h55165510);
-            if (csr_rdata[0]!==32'h55115510) $fatal(1,"RP clear");
+            if (RETIMER_TEST) while (csr_rdata[0]!==32'h55145510) @(negedge clk);
+            else if (csr_rdata[0]!==32'h55115510) $fatal(1,"RP clear");
             csr(RM,16'h0f10);
             cfg(1,EM,32'h0f10);
             repeat(44) @(negedge clk);
             cfg(0,EM,32'h0f160f10);
-            if (csr_rdata[0]!==32'h0f110f10) $fatal(1,"RP margin stop");
+            if (RETIMER_TEST) while (csr_rdata[0]!==32'h0f140f10) @(negedge clk);
+            else if (csr_rdata[0]!==32'h0f110f10) $fatal(1,"RP margin stop");
             cfg(1,12'h090,EP_MAX); csr(12'h090,speed);
         end
         if (PAYLOAD>128) begin

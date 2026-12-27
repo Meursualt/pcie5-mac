@@ -122,7 +122,7 @@ module pcie_ltssm #(
     logic [LANES-1:0] new_ts1;
     logic extend_training;
     logic [LANES-1:0] peer_request;
-    logic [1:0] retimer_flags;
+    logic [1:0] retimer_flags, reported_retimers;
     logic [2:0] peer_eq_request, seen_request;
     logic local_mismatch;
     logic [LANES-1:0] loop_request, loop_enhanced, loop_ts, seen_ts1;
@@ -207,11 +207,11 @@ module pcie_ltssm #(
         // Reduce independent lane events together. A lane that did not
         // participate in training must not affect the negotiated link.
         observed=active & os_valid;
-        negotiated=active & complete;
+        negotiated=active & complete & ~trained;
         extend_training=|extend;
         lock_speed=|(active & speed);
         lock_width=|(active & width_ok);
-        retimer_flags=gen==1 ? {|(negotiated & two_retimers),|(negotiated & one_retimer)} : 0;
+        retimer_flags={|(negotiated & two_retimers),|(negotiated & one_retimer)};
         peer_eq_request[0]=ROOT_PORT && gen>=3 && |(request_eq & eq3);
         peer_eq_request[1]=ROOT_PORT && MAX_GEN>=4 && gen>=3 && |(request_eq & eq4);
         peer_eq_request[2]=ROOT_PORT && MAX_GEN>=5 && gen>=3 && |(request_eq & eq5);
@@ -771,16 +771,24 @@ module pcie_ltssm #(
         endcase
     end
 
+    // Link Status 2 holds the last completed Gen1 negotiation across
+    // Detect and Hot Reset. Each lane contributes its first qualified run.
+    always_ff @(posedge clk) begin
+        if (state!=CFG_COMPLETE) reported_retimers<=0;
+        else reported_retimers<=reported_retimers | retimer_flags;
+        if (!rst_n) retimers<=0;
+        else if (MAX_GEN>=4 && gen==1 && state==CFG_COMPLETE && next==CFG_IDLE)
+            retimers<=reported_retimers | retimer_flags;
+    end
+
     always_ff @(posedge clk) begin : status
         if (!rst_n || next==DET_QUIET) begin
-            eq_status<=0; retimers<=0; bypass<=0; initial_speed<=1;
+            eq_status<=0; bypass<=0; initial_speed<=1;
         end else begin
             if (state==CFG_COMPLETE && next==CFG_IDLE && !link_up) begin
                 if (MAX_GEN==5) bypass<=!disable_bypass && (!ROOT_PORT || target_speed==5) &&
                     common==5 && &(accepts_bypass | ~active);
             end
-            if (MAX_GEN>=4 && state==CFG_COMPLETE && gen==1)
-                retimers<=retimers | retimer_flags;
             if (ROOT_PORT ? (state==L0 && (gen==capped || retry_blocked)) : received_dllp)
                 initial_speed<=0;
             if (gen>=3 && state!=next && !loop_eq && !loop_from_config) begin

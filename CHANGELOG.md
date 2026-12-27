@@ -4,6 +4,7 @@
 
 | 版本 | 已交付功能 | 对应的模块功能测试或说明 |
 | --- | --- | --- |
+| v0.82.0 | 跨训练状态检查连续 TS2，保留最近完成的 Retimer 检测结果，在重新协商和广播裕量命令中核对状态 | [tb_controller](sim/tb_controller.sv)、[peer](sim/peer.py) |
 | v0.81.0 | 新增 PIPE 逐通道 RXTermination，按角色和协商状态控制端接，统一 L2 停钟时与恢复时的物理通道选择 | [tb_lane_numbers](sim/tb_lane_numbers.sv)、[tb_controller](sim/tb_controller.sv) |
 | v0.80.0 | 通道分配区分静默、旧 TS2 和有效编号，处理反接、重新编号及撤回，按收到首个方案的时间容纳迟到通道 | [tb_lane_numbers](sim/tb_lane_numbers.sv)、[tb_rewidth](sim/tb_rewidth.sv)、[tb_controller](sim/tb_controller.sv)、[peer](sim/peer.py) |
 | v0.79.0 | 将重放时序归纳扩展到每拍 8 份输入，验证任意 LCRC 下的缓存内容保持 | [形式验证](formal/replay.sv)、[模型生成](formal/replay.ys)、[执行步骤](docs/data-link.md) |

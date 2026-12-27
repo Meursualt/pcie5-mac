@@ -18,10 +18,13 @@ module pcie_ts_watch #(
     wire training = os_kind==OS_TS1 || os_kind==OS_TS2;
     // The base consecutive-set rule compares symbol 6 (or 6..9).
     // Qualify other fields only in states which depend on them.
-    wire [7:0] rate_fields=state==CFG_COMPLETE || state==RC_CONFIG ? 8'hfe :
+    // A TS2 pair can start in Lanenum.Wait and continue into Complete.
+    wire configuring=state==CFG_COMPLETE || (os_kind==OS_TS2 &&
+                     (state==CFG_LANE_WAIT || state==CFG_LANE_ACCEPT));
+    wire [7:0] rate_fields=configuring || state==RC_CONFIG ? 8'hfe :
                             state==RC_LOCK ? 8'h80 : 8'h00;
     wire [7:0] ctrl_fields=state==POLL_ACTIVE ? 8'h14 :
-                           state==CFG_COMPLETE && legacy ? 8'hff : 8'h07;
+                           configuring && legacy ? 8'hff : 8'h07;
     wire same = ts2==(os_kind==OS_TS2) && pad_link==link_pad && pad_lane==lane_pad &&
                 last[23:8]==ts[23:8] && ~|((last[39:32]^ts[39:32]) & rate_fields) &&
                 ~|((last[47:40]^ts[47:40]) & ctrl_fields) &&

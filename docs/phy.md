@@ -68,6 +68,18 @@ Gen4 和 Gen5 支持独立采样器的时间与电压步进。通过物理通道
 
 `tb_margin_bus` 连接控制和消息总线，检查排队期间取消、迟到的启动回报与清零期间交错的计数上报。`tb_margin` 还核对准备状态的 100 ms 上限。`tb_controller` 在主机侧调整电压并切换方向，同时在设备侧改变时间步进。
 
+### 检测 Retimer 并接收裕量回报
+
+最高速率为 Gen4 或 Gen5 时，Link Capabilities 2 的两项检测能力均置位。Gen1 下由 Configuration.Complete 成功进入 Idle 时，按参与协商的各条通道首次连续 8 组匹配 TS2 的结果，更新 Link Status 2 的位 6 和位 7。起始两组 TS2 可以早在 Lanenum.Wait 收到。进入 Detect、热复位及协商未完成时保留旧结果，基本复位清零。依据为 Base 5.0 §4.2.6.3.5、§7.5.3.18 和 §7.5.3.20。
+
+有 Retimer 时，RP 对广播 Clear Error Log 和 Go to Normal Settings 仍执行本地操作，同时从上行 Control SKP 取回状态。按 §4.2.13.2，检查 Margin CRC 和 Margin Parity 后再更新。双端模型用最后一条逻辑通道的下行广播触发上行回报，模拟第二级 Retimer 的接收器 4。这里验证的是控制器收发行为，模拟对端只实现本用例所需的中继器动作。
+
+`tb_controller` 在两端都支持 Gen4 及以上时用 `MANAGE=2` 测试两级、一级和零级三次协商。先从 RP 本地寄存器和 EP 配置读核对两级标志，再操作裕量、降速、热复位及重新枚举，最后禁用并恢复链路。最后一次在前 7 组 TS2 里注入两级标志，检查寄存器最终清零。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{N=2; G=5; W=32; REVERSE=1; RP_INVERT=1; EP_INVERT=2; MANAGE=2; REMOTE_WAKE=1}
+```
+
 ## 已执行的物理层模块功能测试
 
 `tb_lane_map` 对所有 15 种物理通道数与 PIPE 位宽组合，逐一选取合法的连续通道组。用不同的发送和接收数据检查正接、反接、起始位置、K 位和组外清零，包括未发送数据时的零宽度，共计 537 组双向检查。收发共用 `pcie_lane_map`，每个字节和对应的 K 位一起移动，单独选择通道组的起点与组内顺序。

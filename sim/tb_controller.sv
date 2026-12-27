@@ -261,6 +261,16 @@ module tb_controller #(
             pipe_sideband #(.REJECT_EVALS(FAILS)) bus(
                 .clk,.rst_n,.link_up(link[p]),.gen(gen[p]),.m2p(m2p[j*8+:8]),
                 .p2m(p2m[j*8+:8]),.polarity);
+            if (MANAGE==11 && LOCAL_PRESENT[j]) begin : requalification
+                // The first Gen5 visit precedes both intermediate rates.
+                // Require a fresh PHY evaluation on every subsequent visit.
+                always @(posedge clk) if (stage==28 && l0[p]) begin
+                    if (bus.evaluations[3]!=(eq_entries[p]>=2 ? FAILS+1 : 0) ||
+                        bus.evaluations[4]!=(eq_entries[p]>=3 ? FAILS+1 : 0) ||
+                        bus.evaluations[5]!=(eq_entries[p]>=4 ? FAILS+2 : FAILS+1))
+                        $fatal(1,"p%0d lane%0d missing evaluation on visit %0d",p,j,eq_entries[p]);
+                end
+            end
             if (MANAGE==7) begin : output_swing
                 int elapsed;
                 bit [2:0] applied;
@@ -302,7 +312,7 @@ module tb_controller #(
                 end
                 localparam logic [17:0] EXPECTED=!TUNE ? {6'd0,6'd40,6'd0} :
                     p==0 ? {6'd0,6'd35,6'd5} : {6'd0,6'd36,6'd4};
-                always @(posedge clk) if (l0[p] && gen[p]>=3 &&
+                always @(posedge clk) if (l0[p] && gen[p]>=3 && (MANAGE!=11 || stage!=28) &&
                     (bus.evaluations[gen[p]]!=FAILS+1 || bus.taps!==EXPECTED))
                     $fatal(1,"p%0d lane%0d Gen%0d FOM count %0d taps %h expected %h",
                         p,j,gen[p],bus.evaluations[gen[p]],bus.taps,EXPECTED);
@@ -911,7 +921,57 @@ module tb_controller #(
             issue(1,MRD,64'h42001000,32,0); receive_data(1,32,1,pattern[1023:0]);
             $display("PASS unidirectional lane loss: DL retained, Gen%0d x%0d, data preserved",gen[0],width[0]);
         end
-        if (MANAGE==9) begin
+        if (MANAGE==11) begin
+            // Direct 2.5 -> 32 GT/s did not train either intermediate
+            // rate. Disable bypass and request fresh EQ at each step.
+            int starts, configs, expected;
+            stage=28;
+            if (COMMON!=5 || SEQUENTIAL) $fatal(1,"expected direct Gen5");
+            cfg(1,12'h1a8,3); cfg(0,12'h1a8,1);
+            csr(12'h1a8,3);
+            if (csr_rdata[0]!==1) $fatal(1,"RP bypass disable");
+            for (int target=1;target<=5;target+=(target==1 ? 2 : 1)) begin
+                expected=eq_entries[0]+(target>1);
+                starts=0; configs=0;
+                if (target>1) csr(12'h124,1);
+                csr(12'h090,32+target);
+                repeat(8) @(negedge clk);
+                if (!(&l0)) $fatal(1,"uncommanded speed change");
+                csr(12'h070,32);
+                wait(!l0[0]);
+                while (!(&l0)) begin
+                    @(negedge clk);
+                    if (!(&dl) || !(&link)) $fatal(1,"lost link during speed change");
+                    if (port[0].dut.phy.tx_step && port[0].dut.phy.block_offset==0 &&
+                        port[0].dut.phy.rates[7]) begin
+                        if (port[0].dut.phy.rates[5:1]!==rate_mask(target))
+                            $fatal(1,"wrong rate offer Gen%0d",target);
+                        if (port[0].dut.phy.sent==OS_TS1) begin
+                            starts++;
+                            if (port[0].dut.phy.eq[7]!==(target>1)) $fatal(1,"TS1 redo Gen%0d",target);
+                        end
+                        if (port[0].dut.phy.sent==OS_TS2) begin
+                            configs++;
+                            if (port[0].dut.phy.eq[7]!==(target==3) ||
+                                port[0].dut.phy.eq[15]!==(target>=4)) $fatal(1,"EQ TS2 Gen%0d",target);
+                        end
+                    end
+                end
+                csr_addr=12'h124; #1;
+                if (!starts || configs<(target==3 ? 32 : 128) || gen[0]!=target || gen[1]!=target ||
+                    csr_rdata[0]!=0 ||
+                    eq_entries[0]!=expected || eq_entries[1]!=expected)
+                    $fatal(1,"Gen%0d, TS1/2 %0d/%0d, EQ %0d/%0d",target,starts,configs,eq_entries[0],eq_entries[1]);
+                @(negedge clk);
+                issue(0,MWR,BASE+256,32,pattern+target);
+                issue(0,MRD,BASE+256,32,0); receive_data(0,32,1,pattern+target);
+                issue(1,MWR,64'h42001100,32,~pattern-target);
+                issue(1,MRD,64'h42001100,32,0); receive_data(1,32,1,~pattern-target);
+                $display("PASS directed Gen%0d, TS1/2 %0d/%0d, EQ entries %0d, BAR and DMA",target,starts,configs,expected);
+            end
+            if (port[0].dut.eq_status!==12'hfff || port[1].dut.eq_status!==12'hfff)
+                $fatal(1,"missing EQ results");
+        end else if (MANAGE==9) begin
             // The configured target exceeds the partner's maximum speed.
             // A faster-than-Gen1 advert requires a speed handshake even
             // when both ends will eventually keep their current rate.

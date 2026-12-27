@@ -283,6 +283,28 @@ RP 的 `GEN3_RX_HINTS` 按物理通道编号设置。提示与发送预设 P4 �
 
 `tb_eq_cache` 使用不同的初始值、协商结果和保留预设编码验证两类恢复。`tb_controller` 分别以 Gen5 ×1 直升和 Gen5 ×2 反接逐级升速检查首个 DLLP 的时点和方向、切回已训练速率后的数据，以及均衡阶段的次数。Gen4 ×1 还覆盖关闭自主调速后由软件触发分步切速、请求中断和自动清除。
 
+### 直升后逐代重新均衡
+
+Base 5.0 §4.2.3、表 4-3、表 7-56 和表 7-72 规定了软件选择均衡路径时的起始速率与控制位。使用直升时，Gen3 与 Gen4 的系数尚未训练。如需为这两档建立设置，软件应先暂停新请求并等在途事务收尾，再按以下顺序操作。
+
+1. 在两端 1A8h 写入 3，关闭旁路和免均衡选择。本控制器只实现旁路能力，第 1 位固定为 0，读回为 1。
+2. RP 在 090h 的低半字设置目标 Gen1 和第 5 位 Hardware Autonomous Speed Disable，在 070h 的低半字置位 Retrain Link。等训练结束并核对实际速率。
+3. 依次选择 Gen3、Gen4、Gen5。每次先置位 RP 的 124h 第 0 位 Perform Equalization，再设目标速率、发起重训练。保留无关字段，写控制寄存器时避开高半字的写 1 清除状态。每次核对自动清除、当前速率、阶段结果和链路可用性。
+
+`tb_controller MANAGE=11` 从直升成功的 Gen5 链路开始，逐步检查 RP 发送前的 TS1、TS2 速率和均衡字段，两端的状态以及逐通道的 PIPE 接收评估次数。首次 Gen5 设置已经入缓存，最后一次 Gen5 仍须重新评估。每档在两个方向各完成一组 128 B 写入和读回，链路保持 DL_Active。
+
+| 参数 | 直升后依次进入 Gen1、Gen3、Gen4、Gen5 时带变速标志的 TS1 / TS2 数量 |
+| --- | --- |
+| ×4 反接、16 位 PIPE、交错极性、EP 请求预编码关闭 | 18 / 128，19 / 32，18 / 128，17 / 128 |
+| ×8 正接、32 位 PIPE、Gen3 与 Gen4 均为 500 MHz、RP 请求预编码关闭 | 19 / 128，18 / 32，18 / 128，19 / 128 |
+
+在 ×4 中，指定的 RP 通道首次评估失败一次，指定的 EP 通道失败两次。各自再次升至 Gen5 时，这两条通道的 Gen5 累计评估次数分别为 3 和 4，其他通道均为 2。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{N=4; G=5; W=16; MANAGE=11; REVERSE=1; ALL_RATES=1; RETRY_EQ=1; RP_INVERT=5; EP_INVERT=10; EP_PRECODE=0; CHECK_HINTS=1; POWER=0}
+./sim/run.ps1 controller -Parameters @{N=8; G=5; W=32; MANAGE=11; ALL_RATES=1; RP_INVERT=195; EP_INVERT=60; RP_PRECODE=0; F1=250000; F2=250000; F3=500000; CHECK_HINTS=1; EQ_RTT=1500; POWER=0}
+```
+
 ## 通道编号和降宽
 
 按 Base 5.0 §4.2.6.3.1–4，RP 先在检测到接收器的通道上分配 Link 号。至少一条通道确认该编号后，首次编号可以跨过仍在发送旧 TS2 或尚未送回成对 TS1 的通道。EP 只响应同一 Link 号，保留应答直至收到带通道号的 TS1。

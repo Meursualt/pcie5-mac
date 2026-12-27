@@ -6,7 +6,8 @@ module pcie_phy #(
     parameter bit HANDSHAKE_ALL_RATES=0,
     parameter bit ROOT_PORT=0, REQUEST_PRECODE=0, DYNAMIC_PRESETS=0,
     parameter logic [7:0] LINK_NUMBER=0, N_FTS=32,
-    parameter logic [3*LANES-1:0] GEN3_RX_HINTS='0
+    parameter logic [3*LANES-1:0] GEN3_RX_HINTS='0,
+    parameter int EQ_ROUND_TRIP_NS=500
 ) (
     input  logic clk, rst_n, enable,
     input  logic [2:0] target_speed,
@@ -124,6 +125,7 @@ module pcie_phy #(
         else assign lane_error[i]=local_error[i] ||
             (active[i] && framing_lane[lane_id[8*i+:$clog2(LANES)]]);
         pcie_equalizer #(.ROOT_PORT(ROOT_PORT),.REQUEST_PRECODE(REQUEST_PRECODE),
+            .ROUND_TRIP_NS(EQ_ROUND_TRIP_NS),
             .GEN3_RX_HINT(GEN3_RX_HINTS[3*i+:3]),.DYNAMIC_PRESETS(DYNAMIC_PRESETS)) tuner(
             .preset_taps(preset_taps[198*i+:198]),.local_limits(local_limits[12*i+:12]),
             .clk,.rst_n,.state,.gen,.proposed_gen,.preset_gen(rx_preset_gen[3*i+:3]),.active(active[i]),
@@ -131,6 +133,8 @@ module pcie_phy #(
             .setting_error(setting_error[i]),.request_eq,.preset_exchange,.restore_eq,.restart_eq,
             .trained_presets(trained_presets[15*i+:15]),
             .pclk_rate(timer_pclk),.tx_precode,.ts(last_ts[80*i+:80]),.ts2(ts2[i]),.run(run[4*i+:4]),
+            .tx_ts1(tx_step && block_offset==0 && sent==OS_TS1 && !tx_elec_idle[i]),
+            .rx_ts1(os_valid[i] && os_kind[4*i+:4]==OS_TS1),
             .eval_done(eval_done[i]),.eval_good(eval_good[i]),.eval_req(eval_req[i]),
             .accepted(eq_accepted[i]),.deemph(tx_deemph[18*i+:18]),
             .peer_limits(peer_limits[12*i+:12]),.eq(eq[31*i+:31]));

@@ -27,6 +27,7 @@
 | `HANDSHAKE_ALL_RATES` | 依 PHY 手册选择切速时的 PclkChangeOk/Ack | 0 仅在 PCLK 改变时握手，1 每次切速均握手 |
 | `DYNAMIC_PRESETS` | Gen3 至 Gen5 的发送均衡系数来源 | 0 用固定全摆幅表，1 通过 PIPE 分速率、分通道读取 P0 至 P10 |
 | `MIN_FOM` | 接受当前接收评估结果的最低分 | 8 位，默认 1。按 PHY 对目标误码率给出的分值配置 |
+| `EQ_ROUND_TRIP_NS` | 均衡往返延迟预算，含本端逻辑延迟，单位 ns | 默认 500。按实际通道、Retimer 和逻辑延迟设置，当前实现接受 0 至 99000 |
 
 下表列出 Original PIPE 支持的 PCLK，单位为 MHz。每个单元格的首项为原生节拍。以 32 位 Gen1 为例，下限选为 125 MHz 时，PCLK 实际选为 250 MHz，每 4 拍传一次数据。Gen5 的时钟由每通道位宽唯一确定。
 

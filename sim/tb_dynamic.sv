@@ -31,7 +31,7 @@ module tb_dynamic;
         .tx_margin(3'd0),.margin_control(12'd0));
     pcie_equalizer #(.ROOT_PORT(1),.DYNAMIC_PRESETS(1)) eq_lane(
         .clk,.rst_n,.gen,.proposed_gen(gen),.pclk_rate,.state,.active(1'b1),
-        .ts,.run,.ts2(1'b0),.preset_gen(3'd0),.tx_precode(1'b0),.select_deemphasis(1'b1),
+        .ts,.run,.ts2(1'b0),.tx_ts1(1'b1),.rx_ts1(1'b1),.preset_gen(3'd0),.tx_precode(1'b0),.select_deemphasis(1'b1),
         .test_preset(4'd0),.request_eq(1'b0),.preset_exchange(1'b0),
         .restart_eq(1'b0),.restore_eq(1'b0),.eval_req,.eval_good,.eval_done,.accepted,
         .preset_taps,.local_limits,.peer_limits,.deemph,.eq);

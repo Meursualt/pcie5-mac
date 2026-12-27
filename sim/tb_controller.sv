@@ -5,7 +5,7 @@ module tb_controller #(
     parameter int RP_INVERT=0, EP_INVERT=0, WRITE_COUNT=0,
     parameter bit LATE_INVERT=0, CHECK_HINTS=0, REMOTE_WAKE=0, PM_RESTART=0, WINDOW_GUARD=0,
     parameter int RP_MAX=G, EP_MAX=G, BOOT_SPEED=0, RP_CPL=64,
-    parameter int F1=0, F2=0, F3=0, F4=0,
+    parameter int F1=0, F2=0, F3=0, F4=0, EQ_RTT=500,
     parameter bit ALL_RATES=0, EQ_REPAIR=0, SEQUENTIAL=0, FAULT=0, WIRE_ERRORS=0,
     parameter bit REVERSE=0, TRACE=0, POWER=1, HOST_TIMING=0, STRESS=0, EQ_CHANGE=0,
     parameter bit POSTED_BYPASS=0, RP_PRECODE=!EQ_CHANGE, EP_PRECODE=!EQ_CHANGE, RETRY_EQ=0, LANE_LOSS=0
@@ -245,6 +245,21 @@ module tb_controller #(
                 .clk,.rst_n,.link_up(link[p]),.gen(gen[p]),.m2p(m2p[j*8+:8]),
                 .p2m(p2m[j*8+:8]),.polarity);
             if (RETRY_EQ && LOCAL_PRESENT[j]) begin : tuning
+                int epoch;
+                bit [3:0] trial;
+                wire requesting=state[p]==(p==0 ? EQ3 : EQ2);
+                wire [3:0] preset=dut.phy.eq[31*j+3+:4];
+                always @(posedge clk) begin
+                    if (!requesting) epoch<=0;
+                    else if (start[j] && send[j] && dut.phy.sent==OS_TS1 &&
+                             (!epoch || preset!=trial)) begin
+                        epoch<=cycles; trial<=preset;
+                    end
+                    if (requesting && dut.eval_req[j] && (!epoch || preset!=trial ||
+                        ((cycles-epoch)*16 < ((EQ_RTT+500)<<pclk_rate)) ||
+                        ((cycles-epoch)*16 < (1000<<pclk_rate))))
+                        $fatal(1,"p%0d lane%0d Gen%0d early evaluation",p,j,gen[p]);
+                end
                 localparam logic [17:0] EXPECTED=!TUNE ? {6'd0,6'd40,6'd0} :
                     p==0 ? {6'd0,6'd35,6'd5} : {6'd0,6'd36,6'd4};
                 always @(posedge clk) if (l0[p] && gen[p]>=3 &&
@@ -254,7 +269,7 @@ module tb_controller #(
             end
         end
         pcie_controller #(.LANES(L),.PIPE_WIDTH(W),.MAX_GEN(p==0 ? RP_MAX : EP_MAX),.PCLK_MIN_KHZ(FLOOR),
-            .GEN3_RX_HINTS(p==0 && CHECK_HINTS ? HINTS[3*L-1:0] : {3*L{1'b0}}),
+            .EQ_ROUND_TRIP_NS(EQ_RTT),.GEN3_RX_HINTS(p==0 && CHECK_HINTS ? HINTS[3*L-1:0] : {3*L{1'b0}}),
             .PCLK_GEN1_KHZ(F1),.PCLK_GEN2_KHZ(F2),.PCLK_GEN3_KHZ(F3),.PCLK_GEN4_KHZ(F4),
             .HANDSHAKE_ALL_RATES(ALL_RATES),.MAX_PAYLOAD(PAYLOAD),
             .ROOT_PORT(p==0),.CPL_DEPTH(p==0 ? RP_CPL : 64),.REQUEST_PRECODE(p==0 ? RP_PRECODE : EP_PRECODE)) dut(

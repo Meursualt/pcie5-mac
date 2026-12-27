@@ -11,6 +11,7 @@ module pcie_controller #(
     parameter bit HANDSHAKE_ALL_RATES=0, DYNAMIC_PRESETS=0,
     parameter logic [7:0] MIN_FOM=1,
     parameter logic [3*LANES-1:0] GEN3_RX_HINTS='0,
+    parameter int EQ_ROUND_TRIP_NS=500,
     localparam int W=MAX_PAYLOAD*8, TLP_W=W+160, D=LANES*PIPE_WIDTH
 ) (
     input  logic clk, rst_n, enable, wake,
@@ -154,7 +155,7 @@ module pcie_controller #(
     end
 
     pcie_phy #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.MAX_GEN(MAX_GEN),
-        .GEN3_RX_HINTS(GEN3_RX_HINTS),.DYNAMIC_PRESETS(DYNAMIC_PRESETS),
+        .EQ_ROUND_TRIP_NS(EQ_ROUND_TRIP_NS),.GEN3_RX_HINTS(GEN3_RX_HINTS),.DYNAMIC_PRESETS(DYNAMIC_PRESETS),
         .PCLK_GEN1_KHZ(PCLK_GEN1_KHZ),.PCLK_GEN2_KHZ(PCLK_GEN2_KHZ),
         .PCLK_GEN3_KHZ(PCLK_GEN3_KHZ),.PCLK_GEN4_KHZ(PCLK_GEN4_KHZ),
         .HANDSHAKE_ALL_RATES(HANDSHAKE_ALL_RATES),

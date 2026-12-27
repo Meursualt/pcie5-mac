@@ -13,7 +13,7 @@ module tb_eq_cache;
     pcie_equalizer #(.ROOT_PORT(1),.GEN3_RX_HINT(3'd2)) lane(
         .clk,.rst_n,.active(1'b1),.state,.gen,.proposed_gen,.pclk_rate(5'd3),.preset_gen(proposed_gen),
         .tx_precode(1'b0),.select_deemphasis(1'b1),.test_preset(4'd4),.trained_presets,
-        .ts,.ts2,.run(4'd8),.eval_done(1'b0),.eval_good(1'b0),.deemph,.eq,
+        .ts,.ts2,.run(4'd8),.tx_ts1(1'b0),.rx_ts1(1'b0),.eval_done(1'b0),.eval_good(1'b0),.deemph,.eq,
         .request_eq(1'b0),.preset_exchange,.restore_eq,.restart_eq);
     task automatic start_rate(input logic [2:0] g, input logic [3:0] hint,
                               input logic [17:0] expected);

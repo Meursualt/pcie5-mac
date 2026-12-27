@@ -263,7 +263,7 @@ python sim/peer.py --pipe --gen 5 --lanes 16 --reverse --dynamic --reserved --in
 
 每次换命令前，先确认全部通道完整发出一次预期的 Control SKP，再写入 No Command 并确认。EP 的上行内容始终应为 No Command。RP 的下行内容应与各条通道的控制寄存器一致。参考端按 Base 5.0 §4.2.7.2 的多项式作长除法，独立计算五位 Margin CRC，再核对奇偶位和逐通道原始字节。
 
-两次注错分开进行。第一次翻转两个 CRC 位，保持偶校验成立。第二次仅翻转 Margin Parity。两次都要求旧状态保持，Lane Error Status 只置位实际出错的物理通道，写 1 清除。随后发送正确回报，确认 RP 接收，EP 仍从本地寄存器取得命令。反接的 Gen4 ×4 EP 在逻辑通道 0 注入故障，读到物理通道 3 的错误位，共处理 146 对配置请求和完成包。
+两次注错分开进行。第一次翻转两个 CRC 位，保持偶校验成立。第二次仅翻转 Margin Parity。两次都要求旧状态保持，Lane Error Status 只置位实际出错的物理通道，写 1 清除。随后发送正确回报，确认 RP 接收，EP 仍从本地寄存器取得命令。反接的 Gen4 ×4 EP 在逻辑通道 0 注入故障，读到物理通道 3 的错误位，共处理 146 对配置请求和完成包。Gen5 直升的 ×1、×16 RP 分别在物理通道 0、15 区分了两次错误和后续有效回报。
 
 ```sh
 python sim/peer.py --pipe --gen 4 --lanes 4 --reverse --margin --dynamic --invert

@@ -4,6 +4,7 @@
 
 | 版本 | 已交付功能 | 对应的模块功能测试或说明 |
 | --- | --- | --- |
+| v0.103.0 | 从首个实际发出的 TS1 开始均衡计时，等两组新的有效回报再评估。开放往返延迟预算 | [tb_equalizer](sim/tb_equalizer.sv)、[tb_dynamic](sim/tb_dynamic.sv)、[tb_controller](sim/tb_controller.sv)、[peer.py](sim/peer.py) |
 | v0.102.0 | 在 Recovery.Idle 接收 SDS 前中继器发出的有效裕量回报，保留 Usage Model，DL_Down 优先复位 | [tb_margin](sim/tb_margin.sv)、[tb_controller](sim/tb_controller.sv) |
 | v0.101.0 | 在两种配置头实现 0Ch 的 Cache Line Size，核对字节使能、D3hot 保留和复位范围 | [tb_config](sim/tb_config.sv)、[tb_tl](sim/tb_tl.sv)、[tb_controller](sim/tb_controller.sv) |
 | v0.100.0 | 独立对端按多项式核对每条通道的 Control SKP，检查裕量命令、错误隔离和物理通道编号 | [peer.py](sim/peer.py)、[pipe_blocks.py](sim/pipe_blocks.py)、[tb_peer](sim/tb_peer.sv) |

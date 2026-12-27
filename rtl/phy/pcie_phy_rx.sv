@@ -52,6 +52,7 @@ module pcie_phy_rx #(
         assign second_parity_error[i]=retimer_error[1] && normal;
         wire pl,pn;
         pcie_lane_codec #(.PIPE_WIDTH(PIPE_WIDTH),.RX(1)) codec(
+            .clear_parity(state==RC_SPEED || state==DET_QUIET),
             .clk, .rst_n, .idle, .step, .gen, .seed_index(seed_index[3*i+:3]),
             .disable_scramble, .precode, .start_block(rx_start_block[i]),
             .header(rx_header[2*i+:2]), .data_k(keys),

@@ -145,6 +145,7 @@ module pcie_phy_tx #(
         assign tx_k[B*i+:B]=legacy ? codes : '0;
         assign tx_header[2*i+:2]=!legacy && first ? hdr : 0;
         pcie_lane_codec #(.PIPE_WIDTH(PIPE_WIDTH)) codec(
+            .clear_parity(state==RC_SPEED || state==DET_QUIET),
             .clk, .rst_n, .idle(idle[i]), .step, .gen, .seed_index(seed_index[3*i+:3]),
             .disable_scramble(disable_scramble || pattern_mode), .precode, .start_block(first), .header(hdr),
             .data_k(codes), .data_in(raw), .data_out(tx_data[PIPE_WIDTH*i+:PIPE_WIDTH]),

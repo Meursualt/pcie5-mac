@@ -50,7 +50,7 @@ module tb_loopback #(parameter int G=3, N=1, parameter bit EQ=0, ROOT=0, FAST=0,
         .rates({1'b0,1'b1,rate_mask(3'(G)),1'b0}),.control(ctrl),.eq(eq_fields),
         .pad_link(legacy),.pad_lane(legacy),.lfsr(23'd0),.parity(1'b0),.after_data(1'b0),
         .margin(15'd0),.symbols,.data_k(symbol_k));
-    pcie_lane_codec codec(.clk,.rst_n,.idle(!training),.step,.gen,.seed_index(3'b0),
+    pcie_lane_codec codec(.clear_parity(1'b0),.clk,.rst_n,.idle(!training),.step,.gen,.seed_index(3'b0),
         .disable_scramble(1'b0),.precode(1'b0),.start_block(index==0),
         .header(pcie_pkg::HDR_OS),.data_k(train_k),.data_in(symbols[32*index+:32]),.data_out(physical));
     always @(posedge clk) begin

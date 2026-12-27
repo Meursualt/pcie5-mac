@@ -47,7 +47,7 @@ module tb_peer #(
     wire tx_start_block;
     wire [1:0] tx_header;
     wire [3:0] rate, power_down;
-    wire pclk_stop_ok, turn_off_ack;
+    wire pclk_stop_ok, turn_off_ack, parity_mismatch;
     wire switch_now;
     bit [2:0] clock_code;
     always begin
@@ -155,6 +155,7 @@ module tb_peer #(
             .power_down,.rate,.pclk_rate,.pclk_change_ok({LANES{pclk_change_ok}}),
             .clock_switched,.clock_request,.pclk_change_ack(clock_ack),
             .m2p,.p2m,.gen(trained_gen),.link_up,.dl_active,.errors,`APP_PORTS);
+        assign parity_mismatch=|(dut.parity_error | dut.first_parity_error | dut.second_parity_error);
         assign bad_tlp=dut.bad_tlp;
         assign replay_timeout=dut.replay_timeout;
         assign recovery_req=dut.recovery_req;
@@ -165,6 +166,7 @@ module tb_peer #(
         assign polarity=0;
         assign rate=0;
         assign power_down=0;
+        assign parity_mismatch=0;
         assign pclk_stop_ok=0;
         assign switch_now=0;
         assign tx_idle=0;
@@ -221,7 +223,7 @@ module tb_peer #(
         while ($fscanf(32'h80000000,"%h",stimulus)==1) begin
             #1;
             $display("%h %h %0d %0h",output_lanes,
-                {mem_np_valid,turn_off_ack,pclk_stop_ok,power_down,replay_timeout,tx_start_block,tx_header,
+                {parity_mismatch,mem_np_valid,turn_off_ack,pclk_stop_ok,power_down,replay_timeout,tx_start_block,tx_header,
                  switch_now,rate[2:0],polarity,tx_idle,tx_step,detect,link_up,bad_tlp,
                  req_ready,irq_ready,dl_active},writes,result);
             $fflush();

@@ -4,7 +4,7 @@ module pcie_lane_codec #(
     parameter int PIPE_WIDTH = 32,
     parameter bit RX = 0
 ) (
-    input  logic clk, rst_n, idle, step,
+    input  logic clk, rst_n, idle, step, clear_parity,
     input  logic [2:0] gen, seed_index,
     input  logic disable_scramble, precode,
     input  logic start_block,
@@ -151,17 +151,24 @@ module pcie_lane_codec #(
         end
     end
 
+    // Base 5.0 4.2.7.2. Retain parity across L1. Recovery.Speed
+    // clears it, as do SDS and the applicable SKP in the transform.
+    always_ff @(posedge clk or negedge rst_n)
+        if (!rst_n) parity<=0;
+        else if (clear_parity) parity<=0;
+        else if (step && !idle) parity<=parity_d;
+
     wire signed [10:0] counted=update_balance(balance,data_out);
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            kind<=OTHER; pos<=0; lfsr<=23'hffff; prev<=1; parity<=0;
+            kind<=OTHER; pos<=0; lfsr<=23'hffff; prev<=1;
             check_parity<=0; after_data<=0; balance<=0; correct<=0; reduce_ones<=0;
         end else if (idle) begin
             kind<=OTHER; pos<=0; lfsr<=legacy ? 23'hffff : seed(seed_index);
-            parity<=0; check_parity<=0; after_data<=0; balance<=0;
+            check_parity<=0; after_data<=0; balance<=0;
         end else if (step) begin
             if (start_block) after_data<=kind==DATA;
-            kind<=kind_d; pos<=pos_d; lfsr<=lfsr_d; prev<=prev_d; parity<=parity_d;
+            kind<=kind_d; pos<=pos_d; lfsr<=lfsr_d; prev<=prev_d;
             check_parity<=check_d;
             if (!legacy && start_block && kind==DATA && kind_d==EXIT_IDLE) balance<=0;
             else if (!RX && !legacy && kind_d==TRAIN) begin

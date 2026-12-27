@@ -140,6 +140,8 @@ Gen3 至 Gen5 按 Base 5.0 §4.2.7 检查 8、12、16、20、24 字节的 SKP，
 
 EP 记录在均衡阶段 2 接受的预设，再与 Recovery.RcvrLock 收到的 TS1 比较。发现变化时通过 TS2 请求相应速率的重新均衡。RP 记录请求并根据 Link Control 3 的 bit 1 通知软件。Gen3、Gen4、Gen5 的状态分别位于配置空间 090h 的 bit 21、16Ch 和 1ACh 的 bit 4。三种场景均在 `tb_controller` 中通过改变 TS1 预设和对应的奇偶位触发，并核对两端状态与中断清除。测试使用 Gen3 ×1 8 位、Gen4 ×1 16 位和 Gen5 ×1 32 位。Gen2 的另一个场景使用反接 ×2、32 位、250 MHz 时钟下限，读取并核对设备端的去加重状态。
 
+按 Base 5.0 §4.2.6.4.5 和 §4.2.7.2，Gen4 和 Gen5 的每条通道在 L1 期间保留数据奇偶值。唤醒后，第一个 Control SKP 携带上一次数据流的奇偶信息，随后由 SDS 开始新的数据流。切速经过 Recovery.Speed 时清零。Standard SKP 在 Gen3 清零奇偶值，在 Gen4 和 Gen5 保留。`tb_codec` 让奇偶值为 1 的发送与接收通道进入电气空闲，分别核对 L1 返回和切速的差异。
+
 Gen3 数据奇偶错误以及裕量校验错误记录在 Lane Error Status。Gen4 和 Gen5 在每个 Control SKP 分别比较本地与前两级 Retimer 的奇偶位，结果记录在 170h、174h 和 178h。状态按物理通道编号，软件写 1 清除。热复位保留，基本复位清零。`tb_lane_status` 在反接 ×4 链路上分别注入四类错误，逐一核对 8、16、32 位接口上的结果。
 
 ## 自主均衡

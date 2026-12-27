@@ -371,6 +371,7 @@ class PipeLink(Link):
             self.offer += 1
             self.offering -= 1
         if self.power_check:
+            assert not self.flags & (1 << 24), "unexpected parity mismatch during PCI-PM"
             assert self.flags & 0x11 == 0x11, "Link or DL dropped during PCI-PM"
             assert not self.flags & (1 << 21) or (self.flags >> 17) & 15 == 3, "early PCLK stop"
         if self.flags & 0x100:
@@ -1448,9 +1449,19 @@ class BlockLink(PipeLink):
         self.stream = self.tx_stream = self.ended = self.sending_cfg = self.saw_request = False
         self.phase_count = [0]*4
         self.next_skip = 372*4
-        self.encoders = [BlockCodec(self.speed, self.pre_rx, i) for i in range(self.lanes)]
-        self.decoders = [BlockCodec(self.speed, self.pre_tx, i) for i in range(self.lanes)]
-        self.encoder, self.decoder = self.encoders[0], self.decoders[0]
+        if self.waking:
+            # Electrical Idle resets DC balance. Data parity survives L1
+            # through the Control SKP that precedes the new SDS.
+            for codec in self.encoders+self.decoders:
+                codec.balance = 0
+            if self.speed >= 4:
+                tx = sum(c.parity << i for i, c in enumerate(self.decoders))
+                rx = sum(c.parity << i for i, c in enumerate(self.encoders))
+                print(f"PIPE L1 parity by lane: DUT TX={tx:#x} RX={rx:#x}")
+        else:
+            self.encoders = [BlockCodec(self.speed, self.pre_rx, i) for i in range(self.lanes)]
+            self.decoders = [BlockCodec(self.speed, self.pre_tx, i) for i in range(self.lanes)]
+            self.encoder, self.decoder = self.encoders[0], self.decoders[0]
         self.rx_blocks = [bytearray() for _ in self.decoders]
 
     def high_speed(self, goal):

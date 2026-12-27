@@ -23,7 +23,7 @@ module tb_alignment #(parameter int W=32);
         pcie_os_tx os(.gen,.kind(kind[i]),.link_id(8'd0),.lane_id(8'(i)),.n_fts(8'd32),
             .rates(8'h3e),.control(8'd0),.pad_link(1'b0),.pad_lane(1'b0),.eq(31'd0),
             .lfsr(23'd0),.parity(1'b0),.after_data(1'b0),.margin(15'd0),.symbols);
-        pcie_lane_codec #(.PIPE_WIDTH(W)) tx(.clk,.rst_n,.step,.gen,.idle(1'b0),
+        pcie_lane_codec #(.PIPE_WIDTH(W)) tx(.clear_parity(1'b0),.clk,.rst_n,.step,.gen,.idle(1'b0),
             .seed_index(3'(i)),.disable_scramble(1'b0),.precode(gen==5),.start_block(start),
             .header,.data_k({B{1'b0}}),.data_in(plain),.data_out(data[W*i+:W]));
     end

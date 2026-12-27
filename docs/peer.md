@@ -272,4 +272,17 @@ python sim/peer.py --pipe --gen 5 --lanes 4 --reverse --power --dynamic --invert
 
 上述三个 RP 场景在重复确认之间的最长逻辑空闲分别为 0、2、3 个符号时间。Gen5 ×4 EP 的两个请求序列分别观察到 6 次 PM_Enter_L1 和 5 次 PM_Enter_L23，最大空闲都是 2 个符号时间。§5.3.2.1 要求 Gen1、Gen2 的间隔至多为 8 个符号时间，Gen3 至 Gen5 至多为 32 个，其他允许穿插的 DLLP 和 SKP 按规则排除。
 
+从 v0.96.0 起，参考端在 L1 期间保留每条通道的奇偶值，并在恢复时逐字节检查 Control SKP，同时监测受测端接收方向的三个奇偶比较结果。下表使用逻辑通道号，位 0 表示 Lane 0。依据为 §4.2.7.2。
+
+| 受测端 | 发送方向的奇校验通道掩码 | 接收方向的奇校验通道掩码 |
+| --- | --- | --- |
+| Gen4 ×2 RP，动态预设和反相 | 03h | 02h |
+| Gen4 ×4 EP，反接、动态和保留预设 | 07h | 0Eh |
+| Gen5 ×4 EP，直升、反接与双向预编码 | 0Fh | 0Ah |
+| Gen5 ×16 RP，逐代升速、反相、仅发送预编码 | 5561h | DFE8h |
+
+```sh
+python sim/peer.py --pipe --gen 5 --lanes 16 --root-port --dynamic --precode tx --vary-precode --invert --power
+```
+
 真实电气参数与互操作仍需硬件验收。Gen1 和 Gen2 PIPE 采用 8b/10b 编解码之后的符号，带通道间时差的场景见[双端 PIPE 说明](integration.md)。

@@ -21,7 +21,7 @@ module tb_stream_rules;
     bit [3:0] faulty;
     always #5 clk=!clk;
     for (genvar i=0;i<4;i++) begin : src
-        pcie_lane_codec codec(.clk,.rst_n,.idle(1'b0),.step(strobe),.gen,
+        pcie_lane_codec codec(.clear_parity(1'b0),.clk,.rst_n,.idle(1'b0),.step(strobe),.gen,
             .seed_index(3'(i)),.disable_scramble(1'b0),.precode(1'b0),.start_block(start),
             .header(hdr),.data_k(4'd0),.data_in(plain[32*i+:32]),.data_out(line_data[32*i+:32]));
     end

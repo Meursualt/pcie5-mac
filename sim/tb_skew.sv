@@ -16,7 +16,7 @@ module tb_skew;
     int wc, markers;
     always #5 clk=!clk;
     for (genvar i=0;i<4;i++) begin : lane
-        pcie_lane_codec tx(.clk,.rst_n,.idle(1'b0),.step(step[i]),.gen,.seed_index(3'(3-i)),
+        pcie_lane_codec tx(.clear_parity(1'b0),.clk,.rst_n,.idle(1'b0),.step(step[i]),.gen,.seed_index(3'(3-i)),
             .disable_scramble(1'b0),.precode(gen==5),.start_block(start[i]),
             .header(header[2*i+:2]),.data_k(keys[4*i+:4]),.data_in(raw[32*i+:32]),
             .data_out(scrambled[32*i+:32]),.lfsr(lfsr[i]),.parity(parity[i]));

@@ -10,6 +10,7 @@ module codec_scenario #(parameter int W = 32) (input logic clk, output logic don
     wire tx_par, rx_par, rx_err;
     logic [127:0] actual, result, packet;
     logic fault;
+    bit clear_parity;
     pcie_lane_codec #(.PIPE_WIDTH(W)) tx (.*, .data_in(din), .data_out(encoded),
         .lfsr(tx_lfsr), .parity(tx_par), .parity_error(),.retimer_error());
     pcie_lane_codec #(.PIPE_WIDTH(W),.RX(1)) rx (.*, .data_in(encoded), .data_out(decoded),
@@ -32,6 +33,24 @@ module codec_scenario #(parameter int W = 32) (input logic clk, output logic don
         end
         if (tx_lfsr!==rx_lfsr || tx_par!==rx_par) $fatal(1,"%m lost synchronism");
         step=0;
+    endtask
+
+    task automatic parity_resume;
+        // Seed 0 has an even mask in its first data block. Toggle bit 0
+        // so both directions carry odd parity into Electrical Idle.
+        for (int speed_change=0;speed_change<2;speed_change++) begin
+            send(exit_pattern(gen),0,HDR_OS,16);
+            send(1,0,HDR_DATA,16);
+            if (!tx_par) $fatal(1,"%m missing odd parity");
+            send({16{EIOS}},0,HDR_OS,16);
+            idle=1; clear_parity=speed_change;
+            repeat(3) @(negedge clk);
+            idle=0; clear_parity=0;
+            send(exit_pattern(gen),0,HDR_OS,16);
+            if (tx_par!==!speed_change || rx_par!==tx_par) $fatal(1,"%m idle parity");
+            send({8'h9c,8'h38,speed_change ? 8'h19 : 8'hf9,SKP_CTL,{12{skp_id(gen)}}},0,HDR_OS,16);
+            if (fault || tx_par) $fatal(1,"%m Control SKP after idle");
+        end
     endtask
 
     // Drive both polarities of accumulated disparity. Re-seeding between
@@ -70,9 +89,9 @@ module codec_scenario #(parameter int W = 32) (input logic clk, output logic don
         repeat (2) @(negedge clk);
         rst_n=1;
         for (int g=1; g<=5; g++) begin
-            gen=g; idle=1;
+            gen=g; idle=1; clear_parity=1;
             @(negedge clk);
-            idle=0;
+            idle=0; clear_parity=0;
             // Appendix C.1 and C.2, first 16 bytes after initialization.
             send(0,0,HDR_DATA,16);
             if (result!==0 || actual!==(g<3 ? 128'h8dbf6dbea6286e728202e7b214c017ff :
@@ -121,6 +140,7 @@ module codec_scenario #(parameter int W = 32) (input logic clk, output logic don
                     if (result[111:0]!==packet[111:0] || actual[7:0]!==TS1)
                         $fatal(1,"%m TS training descrambler");
                 end
+                if (g>=4) parity_resume();
                 precode=0;
             end
         end

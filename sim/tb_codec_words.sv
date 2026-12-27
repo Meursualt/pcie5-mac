@@ -13,6 +13,7 @@ module codec_words #(parameter int W=32) (output bit done);
     wire tx_par, rx_par;
     bit [22:0] q;
     bit parity, after_data;
+    wire clear_parity=idle;
     int balance, beats, singles, doubles, high_hits, low_hits;
     pcie_lane_codec #(.PIPE_WIDTH(W)) tx(.*, .data_out(encoded),.lfsr(tx_state),
         .parity(tx_par),.parity_error(),.retimer_error());

@@ -11,7 +11,7 @@
 | 章节 | 核对行为 | RTL | 功能测试 |
 | --- | --- | --- | --- |
 | §4.2.1.2、§4.2.2.3、§4.2.6.3 | 通道选择、正反向条带和解条带、K 位对齐 | [lane_map](../rtl/phy/pcie_lane_map.sv) | [lane_map](../sim/tb_lane_map.sv)、[controller](../sim/tb_controller.sv) |
-| PIPE 5.1 表 3-1、§6.1、§8.2–3、§8.6、§8.9 | PCLK 与位宽、接收端检测、所有通道确认后切频和切换电源状态 | [pipe](../rtl/phy/pcie_pipe.sv) | [pipe](../sim/tb_pipe.sv)、[detect](../sim/tb_detect.sv)、[controller](../sim/tb_controller.sv)、[clock_plans](../sim/tb_clock_plans.sv)、[逐通道应答证明](../formal/pipe.sv) |
+| PIPE 5.1 表 3-1、§6.1、§8.2–3、§8.6、§8.9 | PCLK 与位宽、接收端检测、所有通道确认后切频和切换电源状态 | [pipe](../rtl/phy/pcie_pipe.sv) | [pipe](../sim/tb_pipe.sv)、[detect](../sim/tb_detect.sv)、[controller](../sim/tb_controller.sv)、[clock_plans](../sim/tb_clock_plans.sv)、[逐通道应答证明](../formal/pipe.sv)、[全部时钟组合](../formal/pipe_matrix.py) |
 | PIPE 5.1 §6.1.4、第 7 章、§8.17、§8.20、§8.28 | 逐通道消息提交、极性修正、评估应答与中止 | [pipe_bus](../rtl/phy/pcie_pipe_bus.sv) | [pipe_bus](../sim/tb_pipe_bus.sv)、[controller](../sim/tb_controller.sv) |
 | PIPE 5.1 §7.1.7、§7.1.15、§7.2.7–17、§8.8、§8.20、§8.28 | 动态系数表、FS/LF、FOM 门限、对端拒绝与重评 | [pipe_bus](../rtl/phy/pcie_pipe_bus.sv)、[equalizer](../rtl/phy/pcie_equalizer.sv) | [dynamic](../sim/tb_dynamic.sv)、[独立参考端](peer.md) |
 | §4.2.1.3、§4.2.2.4–5、附录 C | 每条通道独立加扰、解扰与 Gen5 预编码 | [lane_codec](../rtl/phy/pcie_lane_codec.sv) | [Gen1 和 Gen2 形式验证](../formal/legacy.sv)、[Yosys 脚本](../formal/legacy.ys)、[codec](../sim/tb_codec.sv)、[codec_words](../sim/tb_codec_words.sv)、[link](../sim/tb_link.sv) |

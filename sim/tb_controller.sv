@@ -28,6 +28,20 @@ module tb_controller #(
     // selected clock, including that discontinuity in Table 3-1.
     localparam int MIN1=(F1>0 ? F1 : FLOOR)/62500;
     localparam int SCALE=W==32 && MIN1==2 ? 4 : MIN1>32/W ? MIN1 : 32/W;
+    // The Gen1 32-bit minimum skips 125 MHz. Higher generations use
+    // their native clock or the selected floor, unless explicitly set.
+    function automatic int expected_khz(input logic [2:0] speed);
+        int chosen, native;
+        case (speed)
+            1: chosen=62500*SCALE;
+            2: chosen=F2;
+            3: chosen=F3;
+            4: chosen=F4;
+            default: chosen=32000000/W;
+        endcase
+        native=(2000000/W)<<(speed-1);
+        return chosen!=0 ? chosen : native<FLOOR ? FLOOR : native;
+    endfunction
     // Hot Reset and Link Disable each repeat the 12 ms partial Detect.
     localparam int REDETECT=RESET_TEST && CONNECTED<PINS ? 2*750000*SCALE : 0;
     localparam logic [63:0] BASE=64'h1_90000000;
@@ -397,13 +411,9 @@ module tb_controller #(
                     $fatal(1,"p%0d transmitter precoding",p);
                 if (dut.phy.active!==expected_lanes || (idle & ~expected_lanes)!==~expected_lanes)
                     $fatal(1,"active lanes p%0d mask %b idle %b",p,dut.phy.active,tx_idle[p]);
-                case (gen[p])
-                    1: if (F1 && (62500<<pclk_rate)!=F1) $fatal(1,"G1 clock");
-                    2: if (F2 && (62500<<pclk_rate)!=F2) $fatal(1,"G2 clock");
-                    3: if (F3 && (62500<<pclk_rate)!=F3) $fatal(1,"G3 clock");
-                    4: if (F4 && (62500<<pclk_rate)!=F4) $fatal(1,"G4 clock");
-                    5: if ((62500<<pclk_rate)!=32000000/W) $fatal(1,"G5 clock");
-                endcase
+                if ((62500<<pclk_rate)!=expected_khz(gen[p]) || dut.timer_pclk!=pclk_rate)
+                    $fatal(1,"p%0d Gen%0d PCLK %0d kHz timer %0d kHz",p,gen[p],
+                           62500<<pclk_rate,62500<<dut.timer_pclk);
             end
             if (stage==23 && p==1 && dut.dl.accept[0] &&
                 dut.dl.packets[7:0]==8'h33 && dut.dl.packets[63:56]==8'h19) received_off=1;
@@ -465,7 +475,8 @@ module tb_controller #(
         end
         always @(state[p] or dl[p]) begin
             last_progress=cycles;
-            if (TRACE) $display("cycle %0d p%0d state=%0d Gen%0d DL=%b",cycles,p,state[p],gen[p],dl[p]);
+            if (TRACE) $display("cycle %0d p%0d state=%0d Gen%0d DL=%b PCLK=%0d kHz",
+                                cycles,p,state[p],gen[p],dl[p],62500<<pclk_rate);
         end
     end
     // Base 5.0 6.6.1 and Table 5-13. Keep both endpoints running for

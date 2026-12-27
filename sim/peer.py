@@ -122,9 +122,13 @@ class Link:
             d = Dllp.unpack_crc(body)
             if d.type in self.limits:
                 returned = self.credit_limit(d, d.type == D.UPDATE_FC_P)
-                for old, new, bound in zip(self.limits[d.type], returned, self.expected[d.type]):
-                    assert old <= new <= bound, d
-                self.limits[d.type] = returned
+                # UpdateFC zero is an ordinary wrapped counter, even
+                # though zero in the initial advertisement means infinite.
+                h, data = self.limits[d.type]
+                period = 4096*(self.pd_scale if d.type == D.UPDATE_FC_P else 1)
+                limit = h+(returned[0]-h)%256, data+(returned[1]-data)%period
+                assert all(value <= bound for value, bound in zip(limit, self.expected[d.type])), d
+                self.limits[d.type] = limit
             self.dllps.append(d)
         else:
             assert self.buf == frame(body, seq, self.legacy), "STP or LCRC"
@@ -803,6 +807,92 @@ class PipeLink(Link):
             self.cfg(0x14, BASE >> 32)
             self.cfg(4, 6)
         return 0x41000000 if self.root else BASE
+
+    def wrap(self):
+        # Both sequence spaces start at zero, with one Completion per
+        # setup access. Stop just before rollover in each direction.
+        base = self.memory_window()
+        self.until(lambda: self.limits == self.expected)
+        assert self.seq == self.dut_seq
+        self.remote_base = 0x80000000 if self.root else 0x42001000
+        source, dest = (EP, ROOT) if self.root else (ROOT, EP)
+        write = Tlp()
+        write.fmt_type, write.requester_id = (T.MEM_WRITE if self.root else T.MEM_WRITE_64), source
+        image = bytearray(4096)
+        pool = D.UPDATE_FC_P
+        total = self.offer = 0
+        before_wrap = 4094-self.seq
+        while total < before_wrap+12:
+            crossing = total == before_wrap
+            count = min(8, before_wrap-total) if total < before_wrap else 4 if crossing else 8
+            self.offering = count
+            self.ack_seq = None
+            frames = []
+            for i in range(count):
+                at = 4*((total+i) % 1024)
+                data = (0x9a000000+total+i).to_bytes(4, "little")
+                image[at:at+4] = data
+                write.set_addr_be_data(base+at, data)
+                self.charge(write)
+                frames.append(frame(write.pack(), self.seq, self.legacy))
+                self.seq = (self.seq+1) % 4096
+            if crossing:
+                # Lose 4095. The following 0 and 1 cannot fill the hole.
+                damaged = bytearray(frames[1])
+                damaged[10] ^= 1
+                start = len(self.dllps)
+                self.send_frames([frames[0], damaged, *frames[2:]])
+                self.until(lambda: any(d.type == D.NAK for d in self.dllps[start:]))
+                assert [d.seq for d in self.dllps[start:] if d.type == D.NAK] == [4094]
+                assert self.bad == 1 and self.writes == total+1
+                self.send_frames(frames[1:])
+            else:
+                self.send_frames(frames)
+            self.until(lambda: len(self.tlps) >= count and self.ack_seq == self.seq-1 and
+                       self.limits == self.expected)
+            assert self.offer == self.writes == total+count and not self.offering
+            originals = []
+            for i in range(count):
+                seq, pkt = self.tlps.popleft()
+                assert seq == self.dut_seq and pkt.fmt_type == T.MEM_WRITE and pkt.requester_id == dest
+                assert pkt.address == self.remote_base+4*(total+i) and (pkt.first_be, pkt.last_be) == (15, 0)
+                assert pkt.data == (0xd7000000+total+i).to_bytes(4, "little")
+                self.dut_seq = (seq+1) % 4096
+                originals.append((seq, pkt.pack()))
+            if crossing:
+                # Force the reverse replay too. No second allocation of
+                # credits is allowed on either side.
+                self.control(Dllp.create_nak(4094))
+                self.until(lambda: len(self.tlps) >= 3)
+                assert [(n, t.pack()) for n, t in self.tlps] == originals[1:]
+                self.tlps.clear()
+            self.control(Dllp.create_ack(self.dut_seq-1))
+            h, d = self.grant[pool]
+            update = Dllp()
+            update.type, update.hdr_scale, update.data_scale = pool, 1, 1
+            update.hdr_fc, update.data_fc = self.grant[pool] = ((h+count) % 256, (d+count) % 4096)
+            self.control(update)
+            total += count
+            if crossing:
+                # A duplicate 4095 only repeats ACK 1. Then exhaust all
+                # eight PH and PD without another intervening UpdateFC.
+                self.ack_seq = None
+                self.send(frames[1])
+                self.until(lambda: self.ack_seq == 1)
+                assert self.writes == total and self.seq == self.dut_seq == 2
+        assert self.seq == self.dut_seq == 10 and self.limits[pool] == (8+total, 64+total)
+        read = Tlp()
+        read.fmt_type, read.requester_id, read.tag = (T.MEM_READ if self.root else T.MEM_READ_64), source, 0x2cf
+        for at in range(0, 4096, 128):
+            read.set_addr_be(base+at, 128)
+            self.request(read)
+            c = self.receive()
+            assert c.fmt_type == T.CPL_DATA and c.status == CplStatus.SC and c.byte_count == 128
+            assert c.completer_id == dest and c.requester_id == source and c.tag == read.tag
+            assert c.tc == read.tc and c.lower_address == 0 and c.data == image[at:at+128]
+        self.until(lambda: self.limits == self.expected)
+        assert self.writes == total and self.bad == 1
+        print(f"PIPE wrap: {total} writes each, 4095/0/1 replayed both ways, duplicate ACK 1, 8/8 PH/PD reused, full page verified")
 
     def traffic(self):
         # Continuous single-DW writes from both sides. The DUT has
@@ -2126,6 +2216,7 @@ if __name__ == "__main__":
     modes.add_argument("--page", action="store_true", help="Full-page read, in-flight NAK and masked write")
     modes.add_argument("--timing", choices=("normal", "extended", "overlap"),
                         help="Measure replay at PIPE, optionally acknowledging an older TLP during a 4 KiB Completion")
+    modes.add_argument("--wrap", action="store_true", help="Wrap both sequence and flow-credit spaces on PIPE")
     modes.add_argument("--traffic", action="store_true", help="Concurrent writes and cumulative ACK deadlines")
     modes.add_argument("--margin", action="store_true", help="Lane margining commands, status and Control SKP")
     modes.add_argument("--power", action="store_true", help="PCI-PM D3hot, L1 wake and L2/L3 Ready")
@@ -2141,12 +2232,12 @@ if __name__ == "__main__":
     parser.add_argument("--reserved", action="store_true",
                         help="Send a reserved initial preset and a rejected adjustment to the Endpoint")
     args = parser.parse_args()
-    if (args.traffic or args.page or args.timing or args.power or args.reads) and not args.pipe:
-        parser.error("--traffic, --page, --timing, --power and --reads require --pipe")
+    if (args.traffic or args.wrap or args.page or args.timing or args.power or args.reads) and not args.pipe:
+        parser.error("--traffic, --wrap, --page, --timing, --power and --reads require --pipe")
     if args.rcb_128 and (not args.reads or args.root_port):
         parser.error("--rcb-128 requires --reads on an Endpoint")
     tags = 32 if args.reads else 8
-    payload = 4096 if args.timing == "overlap" else 512
+    payload = 4096 if args.timing == "overlap" else 128 if args.wrap else 512
     if (args.invert or args.poll_variation or args.delay_idle or args.lanes > 1) and not args.pipe:
         parser.error("--invert, --poll-variation, --delay-idle and multiple lanes require --pipe")
     if args.reverse and (args.root_port or not args.pipe or args.lanes == 1):
@@ -2194,7 +2285,7 @@ if __name__ == "__main__":
                         "-f", "rtl/files.f", "sim/pipe_sideband.sv", "sim/tb_peer.sv"], check=True)
     with subprocess.Popen(["vvp", "-i", "build/tb_peer.vvp", f"+gen={gen}"], text=True,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
-        timeout = 2700 if args.idle_timeout else 240 if args.margin or args.delay_idle or payload == 4096 else 60
+        timeout = 2700 if args.idle_timeout or args.wrap else 240 if args.margin or args.delay_idle or payload == 4096 else 60
         watchdog = Timer(timeout*lanes, proc.kill)
         watchdog.start()
         try:
@@ -2213,6 +2304,8 @@ if __name__ == "__main__":
                     link.high_speed(goal)
             if args.traffic:
                 link.grant[D.UPDATE_FC_P] = (link.BURST, link.BURST)
+            elif args.wrap:
+                link.grant[D.UPDATE_FC_P] = (8, 8)
             link.initialize(initiate=pipe and gen >= 3 and not root)
             if pipe and gen >= 3:
                 link.cross_skip()
@@ -2226,6 +2319,8 @@ if __name__ == "__main__":
                 link.reads(args.rcb_128)
             elif args.page:
                 link.page()
+            elif args.wrap:
+                link.wrap()
             elif args.traffic:
                 link.traffic()
             elif args.power:
@@ -2249,9 +2344,10 @@ if __name__ == "__main__":
                "configuration and per-lane margining" if args.margin else
                "32 Tags, response backpressure, split Completions and Tag reuse" if args.reads else
                "page read replay, byte enables and split Completions" if args.page else
+               "bidirectional sequence and FC counter wrap" if args.wrap else
                "continuous writes, readback and ACK latency" if args.traffic else
                "D3hot, L1, D0, PME_Turn_Off/Ack, L2/L3 Ready and Beacon" if args.power else
                "both replay directions, configuration, DMA")
-    print(f"PASS Gen{gen} x{lanes} {'RP' if root else 'EP'}: {link.seq} peer TLPs, {link.dut_seq} DUT TLPs, "
+    print(f"PASS Gen{gen} x{lanes} {'RP' if root else 'EP'}: next sequence peer/DUT {link.seq}/{link.dut_seq}, "
           f"{summary}, "
           f"P/NP header and data limits {list(link.limits.values())}")

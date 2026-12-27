@@ -50,15 +50,44 @@ module proof_requester #(
     wire [11:0] raw_count={cpl[51:48],cpl[63:56]};
     wire wrong_position=cpl[94:88]!=dut.lower[id] || {raw_count==0,raw_count}!=dut.bytes_left[id];
     // Track the advertised boundary by the Tag on the actual NP header.
+    wire [A-1:0] tx_id=dut.tx_tlp[1184+48+:A];
     logic [TAGS-1:0] large_rcb;
     always_ff @(posedge clk)
-        if (issue) large_rcb[dut.tx_tlp[1184+48+:A]]<=ROOT_PORT || rcb_128;
+        if (issue) large_rcb[tx_id]<=ROOT_PORT || rcb_128;
     wire page=issue && req_op==MRD && req_len==1024 && (ROOT_PORT || rcb_128);
     logic started=0, last_page;
     always_ff @(posedge clk) begin
         started<=1;
         last_page<=rst_n && page;
     end
+    if (ROOT_PORT) begin : crs
+        // A CRS leaves the original request pending until the actual
+        // NP header is accepted, or its local timeout/abort is delivered.
+        logic [TAGS-1:0] pending;
+        always_ff @(posedge clk) begin
+            if (!rst_n) pending<=0;
+            else begin
+                if (tx_valid[1] && tx_ready[1]) pending[tx_id]<=0;
+                if (dut.expire) pending[dut.timeout_id]<=0;
+                if (dut.retry_cfg) pending[id]<=1;
+            end
+        end
+        for (genvar i=0;i<TAGS;i++)
+            always_comb if (started && dut.busy[i]) begin
+                if (dut.op[i]==CFG_RD || dut.op[i]==CFG_WR)
+                    assert(dut.cfg_packet[i][55:48]==8'(i));
+                else assert(!pending[i]);
+            end
+        always_comb if (started) begin
+            assert(dut.retry==pending);
+            if (|(pending & ~dut.expired)) begin
+                assert(tx_valid[1]==dl_active);
+                if (tx_valid[1]) assert(tx_id==lowest(pending & ~dut.expired));
+                cover(!dl_active && tx_ready[1]);
+            end
+        end
+    end
+
     // prefix[i] tracks reservations for Tags below i. Prove conservation
     // at every boundary, using the hardware's actual total at the far end.
     wire [6:0] prefix[0:TAGS];

@@ -208,7 +208,7 @@ module pcie_requester #(
             for (int i=0;i<TAGS;i++)
                 if (timeout_disable || (allocate && free_id==A'(i))) age[i]<=0;
                 else if (tick_us && busy[i] && !expired[i]) age[i]<=age[i]+1'b1;
-            if (have_retry && tx_ready[1]) retry[retry_id]<=0;
+            if (have_retry && tx_valid[1] && tx_ready[1]) retry[retry_id]<=0;
             if (retry_cfg) retry[id]<=1;
             if (retire) begin busy[finish_id]<=0; retry[finish_id]<=0; end
             else if (push) begin

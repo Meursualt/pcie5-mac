@@ -188,7 +188,15 @@ module tb_requester #(parameter bit ROOT=1, parameter int TAGS=4);
             end
             tx_ready=0;
             for (int i=TAGS-1;i>=0;i--) complete(i,CRS,0,4,0,0,0);
-            tx_ready=3;
+            // The DL interface can leave ready high before it accepts
+            // TLPs. No CRS replacement has transferred during this gap.
+            dl_active=0; tx_ready=3;
+            repeat (TAGS) begin
+                #1;
+                if (tx_valid[1] || rsp_valid) $fatal(1,"premature CRS retry");
+                @(negedge clk);
+            end
+            dl_active=1; #1;
             for (int i=0;i<TAGS;i++) begin
                 if (!tx_valid[1] || tx_tlp[1184+:128]!==cfg[i] || tx_len[21:11]!=3+i%2)
                     $fatal(1,"wrong CRS retry for Tag %0d",i);

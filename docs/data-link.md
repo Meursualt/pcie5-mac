@@ -132,9 +132,21 @@ Yosys 已通过基础情形和深度 2 的时序归纳，结论适用于该模�
 
 ## 发送重放的形式验证
 
-运行 `yosys -s formal/replay.ys`，检查 Base 5.0 §3.6.2.1–2 的重放行为。这一模型使用 4 个重试槽、每拍 2 个 DLLP 输入、1184 位整包数据。复位时由证明工具任取一个槽，跟踪其 1184 位数据、长度和 LCRC。只要该槽仍在未确认区间内，它保存的内容就必须等于首次提交给成帧器的内容。
+运行 [README 中的证明命令](../README.md) 检查 Base 5.0 §3.6.2.1–2 的重放行为。v0.79.0 将输入从每拍 2 个 DLLP 扩展到 8 个。模型使用 4 个重试槽。首拍置复位，后续复位、断链、确认和发送许可均可自由变化。复位时任取一个槽，跟踪其 1184 位数据、11 位长度和 32 位 LCRC，直到它退出未确认区间。所有槽都必须满足相同的保持条件。
 
-对照模型从最新发出的序号反向计算剩余条数，检查同拍多个累计 ACK 和 NAK、越界确认、序号回绕、满缓存禁止接纳、剩余空间可用时的发送许可、重放次序以及重放期间再次收到请求。等待发送许可时保持位置，若收到推进的确认则跳过已确认的包。以上性质通过深度 2 的时序归纳。计时器到期和重训练指示是本组性质的输入条件。线上时限另由独立对端测量。
+对照模型从最新发出的序号反向计算剩余条数，检查同拍多个累计 ACK 和 NAK、越界确认、序号回绕、满缓存禁止接纳、剩余空间可用时的发送许可、重放次序以及重放期间再次收到请求。等待发送许可时保持位置，若收到推进的确认则跳过已确认的包。计时器到期和重训练指示是本组性质的输入条件。线上时限另由独立对端测量。
+
+Yosys 将首次发送时的 LCRC 替换为独立的任意 32 位值。这样重放模块必须保存第一次接纳时的值，任何重算或意外改变都可能违反断言。基于 Bitwuzla 的 `yosys-smtbmc` 已通过前三个时刻的基础检查和时序归纳，两步都需要成功。LCRC 算法和实际重传间隔另有[独立 PIPE 对端测试](peer.md)。
+
+在 Windows 上已验证以下流程。安装 PowerShell 7、Python 3 和包含 `read_slang`、Bitwuzla 的 OSS CAD Suite，将程序加入 PATH。若工具路径包含中文，直接以 Python 启动工具包内的脚本。
+
+```powershell
+New-Item -ItemType Directory -Path build -Force | Out-Null
+yosys -s formal/replay.ys
+$checker = Join-Path (Split-Path -Parent (Get-Command yosys-smtbmc).Source) 'yosys-smtbmc-script.py'
+python -B $checker -s bitwuzla --noprogress -t 3 build/replay.smt2
+python -B $checker -s bitwuzla --noprogress -i -t 3 build/replay.smt2
+```
 
 ## 超长包与格式错误
 

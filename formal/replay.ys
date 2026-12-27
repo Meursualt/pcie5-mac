@@ -1,6 +1,10 @@
 read_slang --top proof_replay rtl/dl/pcie_dl_pkg.sv rtl/dl/pcie_crc.sv rtl/dl/pcie_lcrc.sv rtl/dl/pcie_replay.sv formal/replay.sv
 prep -top proof_replay -flatten
+# The saved CRC must survive replay for any initial value.
+select -assert-count 1 */w:dut.new_crc
+cutpoint */w:dut.new_crc
 chformal -lower
 memory_map
 opt_clean
-sat -verify -prove-asserts -tempinduct -seq 1 -maxsteps 4 -set-at 1 rst_n 0
+dffunmap
+write_smt2 build/replay.smt2

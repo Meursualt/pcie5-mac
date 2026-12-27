@@ -64,11 +64,14 @@ iverilog -g2012 -s tb_link -Ptb_link.N=16 -Ptb_link.REVERSE=1 -o link.vvp -f rtl
 vvp link.vvp
 ```
 
-带 `read_slang` 的 Yosys 可从仓库根目录执行下列两组时序归纳证明。具体参数和证明范围见[数据链路层](docs/data-link.md)。
+用带 `read_slang` 的 Yosys 证明接收序号逻辑。发送重放另用 `yosys-smtbmc` 和 Bitwuzla 做基础检查与时序归纳。证明范围和 Windows 命令见[数据链路层](docs/data-link.md)。
 
 ```sh
+mkdir -p build
 yosys -s formal/sequence.ys
 yosys -s formal/replay.ys
+yosys-smtbmc -s bitwuzla -t 3 build/replay.smt2
+yosys-smtbmc -s bitwuzla -i -t 3 build/replay.smt2
 ```
 
 [链路层次与验证记录](docs/phy.md)说明测试覆盖、接口约定和 PHY 假设。

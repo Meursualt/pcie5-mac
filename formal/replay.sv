@@ -1,9 +1,9 @@
 // Base 5.0 section 3.6.2. Check admission, cumulative Ack/Nak purge
-// and replay data with four retry slots and two incoming DLLPs per beat.
+// and replay data with four retry slots and eight incoming DLLPs per beat.
 module proof_replay (
     input logic clk, rst_n, link_up, in_l0, extended_sync, symbol_step,
-    input logic [1:0] dllp_valid,
-    input logic [63:0] dllp,
+    input logic [7:0] dllp_valid,
+    input logic [255:0] dllp,
     input logic new_valid, grant, sent_tlp,
     input logic [1183:0] new_tlp,
     input logic [10:0] new_len,
@@ -15,7 +15,7 @@ module proof_replay (
     wire [10:0] dwords;
     wire [11:0] seq;
     wire [31:0] lcrc;
-    pcie_replay #(.DEPTH(4),.ND(2)) dut(.*);
+    pcie_replay #(.DEPTH(4),.ND(8)) dut(.*);
 
     // Count backwards from the last issue. The number of packets newer
     // than an Ack/Nak may shrink within a beat, but must never grow.
@@ -26,7 +26,7 @@ module proof_replay (
     always_comb begin
         logic [11:0] newer;
         left=level; invalid=0; nak=0;
-        for (int i=0;i<2;i++) begin
+        for (int i=0;i<8;i++) begin
             newer=issued-12'd1-{dllp[32*i+16+:4],dllp[32*i+24+:8]};
             if (dllp_valid[i] && (dllp[32*i+:8]==ACK || dllp[32*i+:8]==NAK)) begin
                 if (newer>left) invalid=1;
@@ -68,6 +68,7 @@ module proof_replay (
             if (issue && issued[1:0]==watched) saved<={lcrc,dwords,packet};
         end
     end
+    always_comb if (!started) assume(!rst_n);
     always_comb if (started) begin
         assert(level<=4);
         assert(outstanding==(level!=0));

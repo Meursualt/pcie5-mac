@@ -4,6 +4,7 @@
 
 | 版本 | 已交付功能 | 对应的模块功能测试或说明 |
 | --- | --- | --- |
+| v0.79.0 | 将重放时序归纳扩展到每拍 8 份输入，验证任意 LCRC 下的缓存内容保持 | [形式验证](formal/replay.sv)、[模型生成](formal/replay.ys)、[执行步骤](docs/data-link.md) |
 | v0.78.0 | 分开处理接收停顿和有序集边界，区分未完成 TLP 被打断与普通帧错误 | [stream_rules](sim/tb_stream_rules.sv)、[数据链路层](docs/data-link.md) |
 | v0.77.0 | 并行合并 ACK 和 NAK，检测同拍的越界、倒退与跨序号回绕 | [replay](sim/tb_replay.sv)、[数据链路层](docs/data-link.md) |
 | v0.76.0 | 独立 PIPE 对端验证读完成包在途时的两字节改写与重放、10 位 Tag、非整 DW 读回 | [peer.py](sim/peer.py)、[使用和结果](docs/peer.md) |

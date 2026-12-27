@@ -12,6 +12,8 @@ module pcie_controller #(
     parameter logic [7:0] MIN_FOM=1,
     parameter logic [3*LANES-1:0] GEN3_RX_HINTS='0,
     parameter int EQ_ROUND_TRIP_NS=500,
+    parameter int GEN4_TIME_STEPS=32, GEN4_TIME_RANGE=20, GEN4_VOLT_STEPS=32, GEN4_VOLT_RANGE=5,
+    parameter int GEN5_TIME_STEPS=32, GEN5_TIME_RANGE=20, GEN5_VOLT_STEPS=32, GEN5_VOLT_RANGE=5,
     localparam int W=MAX_PAYLOAD*8, TLP_W=W+160, D=LANES*PIPE_WIDTH
 ) (
     input  logic clk, rst_n, enable, wake,
@@ -179,7 +181,11 @@ module pcie_controller #(
             .margin_control(command),.margin_status(result),.samples,.errors(error_count),
             .clear_done,.margin_idle,.elastic_reset(1'b0));
         if (MAX_GEN>=4) begin : lmr
-            pcie_margin #(.ROOT_PORT(ROOT_PORT),.LANES(LANES)) margin(
+            pcie_margin #(.ROOT_PORT(ROOT_PORT),.LANES(LANES),
+                .GEN4_TIME_STEPS(GEN4_TIME_STEPS),.GEN4_TIME_RANGE(GEN4_TIME_RANGE),
+                .GEN4_VOLT_STEPS(GEN4_VOLT_STEPS),.GEN4_VOLT_RANGE(GEN4_VOLT_RANGE),
+                .GEN5_TIME_STEPS(GEN5_TIME_STEPS),.GEN5_TIME_RANGE(GEN5_TIME_RANGE),
+                .GEN5_VOLT_STEPS(GEN5_VOLT_STEPS),.GEN5_VOLT_RANGE(GEN5_VOLT_RANGE)) margin(
                 .clk,.rst_n,.tick_us,.dl_active,.in_l0,.in_recovery,.retimer(|retimers),.gen,
                 .control(margin_control[16*i+:16]),.status(margin_status[16*i+:16]),
                 .rx_valid(rx_margin_valid[i]),.rx_cmd(rx_margin_cmd[15*i+:15]),

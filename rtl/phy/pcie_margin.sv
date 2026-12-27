@@ -3,8 +3,8 @@
 module pcie_margin #(
     parameter bit ROOT_PORT=0,
     parameter int LANES=4,
-    parameter logic [5:0] TIME_STEPS=32, TIME_RANGE=20,
-    parameter logic [6:0] VOLT_STEPS=32, VOLT_RANGE=5
+    parameter int GEN4_TIME_STEPS=32, GEN4_TIME_RANGE=20, GEN4_VOLT_STEPS=32, GEN4_VOLT_RANGE=5,
+    parameter int GEN5_TIME_STEPS=32, GEN5_TIME_RANGE=20, GEN5_VOLT_STEPS=32, GEN5_VOLT_RANGE=5
 ) (
     input  logic clk, rst_n, tick_us, dl_active, in_l0, in_recovery, retimer,
     input  logic [2:0] gen,
@@ -19,6 +19,21 @@ module pcie_margin #(
     input  logic [6:0] samples,
     input  logic [5:0] errors
 );
+    // PIPE 5.1 lists the receiver characteristics separately for 16
+    // and 32 GT/s. All lanes of a component report the same profile.
+    function automatic bit profile_ok(input int ts, tr, vs, vr, input bit optional_voltage);
+        return ts>=8 && ts<=63 && tr>=20 && tr<=50 &&
+               ((optional_voltage && vs==0) || (vs>=32 && vs<=127 && vr>=5 && vr<=50));
+    endfunction
+    if (!profile_ok(GEN4_TIME_STEPS,GEN4_TIME_RANGE,GEN4_VOLT_STEPS,GEN4_VOLT_RANGE,1'b1) ||
+        !profile_ok(GEN5_TIME_STEPS,GEN5_TIME_RANGE,GEN5_VOLT_STEPS,GEN5_VOLT_RANGE,1'b0))
+        initial $fatal(1,"Invalid PIPE receiver margin steps or range");
+
+    wire [5:0] time_steps=gen==5 ? GEN5_TIME_STEPS[5:0] : GEN4_TIME_STEPS[5:0];
+    wire [5:0] time_range=gen==5 ? GEN5_TIME_RANGE[5:0] : GEN4_TIME_RANGE[5:0];
+    wire [6:0] volt_steps=gen==5 ? GEN5_VOLT_STEPS[6:0] : GEN4_VOLT_STEPS[6:0];
+    wire [6:0] volt_range=gen==5 ? GEN5_VOLT_RANGE[6:0] : GEN4_VOLT_RANGE[6:0];
+    wire voltage=volt_steps!=0;
     localparam logic [2:0] RX_ID=ROOT_PORT ? 1 : 6;
     localparam logic [1:0] IDLE=0, START=1, RUN=2, STOP=3;
     localparam logic [1:0] EXCEEDED=0, SETUP=1, ACTIVE=2, NAK=3;
@@ -33,17 +48,17 @@ module pcie_margin #(
     wire step=kind==3 || kind==4;
     wire timing=kind==3;
     wire [7:0] offset=timing ? {!arg[6],1'b0,arg[5:0]} : arg;
-    wire too_far=timing ? arg[5:0]>TIME_STEPS : arg[6:0]>VOLT_STEPS;
+    wire too_far=timing ? arg[5:0]>time_steps : !voltage || arg[6:0]>volt_steps;
     wire [7:0] response={2'b00,kind,RX_ID};
     assign tx_cmd=ROOT_PORT ? {arg,control[6:0]} : {8'h9c,7'h38};
     logic [7:0] info;
     always @* begin
         case (arg)
-            8'h88: info=8'h17;
-            8'h89: info={1'b0,VOLT_STEPS};
-            8'h8a: info={2'b0,TIME_STEPS};
-            8'h8b: info={2'b0,TIME_RANGE};
-            8'h8c: info={1'b0,VOLT_RANGE};
+            8'h88: info=voltage ? 8'h17 : 8'h14;
+            8'h89: info={1'b0,volt_steps};
+            8'h8a: info={2'b0,time_steps};
+            8'h8b: info={2'b0,time_range};
+            8'h8c: info=voltage ? {1'b0,volt_range} : 0;
             8'h8f: info={1'b0,samples};
             8'h90: info=8'(LANES-1);
             default: info=0;

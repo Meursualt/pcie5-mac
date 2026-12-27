@@ -12,7 +12,9 @@ module tb_margin;
     wire [14:0] tx_cmd;
     wire [11:0] phy_control;
     always #5 clk=!clk;
-    pcie_margin #(.ROOT_PORT(1),.LANES(16)) dut(.*,.tick_us(1'b1));
+    pcie_margin #(.ROOT_PORT(1),.LANES(16),
+        .GEN4_TIME_STEPS(8),.GEN4_TIME_RANGE(25),.GEN4_VOLT_STEPS(0),
+        .GEN5_TIME_STEPS(63),.GEN5_TIME_RANGE(50),.GEN5_VOLT_RANGE(45)) dut(.*,.tick_us(1'b1));
     task automatic check(input logic [15:0] cmd, result);
         control=cmd;
         @(negedge clk);
@@ -29,7 +31,10 @@ module tb_margin;
         check(16'h9c38,16'h9c38);
         check(16'h8809,16'h1709);
         check(16'h9009,16'h0f09);
-        check(16'h8a09,16'h2009);
+        check(16'h8909,16'h2009);
+        check(16'h8a09,16'h3f09);
+        check(16'h8b09,16'h3209);
+        check(16'h8c09,16'h2d09);
         check(16'hc311,16'hc311);
         check(16'h0519,16'h4019);
         if (phy_control!==12'h85f) $fatal(1,"right step");
@@ -82,11 +87,25 @@ module tb_margin;
         ack(0); in_l0=1; in_recovery=0;
         check(16'h0219,0);
         check(16'h9c38,16'h9c38);
-        check(16'h0219,16'h4019); ack(0);
+        check(16'h8809,16'h1409);
+        check(16'h8909,16'h0009);
+        check(16'h8a09,16'h0809);
+        check(16'h8b09,16'h1909);
+        check(16'h8c09,16'h0009);
+        // A timing-only Gen4 PHY must not receive a voltage start,
+        // even at zero offset. Timing accepts exactly the listed limit.
+        check(16'h0021,16'h4021); check(16'h0021,16'hc021);
+        if (phy_control) $fatal(1,"unsupported voltage");
+        check(16'h0919,16'h4019); check(16'h0919,16'hc019);
+        if (phy_control) $fatal(1,"excess time offset");
+        check(16'h0819,16'h4019);
+        if (phy_control!==12'h88f) $fatal(1,"Gen4 last step");
+        ack(0);
         in_l0=0; @(negedge clk);
         if (phy_control || status) $fatal(1,"sampling in L1");
-        ack(0); in_l0=1;
+        ack(0); in_l0=1; gen=5;
         check(16'h9c38,16'h9c38);
+        check(16'h8809,16'h1709);
         check(16'h0919,16'h4019);
         margin_idle=0;
         repeat(99996) @(negedge clk);
@@ -115,7 +134,7 @@ module tb_margin;
         check(16'h0321,16'hc021);
         dl_active=0; @(negedge clk);
         if (status!==0 || phy_control!==0) $fatal(1,"DL_Down");
-        $display("PASS margining: timing, voltage, samples, error limit, clear, NAK, retimer response");
+        $display("PASS margining: Gen4 timing only, Gen5 time and voltage, samples, error limit, clear, NAK and retimer");
         $finish;
     end
 endmodule

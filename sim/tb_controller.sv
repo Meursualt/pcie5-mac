@@ -272,6 +272,8 @@ module tb_controller #(
             .EQ_ROUND_TRIP_NS(EQ_RTT),.GEN3_RX_HINTS(p==0 && CHECK_HINTS ? HINTS[3*L-1:0] : {3*L{1'b0}}),
             .PCLK_GEN1_KHZ(F1),.PCLK_GEN2_KHZ(F2),.PCLK_GEN3_KHZ(F3),.PCLK_GEN4_KHZ(F4),
             .HANDSHAKE_ALL_RATES(ALL_RATES),.MAX_PAYLOAD(PAYLOAD),
+            .GEN4_TIME_STEPS(8),.GEN4_TIME_RANGE(25),.GEN4_VOLT_STEPS(p==0 ? 32 : 0),
+            .GEN5_TIME_STEPS(63),.GEN5_TIME_RANGE(50),.GEN5_VOLT_STEPS(127),.GEN5_VOLT_RANGE(45),
             .ROOT_PORT(p==0),.CPL_DEPTH(p==0 ? RP_CPL : 64),.REQUEST_PRECODE(p==0 ? RP_PRECODE : EP_PRECODE)) dut(
             .clk,.rst_n,.enable(1'b1),.wake(restore_link && p==0),
             .phy_status(phy_status[S+:L]),.rx_valid(rx_valid[S+:L]),.rx_data_valid(rx_data_valid[S+:L]),
@@ -658,11 +660,16 @@ module tb_controller #(
             csr_addr=12'h090; #1; speed=csr_rdata[0][15:0]; @(negedge clk);
             csr(12'h090,speed|32); cfg(1,12'h090,EP_MAX|32);
             margin_idle();
-            margin_pair(16'h8809,16'h880e,16'h1709,16'h170e);
+            margin_pair(16'h8809,16'h880e,16'h1709,COMMON==5 ? 16'h170e : 16'h140e);
+            margin_idle();
+            margin_pair(16'h8909,16'h8a0e,COMMON==5 ? 16'h7f09 : 16'h2009,COMMON==5 ? 16'h3f0e : 16'h080e);
+            margin_idle();
+            margin_pair(16'h8c09,16'h8b0e,COMMON==5 ? 16'h2d09 : 16'h0509,COMMON==5 ? 16'h320e : 16'h190e);
             margin_idle();
             margin_pair(16'h0521,16'h061e,16'h8021,16'h801e);
             margin_idle();
-            margin_pair(16'h0621,16'h081e,16'h8021,16'h801e);
+            margin_pair(COMMON==5 ? 16'h7f21 : 16'h2021,COMMON==5 ? 16'h3f1e : 16'h081e,
+                        16'h8021,16'h801e);
             finish_margin();
             margin_pair(16'h8421,16'h481e,16'h8021,16'h801e);
             finish_margin();

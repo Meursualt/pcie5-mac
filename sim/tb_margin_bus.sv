@@ -13,7 +13,8 @@ module tb_margin_bus;
     wire [5:0] errors;
     wire clear_done, margin_idle;
     always #5 clk=!clk;
-    pcie_margin #(.ROOT_PORT(1)) lane(.clk,.rst_n,.tick_us(1'b0),.dl_active(rst_n),
+    pcie_margin #(.ROOT_PORT(1),.GEN4_TIME_STEPS(63),.GEN4_VOLT_STEPS(127)) lane(
+        .clk,.rst_n,.tick_us(1'b0),.dl_active(rst_n),
         .in_l0,.in_recovery(1'b0),.retimer(1'b0),.gen,.control,.status,
         .rx_valid(1'b0),.rx_cmd(15'd0),.phy_control,.phy_status,.samples,.errors,.clear_done,.margin_idle);
     pcie_pipe_bus bus(.clk,.rst_n,.phy_status(1'b0),.gen,.pclk_rate(5'd4),.rate_ready(1'b1),
@@ -48,17 +49,17 @@ module tb_margin_bus;
             @(negedge clk);
         end
         // Start has reached the PHY, but L0 is lost before its status.
-        control=16'h0119;
-        outgoing(24'h100181); outgoing(24'h20000f); drive(8'h50);
+        control=16'h7f19; // 63 steps left
+        outgoing(24'h10013f); outgoing(24'h20000f); drive(8'h50);
         in_l0=0; repeat(2) @(negedge clk);
-        control=16'h0321; in_l0=1;
+        control=16'hff21; in_l0=1;
         report(0,1);
         if (margin_idle || status==16'h8021) $fatal(1,"late Start accepted as Stop");
         outgoing(24'h100100); outgoing(24'h200000); drive(8'h50);
         repeat(4) @(negedge clk);
         if (phy_control || margin_idle) $fatal(1,"step changed before Stop completed");
         report(0,1);
-        outgoing(24'h100103); outgoing(24'h20000d); drive(8'h50); report(0,1);
+        outgoing(24'h1001ff); outgoing(24'h20000d); drive(8'h50); report(0,1);
         report(2,3); repeat(2) @(negedge clk);
         if (status!==16'h8321) $fatal(1,"new step status %h",status);
 
@@ -71,7 +72,7 @@ module tb_margin_bus;
         if (status==16'h5511 || clear_done) $fatal(1,"nonzero Clear response");
         report(2,0); repeat(2) @(negedge clk);
         if (status!==16'h5511 || !phy_control[0]) $fatal(1,"lost clear or offset");
-        control=16'h0321; repeat(3) @(negedge clk);
+        control=16'hff21; repeat(3) @(negedge clk);
         if (status!==16'h8021 || m2p) $fatal(1,"clear disturbed measurement");
         control=16'h0f10;
         outgoing(24'h100100); outgoing(24'h200000); drive(8'h50); report(0,1);
@@ -80,8 +81,8 @@ module tb_margin_bus;
         // PIPE 5.1 Table 8-5. The count can continue advancing while
         // the PHY moves back to the default sampling position.
         control=16'h9c38; @(negedge clk);
-        control=16'h0519;
-        outgoing(24'h100185); outgoing(24'h20000f); drive(8'h50); report(0,1);
+        control=16'h3f19; // 63 steps right
+        outgoing(24'h1001bf); outgoing(24'h20000f); drive(8'h50); report(0,1);
         report(2,4); repeat(2) @(negedge clk);
         if (status!==16'h8419 || !phy_control[0]) $fatal(1,"limit must be exceeded");
         report(2,5);
@@ -95,7 +96,7 @@ module tb_margin_bus;
         control=16'h9c38; @(negedge clk);
         control=16'h8f09; @(negedge clk);
         if (status!==16'h7f09) $fatal(1,"saturated sample count %h",status);
-        $display("PASS integrated margin: cancelled launch, late Start vs Stop, ordered clear, final error and sample counts");
+        $display("PASS integrated margin: time +/-63, voltage -127, cancelled launch, late Start vs Stop, ordered clear, final error and sample counts");
         $finish;
     end
     initial #4000 $fatal(1,"timeout control=%h status=%h PHY=%h",control,status,phy_control);

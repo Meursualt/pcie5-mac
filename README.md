@@ -28,6 +28,7 @@
 | `DYNAMIC_PRESETS` | Gen3 至 Gen5 的发送均衡系数来源 | 0 用固定全摆幅表，1 通过 PIPE 分速率、分通道读取 P0 至 P10 |
 | `MIN_FOM` | 接受当前接收评估结果的最低分 | 8 位，默认 1。按 PHY 对目标误码率给出的分值配置 |
 | `EQ_ROUND_TRIP_NS` | 均衡往返延迟预算，含本端逻辑延迟，单位 ns | 默认 500。按实际通道、Retimer 和逻辑延迟设置，当前实现接受 0 至 99000 |
+| `GEN4_TIME_STEPS`、`GEN4_TIME_RANGE`、`GEN4_VOLT_STEPS`、`GEN4_VOLT_RANGE` 和相应的 `GEN5_*` | 分速率配置接收器的时间和电压裕量 | 默认每向 32 步、20% UI、50 mV。Gen4 允许仅测时间。见[接收端裕量测量](docs/phy.md#接收端裕量测量) |
 
 下表列出 Original PIPE 支持的 PCLK，单位为 MHz。每个单元格的首项为原生节拍。以 32 位 Gen1 为例，下限选为 125 MHz 时，PCLK 实际选为 250 MHz，每 4 拍传一次数据。Gen5 的时钟由每通道位宽唯一确定。
 

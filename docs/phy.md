@@ -164,6 +164,8 @@ RP 的 `GEN3_RX_HINTS` 按物理通道编号设置。提示与发送预设 P4 �
 
 `tb_lane_numbers` 独立枚举连续区间，按每个非空通道组合核对 RP 顺接与 EP 两种方向的协商结果，并检查不同 Link 号以及三个阶段的 PAD 撤回。`tb_rewidth` 在 Gen1、Gen3 和 Gen5 按 ×4、×2、×1 连续变化，核对插入 EIEOS 后实际发送的 TS1 数量及两类带宽通知。
 
+v0.80.0 的编号测试对 ×1、×2、×4、×8、×16 分别覆盖了 1、3、15、255、65,535 种非空组合。×16 的主机端验证了 65,535 次顺接协商，设备端以两个方向各验证 65,535 次，共 131,070 次。该测试直接在训练状态机输入处控制每条通道的训练序列。实际 PIPE 上的单向断线和恢复见[双端控制器用例](integration.md)。
+
 ```powershell
 ./sim/run.ps1 lane_numbers -Parameters @{N=4; ROOT=0}
 ./sim/run.ps1 rewidth -Parameters @{G=5}

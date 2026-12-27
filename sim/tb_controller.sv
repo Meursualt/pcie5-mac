@@ -7,7 +7,7 @@ module tb_controller #(
     parameter int RP_MAX=G, EP_MAX=G, BOOT_SPEED=0, RP_CPL=64,
     parameter int F1=0, F2=0, F3=0, F4=0,
     parameter bit ALL_RATES=0, EQ_REPAIR=0, SEQUENTIAL=0, FAULT=0, WIRE_ERRORS=0,
-    parameter bit REVERSE=0, TRACE=0, POWER=1, STRESS=0, EQ_CHANGE=0,
+    parameter bit REVERSE=0, TRACE=0, POWER=1, HOST_TIMING=0, STRESS=0, EQ_CHANGE=0,
     parameter bit RP_PRECODE=!EQ_CHANGE, EP_PRECODE=!EQ_CHANGE, RETRY_EQ=0, LANE_LOSS=0
 );
     import pcie_pkg::*;
@@ -62,7 +62,7 @@ module tb_controller #(
     int cycles=0, stage=0, last_progress=0, msi_seen=0;
     bit inject_idle;
     bit one_way_loss;
-    int rate_recovery_cycles;
+    int rate_recovery_cycles, host_cycles;
     int frame_faults;
     bit [1:0] flipped;
     int bad_packets, bad_controls, naks, timeouts, replays, duplicates, accepted_writes;
@@ -398,6 +398,26 @@ module tb_controller #(
             if (TRACE) $display("cycle %0d p%0d state=%0d Gen%0d DL=%b",cycles,p,state[p],gen[p],dl[p]);
         end
     end
+    // Base 5.0 6.6.1 and Table 5-13. Keep both endpoints running for
+    // every host wait cycle, including SKP and credit maintenance.
+    task automatic host_delay(input int ms, input logic [5:0] expected_state);
+        int clocks;
+        logic [4:0] rate_code;
+        if (HOST_TIMING) begin
+            rate_code=port[0].pclk_rate;
+            clocks=(62500*ms)<<rate_code;
+            host_cycles+=clocks;
+            repeat(clocks) begin
+                @(negedge clk);
+                if (!(&dl) || state[0]!=expected_state || state[1]!=expected_state ||
+                    port[0].pclk_rate!=rate_code || port[1].pclk_rate!=rate_code)
+                    $fatal(1,"link changed during %0d ms host wait",ms);
+                last_progress=cycles;
+            end
+            $display("PASS host wait %0d ms in state %0d at %0d kHz, %0d clocks",
+                     ms,expected_state,62500<<rate_code,clocks);
+        end
+    endtask
     task automatic csr(input logic [11:0] addr, input logic [31:0] value);
         csr_write=1; csr_addr=addr; csr_wdata=value;
         @(negedge clk); csr_write=0;
@@ -487,6 +507,7 @@ module tb_controller #(
         if (EQ_CHANGE) csr(12'h124,2);
         wait (&dl && &l0 && gen[0]==COMMON && gen[1]==COMMON);
         @(negedge clk);
+        host_delay(100,L0);
         if (width[0]!==CONNECTED || width[1]!==CONNECTED) $fatal(1,"width");
         csr_addr=12'h070; #1;
         if (COMMON!=2 && csr_rdata[0][31:30]!=0) $fatal(1,"bandwidth event during initialization");
@@ -759,7 +780,7 @@ module tb_controller #(
             issue(0,MWR,BASE+128,32,pattern);
             csr(12'h070,32'h20);
             wait(!l0[0]); wait(&l0 && &dl); repeat(2) @(negedge clk);
-            if (!csr_rdata[0][30]) $fatal(1,"retrain management status");
+            if (csr_rdata[0][30]!==(RP_LANES>1 || RP_MAX>1)) $fatal(1,"retrain management status");
             issue(0,MRD,BASE+128,32,0); receive_data(0,32,1,pattern);
             if (COMMON>1) begin
                 stage=9;
@@ -782,6 +803,7 @@ module tb_controller #(
                 wait(state[1]==DET_QUIET);
                 wake=1; repeat(6) @(negedge clk); wake=0;
                 wait(&dl && &l0); @(negedge clk);
+                host_delay(100,L0);
                 enumerate_ep();
                 issue(0,MWR,BASE+128,32,~pattern);
                 issue(0,MRD,BASE+128,32,0); receive_data(0,32,1,~pattern);
@@ -830,22 +852,28 @@ module tb_controller #(
                         reached_l1=1;
                     end
                     begin
+                        if (HOST_TIMING) begin
+                            wait(state[0]==L1_IDLE && state[1]==L1_IDLE);
+                            host_delay(10,L1_IDLE);
+                        end
                         issue(0,CFG_RD,12'h044,1,0);
                         if (!reached_l1 || !(&dl)) $fatal(1,"TLP bypassed L1 negotiation");
                         receive_data(0,1,1,11);
                     end
                 join
-                $display("PASS PCI-PM: interrupted L1 agreement, deferred request and automatic wake");
+                $display("PASS PCI-PM: interrupted L1 agreement, configuration read and automatic wake");
             end
             wait(state[0]==L1_IDLE && state[1]==L1_IDLE);
             repeat(75) @(negedge clk);
             if (!(&dl) || !d3[1] || power[0]!=2 || power[1]!=2) $fatal(1,"L1 power");
+            if (!PM_RESTART) host_delay(10,L1_IDLE);
             stage=6;
             cfg(0,12'h044,11);
             wait(state[0]==L1_IDLE && state[1]==L1_IDLE);
             repeat(75) @(negedge clk);
             cfg(1,12'h044,0);
             if (d3[1] || !(&l0)) $fatal(1,"wake");
+            host_delay(10,L0);
             cfg(0,12'h010,BASE[31:0] | 12);
             stage=7;
             turn_off=1; @(negedge clk); turn_off=0;
@@ -895,7 +923,7 @@ module tb_controller #(
     end
     always @(posedge clk) begin
         cycles<=cycles+1;
-        if (cycles>1800000*SCALE+REDETECT+rate_recovery_cycles || cycles-last_progress>
+        if (cycles>1800000*SCALE+REDETECT+host_cycles+rate_recovery_cycles || cycles-last_progress>
             (stage==19 ? (1520000<<port[0].pclk_rate) :
             (state[0]==DET_WAIT || state[1]==DET_WAIT ? 760000 : stage==10 ? 140000 : 18000)*SCALE))
             $fatal(1,"stage=%0d, states=%0d/%0d Gen=%0d/%0d FC=%0d/%0d PM=%0d/%0d TLP valid=%b/%b outstanding=%b/%b",

@@ -77,7 +77,7 @@ module pcie_phy_rx #(
         pcie_os_rx #(.PIPE_WIDTH(PIPE_WIDTH)) parser(
             .clk,.rst_n,.idle,.step,.gen,.start_block(rx_start_block[i]),
             .header(rx_header[2*i+:2]), .data_in(data[i*PIPE_WIDTH+:PIPE_WIDTH]),
-            .data_k(keys), .keep(keep[B*i+:B]), .os_valid(raw_valid),
+            .raw(rx_data[i*PIPE_WIDTH+:PIPE_WIDTH]),.data_k(keys),.keep(keep[B*i+:B]),.os_valid(raw_valid),
             .os_kind(os_kind[4*i+:4]), .os_tail(os_tail[4*i+:4]),
             .ts, .pad_link(pl), .pad_lane(pn), .inverted(inverted[i]),
             .margin(margin[15*i+:15]), .margin_valid(margin_valid[i]));

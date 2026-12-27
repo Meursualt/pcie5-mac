@@ -7,7 +7,7 @@ module pcie_os_rx #(
     input  logic [2:0] gen,
     input  logic start_block,
     input  logic [1:0] header,
-    input  logic [PIPE_WIDTH-1:0] data_in,
+    input  logic [PIPE_WIDTH-1:0] data_in, raw,
     input  logic [PIPE_WIDTH/8-1:0] data_k,
     output logic [PIPE_WIDTH/8-1:0] keep,
     output logic os_valid,
@@ -26,6 +26,9 @@ module pcie_os_rx #(
     logic [15:0] history_k;
     wire [127+PIPE_WIDTH:0] window={data_in,history};
     wire [15+B:0] window_k={data_k,history_k};
+    // K symbols bypass scrambling. Detect control boundaries from PIPE
+    // in parallel with the descrambler, using the previous three bytes.
+    wire [PIPE_WIDTH+23:0] control_bytes={raw,history[127:104]};
     wire [127:0] latest=window[8*B+:128];
     wire [31:0] last_dw=latest[127:96];
     logic event_d, inverted_d, pad_link_d, pad_lane_d, margin_ok;
@@ -55,7 +58,7 @@ module pcie_os_rx #(
                 if (mode!=WAIT_HDR && !(mode==STREAM && count==16)) event_d=1;
                 count_d=0;
                 if (header==HDR_DATA) mode_d=STREAM;
-                else if (header==HDR_OS) mode_d=data_in[7:0]==skp_id(gen) ? SKIP_RUN : COLLECT;
+                else if (header==HDR_OS) mode_d=raw[7:0]==skp_id(gen) ? SKIP_RUN : COLLECT;
                 else begin mode_d=WAIT_HDR; event_d=1; end
             end
             if (mode_d==SKIP_RUN) begin
@@ -87,7 +90,7 @@ module pcie_os_rx #(
                 default: ;
             endcase
         end else for (int i=0;i<B;i++) begin
-            sym=data_in[8*i+:8]; k=data_k[i]; short_kind=OS_DATA;
+            sym=raw[8*i+:8]; k=data_k[i]; short_kind=OS_DATA;
             // Compare the incoming symbol with the pre-increment count.
             // A COM always starts a fresh set, including after an error.
             if (k && sym==COM) begin
@@ -104,7 +107,7 @@ module pcie_os_rx #(
                 end
                 IDL_TAIL: mode_d=STREAM;
                 COLLECT: begin
-                    recent=window[104+8*i+:32];
+                    recent=control_bytes[8*i+:32];
                     keys=window_k[13+i+:4];
                     idl1=keys[1] && recent[15:8]==IDL;
                     idl2=keys[2] && recent[23:16]==IDL;

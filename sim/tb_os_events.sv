@@ -18,6 +18,12 @@ module os_event_lane #(parameter int W=32) (output bit done);
     bit [3:0] observed[0:7];
     bit swap;
     int size, count, scenarios;
+    bit [B-1:0] payload;
+    wire [W-1:0] raw;
+    // Scrambled payload may match a K symbol. Only marked K bytes
+    // on PIPE actually start or extend an ordered set.
+    for (genvar i=0;i<B;i++)
+        assign raw[i*8+:8]=payload[i] ? COM : data_in[i*8+:8];
     pcie_os_rx #(.PIPE_WIDTH(W)) dut(.*);
 
     task automatic clock_event(input bit [B-1:0] wanted);
@@ -38,7 +44,7 @@ module os_event_lane #(parameter int W=32) (output bit done);
         symbols[size++]={key,data};
     endtask
     task automatic reset_lane;
-        idle=1; step=0; start_block=0; clock_event(0);
+        idle=1; step=0; start_block=0; payload=0; clock_event(0);
         count=0; size=0; idle=0;
     endtask
     task automatic send_symbols(input int lead, input bit pause);
@@ -52,6 +58,7 @@ module os_event_lane #(parameter int W=32) (output bit done);
                 {data_k[i],data_in[8*i+:8]}=symbols[pos+i];
                 mask[i]=pos+i<lead || pos+i>=last;
             end
+            payload=mask;
             clock_event(mask);
             if (pause) begin step=0; data_in='1; clock_event(0); end
         end

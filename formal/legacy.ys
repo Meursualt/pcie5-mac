@@ -1,0 +1,7 @@
+read_slang --top proof_legacy rtl/pcie_pkg.sv rtl/phy/pcie_lane_codec.sv formal/legacy.sv
+prep -top proof_legacy -flatten
+chformal -lower
+async2sync
+opt_clean
+dffunmap
+write_smt2 build/legacy.smt2

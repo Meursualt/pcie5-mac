@@ -51,7 +51,7 @@ module pcie_lane_codec #(
     function automatic logic [15:0] advance16(input logic [15:0] q);
         logic [15:0] hi;
         hi={8'b0,q[15:8]};
-        return {q[7:0],8'b0} ^ hi ^ (hi<<3) ^ (hi<<4) ^ (hi<<5);
+        return (q<<8) ^ ((hi ^ (hi<<3)) ^ ((hi<<4) ^ (hi<<5)));
     endfunction
 
     // The balance saturates after each symbol. At most 32 bits change
@@ -84,14 +84,11 @@ module pcie_lane_codec #(
                 sym=data_in[8*i+:8]; k=data_k[i];
                 for (int j=0;j<8;j++) mask[j]=lfsr_d[15-j];
                 data_out[8*i+:8]=sym ^ (!k && pos_d==0 && !disable_scramble ? mask : 8'b0);
-                if (k && sym==COM) begin
-                    pos_d=15;
-                    lfsr_d=23'hffff;
-                end else begin
-                    if (k && (sym==SKP || sym==IDL || sym==FTS)) pos_d=0;
-                    else if (pos_d!=0) pos_d=pos_d-1'b1;
-                    if (!(k && sym==SKP)) lfsr_d={7'd0,advance16(lfsr_d[15:0])};
-                end
+                if (k && sym==COM) pos_d=15;
+                else if (k && (sym==SKP || sym==IDL || sym==FTS)) pos_d=0;
+                else if (pos_d!=0) pos_d=pos_d-1'b1;
+                lfsr_d=(k && sym==COM) ? 23'hffff :
+                       (k && sym==SKP) ? lfsr_d : {7'd0,advance16(lfsr_d[15:0])};
             end
         end else begin
             if (start_block) begin

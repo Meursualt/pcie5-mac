@@ -13,7 +13,7 @@ module tb_lane_numbers #(parameter int N=8, parameter bit ROOT=0);
     wire [3:0] request, lane_base;
     wire [4:0] link_width;
     wire [7:0] link_id;
-    wire [N-1:0] active, tx_enable, pad_link, pad_lane;
+    wire [N-1:0] active, tx_enable, pad_link, pad_lane, rx_termination;
     wire [8*N-1:0] lane_id;
     wire [80*N-1:0] last_ts;
     wire [4*N-1:0] run, os_kind;
@@ -41,7 +41,7 @@ module tb_lane_numbers #(parameter int N=8, parameter bit ROOT=0);
         .os_valid(polling ? ALL : seen),.inverted(~ALL),.ts2,.os_kind,.os_tail({4*N{1'b0}}),
         .link_pad(polling ? ALL : unlinked),.lane_pad(polling ? ALL : unnumbered),
         .run,.idles({N{4'd8}}),.last_ts,.finished,.stream_paused(1'b1),.packet_start(1'b1),
-        .sent(request),.eq_accepted(ALL),.setting_error(~ALL),.state,.detect,.tx_enable,
+        .sent(request),.eq_accepted(ALL),.setting_error(~ALL),.state,.detect,.tx_enable,.rx_termination,
         .request,.link_up,.active,.link_width,.lane_base,.lane_id,.link_id,.pad_link,.pad_lane,.reversed);
 
     task automatic expect_state(input logic [5:0] goal, input int limit=128);
@@ -52,7 +52,11 @@ module tb_lane_numbers #(parameter int N=8, parameter bit ROOT=0);
     task automatic start(input bit [N-1:0] offer, foreign_mask);
         rst_n=0; copies=0; seen=0; second=0;
         unlinked=ALL; unnumbered=ALL; foreign_id=0; numbers=0;
-        repeat(2) @(negedge clk); rst_n=1;
+        repeat(2) @(negedge clk);
+        if (rx_termination!=='0) $fatal(1,"reset termination");
+        rst_n=1; @(negedge clk);
+        if (state!=DET_QUIET || rx_termination!==ALL) $fatal(1,"Detect before termination");
+        expect_state(DET_ACTIVE);
         expect_state(CFG_WIDTH_START,4400);
         seen=offer; unlinked=~offer; foreign_id=foreign_mask; copies=1;
         repeat(8) @(negedge clk);
@@ -132,8 +136,10 @@ module tb_lane_numbers #(parameter int N=8, parameter bit ROOT=0);
         seen=want; unlinked=~want; unnumbered=~want;
         second=ROOT ? 0 : want;
         expect_state(CFG_COMPLETE);
+        if (rx_termination!==ALL) $fatal(1,"early removal of termination");
         second=want; copies=8;
         expect_state(CFG_IDLE);
+        if (rx_termination!==(ROOT ? ALL : want)) $fatal(1,"unused lane termination");
         seen=0; expect_state(L0);
         if (!link_up || active!==want || tx_enable!==want) $fatal(1,"changed width at L0");
         scenarios++;

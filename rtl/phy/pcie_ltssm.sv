@@ -40,7 +40,7 @@ module pcie_ltssm #(
     output logic [2:0] target_gen, proposed_gen,
     output logic [3:0] target_power,
     output logic detect,
-    output logic [LANES-1:0] tx_enable, rx_polarity, active,
+    output logic [LANES-1:0] tx_enable, rx_polarity, rx_termination, active, l2_listen,
     output logic [4:0] link_width,
     output logic [3:0] lane_base,
     output logic reversed, link_up, in_l0, capture_data,
@@ -376,6 +376,15 @@ module pcie_ltssm #(
                         (state==RC_LOCK && link_up && !(&(ts_any | ~active)));
     assign target_power=state==L2_IDLE && ticks>=4 ? 4'd3 :
                         in_detect || state==L1_IDLE ? 4'd2 : 4'd0;
+    // Downstream assigns Lane 0 to the lowest configured pin. Upstream
+    // listens on every pin that could become Lane 0 after a new Detect.
+    assign l2_listen=ROOT_PORT ? active & -active : '1;
+    always_ff @(posedge clk or negedge rst_n)
+        if (!rst_n) rx_termination<='0;
+        else if (ROOT_PORT || next==DET_QUIET || next==L2_IDLE || next==DISABLED)
+            rx_termination<='1;
+        else if (state==CFG_COMPLETE && next==CFG_IDLE) rx_termination<=active;
+
     // Sample the acknowledgement of P2 on a running clock. The grant
     // stays stable while the external clock manager removes PCLK.
     always_ff @(posedge clk or negedge rst_n)
@@ -540,7 +549,7 @@ module pcie_ltssm #(
     always @* begin
         next=state;
         case (state)
-            DET_QUIET: if (enable && pipe_ready && (!wait_gen1 || ticks>=62500) &&
+            DET_QUIET: if (enable && pipe_ready && &rx_termination && (!wait_gen1 || ticks>=62500) &&
                          (ticks>=750000 || !(&rx_elec_idle))) next=DET_ACTIVE;
             DET_ACTIVE: if (detect_done) begin
                 if (&detected) next=POLL_ACTIVE;
@@ -622,7 +631,7 @@ module pcie_ltssm #(
             L1_IDLE: if (pipe_ready && (gen==1 || ticks>=3) &&
                         (wake_link || retrain || hot_reset || link_disable || |(~rx_elec_idle & active)))
                 next=RC_LOCK;
-            L2_IDLE: if (pipe_ready && ticks>=4 && (wake_link || |(~rx_elec_idle & active)))
+            L2_IDLE: if (pipe_ready && ticks>=4 && (wake_link || |(~rx_elec_idle & l2_listen)))
                 next=DET_QUIET;
             RC_EXIT: if (stream_paused) next=RC_LOCK;
             RC_LOCK: begin

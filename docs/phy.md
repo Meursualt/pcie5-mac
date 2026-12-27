@@ -8,6 +8,10 @@
 
 ## PHY 对接条件
 
+每条通道都有一个 `rx_termination` 输出，1 要求 PHY 接通接收端接，0 要求高阻。按 PIPE 5.1 第 54 页的 RXTermination 定义接线。若所选 PCIe PHY 省略了这个可选引脚，需用该 PHY 的等效端接控制或核对其自主控制时机。
+
+基本复位期间异步关闭全部端接。复位解除后，Detect.Quiet 先请求全部接通，再允许进入 Detect.Active。通过 Configuration.Complete 进入 Configuration.Idle 时，设备端仅保留本次配置的物理通道，主机端维持全部端接。重新协商期间沿用上次的设置，直到新的宽度确定。L1 保留原设置，Detect、L2.Idle、Disabled 恢复全部端接。PHY 负责在接收检测前使端接稳定，满足进入相应状态后 1 ms 内的阻抗要求。依据为 Base 5.0 §4.2.4.9、§4.2.6.1、§4.2.6.3.5、§4.2.6.8–9 及 §8.4.5.4。
+
 通道顺序反转和差分对的正负极性独立处理。按 Base 5.0 §4.2.4.5 和 §4.2.6.2，Polling.Active 与 Polling.Configuration 都会识别反相的 TS1 或 TS2 标识。识别后，MAC 在对应通道的 PIPE 地址 003h 写第 1 位。即便对端提前发送下一阶段的 TS1，已完成的连续 8 个 TS2 判断仍然有效，端口继续发完所需 TS2。
 
 按 PIPE 5.1 §7.1.4、§8.17，测试 PHY 在收到提交后的第 20 个 PCLK 应用极性纠正。`tb_controller` 的 `RP_INVERT`、`EP_INVERT` 分别是主机与设备本地接收差分对的位掩码。模型在解码后的标识符上模拟极性错误，`LATE_INVERT=1` 只在 TS2 暴露错误。已检查 Gen1 ×2、Gen3 ×1、Gen4 ×2 和反接 Gen5 ×2 的端口枚举和双向读写。命令示例为

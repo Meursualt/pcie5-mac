@@ -54,14 +54,17 @@
 将 `pclk_stop_ok` 和 `pclk_wake_req` 接到独立供电、独立时钟的外部时钟管理器。
 
 1. 每条通道完成 P2 的 PhyStatus 握手后，控制器在 PCLK 上升沿置位 `pclk_stop_ok`。外部时钟管理器确认许可、复位已解除且无唤醒请求后，使用无毛刺时钟门控停止 PCLK。
-2. `pclk_wake_req` 是异步电平。P2 期间，本地 `wake`、`enable` 撤销或活动通道的 RxElecIdle 下降会触发此请求。外部常开逻辑负责捕获唤醒并恢复稳定时钟。请求优先于停钟许可，复位期间也要恢复 PCLK。
+2. `pclk_wake_req` 是异步电平。P2 期间，本地 `wake`、撤销 `enable` 或指定通道的 RxElecIdle 下降会触发请求。RP 监听逻辑 0 号通道，在线缩宽后对应保留的最低物理引脚。EP 监听全部可能成为 0 号通道的引脚，包括当前闲置的通道。依据为 Base 5.0 §4.2.6.8.1 和 PIPE 5.1 §8.12。外部常开逻辑负责捕获唤醒并恢复稳定时钟。请求优先于停钟许可，复位期间也要恢复 PCLK。
 3. 保持本地唤醒请求到停钟许可撤销。对于短促的外部唤醒，平台在常开域锁存请求并驱动 `wake`。恢复 PCLK 后，控制器同步采样唤醒输入，进入 Detect、清除链路状态，并按 P2 → P0 → 切回 Gen1（如需）→ P1 的顺序执行命令。
 
 `tb_recovery POWER=1` 覆盖对端 EIOS 早到、迟到和丢失。持续静默达到 128 μs 后进入 Recovery。`tb_pipe` 逐通道错开 PhyStatus 验证电源切换。`tb_controller` 在两端都允许停钟后暂停仿真时钟，并检查状态、地址和唤醒。默认使用主机唤醒，`REMOTE_WAKE=1` 保持主机唤醒为低，仅模拟对端 Beacon 引起的 RxElecIdle 变化。
 
+Gen4 的 ×2 主机反接 ×4 设备时，设备端在 L0 及 L1 只接通高两条通道的端接。在 P2 逐个激活 EP 的四个引脚，检查每个引脚都能请求恢复时钟。在 RP 上只激活 0 号以外的引脚，恢复六拍时钟，检查仍然处于 L2。随后唤醒 RP，再从 EP 闲置的引脚触发退出，检查两端分别返回 Gen1 Detect。
+
 ```powershell
 ./sim/run.ps1 controller -Parameters @{N=2; G=2; W=16; REVERSE=1; ALL_RATES=1}
 ./sim/run.ps1 controller -Parameters @{N=1; G=5; W=32; REMOTE_WAKE=1}
+./sim/run.ps1 controller -Parameters @{RP_LANES=2; EP_LANES=4; G=4; REVERSE=1; RP_INVERT=1; EP_INVERT=4; WRITE_COUNT=128; MANAGE=1}
 ```
 
 ## PHY 要求

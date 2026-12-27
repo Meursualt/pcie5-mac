@@ -24,9 +24,14 @@ module tb_controller #(
     // selected clock, including that discontinuity in Table 3-1.
     localparam int MIN1=(F1>0 ? F1 : FLOOR)/62500;
     localparam int SCALE=W==32 && MIN1==2 ? 4 : MIN1>32/W ? MIN1 : 32/W;
+    // Hot Reset and Link Disable each repeat the 12 ms partial Detect.
+    localparam int REDETECT=MANAGE==2 && CONNECTED<PINS ? 2*750000*SCALE : 0;
     localparam logic [63:0] BASE=64'h1_90000000;
     bit clk, rst_n, wake, turn_off, csr_write, irq, restore_link;
-    bit stopped, beacon;
+    bit stopped;
+    localparam int RP_ZERO=LANE_LOSS ? CONNECTED/2 : 0;
+    bit [RP_LANES-1:0] rp_activity;
+    bit [EP_LANES-1:0] ep_activity;
     wire [1:0] stop_ok, wake_req;
     bit [11:0] csr_addr;
     bit [31:0] csr_wdata;
@@ -86,7 +91,8 @@ module tb_controller #(
         localparam logic [PINS-1:0] SURVIVE=p==1 && REVERSE ? PRESENT & (PRESENT>>(CONNECTED/2)) : HIGH_HALF;
         wire [L-1:0] expected_lanes=one_way_loss && width[p]==CONNECTED/2 ?
                                     SURVIVE[S+:L] : LOCAL_PRESENT;
-        wire [L-1:0] det, idle, send, start, clock_ack;
+        wire [L-1:0] det, idle, send, start, clock_ack, term;
+        wire [L-1:0] activity=p==0 ? L'(rp_activity) : L'(ep_activity);
         wire [L*W-1:0] data;
         wire [L*K-1:0] keys;
         wire [L*2-1:0] header;
@@ -179,7 +185,7 @@ module tb_controller #(
         bit [31:0] ram[0:1023];
         wire mem_ready=cycles%7!=1 && cycles%7!=3;
         pipe_channel #(.N(PINS),.W(W),.REVERSE(REVERSE),.HANDSHAKE_ALL_RATES(ALL_RATES)) channel(
-            .clk,.rst_n,.wake(wake || (beacon && p==0)),.present(one_way_loss && p==0 ? HIGH_HALF : PRESENT),
+            .clk,.rst_n,.wake,.present(one_way_loss && p==0 ? HIGH_HALF : PRESENT),
             .local_rate(rate[p]),.local_power(power[p]),
             .pclk_rate,.pclk_change_ok,.pclk_change_ack,
             .remote_rate(rate[R]),.remote_power(power[R]),.detect(detect[p]),
@@ -222,7 +228,7 @@ module tb_controller #(
             .ROOT_PORT(p==0),.CPL_DEPTH(p==0 ? RP_CPL : 64),.REQUEST_PRECODE(p==0 ? RP_PRECODE : EP_PRECODE)) dut(
             .clk,.rst_n,.enable(1'b1),.wake(restore_link && p==0),
             .phy_status(phy_status[S+:L]),.rx_valid(rx_valid[S+:L]),.rx_data_valid(rx_data_valid[S+:L]),
-            .rx_start_block(rx_start[S+:L]),.rx_elec_idle(rx_idle[S+:L]),
+            .rx_start_block(rx_start[S+:L]),.rx_elec_idle(rx_idle[S+:L] & ~activity),.rx_termination(term),
             .pclk_rate,.pclk_change_ok(pclk_change_ok[S+:L]),.pclk_change_ack(clock_ack),
             .clock_request,.clock_switched,.pclk_stop_ok(stop_ok[p]),.pclk_wake_req(wake_req[p]),
             .rx_header(rx_header[2*S+:2*L]),.rx_data(corrected),.rx_k(rx_k[S*K+:L*K]),
@@ -247,6 +253,12 @@ module tb_controller #(
         bit peer_idle;
         int sent_idle, detect_wait;
         always @(posedge clk) begin
+            if (cycles>1 && !rst_n && term!=='0) $fatal(1,"p%0d reset termination",p);
+            if (rst_n && (state[p]==DET_ACTIVE || state[p]==DISABLED || state[p]==L2_IDLE) && term!=='1)
+                $fatal(1,"p%0d missing termination in state %0d",p,state[p]);
+            if ((l0[p] || state[p]==L1_IDLE || state[p]==RC_LOCK) &&
+                term!==(p==0 ? {L{1'b1}} : expected_lanes))
+                $fatal(1,"p%0d termination %b active %b",p,term,expected_lanes);
             if (state[p]==DET_WAIT) detect_wait++;
             else if (detect_wait!=0) begin
                 if (state[p]!=DET_REPEAT || (1<<pclk_rate)!=SCALE || detect_wait!=750000*SCALE+1)
@@ -800,16 +812,36 @@ module tb_controller #(
                 power[0]!=3 || power[1]!=3 || !(&tx_idle[0]) || !(&tx_idle[1]))
                 $fatal(1,"P2 retention link=%b dl=%b ack=%b BAR=%h power=%d/%d wake=%b",
                        link,dl,ack,bar0[1],power[0],power[1],wake_req);
-            if (REMOTE_WAKE) beacon=1; else restore_link=1;
+            for (int pin=0;pin<EP_LANES;pin++) begin
+                ep_activity=EP_LANES'(1)<<pin;
+                #2;
+                if (wake_req!==2) $fatal(1,"EP wake missing on pin %0d",pin);
+            end
+            ep_activity=0;
+            if (RP_LANES>1) begin
+                rp_activity=~(RP_LANES'(1)<<RP_ZERO);
+                #3;
+                if (|wake_req) $fatal(1,"RP wake without Lane 0");
+                stopped=0; repeat(6) @(negedge clk); stopped=1;
+                if (!(&stop_ok)) $fatal(1,"L2 exit without Lane 0");
+                rp_activity=0;
+            end
+            if (REMOTE_WAKE) rp_activity=RP_LANES'(1)<<RP_ZERO; else restore_link=1;
             #3;
             if (clk || wake_req!==1 || !(&stop_ok)) $fatal(1,"no wake while PCLK stopped");
             stopped=0; wait(state[0]==DET_QUIET); @(negedge clk);
-            beacon=0; restore_link=0;
+            rp_activity=0; restore_link=0;
             if (link[0] || dl[0] || stop_ok[0]) $fatal(1,"restoration failed to drop LinkUp");
             wait(power[0]!=3);
             if (power[0]!=0) $fatal(1,"illegal P2 exit");
             wait(power[0]==2 && port[0].dut.phy.pipe_ready);
             if (gen[0]!=1) $fatal(1,"Detect at the wrong rate");
+            ep_activity=(&port[1].expected_lanes) ? EP_LANES'(1) : ~port[1].expected_lanes;
+            wait(state[1]==DET_QUIET); @(negedge clk); ep_activity=0;
+            if (link[1] || dl[1] || stop_ok[1]) $fatal(1,"EP retained link after exit");
+            wait(power[1]==2 && port[1].dut.phy.pipe_ready);
+            if (gen[1]!=1) $fatal(1,"EP Detect at the wrong rate");
+            $display("PASS L2 wake RP Lane 0 at pin %0d and EP %0d pins",RP_ZERO,EP_LANES);
         end
         if (msi_seen!=1) $fatal(1,"MSI count");
         $display("PASS controller Gen%0d x%0d W%0d reverse=%b: enumeration, BAR, RCB, DMA, MSI, margin=%b, PM=%b stress=%b management=%0d",
@@ -818,7 +850,7 @@ module tb_controller #(
     end
     always @(posedge clk) begin
         cycles<=cycles+1;
-        if (cycles>1800000*SCALE+rate_recovery_cycles || cycles-last_progress>
+        if (cycles>1800000*SCALE+REDETECT+rate_recovery_cycles || cycles-last_progress>
             (stage==19 ? (1520000<<port[0].pclk_rate) :
             (state[0]==DET_WAIT || state[1]==DET_WAIT ? 760000 : stage==10 ? 140000 : 18000)*SCALE))
             $fatal(1,"stage=%0d, states=%0d/%0d Gen=%0d/%0d FC=%0d/%0d PM=%0d/%0d TLP valid=%b/%b outstanding=%b/%b",

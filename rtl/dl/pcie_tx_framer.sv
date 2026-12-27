@@ -44,8 +44,9 @@ module pcie_tx_framer #(
     assign ready=step && available;
     assign sent_tlp=step && link_up && ((busy && remaining<=A'(beat_bytes) && !sending_dllp) ||
                                         (start && last && !is_dllp));
+    // A pause prevents a new start. Only the old tail can delay it.
     assign paused=link_up && step && pause_req &&
-                  (legacy ? (!busy || last) : (emit_eds && block_left==9'(beat_bytes)));
+                  (legacy ? remaining<=A'(beat_bytes) : (emit_eds && block_left==9'(beat_bytes)));
 
     wire [15:0] check;
     pcie_crc #(.WIDTH(16),.SEED_ONES(1)) crc16(.data(packet[31:0]),.value(check));

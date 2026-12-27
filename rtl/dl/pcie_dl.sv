@@ -68,21 +68,21 @@ module pcie_dl #(
     // intervening DLLPs would make the legacy PM gap 9 instead of <=8.
     logic pm_turn;
     wire pm_priority=ack_only || (pm_valid && pm_turn);
+    // Test eligibility in parallel. Resolve priority only for the
+    // selected payload and the grant returned to each producer.
     wire choose_ack=!pm_priority && ack_valid && (urgent || !(fc_valid || pending_tlp || pm_valid));
-    // Continuous credit returns must leave a slot for PM_Enter_L1/L23.
-    wire choose_fc=!pm_priority && !choose_ack && fc_valid &&
-                   (priority_fc || !(pending_tlp || pm_valid) || !dl_active);
-    wire choose_pm=!choose_ack && !choose_fc && pm_valid && dl_active;
-    wire send_control=choose_ack || choose_fc || choose_pm;
-    wire [31:0] control=choose_ack ? ack_dllp : choose_fc ? fc_dllp : {24'b0,pm_type};
+    wire want_fc=!pm_priority && fc_valid && (priority_fc || !(pending_tlp || pm_valid) || !dl_active);
+    wire want_pm=pm_valid && dl_active;
+    wire send_control=choose_ack || want_fc || want_pm;
+    wire [31:0] control=choose_ack ? ack_dllp : want_fc ? fc_dllp : {24'b0,pm_type};
     wire replaying, busy;
     // A replay pass starts at a fresh beat so the end of a preceding
     // TLP cannot start its retry timer.
     wire offer=in_l0 && (!replaying || !busy);
     wire tx_grant=ready && offer;
     wire ack_grant=tx_grant && choose_ack;
-    wire fc_grant=tx_grant && choose_fc;
-    assign pm_ready=tx_grant && choose_pm;
+    wire fc_grant=tx_grant && !choose_ack && want_fc;
+    assign pm_ready=tx_grant && !choose_ack && !want_fc && want_pm;
     assign recovery_req=framing_error || replay_rollover;
     assign tx_ready=new_ready ? (3'b001<<selected) & eligible : 0;
     for (genvar i=0;i<3;i++)
@@ -90,16 +90,16 @@ module pcie_dl #(
 
     // The arbiter never holds a blocked NP request ahead of Posted traffic
     // or Completions. The accepted order is the transmission order.
-    always @* begin
-        selected=rr;
-        for (int i=2;i>=0;i--)
-            if (eligible[(int'(rr)+i)%3]) selected=2'((int'(rr)+i)%3);
-    end
+    always @* case (rr)
+        0: selected=eligible[0] ? 0 : eligible[1] ? 1 : 2;
+        1: selected=eligible[1] ? 1 : eligible[2] ? 2 : 0;
+        default: selected=eligible[2] ? 2 : eligible[0] ? 0 : 1;
+    endcase
     always_ff @(posedge clk) begin
         if (!rst_n || !link_up) begin rr<=0; fc_age<=0; ack_age<=0; pm_turn<=0; end
         else begin
             if (|tx_ready) rr<=selected==2 ? 0 : selected+1'b1;
-            if (!pm_valid || tx_grant) pm_turn<=pm_valid && (choose_ack || choose_fc);
+            if (!pm_valid || tx_grant) pm_turn<=pm_valid && (choose_ack || want_fc);
             if (!fc_valid || fc_grant) fc_age<=0;
             else if (symbol_step && !priority_fc) fc_age<=fc_age+6'(PIPE_WIDTH/8);
             if (!ack_valid || ack_grant) ack_age<=0;

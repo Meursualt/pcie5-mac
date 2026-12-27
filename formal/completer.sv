@@ -18,6 +18,12 @@ module proof_completer(
     wire [10:0] limit=at_dw+words;
     wire [3:0] f=tph ? 15 : first_mask;
     wire [3:0] l=tph ? (words==1 ? 0 : 15) : last_mask;
+    // Tables 2-8 and 2-39. A single DW may enable any subset.
+    // In an aligned QW both masks may have holes. Else each mask
+    // must touch its corresponding edge and contain no gaps.
+    wire masks=words==1 ? l==0 : words==2 && !at_dw[0] ? f!=0 && l!=0 :
+               (f==8 || f==12 || f==14 || f==15) && (l==1 || l==3 || l==7 || l==15);
+    wire legal=masks && limit<=1024;
     wire [63:0] bar={31'd0,high,32'd0};
     logic [127:0] packet;
     always_comb begin
@@ -68,7 +74,7 @@ module proof_completer(
         started<=1;
         if (!rst_n || !dl_up) phase<=FREE;
         else case (phase)
-            FREE: if (valid) begin
+            FREE: if (valid && legal) begin
                 original<=packet[63:0]; upper<=high; saved_mps<=mps;
                 cursor<=at_dw; end_dw<=limit; first_be<=f; last_be<=l;
                 phase<=f==0 ? SEND : READ; failed<=0;
@@ -83,20 +89,13 @@ module proof_completer(
     end
     always_comb begin
         if (!started) assume(!rst_n);
-        if (valid) begin
-            assume(limit<=1024 && mps<=5);
-            if (words==1) assume(l==0);
-            else begin
-                assume(f!=0 && l!=0);
-                if (words!=2 || at_dw[0]) begin
-                    assume(f==8 || f==12 || f==14 || f==15);
-                    assume(l==1 || l==3 || l==7 || l==15);
-                end
-            end
-        end
+        if (valid) assume(mps<=5);
         if (started && dl_up) begin
             assert(rx_ready[1]==(phase==FREE));
-            assert(!malformed && !unsupported);
+            assert(malformed==(phase==FREE && valid && !legal));
+            assert(!unsupported);
+            cover(malformed && masks);
+            cover(malformed && !masks && limit<=1024);
             assert(mem_np_valid==(phase==READ));
             assert(mem_rsp_ready==(phase==WAIT_RSP));
             assert(cpl_valid==(phase==SEND));

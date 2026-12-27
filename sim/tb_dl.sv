@@ -61,6 +61,37 @@ module dl_scenario #(parameter int N=1, G=1, parameter bit BOTH_FEATURES=1)
             .bad_tlp(bad_tlp[p]),.bad_dllp(bad_dllp[p]),.replay_timeout(timeout[p]),
             .protocol_error(proto[p]),.fc_error(fc_err[p]),.overflow(overflow[p]),.framing_error(frame_err[p]));
     end
+    // Put all three classes under load together. Compare each grant
+    // with a cyclic scan of traffic which still has enough credits.
+    task automatic mixed;
+        int turn, winner, issued[3];
+        bit [2:0] live, grant;
+        turn=1; // The last transfer was Posted.
+        for (int i=0;i<3;i++) issued[i]=0;
+        tx_packets[0][127:96]=265;
+        tx_packets[0][TW+48+:8]=0;
+        tx_packets[0][2*TW+96+:32]=0;
+        tx_valid[0]=7;
+        while (|tx_valid[0]) begin
+            @(posedge clk);
+            live=tx_valid[0] & partner[0].dut.credit_ok;
+            grant=tx_ready[0];
+            if (|grant) begin
+                winner=turn;
+                for (int j=0;j<2;j++) if (!live[winner]) winner=(winner+1)%3;
+                if (!live[winner] || grant!==(1<<winner)) $fatal(1,"%m out-of-turn grant");
+                turn=(winner+1)%3;
+                issued[winner]++;
+                @(negedge clk);
+                if (issued[winner]==32) tx_valid[0][winner]=0;
+                tx_packets[0][127:96]=265+issued[0];
+                tx_packets[0][TW+48+:8]=issued[1];
+                tx_packets[0][2*TW+96+:32]=issued[2];
+            end
+        end
+        wait(delivered==297 && cpl_seen==33 && np_seen==33 && !(|outstanding));
+        @(negedge clk);
+    endtask
     task automatic send(input int cls, input int value);
         case (cls)
             0: tx_packets[0][0+:TW]={value,96'h00100000_0f563412_01000040};
@@ -110,6 +141,7 @@ module dl_scenario #(parameter int N=1, G=1, parameter bit BOTH_FEATURES=1)
         wait (delivered==265 && !(|outstanding));
         if (errors!=1 || cpl_seen!=1 || np_seen!=1) $fatal(1,"%m delivery count");
         @(negedge clk);
+        mixed();
         up=0;
         repeat (3) @(negedge clk);
         if (|dl_active || |rx_valid[1]) $fatal(1,"%m down");
@@ -125,7 +157,7 @@ module tb_dl;
     dl_scenario #(8,5,1) block_mode(clk,done[1]);
     initial begin
         wait (&done);
-        $display("PASS DL: features, VC0 credits, backpressure, ordering, LCRC fault, NAK and replay");
+        $display("PASS DL: 96 mixed transfers, features, VC0 credits, backpressure, ordering, LCRC fault, NAK and replay");
         $finish;
     end
     initial #200000 $fatal(1,"DL timeout; active=%b/%b delivered=%0d/%0d",legacy.dl_active,

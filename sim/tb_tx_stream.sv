@@ -1,12 +1,12 @@
 // An independent byte queue checks the exact position of each frame and
 // each K character, including a new frame behind the previous one's tail.
-module tb_tx_stream #(parameter int W=32);
+module tb_tx_stream #(parameter int W=32, PAYLOAD=128);
     import pcie_pkg::*;
     import pcie_dl_pkg::*;
-    localparam int B=16*W/8, COUNT=96;
+    localparam int B=16*W/8, COUNT=96, MAX_DW=PAYLOAD/4+5;
     bit clk, rst_n, legacy, step, valid, is_dllp, pause_req;
     bit [4:0] link_width;
-    bit [1183:0] packet;
+    bit [32*MAX_DW-1:0] packet;
     bit [10:0] dwords;
     bit [11:0] seq;
     bit [31:0] lcrc;
@@ -17,16 +17,17 @@ module tb_tx_stream #(parameter int W=32);
     bit [9:0] stream[$];  // last TLP byte, K, data
     int count, overlaps, retired, endings;
 
-    pcie_tx_framer #(.LANES(16),.PIPE_WIDTH(W)) dut(
+    pcie_tx_framer #(.LANES(16),.PIPE_WIDTH(W),.MAX_PAYLOAD(PAYLOAD)) dut(
         .*,.link_up(rst_n));
 
     task automatic offer(input int index);
         is_dllp=index%7==1 || index%7==2;
         seq=12'(index+4064);
-        dwords=11'(3+(index*7)%33);
+        // Mix a maximum 4-DW header + payload + digest with short tails.
+        dwords=11'(index%13==0 ? MAX_DW : 3+(index*7)%33);
         if (is_dllp) packet[31:0]=ack_packet(index[0],seq);
         else begin
-            for (int j=0;j<37;j++) packet[32*j+:32]={seq,8'(j),~seq};
+            for (int j=0;j<dwords;j++) packet[32*j+:32]={seq,8'(j),~seq};
             lcrc=seq_crc(seq);
             for (int j=0;j<4*dwords;j++) lcrc=crc_byte(lcrc,packet[8*j+:8]);
             lcrc=~lcrc;
@@ -63,7 +64,9 @@ module tb_tx_stream #(parameter int W=32);
         index=0; beats=0; sent=0; offer(index);
         block_offset=0; pause_left=0;
         while (index<COUNT || stream.size()!=0 || pause_left!=0) begin
-            valid=index<COUNT;
+            // Withhold a candidate at some tails. It must not affect
+            // the old frame's END, padding or pause completion.
+            valid=index<COUNT && beats%13!=3;
             step=beats%11!=5;
             if (pause_left==0 && beats%17==7 && stream.size()!=0) begin
                 // Finish the current packet, then reserve the last DW of
@@ -115,8 +118,8 @@ module tb_tx_stream #(parameter int W=32);
             for (int n=1;n<=16;n*=2) run(n);
         end
         if (!overlaps || !endings) $fatal(1,"missing shared beats or EDS");
-        $display("PASS W%0d x1..16 legacy and block: %0d frames, %0d TLPs, %0d shared beats, %0d EDS",
-                 W,count,retired,overlaps,endings);
+        $display("PASS W%0d MPS %0d x1..16 legacy and block: %0d frames, %0d TLPs, %0d shared beats, %0d EDS",
+                 W,PAYLOAD,count,retired,overlaps,endings);
         $finish;
     end
 endmodule

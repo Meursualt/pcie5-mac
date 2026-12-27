@@ -7,7 +7,7 @@ module tb_dl_priority #(parameter int G=5);
     localparam bit OLD=G<3;
     localparam int LIMIT=G==1 ? 48 : G==2 ? 99 : 144;
     localparam int N=48, T=1184;
-    bit clk, rst_n, request;
+    bit clk, rst_n, request, responding;
     bit [3:0] offset;
     bit [511:0] rx_data;
     bit [63:0] rx_k;
@@ -15,7 +15,7 @@ module tb_dl_priority #(parameter int G=5);
     wire [2:0] rx_tlp_valid;
     wire [511:0] line;
     wire [63:0] keys;
-    wire [7:0] pm_type=G==2 ? PM_L23 : PM_L1;
+    wire [7:0] pm_type=responding ? PM_ACK : G==2 ? PM_L23 : PM_L1;
     int cycle, first, received, acked, updated, requests, latest, gap, longest;
     always #5 clk=!clk;
     pcie_dl #(.LANES(16),.RX_DEPTH(64)) dut(
@@ -26,7 +26,7 @@ module tb_dl_priority #(parameter int G=5);
         .rx_data,.rx_k,.feature_enable(1'b0),.extended_sync(1'b0),.dl_active,
         .tx_valid(3'd0),.tx_tlp({3*T{1'b0}}),.tx_dwords(33'd0),
         .rx_tlp_valid,.rx_ready(3'b111),.aspm_reject(1'b0),.pm_valid(request),.block_tlp(request),
-        .ack_only(1'b0),.pm_type,.bad_tlp,.bad_dllp,.framing_error,.overflow,.malformed_tlp,
+        .ack_only(responding),.pm_type,.bad_tlp,.bad_dllp,.framing_error,.overflow,.malformed_tlp,
         .tx_data(line),.tx_k(keys));
 
     function automatic bit [63:0] control(input bit [31:0] p);
@@ -105,6 +105,8 @@ module tb_dl_priority #(parameter int G=5);
             if (gap>longest) longest=gap;
             if (gap>(OLD ? 8 : 32)) $fatal(1,"PM gap %0d symbols, cycle %0d",gap,cycle);
         end
+        if (responding && (line[63:0]!==control(PM_ACK) || !dut.pm_ready))
+            $fatal(1,"PM response interrupted at cycle %0d",cycle);
         if (dl_active && |line) begin
             p=OLD ? line[39:8] : line[47:16];
             if (line[63:0]!==control(p) || keys!==(OLD ? 64'hff81 : 0))
@@ -134,6 +136,9 @@ module tb_dl_priority #(parameter int G=5);
         first=cycle+1;
         for (int i=0;i<N;i++) begin
             request=i>=8;
+            // Hold the response priority across both an ACK deadline
+            // and a credit update, then release it and check both drains.
+            responding=i>=16 && i<16+(OLD ? 6 : 10);
             write_one(i);
         end
         if (!requests || acked<=8 || updated<=8) $fatal(1,"starvation during continuous release");

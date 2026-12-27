@@ -31,7 +31,7 @@
 | §3.2–5、§7.7.4 | DL 状态与特性协商、两阶段 InitFC、UpdateFC 与独立缩放 | [flow](../rtl/dl/pcie_flow.sv)、[dl_pkg](../rtl/dl/pcie_dl_pkg.sv) | [flow](../sim/tb_flow.sv)、[fc_window](../sim/tb_fc_window.sv)、[dl](../sim/tb_dl.sv) |
 | §3.6.2–3 | LCRC、序号回绕、ACK/NAK、重试缓存和重发定时 | [crc](../rtl/dl/pcie_crc.sv)、[lcrc](../rtl/dl/pcie_lcrc.sv)、[replay](../rtl/dl/pcie_replay.sv)、[sequence_rx](../rtl/dl/pcie_sequence_rx.sv)、[dl](../rtl/dl/pcie_dl.sv) | [spans](../sim/tb_spans.sv)、[replay](../sim/tb_replay.sv)、[dl](../sim/tb_dl.sv)、[controller](../sim/tb_controller.sv) |
 | §3.6.3.1 | 接收序号的模 4096 比较、重复、损坏、缺口、累计应答和暂停 | [sequence_rx](../rtl/dl/pcie_sequence_rx.sv) | [形式验证](../formal/sequence.sv)、[Yosys 脚本](../formal/sequence.ys) |
-| §2.6.1.2、§3.6.3.1、§5.3.2.1 | 连续归还额度期间的累计确认时限、UpdateFC 和 PM 请求间隔 | [dl](../rtl/dl/pcie_dl.sv)、[flow](../rtl/dl/pcie_flow.sv) | [dl_priority](../sim/tb_dl_priority.sv)、[独立对端](peer.md) |
+| §2.6.1.2、§3.6.3.1、§5.3.2.1 | 三类 TLP 轮询、累计确认时限、UpdateFC 和 PM 优先级 | [dl](../rtl/dl/pcie_dl.sv)、[flow](../rtl/dl/pcie_flow.sv) | [dl](../sim/tb_dl.sv)、[dl_priority](../sim/tb_dl_priority.sv)、[独立对端](peer.md) |
 | §3.6.2.1–2 | 任意槽内容保持、发送许可、重放进度和累计确认 | [replay](../rtl/dl/pcie_replay.sv) | [形式验证](../formal/replay.sv)、[Yosys 脚本](../formal/replay.ys) |
 | §4.2.1.2、§4.2.2.3 | 多通道定界、跨拍包头、作废包尾和定界错误的通道 | [rx_framer](../rtl/dl/pcie_rx_framer.sv) | [token_edges](../sim/tb_token_edges.sv)、[framer_cut](../sim/tb_framer_cut.sv) |
 | §2.4 表 2-40 A3/A4 | 读、I/O 读写被暂停时，后到的同 TC 内存写仍可独立到达 | [completer](../rtl/tl/pcie_completer.sv)、[rx_queues](../rtl/dl/pcie_rx_queues.sv) | [completer](../sim/tb_completer.sv)、[windows](../sim/tb_windows.sv)、[controller](../sim/tb_controller.sv)、[独立对端](peer.md) |
@@ -47,7 +47,7 @@
 | §5.4.1.2.1、§2.2.8.2、§3.6.2.2 | ASPM 关闭时回复 PM_Active_State_Nak，同拍忽略保留的 DLLP 类型 | [dl](../rtl/dl/pcie_dl.sv)、[pm](../rtl/dl/pcie_pm.sv)、[messages](../rtl/tl/pcie_messages.sv) | [aspm](../sim/tb_aspm.sv)、[tl](../sim/tb_tl.sv) |
 | §6.1、§7.7.1 | EP 单向量 MSI、RP 本地 MSI 或 INTA、下游 INTx 转发 | [tl](../rtl/tl/pcie_tl.sv)、[config](../rtl/tl/pcie_config.sv)、[messages](../rtl/tl/pcie_messages.sv) | [tl](../sim/tb_tl.sv)、[controller](../sim/tb_controller.sv) |
 | §7.5.1–3 | Type 0/1 配置头、Cache Line Size 字节使能、EP 的 BAR0、RP 的总线号与转发窗口、链路控制与状态 | [config](../rtl/tl/pcie_config.sv) | [config](../sim/tb_config.sv)、[tl](../sim/tb_tl.sv)、[controller](../sim/tb_controller.sv) |
-| §2.2.5、§2.2.9、§2.3.1.1 | 内存读分段、128 B 边界、剩余字节数和中途 CA | [completer](../rtl/tl/pcie_completer.sv) | [形式验证](../formal/completer.sv)、[Yosys 脚本](../formal/completer.ys) |
+| §2.2.5、§2.2.9、§2.3.1.1 | 字节使能、跨 4 KiB 页、内存读分段、128 B 边界、剩余字节数和中途 CA | [completer](../rtl/tl/pcie_completer.sv) | [形式验证](../formal/completer.sv)、[Yosys 脚本](../formal/completer.ys) |
 | §2.2.5、§2.2.9、§2.3.1.1 | 全零字节使能、无副作用读写与完成包字段 | [completer](../rtl/tl/pcie_completer.sv) | [windows](../sim/tb_windows.sv)、[独立对端](../sim/peer.py) |
 | §7.5.1.3、§6.12.1.1 | 32 位和 64 位窗口、命令位与单端口回指策略 | [tlp_pkg](../rtl/tl/pcie_tlp_pkg.sv)、[completer](../rtl/tl/pcie_completer.sv) | [windows](../sim/tb_windows.sv)、[controller](../sim/tb_controller.sv) |
 | §7.7.3、§7.7.5–6 | 逐通道预设、均衡请求、两级 Retimer 奇偶错误、带宽事件 | [config](../rtl/tl/pcie_config.sv)、[phy](../rtl/phy/pcie_phy.sv) | [lane_status](../sim/tb_lane_status.sv)、[eq_cache](../sim/tb_eq_cache.sv)、[controller](../sim/tb_controller.sv) |

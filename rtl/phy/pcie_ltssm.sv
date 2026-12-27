@@ -288,11 +288,14 @@ module pcie_ltssm #(
     wire apply_cap=state==CFG_COMPLETE || state==RC_LOCK || state==RC_CONFIG || in_eq;
     wire [2:0] advertise=ROOT_PORT && apply_cap ? rate_cap : MAX_GEN[2:0];
     wire [4:0] tx_rates=rate_mask(advertise);
-    wire [LANES-1:0] needed=state==POLL_CONFIG || state==POLL_ACTIVE ? present : active;
+    // In Configuration.Complete and Recovery.RcvrCfg only previously
+    // assigned lanes matter. Their TS2 check can run during lane selection.
+    wire active_ts2=|(any_ts2 & active);
     // Start the skew allowance at the first usable proposal. A peer
     // may spend much longer than this sending Link/PAD before numbering.
     wire sizing=state==CFG_WIDTH_ACCEPT || state==CFG_LANE_ACCEPT;
-    wire rx_first=state==POLL_ACTIVE ? |(ts_any & present) : sizing ? |group : |(any_ts2 & needed);
+    wire rx_first=state==POLL_ACTIVE ? |(ts_any & present) :
+                  state==POLL_CONFIG ? |(any_ts2 & present) : sizing ? |group : active_ts2;
     wire settled=post_count>=(legacy ? 2 : 34);
     wire all_trained= &((trained | idle_cfg) | ~active);
     // Section 4.2.6.4.4. Only a lane with eight matching speed TS2s
@@ -355,7 +358,7 @@ module pcie_ltssm #(
     wire inferred_idle=!activity && quiet_next>=quiet_limit;
     // The first TS2 may precede EIOS on the same PIPE beat. The
     // consecutive-run monitor reflects that TS2 one clock later.
-    wire speed_abort=(gen>1 || changed_rate) && !received && !rx_first && !got_ts2 &&
+    wire speed_abort=(gen>1 || changed_rate) && !received && !active_ts2 && !got_ts2 &&
                      (got_eios || inferred_idle);
     wire fallback=state!=RC_CONFIG || speed_abort;
     wire [2:0] negotiated_rate=fallback ? (changed_rate ? stable_gen : 3'd1) : agreed;
@@ -410,7 +413,7 @@ module pcie_ltssm #(
     assign clear_runs=state!=next && next!=CFG_LANE_ACCEPT && next!=CFG_COMPLETE &&
                       next!=RC_CONFIG && next!=RC_IDLE && next!=CFG_IDLE;
     assign reset_interval=((state==RC_CONFIG || (!legacy && state==CFG_COMPLETE)) &&
-                           rx_first && !received) ||
+                           active_ts2 && !received) ||
                           (state==(ROOT_PORT ? EQ2 : EQ3) && extend_training);
 
     wire disable_sent=count>=(gen==2 ? 18 : 17);

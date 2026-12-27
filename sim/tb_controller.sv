@@ -81,7 +81,7 @@ module tb_controller #(
     wire [31:0] csr_rdata[2];
     wire [63:0] bar0[2];
     wire [APP_W-1:0] rsp_data[2];
-    int window_writes=0, cycles=0, stage=0, last_progress=0, msi_seen=0;
+    int drained=0, window_writes=0, cycles=0, stage=0, last_progress=0, msi_seen=0;
     bit [D-1:0] inject_idle;
     bit one_way_loss, received_off;
     int rate_recovery_cycles, host_cycles;
@@ -240,7 +240,7 @@ module tb_controller #(
         bit mem_rsp_valid;
         bit [APP_W-1:0] mem_rdata;
         bit [31:0] ram[0:1023];
-        wire mem_p_ready=(p==0 ? stage!=33 : stage!=23) && cycles%7!=1 && cycles%7!=3;
+        wire mem_p_ready=stage!=35 && (p==0 ? stage!=33 : stage!=23) && cycles%7!=1 && cycles%7!=3;
         wire mem_np_ready=stage!=24 && cycles%5!=2;
         pipe_channel #(.N(PINS),.W(W),.REVERSE(REVERSE),.HANDSHAKE_ALL_RATES(ALL_RATES)) channel(
             .clk,.rst_n,.wake,.present(one_way_loss && p==0 ? HIGH_HALF : PRESENT),
@@ -457,6 +457,12 @@ module tb_controller #(
             end
             if (!rst_n || (mem_rsp_valid && mem_rsp_ready)) mem_rsp_valid<=0;
             if (mem_p_valid && mem_p_ready) begin
+                if (stage==36) begin
+                    if (p!=0 || dl[p]!=(drained!=0) || !dut.old_post || mem_p_addr!==64'h42001800+4*drained ||
+                        mem_p_len!=1 || mem_p_data[31:0]!==32'hdead8000+drained)
+                        $fatal(1,"unexpected RP write after Link Disable");
+                    drained++;
+                end
                 if (stage==34) begin
                     if (p!=0 || mem_p_len!=POLICY_DW || mem_p_addr!==64'h42001800 ||
                         mem_p_data[31:0]!==32'hfeed0000+window_writes)
@@ -1020,7 +1026,82 @@ module tb_controller #(
             issue(1,MRD,64'h42001000,32,0); receive_data(1,32,1,pattern[1023:0]);
             $display("PASS unidirectional lane loss: DL retained, Gen%0d x%0d, data preserved",gen[0],width[0]);
         end
-        if (MANAGE==12) begin
+        if (MANAGE==13) begin
+            // Both ports have acknowledged all writes. Only the RP keeps
+            // its accepted upstream traffic across Link Disable.
+            stage=35;
+            for (int i=0;i<8;i++) begin
+                issue(1,MWR,64'h42001800+4*i,1,32'hdead8000+i);
+                issue(0,MWR,BASE+2048+4*i,1,32'hcafe0800+i);
+            end
+            wait(port[0].dut.dl.store.posted_level==8 && port[1].dut.dl.store.posted_level==8 &&
+                 !port[0].dut.outstanding && !port[1].dut.outstanding);
+            @(negedge clk);
+            for (int pass=0;pass<2;pass++) begin
+                csr(12'h070,16);
+                wait(state[0]==DISABLED && state[1]==DISABLED);
+                wait(&tx_idle[0] && &tx_idle[1]);
+                repeat(16) @(negedge clk);
+                if (!port[0].mem_p_valid || port[1].mem_p_valid || |dl ||
+                    port[0].dut.dl.store.posted_level!=8+pass || port[1].dut.dl.store.posted_level!=0)
+                    $fatal(1,"posted queues on link loss %0d",pass);
+                if (pass) begin
+                    if (!rsp_valid[0] || rsp_status[0]!=UR || rsp_cookie[0]!=cookie[0] || !rsp_last[0])
+                        $fatal(1,"missing local UR for interrupted configuration");
+                    rsp_ready[0]=1; @(negedge clk); rsp_ready[0]=0;
+                end
+                csr(4,2);
+                csr(12'h070,0);
+                wait(state[0]==DET_QUIET); wake=1;
+                repeat(12) @(negedge clk); wake=0;
+                if (pass) begin
+                    // All nine physical slots are full. Exchange Features,
+                    // then free one slot to permit the first InitFC1-P.
+                    wait(port[0].dut.dl.flow.state==2 && l0[0]);
+                    repeat(12) @(negedge clk);
+                    if (|dl || !port[0].dut.dl.posted_full || port[0].dut.dl.flow.valid)
+                        $fatal(1,"offered credits without a free slot");
+                    stage=36;
+                    wait(drained==1); @(negedge clk); stage=35;
+                end
+                wait(&dl && &l0 && gen[0]==COMMON && gen[1]==COMMON);
+                @(negedge clk);
+                if (!port[0].mem_p_valid || !port[0].dut.old_post ||
+                    port[1].dut.dl.flow.pool[0].h_limit!=1 ||
+                    port[1].dut.dl.flow.pool[0].d_limit!=PAYLOAD/16)
+                    $fatal(1,"restart without a single available slot");
+                csr(4,6);
+                host_delay(100,L0);
+                if (!pass) begin
+                    // The completion waits behind the eight earlier writes.
+                    // An enabled EP can use the one advertised Posted slot.
+                    issue(0,CFG_WR,4,1,6);
+                    wait(port[1].dut.tl.bus_master); @(negedge clk);
+                    issue(1,MWR,64'h42001820,1,32'hdead8008);
+                    wait(port[0].dut.dl.posted_full && !port[1].dut.outstanding);
+                    @(negedge clk);
+                    if (rsp_valid[0] || port[0].dut.dl.store.queue[2].count!=1 ||
+                        port[1].dut.dl.credit_ok[0])
+                        $fatal(1,"Completion order or reserve slot");
+                end
+            end
+            stage=36;
+            wait(drained==9); @(negedge clk);
+            if (port[0].mem_p_valid || port[0].dut.old_post) $fatal(1,"old RP writes");
+            wait(port[1].dut.dl.flow.pool[0].h_limit==8);
+            @(negedge clk);
+            if (port[1].dut.dl.flow.pool[0].d_limit!=(PAYLOAD>=4096 ? 2047 : PAYLOAD/2))
+                $fatal(1,"posted data credit after drain");
+            stage=37;
+            enumerate_ep();
+            issue(1,MRD,64'h42001800,9,0);
+            for (int i=0;i<9;i++) pattern[32*i+:32]=32'hdead8000+i;
+            receive_data(1,9,1,pattern);
+            issue(1,MWR,64'h42001800,9,~pattern);
+            issue(1,MRD,64'h42001800,9,0);
+            receive_data(1,9,1,~pattern);
+            $display("PASS DL_Down twice: 9 acknowledged writes in order, blocked Completion, DMA resumed");
+        end else if (MANAGE==12) begin
             int tx1, tx2;
             if (COMMON!=1 || FASTEST<2) $fatal(1,"requires BOOT_SPEED 1 and Gen2 support");
             // First withdraw the peer's offer, then restore it while

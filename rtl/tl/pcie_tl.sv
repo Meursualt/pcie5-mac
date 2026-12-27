@@ -35,6 +35,7 @@ module pcie_tl #(
     output logic [32:0] tx_dwords,
     output logic [pcie_tlp_pkg::POST_CFG_W-1:0] posted_cfg,
     input  logic [pcie_tlp_pkg::POST_CFG_W-1:0] rx_posted_cfg,
+    input  logic old_post,
     input  logic [2:0] rx_tlp_valid,
     output logic [2:0] rx_ready,
     input  logic [3*TLP_W-1:0] rx_tlp,

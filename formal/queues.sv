@@ -1,13 +1,14 @@
-// Base 5.0 sections 2.4 through 2.6. Compare the four-way x16 input
+// Base 5.0 sections 2.4 to 2.6 and 2.9. Compare the four-way x16 input
 // against scalar, in-order insertion after retiring the three heads.
-module proof_queues (
+module proof_queues #(parameter bit ROOT_PORT=0) (
     input logic clk, rst_n, link_up,
     input logic [3:0] accept,
     input logic [132:0] posted_cfg,
     input logic [4735:0] packets,
     input logic [43:0] sizes,
     input logic [2:0] ready,
-    input logic [1:0] watch_queue, watch_slot
+    input logic [1:0] watch_queue,
+    input logic [2:0] watch_slot
 );
     import pcie_dl_pkg::*;
     localparam int T=1184;
@@ -16,27 +17,33 @@ module proof_queues (
     wire [3*T-1:0] data;
     wire [32:0] dwords;
     wire [26:0] returned;
-    wire overflow, malformed_tlp;
-    pcie_rx_queues #(.TLP_W(T),.NT(4),.DEPTH(4),.CPL_DEPTH(4),.POST_CFG_W(133)) dut(.*);
+    wire overflow, malformed_tlp, old_post, posted_full;
+    pcie_rx_queues #(.TLP_W(T),.NT(4),.DEPTH(4),.CPL_DEPTH(4),.POST_CFG_W(133),.ROOT_PORT(ROOT_PORT)) dut(.*);
 
     logic started=0, excess, reject;
     logic [2:0] used[3], fill[3], debt[3][4], wait_for[3][4];
-    logic [1:0] head[3], owner, watched;
+    logic [2:0] head[3], watched, old;
+    logic [1:0] owner;
+    function automatic integer capacity(input logic [1:0] c);
+        return ROOT_PORT && c==POSTED ? 5 : 4;
+    endfunction
     logic [T+10:0] saved, replacement;
     logic [132:0] policy, next_policy;
     wire [2:0] pop;
     // debt counts earlier writes in FIFO order, independent of RAM addresses.
     for (genvar c=0;c<3;c++) begin : model
-        wire available=link_up && used[c]!=0 && (c==POSTED || debt[c][0]==0);
+        localparam int N=capacity(2'(c));
+        wire available=used[c]!=0 && (c==POSTED ? link_up || ROOT_PORT : link_up && debt[c][0]==0);
         assign pop[c]=available && ready[c];
-        wire [1:0] distance=watched-head[c];
+        wire [2:0] distance=watched>=head[c] ? watched-head[c] : watched-head[c]+N;
+        wire occupied=owner==c && watched<N && distance<used[c];
         always_comb if (started) begin
-            assert(used[c]<=4);
+            assert(used[c]<=N && head[c]<N);
             assert(dut.queue[c].count==used[c]);
             assert(dut.queue[c].read_ptr==head[c]);
-            assert(dut.queue[c].write_ptr==head[c]+used[c][1:0]);
+            assert(dut.queue[c].write_ptr==(int'(head[c])+used[c])%N);
             assert(valid[c]==available);
-            if (owner==c && {1'b0,distance}<used[c]) begin
+            if (occupied) begin
                 assert(dut.queue[c].mem[watched][T+10:0]==saved);
                 if (distance==0 && available) begin
                     assert({dwords[11*c+:11],data[T*c+:T]}==saved);
@@ -45,7 +52,7 @@ module proof_queues (
                 end
             end
         end
-        if (c==POSTED) always_comb if (started && owner==c && {1'b0,distance}<used[c])
+        if (c==POSTED) always_comb if (started && occupied)
             assert(dut.queue[c].mem[watched][T+11+:133]==policy);
         if (c!=POSTED) for (genvar j=0;j<4;j++) begin : position
             wire [1:0] slot=head[c]+2'(j);
@@ -57,7 +64,8 @@ module proof_queues (
     end
 
     always_comb begin
-        logic [1:0] cls, tail;
+        logic [1:0] cls;
+        logic [2:0] tail;
         logic [2:0] ahead;
         excess=0; reject=0; replacement=saved; next_policy=policy; tail=0;
         for (int c=0;c<3;c++) begin
@@ -71,9 +79,9 @@ module proof_queues (
             cls=credit_class(packets[T*i+:8]);
             if (accept[i]) begin
                 if (cls==INVALID || sizes[11*i+:11]>T/32) reject=1;
-                else if (fill[cls]==4) excess=1;
+                else if (!link_up || fill[cls]==capacity(cls)) excess=1;
                 else begin
-                    tail=head[cls]+pop[cls]+fill[cls][1:0];
+                    tail=(int'(head[cls])+pop[cls]+fill[cls])%capacity(cls);
                     if (cls==owner && tail==watched) begin
                         replacement={sizes[11*i+:11],packets[T*i+:T]};
                         next_policy=posted_cfg;
@@ -85,22 +93,32 @@ module proof_queues (
         end
     end
 
-    // One arbitrary queue and location represent all twelve storage slots.
+    // Follow a physical slot chosen at reset, even if DL_Down intervenes.
     always_ff @(posedge clk) begin
         started<=1;
-        if (!rst_n || !link_up) begin
-            owner<=watch_queue; watched<=watch_slot;
-            for (int c=0;c<3;c++) begin used[c]<=0; head[c]<=0; end
-        end else begin
-            saved<=replacement; policy<=next_policy;
-            for (int c=0;c<3;c++) begin
-                used[c]<=fill[c]; head[c]<=head[c]+pop[c];
+        if (!rst_n) begin owner<=watch_queue; watched<=watch_slot; end
+        saved<=replacement; policy<=next_policy;
+        if (!rst_n) old<=0;
+        else if (!link_up) old<=fill[POSTED];
+        else if (old!=0) old<=old-pop[POSTED];
+        for (int c=0;c<3;c++) begin
+            if (!rst_n || (!link_up && !(ROOT_PORT && c==POSTED))) begin
+                used[c]<=0; head[c]<=0;
+            end else begin
+                used[c]<=fill[c]; head[c]<=(head[c]+pop[c])%capacity(2'(c));
                 for (int j=0;j<4;j++) debt[c][j]<=wait_for[c][j];
             end
         end
     end
     always_comb if (!started) assume(!rst_n);
     always_comb if (started) begin
+        assert(posted_full==(ROOT_PORT && used[POSTED]==5));
+        if (ROOT_PORT) begin
+            assert(old<=used[POSTED] && dut.queue[0].posted.prior_link==old);
+            assert(old_post==(link_up ? old!=0 : used[POSTED]!=0));
+            cover(rst_n && !link_up && used[POSTED]==5 && pop[POSTED]);
+            cover(rst_n && link_up && old==4 && used[POSTED]==5 && pop[POSTED]);
+        end else assert(!old_post);
         assert(overflow==(link_up && excess));
         assert(malformed_tlp==reject);
     end

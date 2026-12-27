@@ -116,7 +116,7 @@ module pcie_completer #(
     wire post_request=rx_valid[0] && hit_p && !bad_p && !bad_data && pf!=0;
     wire take_np=rx_valid[1] && rx_ready[1];
     wire take_p=rx_valid[0] && rx_ready[0];
-    assign rx_ready[0]=dl_up && (!post_request || mem_p_ready);
+    assign rx_ready[0]=(dl_up || ROOT_PORT) && (!post_request || mem_p_ready);
     assign rx_ready[1]=dl_up && state==IDLE;
     assign message_valid=take_p && msg && !bad_p;
     assign message=p[159:0];
@@ -137,7 +137,7 @@ module pcie_completer #(
     wire [10:0] portion=left<boundary ? left : boundary;
     wire [3:0] end_be=portion==left ? last_be : 4'hf;
     wire [12:0] consumed={portion,2'b0}-13'(lower[1:0]);
-    assign mem_p_valid=dl_up && post_request;
+    assign mem_p_valid=(dl_up || ROOT_PORT) && post_request;
     assign mem_p_addr=pa;
     assign mem_p_len=plen;
     assign mem_p_first_be=pf;

@@ -112,6 +112,9 @@ yosys-smtbmc -s bitwuzla -i -t 3 build/replay.smt2
 yosys -s formal/queues.ys
 yosys-smtbmc -s bitwuzla -t 3 build/queues.smt2
 yosys-smtbmc -s bitwuzla -i -t 3 build/queues.smt2
+yosys-smtbmc -s bitwuzla -t 3 build/queues_rp.smt2
+yosys-smtbmc -s bitwuzla -i -t 3 build/queues_rp.smt2
+yosys-smtbmc -s bitwuzla -c -t 8 build/queues_rp.smt2
 yosys -s formal/completer.ys
 yosys-smtbmc -s bitwuzla -t 6 build/completer.smt2
 yosys-smtbmc -s bitwuzla -i -t 6 build/completer.smt2

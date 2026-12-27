@@ -7,9 +7,19 @@
 ## 额度与缓存
 
 - 使用默认虚通道 VC0。协商 Scaled Flow Control 后，双方对每类包的头部和数据独立选择 1、4 或 16 倍缩放。按每份 16 字节数据计费，余数保留到下次。未协商缩放时，每类最多通告 127 个包头、2047 份数据。启用缩放时上限为 2032 个包头和 32752 份数据。若协商后实际收到的 InitFC 缩放字段均为零，则按最初发送的原始数值累计，UpdateFC 使用零缩放字段。参考 Base 5.0 表 3-2、表 3-4。
-- 本地为 Posted 与 Non-Posted 各保留 `RX_DEPTH` 个完整包槽。深度取至少为 2 的 2 次幂。Posted 数据额度按 `RX_DEPTH × MAX_PAYLOAD / 16` 计算，Non-Posted 数据额度与包槽数相同，均受上面的通告上限约束。取走包后归还头部与数据额度。正常模式每 30 μs 调度周期更新，Extended Synch 模式为 120 μs。
+- 本地为 Posted 与 Non-Posted 各通告至多 `RX_DEPTH` 个完整包槽，RP 为重连多留一个 Posted 位置。深度取至少为 2 的 2 次幂。Posted 数据额度按 `RX_DEPTH × MAX_PAYLOAD / 16` 计算，Non-Posted 数据额度与包槽数相同，均受上面的通告上限约束。取走包后归还头部与数据额度。正常模式每 30 μs 调度周期更新，Extended Synch 模式为 120 μs。
 - 本设计使用单根端口、无根端口间对等转发的配置。按表 2-44，对外通告无限 Completion 额度。事务层在释放新的读请求或其他需要返回的请求前，必须为所有可能返回的完成包预留足够的存储。单独使用此模块时，集成方需履行这个条件。
 - 发送端缓存每个未确认 TLP 的完整内容、长度和 LCRC。收到累计 ACK 或 NAK 后释放已确认部分。重发使用原序号和 LCRC，沿用第一次传输已分配的额度。重传定时选择 27000 个符号时间，Extended Synch 时为 90000 个。重试计数回绕时要求 Recovery，并在恢复后继续。
+
+## 带着待交付写入重连
+
+RP 的 Posted 队列有 `RX_DEPTH + 1` 个物理位置，通常只通告 `RX_DEPTH` 个包头。多出的一个位置用于断链后重新初始化。EP 的队列仍有 `RX_DEPTH` 个位置。两端的 Non-Posted 和 Completion 队列随 DL_Down 清空。RP 用一个计数器标记队首有多少个包来自上一次连接，若再次断链，所有尚未交付的包都成为旧包。新包按队列次序排在它们之后。
+
+- 若发送首个 InitFC1-P 时存在旧包，先通告 1 个包头和一个最大载荷所需的数据额度。Posted 的缩放倍数在本次连接内保持 1。等旧包全部交付后，上限恢复到 `min(RX_DEPTH, 127)` 个包头和 `min(RX_DEPTH × MAX_PAYLOAD / 16, 2047)` 份数据额度。Active 期间通过 UpdateFC 通知对端。只对本次连接收到并取走的包累计归还量。
+- 若第二次断链时连预留位置也被占用，控制器仍进行链路特性交换。第一个位置释放后才能发送 InitFC1-P。初始额度中的零表示无限。集成方要让主机的 `mem_p_ready` 在链路关闭和重新训练期间独立推进。应优先在重新启用链路之前取走待交付写入，给 §3.4.1 的每 34 μs 一组 InitFC1 留足传输时间。若应用持续阻塞全部物理位置，这项时限会有违约风险。
+- `tb_fc_window` 组合五组缓存深度与载荷、三种缩放协商结果和三种排空时机，共 45 组。最后一个旧包分别在 FC_INIT1、FC_INIT2 或 DL_Active 阶段取走，核对首份额度、预留位置耗尽、扩大额度后的数值与下一笔真实归还。
+
+[双端中断与重连](integration.md#连续两次断链)记录实际写满预留位置的用例。控制器的基本复位会清空全部队列。
 
 ## 同拍接收多份流控包
 
@@ -190,13 +200,18 @@ python -B $checker -s bitwuzla --noprogress -i -t 3 build/replay.smt2
 yosys -s formal/queues.ys
 python -B $checker -s bitwuzla --noprogress -t 3 build/queues.smt2
 python -B $checker -s bitwuzla --noprogress -i -t 3 build/queues.smt2
+python -B $checker -s bitwuzla --noprogress -t 3 build/queues_rp.smt2
+python -B $checker -s bitwuzla --noprogress -i -t 3 build/queues_rp.smt2
+python -B $checker -s bitwuzla --noprogress -c -t 8 build/queues_rp.smt2
 ```
 
 ## 接收队列的形式验证
 
-[队列模型](../formal/queues.sv)检查每拍四个输入位置，三类队列各四个槽，每个槽保存 1184 位包数据和 11 位长度。Posted 槽还保存 133 位主机配置。首拍需要复位。此后所有输入、接收许可、复位与断链都可以自由变化。参考模型先移除已交付的队头，再按线上顺序逐包插入，比较并行电路给出的可用性、深度、读写位置、溢出和格式拒绝指示。
+[队列模型](../formal/queues.sv)检查每拍四个输入位置，EP 的三类队列各四个槽，RP 的 Posted 队列为五个槽，其余各四个。每个槽保存 1184 位包数据和 11 位长度。Posted 槽还保存 133 位主机配置。首拍需要复位。此后所有输入、接收许可、复位与断链都可以自由变化。参考模型先移除已交付的队头，再按线上顺序逐包插入，比较并行电路给出的可用性、深度、读写位置、溢出和格式拒绝指示。
 
 对每个待交付的 Non-Posted 或 Completion，模型记录其前面仍有多少个 Posted 包。任一包在所有更早的 Posted 包离开后才允许交付。任意选取一个队列和一个物理槽，核对从写入到出队的全部数据、对应的配置、长度与返回额度。基础检查和时序归纳均已通过，结论适用于此参数组合复位后的任意长度输入。分类与额度换算沿用包定义函数，对编码取值的验证另见 `tb_traffic`、`tb_rx_limits` 和[独立对端](peer.md)。
+
+RP 的两处覆盖条件要求复位已经解除。第 3 步到达断链时从五个已占用的位置取走第一个包，第 4 步到达重新连通时在四个旧包之后又有一个新包的情况。两种角色都检查任意复位与链路状态下的占用数、地址回绕与队首内容。
 
 ## 超长包与格式错误
 

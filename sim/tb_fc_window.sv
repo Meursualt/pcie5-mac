@@ -6,7 +6,7 @@ module fc_window #(
 ) (input logic clk, output logic done);
     import pcie_dl_pkg::*;
     localparam int UNIT=PAYLOAD/16;
-    bit rst_n, link_up, grant, dllp_valid;
+    bit rst_n, link_up, grant, dllp_valid, old_post, posted_full;
     bit [31:0] dllp;
     bit [2:0] consume, released;
     bit [26:0] costs, returned;
@@ -14,7 +14,7 @@ module fc_window #(
     wire valid, dl_up, dl_active, scaled, fc_error;
     wire [31:0] packet;
     pcie_flow #(.MAX_PAYLOAD(PAYLOAD),.RX_DEPTH(DEPTH)) flow(
-        .clk,.rst_n,.link_up,.in_l0(link_up),.feature_enable(1'b1),.extended_sync(1'b0),
+        .clk,.rst_n,.link_up,.in_l0(link_up),.feature_enable(1'b1),.old_post,.posted_full,.extended_sync(1'b0),
         .pclk_rate(5'd4),.mps(3'($clog2(UNIT/8))),.dllp_valid,.dllp,.received_tlp(1'b0),
         .consume,.released,.costs,.returned,.grant,.credit_ok,.valid,.dl_up,.dl_active,
         .scaled,.fc_error,.packet);
@@ -36,6 +36,52 @@ module fc_window #(
         dllp=packet;
         if (clear_scales) begin dllp[15:14]=0; dllp[21:20]=0; end
         @(negedge clk);
+    endtask
+    // Repeat a warm start with the final old packet released in
+    // FC_INIT1, FC_INIT2 or DL_Active. Echo the advertised credits.
+    task automatic resume(input int negotiated, drain);
+        int scale, cap_h, cap_d;
+        cap_h=DEPTH<127 ? DEPTH : 127;
+        cap_d=DEPTH*UNIT<2047 ? DEPTH*UNIT : 2047;
+        scale=negotiated!=0;
+        link_up=0; grant=0; dllp_valid=0; released=0; consume=0;
+        old_post=1; posted_full=1;
+        @(negedge clk); link_up=1;
+        @(negedge clk);
+        if (!valid || packet!==32'h01000002) $fatal(1,"blocked feature exchange");
+        dllp_valid=1; dllp=negotiated ? 32'h01008002 : 32'h00000040;
+        grant=1; @(negedge clk); grant=0; dllp_valid=0;
+        if (valid) $fatal(1,"advertised full buffer");
+        // Free one spare slot while older traffic is still queued.
+        released=1; returned=1; @(negedge clk); released=0; posted_full=0;
+        grant=1; dllp_valid=1; #1;
+        verify(1,0,1,UNIT,scale,scale); echo_init(negotiated==2);
+        released=drain==1; echo_init(negotiated==2);
+        if (released) old_post=0;
+        released=0; echo_init(negotiated==2);
+        if (!dl_up || dl_active) $fatal(1,"warm FC_INIT2");
+        verify(3,0,old_post ? 1 : cap_h,old_post ? UNIT : cap_d,scale,scale);
+        echo_init(negotiated==2);
+        released=drain==2; echo_init(negotiated==2);
+        if (released) old_post=0;
+        released=0; echo_init(negotiated==2);
+        if (!dl_active) $fatal(1,"blocked warm restart");
+        dllp_valid=0; grant=0;
+        if (drain==3) begin
+            costs=UNIT; consume=1; released=1; #1;
+            if (!credit_ok[0]) $fatal(1,"missing spare slot");
+            @(negedge clk); consume=0; released=0;
+            if (credit_ok[0]) $fatal(1,"reused old credit");
+            verify(2,0,1,UNIT,negotiated==1,negotiated==1);
+            grant=1; released=1;
+            @(negedge clk); old_post=0; released=0; #1;
+        end
+        scale=negotiated==1;
+        verify(2,0,cap_h,cap_d,scale,scale);
+        grant=1; dllp_valid=1; dllp=packet; released=1; returned=UNIT;
+        @(negedge clk); released=0;
+        verify(2,0,cap_h+1,cap_d+UNIT,scale,scale);
+        if (fc_error) $fatal(1,"changed scale during warm restart");
     endtask
     initial begin
         int h,d,hs,ds,window,cost;
@@ -86,6 +132,8 @@ module fc_window #(
                 verify(2,0,h,d,hs,ds); dllp=packet;
             end
         end
+        for (int n=0;n<3;n++)
+            for (int when_empty=1;when_empty<=3;when_empty++) resume(n,when_empty);
         done=1;
     end
 endmodule
@@ -101,7 +149,7 @@ module tb_fc_window;
     fc_window #(2048,128,3,3) e(clk,done[4]);
     initial begin
         wait(&done);
-        $display("PASS FC windows: local and remote scale 1/4/16, 4 KiB payload, ceiling, fallback, wrap, refill");
+        $display("PASS FC windows: local and remote scale 1/4/16, 4 KiB payload, ceiling, fallback, wrap, refill and retained Posted traffic");
         $finish;
     end
     initial #300000 $fatal(1,"credit window timeout");

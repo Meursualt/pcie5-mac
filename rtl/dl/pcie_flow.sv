@@ -8,7 +8,7 @@ module pcie_flow #(
     input  logic [2:0] mps,
     input  logic [ND-1:0] dllp_valid,
     input  logic [32*ND-1:0] dllp,
-    input  logic received_tlp,
+    input  logic received_tlp, old_post, posted_full,
     input  logic [2:0] consume, released,
     input  logic [26:0] costs, returned,
     input  logic grant,
@@ -92,6 +92,11 @@ module pcie_flow #(
         end
     end
 
+    // With retained RP traffic, advertise one spare slot. Keep unity
+    // scales for this link. Restore the window when the last old packet
+    // retires. Its cost belongs to the previous link.
+    logic restart;
+    wire reduced=restart || (state==FIRST && old_post);
     wire [1:0] phase=state==FIRST ? FC1 : state==SECOND ? FC2 : UPDATE;
     wire [31:0] local_advert[0:2];
     wire [11:0] local_h[0:2];
@@ -112,15 +117,19 @@ module pcie_flow #(
         // fields. Preserve that starting count when sending UpdateFC.
         wire [11:0] base_h=12'(scaled ? H_MAX : link_scaled ? H_MAX>>scale_shift(HS) : H>127 ? 127 : H);
         wire [15:0] base_d=16'(scaled ? D_MAX : link_scaled ? D_MAX>>scale_shift(DS) : D>2047 ? 2047 : D);
-        assign local_h[i]=base_h+freed_h;
-        assign local_d[i]=base_d+freed_d;
+        wire retained=i==POSTED && reduced;
+        wire single_slot=old_post || state==FIRST;
+        wire [11:0] restart_h=single_slot ? 12'd1 : 12'(H>127 ? 127 : H);
+        wire [15:0] restart_d=single_slot ? 16'(MAX_PAYLOAD/16) : 16'(D>2047 ? 2047 : D);
+        assign local_h[i]=(retained ? restart_h : base_h)+freed_h;
+        assign local_d[i]=(retained ? restart_d : base_d)+freed_d;
         assign local_advert[i]=fc_packet(phase,2'(i),local_h[i],local_d[i],
-                                        scaled ? HS : 2'd0,scaled ? DS : 2'd0);
+            scaled ? (retained ? 2'd1 : HS) : 2'd0,scaled ? (retained ? 2'd1 : DS) : 2'd0);
         always_ff @(posedge clk) begin
             if (!rst_n || !dl_up) begin
                 freed_h<=0;
                 freed_d<=0;
-            end else if (released[i] && i!=COMPLETION) begin
+            end else if (released[i] && i!=COMPLETION && !(i==POSTED && old_post)) begin
                 freed_h<=freed_h+1'b1;
                 freed_d<=freed_d+16'(returned[9*i+:9]);
             end
@@ -164,16 +173,17 @@ module pcie_flow #(
         end
     end
     wire [1:0] selected=dl_active ? (due[cls[0]] ? cls : {1'b0,~cls[0]}) : cls;
-    assign valid=link_up && in_l0 && state!=DOWN && (!dl_active || |due);
+    assign valid=link_up && in_l0 && state!=DOWN && !(state==FIRST && posted_full) && (!dl_active || |due);
     assign packet=state==DISCOVER ? {8'h01,8'h00,feature_valid,7'd0,FEATURE} :
                   local_advert[selected];
 
     always_ff @(posedge clk) begin
         if (!rst_n || !link_up) begin
-            state<=DOWN; cls<=0; seen<=0; fi2<=0; sent_set<=0;
+            state<=DOWN; cls<=0; seen<=0; fi2<=0; sent_set<=0; restart<=0;
             feature_valid<=0; remote_features<=0; due<=0; timer<=0;
         end else begin
             if (saw_second) fi2<=1;
+            if (state==FIRST && grant && old_post) restart<=1;
             if (state==DISCOVER || state==FIRST) seen<=seen | init;
             if (state==DISCOVER && feature_rx && !feature_valid) begin
                 feature_valid<=1;
@@ -204,7 +214,8 @@ module pcie_flow #(
                 default: state<=DOWN;
             endcase
             for (int i=0;i<2;i++)
-                if (released[i] || (dl_active && (refresh || !in_l0))) due[i]<=1;
+                if ((dl_up && released[i]) || (dl_active && (refresh || !in_l0))) due[i]<=1;
+            if (state==SECOND && restart && !old_post) due[0]<=1;
         end
     end
 endmodule

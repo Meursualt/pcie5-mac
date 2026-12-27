@@ -3,7 +3,7 @@
 module pcie_messages #(parameter bit ROOT_PORT=0) (
     input  logic clk, rst_n, dl_up,
     input  logic [15:0] bdf,
-    input  logic message_valid,
+    input  logic message_valid, old_post,
     input  logic [159:0] message,
     input  logic [2:0] report,
     input  logic turn_off, quiescent, aspm_reject,
@@ -65,13 +65,13 @@ module pcie_messages #(parameter bit ROOT_PORT=0) (
             turn_off_ack<=rst_n && ROOT_PORT && (turn_off || turn_off_seen || turn_off_ack);
         end else begin
             turn_q<=turn_off;
-            if (good && int_event) intx[code[1:0]]<=!code[2];
+            if (good && int_event && !old_post) intx[code[1:0]]<=!code[2];
             if (good && power_limit) slot_power<=message[137:128];
             if (ROOT_PORT && turn_off && !turn_q) begin
                 off_queued<=1; turn_off_ack<=0; turn_off_seen<=1;
             end
             if (good && off_msg) begin turn_off_seen<=1; ack_queued<=1; end
-            if (good && ack_msg) turn_off_ack<=1;
+            if (good && ack_msg && !old_post) turn_off_ack<=1;
             if (valid && ready && !aspm_reject) begin
                 if (off_queued) off_queued<=0;
                 if (send_ack) begin ack_queued<=0; turn_off_ack<=1; end

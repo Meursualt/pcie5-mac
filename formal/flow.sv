@@ -6,7 +6,7 @@ module proof_flow (
     input logic [255:0] dllp
 );
     wire dl_up, scaled, fc_error;
-    pcie_flow #(.ND(8)) dut(.*,.extended_sync(1'b0),.pclk_rate(5'd0),.mps(3'd0),
+    pcie_flow #(.ND(8)) dut(.*,.old_post(1'b0),.posted_full(1'b0),.extended_sync(1'b0),.pclk_rate(5'd0),.mps(3'd0),
         .consume(3'd0),.released(3'd0),.costs(27'd0),.returned(27'd0),
         .credit_ok(),.valid(),.dl_active(),.feature_valid(),.have_fc(),.remote_features(),.packet());
 

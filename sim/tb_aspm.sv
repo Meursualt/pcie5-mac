@@ -40,7 +40,7 @@ module tb_aspm #(parameter int G=5);
         .pclk_rate,.reply_ready(tx_ready[0]),.aspm_reject,.block_tlp,.pm_valid,.ack_only,
         .enter_sleep,.enter_l2,.pm_type);
     pcie_messages #(.ROOT_PORT(1)) messages(
-        .clk,.rst_n,.dl_up,.bdf(16'h2913),.message_valid(1'b0),.message(160'd0),
+        .clk,.rst_n,.dl_up,.bdf(16'h2913),.old_post(1'b0),.message_valid(1'b0),.message(160'd0),
         .report(3'd0),.turn_off,.quiescent(!outstanding),.aspm_reject,.turn_off_seen,
         .turn_off_ack,.valid(send_msg),.ready(tx_ready[0]),.packet(msg));
     task automatic inject(input logic [31:0] p);

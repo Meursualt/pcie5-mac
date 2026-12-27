@@ -5,3 +5,12 @@ memory_map
 opt_clean
 dffunmap
 write_smt2 build/queues.smt2
+
+design -reset
+read_slang --top proof_queues -G ROOT_PORT=1 rtl/dl/pcie_dl_pkg.sv rtl/dl/pcie_rx_queues.sv formal/queues.sv
+prep -top proof_queues -flatten
+chformal -lower
+memory_map
+opt_clean
+dffunmap
+write_smt2 build/queues_rp.smt2

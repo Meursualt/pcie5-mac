@@ -178,6 +178,21 @@ Gen5 ×16 使用每通道 16 位 PIPE、2 GHz 时钟参数和 512 B 载荷，两
 -GN=16 -GG=5 -GW=16 -GREVERSE=1 -GRP_INVERT=21845 -GEP_INVERT=43690 -GPOWER_CYCLE=1 -GPOSTED_BYPASS=1 -GWRITE_COUNT=512 -GPAYLOAD=512 -GSTRESS=1 -GFAULT=1 -GWINDOW_GUARD=1 -GEP_PRECODE=0
 ```
 
+### 连续两次断链
+
+`MANAGE=13` 检查 RP 收到但主机应用尚未取走的写入。场景从两端各积压八笔单 DW 写开始，确认双方重试缓存排空后，通过 Link Disable 断开链路。EP 清空接收队列，RP 保留八笔。
+
+1. 首次重连时主机继续暂停接收。RP 先给一个 Posted 包头和一个最大包的数据额度。主机开启 EP 的总线主控，配置完成包按序等待八笔旧写。EP 再写一个 DW，实际占用第九个物理位置。对端此时已用完包头额度。
+2. 再次禁用链路。那笔尚未交付的配置请求在主机收到本地 UR。两边重新交换链路特性。RP 在实际位置全部占用时保持 InitFC1-P 待发。主机只取走第一笔旧写，释放的空间允许 RP 启动流控，双方进入 DL_Active。
+3. 主机按地址、数据、顺序逐笔接收余下八笔写入。对端收到的包头额度恢复到八份，数据额度恢复到对应上限。重新枚举 EP，使用 DMA 读回九个 DW，写入反码并再次核对。
+
+Gen1 ×1 和反接 Gen5 ×2 都完成上述过程。Gen5 ×2 每通道 32 位、最大载荷 4096 B，另验证两端各发送 32 笔整页写、窗口切换、L1 休眠和 L2 唤醒。本场景使用仿真主机的压缩等待时间。接入要求见[主机的写入通道](transaction.md#链路断开)和[流控初始化](data-link.md#带着待交付写入重连)。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{G=1; N=1; W=32; POWER=0; MANAGE=13}
+./sim/run.ps1 controller -Parameters @{G=5; N=2; W=32; POWER=1; MANAGE=13; REVERSE=1; EP_INVERT=1; RP_INVERT=2; WINDOW_GUARD=1; PAYLOAD=4096; WRITE_COUNT=32; POSTED_BYPASS=1}
+```
+
 ### 双向持续写入
 
 `WRITE_COUNT` 让两端同时连续发出指定笔数的整包写入，每笔长度为 `PAYLOAD` 字节。接收侧的应用每 7 拍暂停 2 拍。按方向、包序号和包内 DW 序号生成数据，逐笔核对地址、长度、字节使能、顺序及全部内容。计时从本地应用的第一次请求握手算到远端内存接收最后一笔写入。两个时刻之差为下表周期数，包含首包延迟。最后另等两个方向的待确认列表和接收队列排空。

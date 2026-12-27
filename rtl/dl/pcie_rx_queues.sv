@@ -2,7 +2,8 @@
 // Posted packets must retire. Newer Posted traffic can pass a blocked NP
 // without making the older NP wait for the newer Posted traffic.
 module pcie_rx_queues #(
-    parameter int TLP_W=1184, NT=1, DEPTH=8, CPL_DEPTH=32, POST_CFG_W=1
+    parameter int TLP_W=1184, NT=1, DEPTH=8, CPL_DEPTH=32, POST_CFG_W=1,
+    parameter bit ROOT_PORT=0
 ) (
     input  logic clk, rst_n, link_up,
     input  logic [NT-1:0] accept,
@@ -15,7 +16,7 @@ module pcie_rx_queues #(
     output logic [3*TLP_W-1:0] data,
     output logic [32:0] dwords,
     output logic [26:0] returned,
-    output logic overflow, malformed_tlp
+    output logic old_post, posted_full, overflow, malformed_tlp
 );
     import pcie_dl_pkg::*;
     localparam int PA=$clog2(DEPTH);
@@ -38,23 +39,40 @@ module pcie_rx_queues #(
     wire [PA:0] posted_level;
     assign overflow=link_up && |full;
     for (genvar c=0;c<3;c++) begin : queue
-        localparam int N=c==COMPLETION ? CPL_DEPTH : DEPTH;
+        // One extra RP slot permits another link to start even if
+        // every previously advertised Posted header is still in use.
+        localparam bit KEEP=ROOT_PORT && c==POSTED;
+        localparam int N=c==COMPLETION ? CPL_DEPTH : DEPTH+int'(KEEP);
         localparam int A=$clog2(N);
+        function automatic logic [A-1:0] advance(input logic [A-1:0] ptr, input logic [A:0] step);
+            logic [A:0] sum;
+            sum=ptr+step;
+            return A'(KEEP && sum>=(A+1)'(N) ? sum-(A+1)'(N) : sum);
+        endfunction
+        wire live=link_up || KEEP;
         logic [A:0] count;
         logic [A-1:0] read_ptr, write_ptr;
         localparam int WORD=TLP_W+11+(c==POSTED ? POST_CFG_W : 0);
         logic [WORD-1:0] mem[0:N-1];
         logic [PA:0] prior[0:N-1];
         // Only Posted slots carry the routing policy in their high bits.
-        if (c==POSTED) begin
-            assign posted_level=count;
+        if (c==POSTED) begin : posted
+            logic [PA:0] prior_link;
+            assign posted_level=(PA+1)'(count);
+            assign posted_full=KEEP && count==(A+1)'(N);
+            assign old_post=KEEP && (link_up ? prior_link!=0 : count!=0);
+            always_ff @(posedge clk) begin
+                if (!rst_n) prior_link<=0;
+                else if (!link_up) prior_link<=posted_level-pop[POSTED];
+                else if (pop[POSTED] && old_post) prior_link<=prior_link-1'b1;
+            end
             assign rx_posted_cfg=mem[read_ptr][WORD-1:TLP_W+11];
         end
         wire [NT-1:0] offered;
         wire [A:0] space=(A+1)'(N)-count+pop[c];
         wire [A:0] added=(A+1)'($countones(pushes[c]));
         assign full[c]=|(offered & ~pushes[c]);
-        assign valid[c]=link_up && count!=0 && (c==POSTED || prior[read_ptr]==0);
+        assign valid[c]=live && count!=0 && (c==POSTED || prior[read_ptr]==0);
         assign {dwords[c*11+:11],data[c*TLP_W+:TLP_W]}=mem[read_ptr][TLP_W+10:0];
         assign returned[9*c+:9]=data_credits(data[c*TLP_W+:32]);
         wire [A-1:0] dest[0:NT-1];
@@ -62,17 +80,17 @@ module pcie_rx_queues #(
             // Preserve wire order through the last vacant slot, including
             // a slot retired this cycle. Discard only the excess TLPs.
             wire [31:0] rank=$countones(offered & NT'((1<<i)-1));
-            assign offered[i]=accept[i] && category[i]==c;
+            assign offered[i]=link_up && accept[i] && category[i]==c;
             assign pushes[c][i]=offered[i] && rank<32'(space);
-            assign dest[i]=write_ptr+A'(rank);
+            assign dest[i]=advance(write_ptr,(A+1)'(rank));
         end
         always_ff @(posedge clk) begin
-            if (!rst_n || !link_up) begin
+            if (!rst_n || !live) begin
                 count<=0; read_ptr<=0; write_ptr<=0;
             end else begin
                 count<=count+added-pop[c];
-                if (pop[c]) read_ptr<=read_ptr+1'b1;
-                write_ptr<=write_ptr+A'(added);
+                if (pop[c]) read_ptr<=advance(read_ptr,1);
+                write_ptr<=advance(write_ptr,added);
                 if (c!=POSTED && pop[POSTED])
                     for (int j=0;j<N;j++)
                         if (prior[j]!=0) prior[j]<=prior[j]-1'b1;

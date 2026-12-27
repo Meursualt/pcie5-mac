@@ -1,6 +1,7 @@
 module pcie_dl #(
     parameter int LANES=4, PIPE_WIDTH=32, MAX_PAYLOAD=128,
     parameter int RETRY_DEPTH=16, RX_DEPTH=8, CPL_DEPTH=32, POST_CFG_W=1,
+    parameter bit ROOT_PORT=0,
     localparam int TLP_W=8*(MAX_PAYLOAD+20), BYTES=LANES*PIPE_WIDTH/8
 ) (
     input  logic clk, rst_n, link_up, in_l0, capture_data,
@@ -23,6 +24,7 @@ module pcie_dl #(
     output logic [2:0] tx_ready,
     input  logic [POST_CFG_W-1:0] posted_cfg,
     output logic [POST_CFG_W-1:0] rx_posted_cfg,
+    output logic old_post,
     output logic [2:0] rx_tlp_valid,
     output logic [3*TLP_W-1:0] rx_tlp,
     output logic [32:0] rx_dwords,
@@ -50,6 +52,7 @@ module pcie_dl #(
     wire [31:0] ack_dllp, fc_dllp, lcrc;
     wire [2:0] credit_ok;
     wire [26:0] costs, returned;
+    wire posted_full;
     wire [TLP_W-1:0] packet;
     wire [10:0] length;
     wire [11:0] seq;
@@ -135,13 +138,13 @@ module pcie_dl #(
         .clk,.rst_n,.link_up(dl_up),.receiver_error((rx_error && receiving) || interrupted_tlp),.ack_grant,
         .valid(tv),.corrupt(bad),.seq(numbers),.accept,.ack_valid,.bad_tlp,.duplicate,.ack_dllp);
     pcie_rx_queues #(.TLP_W(TLP_W),.NT(NT),.DEPTH(RX_DEPTH),.CPL_DEPTH(CPL_DEPTH),
-        .POST_CFG_W(POST_CFG_W)) store(
-        .clk,.rst_n,.link_up(dl_up),.accept,.packets,.sizes,.posted_cfg,.rx_posted_cfg,
+        .POST_CFG_W(POST_CFG_W),.ROOT_PORT(ROOT_PORT)) store(
+        .clk,.rst_n,.link_up(dl_up),.accept,.packets,.sizes,.posted_cfg,.rx_posted_cfg,.old_post,.posted_full,
         .valid(rx_tlp_valid),
         .ready(rx_ready),.data(rx_tlp),.dwords(rx_dwords),.returned,.overflow,.malformed_tlp);
     pcie_flow #(.MAX_PAYLOAD(MAX_PAYLOAD),.RX_DEPTH(RX_DEPTH),.ND(ND)) flow(
         .clk,.rst_n,.link_up,.in_l0,.feature_enable,.extended_sync,.pclk_rate,.mps,
-        .dllp_valid(dv),.dllp(dllps),.received_tlp(|tv),.consume(tx_ready),
+        .old_post,.posted_full,.dllp_valid(dv),.dllp(dllps),.received_tlp(|tv),.consume(tx_ready),
         .released(rx_tlp_valid & rx_ready),.costs,.returned,.grant(fc_grant),
         .credit_ok,.valid(fc_valid),.dl_up,.dl_active,.scaled,.feature_valid,.remote_features,
         .fc_error,.have_fc,.packet(fc_dllp));

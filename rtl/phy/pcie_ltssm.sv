@@ -312,8 +312,21 @@ module pcie_ltssm #(
     wire directed_change=ROOT_PORT && retrain && fastest_seen>1 && target_speed!=gen;
     wire [2:0] step_up=gen<3 ? 3 : gen+1'b1;
     wire need_lower=gen>capped && capped>=3 && !eq_done[capped-3];
-    wire [2:0] goal=need_lower ? 1 : bypass && !disable_bypass && capped==5 ? 5 :
+    wire [2:0] desired=need_lower ? 1 : bypass && !disable_bypass && capped==5 ? 5 :
                     (capped>step_up && gen<5) ? step_up : capped;
+    // Section 6.11. A directed retrain must still set speed_change.
+    // Freeze the lower offer for that exchange if an ordinary upgrade
+    // failed. Changes needed for equalization are exempt (4.2.3).
+    logic [2:0] attempted;
+    logic [29:0] retry_time;
+    logic [2:0] retry_cap;
+    // Include every rate on the selected path. A cached Gen5 setup
+    // may coexist with untrained Gen3 and Gen4 after bypass.
+    wire [4:0] steps=rate_mask(capped) & ~(rate_mask(desired)>>1);
+    wire for_eq=|(steps[4:2] & ~eq_done) || (capped>=3 && (retrain || directed_steps) && force_eq);
+    wire rate_limited=ROOT_PORT && retry_time>30'(step_time) && desired>gen &&
+                      desired>retry_cap && !for_eq;
+    wire [2:0] goal=rate_limited ? gen : desired;
     // Polling and initial lane numbering announce every supported speed.
     // Freeze the selected mask through each TS2 and Recovery exchange.
     wire apply_cap=state==CFG_COMPLETE || state==RC_LOCK || state==RC_CONFIG || in_eq;
@@ -367,7 +380,7 @@ module pcie_ltssm #(
     // upstream component waits for the first downstream DLLP (4.2.3).
     wire initial_eq=initial_speed && !retry_blocked && capped>=3 && gen!=capped;
     assign hold_dllp=ROOT_PORT ? initial_eq : initial_speed && best_gen>=3;
-    wire role_speed=ROOT_PORT && !retry_blocked && (dl_active || initial_eq) &&
+    wire role_speed=ROOT_PORT && !retry_blocked && !rate_limited && (dl_active || initial_eq) &&
                     capped!=gen && best_gen>1 && (initial_speed || directed_steps || !auto_speed_disable);
     assign preset_exchange=speed_change && proposed_gen>=3 &&
         (!eq_done[proposed_gen-3] || pending_redo);
@@ -919,6 +932,29 @@ module pcie_ltssm #(
                     if ((state==RC_EIOS || state==PM_EXIT || state==PM_EIOS) && got_eios) idle_seen<=1;
                     trained<=trained | idle_cfg;
                 end
+            end
+        end
+    end
+
+    // Start on return to L0, counting quarter-nanoseconds through
+    // later Recovery visits. A new peer offer can lift the cap early.
+    always_ff @(posedge clk) begin
+        if (!rst_n || next==DET_QUIET) begin
+            attempted<=0; retry_time<=0; retry_cap<=MAX_GEN[2:0];
+        end else begin
+            if (next==L0) attempted<=0;
+            else if (state==L0 && next==RC_EXIT)
+                attempted<=(role_speed || directed_change) && goal>gen && !for_eq ? goal : 0;
+            // A lower negotiated rate can itself fail before reaching L0.
+            else if (state!=RC_EIOS && next==RC_EIOS && fallback && gen>stable_gen && gen<attempted)
+                attempted<=gen;
+            if (next==L0 && gen<attempted) begin
+                retry_time<=30'd800000000;
+                retry_cap<=attempted-1'b1;
+            end else if (retry_time!=0) begin
+                retry_time<=retry_time>30'(step_time) ? retry_time-30'(step_time) : 0;
+                if ((state==RC_LOCK || state==RC_CONFIG) && |fresh_ts && common>retry_cap)
+                    retry_cap<=common;
             end
         end
     end

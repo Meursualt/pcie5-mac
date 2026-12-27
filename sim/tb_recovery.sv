@@ -1,8 +1,9 @@
 // A training partner that can withdraw a speed, withhold idle, or
 // acknowledge a directed Hot Reset. Uses the real LTSSM timeout counters.
-module tb_recovery #(parameter bit TIMING=0, TAIL=0, POWER=0, HISTORY=0);
+module tb_recovery #(parameter bit TIMING=0, TAIL=0, POWER=0, HISTORY=0, parameter int RETRY=0);
     import pcie_pkg::*;
     bit clk, rst_n, retrain, dl_active, hot_reset, idle_ok=1, pause_grant, acknowledge;
+    bit disable_bypass=1, force_eq;
     bit [2:0] target_speed=1, gen=1;
     bit [4:0] offered=7;
     bit peer_change, peer_auto, abort_cfg, recovery_req;
@@ -25,7 +26,10 @@ module tb_recovery #(parameter bit TIMING=0, TAIL=0, POWER=0, HISTORY=0);
     wire train=tx_enable && state!=L0 && state!=RC_IDLE && state!=CFG_IDLE &&
                state!=PM_EXIT && state!=PM_EIOS &&
                !drop && !(mute_cfg && state==RC_CONFIG);
-    wire [7:0] peer_control=state==HOT_RESET && acknowledge ? 8'h01 : 8'h00;
+    bit [8:0] idle_phase;
+    always @(posedge clk) idle_phase<=!in_l0 || idle_phase==319 ? 0 : idle_phase+1'b1;
+    wire skip=RETRY!=0 && in_l0 && idle_phase==319;
+    wire [7:0] peer_control=state==HOT_RESET && acknowledge ? 8'h01 : !disable_bypass ? 8'h40 : 0;
     wire [7:0] peer_rates={rates[7] || peer_change,peer_auto,offered,1'b0};
     wire [1:0] ec=state==EQ1 ? 1 : state==EQ2 || state==EQ3 ? 3 : 0;
     wire [79:0] ts={30'b0,ec,peer_control,peer_rates,32'h0};
@@ -47,18 +51,18 @@ module tb_recovery #(parameter bit TIMING=0, TAIL=0, POWER=0, HISTORY=0);
     end
     pcie_ltssm #(.LANES(1),.ROOT_PORT(1)) dut(
         .clk,.rst_n,.enable(1'b1),.target_speed,.retrain,.link_disable(1'b0),.hot_reset,
-        .dl_active,.recovery_req,.bw_event,.disable_bypass(1'b1),.auto_speed_disable(1'b0),
-        .extended_sync(1'b0),.force_eq(1'b0),.select_deemphasis(1'b0),
+        .dl_active,.recovery_req,.bw_event,.disable_bypass,.auto_speed_disable(RETRY!=0),
+        .extended_sync(1'b0),.force_eq,.select_deemphasis(1'b0),
         .enter_compliance(1'b0),.modified_compliance(1'b0),.compliance_sos(1'b0),
         .compliance_preset(4'd0),.tx_margin(3'd0),.loop_end(1'b0),
         .enter_sleep,.enter_l2,.wake_link,.target_power,.pclk_stop_ok,
         .pclk_rate,.gen,.pipe_ready(1'b1),.detect_done(detect),.detected(1'b1),
         .rx_elec_idle((state==pcie_pkg::RC_WAIT && gen==1) || state==pcie_pkg::L1_IDLE ||
                       state==pcie_pkg::L2_IDLE),.rx_valid(1'b1),
-        .os_valid(train || drop || inject_exit || inject_ts || peer_idle),.disable_pair(1'b0),.inverted(1'b0),.ts2,
+        .os_valid(train || drop || skip || inject_exit || inject_ts || peer_idle),.disable_pair(1'b0),.inverted(1'b0),.ts2,
         .link_pad(both),.lane_pad,
         .os_tail(first_pair || (peer_idle && enter_l2) ? pcie_pkg::OS_EIOS : pcie_pkg::OS_DATA),
-        .os_kind(inject_exit ? pcie_pkg::OS_EIEOS :
+        .os_kind(skip ? pcie_pkg::OS_SKP : inject_exit ? pcie_pkg::OS_EIEOS :
             peer_idle && enter_l2 ? pcie_pkg::OS_SKP : drop || peer_idle ? pcie_pkg::OS_EIOS :
             ts2 ? pcie_pkg::OS_TS2 : pcie_pkg::OS_TS1),
         .run(train && !first_pair ? 4'd8 : 4'd0),.idles(idle_ok ? 4'd8 : 4'd0),.last_ts(ts),
@@ -128,7 +132,115 @@ module tb_recovery #(parameter bit TIMING=0, TAIL=0, POWER=0, HISTORY=0);
                 $fatal(1,"wrong power exit");
         end
     endtask
+    // Independent wall clock for a wait spanning two PIPE rates.
+    bit count_window;
+    longint elapsed_ns;
+    always @(posedge clk) if (count_window)
+        elapsed_ns<=elapsed_ns+(gen==1 ? 16 : 8);
+    task automatic speed_retry;
+        int clocks, prior_changes;
+        if (RETRY==5) begin
+            target_speed=5; offered=31; disable_bypass=0; pause_grant=1;
+            repeat(3) @(negedge clk); rst_n=1;
+            wait(in_l0 && gen==5); @(negedge clk);
+            if (dut.eq_done!=4) $fatal(1,"expected direct Gen5");
+            disable_bypass=1;
+        end else restart();
+        dl_active=1;
+        if (RETRY==6 || RETRY>=8) begin
+            target_speed=3; train_again(); wait(in_l0 && gen==3); @(negedge clk);
+        end
+        if (gen!=1) begin
+            target_speed=1; train_again(); wait(in_l0 && gen==1); @(negedge clk);
+        end
+        target_speed=RETRY>=9 ? 3 : 2;
+        train_again();
+        if (!rates[7] || rates[5:1]!=rate_mask(target_speed)) $fatal(1,"missing speed attempt");
+        if (RETRY>=10) begin
+            // Requested Gen3, negotiated Gen2. Compare a successful
+            // change with loss of TS2 on the new link.
+            wait(state==RC_CONFIG); offered=3;
+            if (RETRY==11) begin
+                wait(in_l0); @(negedge clk);
+                if (gen!=2 || !link_up) $fatal(1,"negotiated Gen2 failed");
+                train_again();
+                if (!rates[7] || rates[5:1]!=3) $fatal(1,"expected Gen2 cap");
+                offered=7; wait(in_l0); @(negedge clk);
+                if (gen!=2) $fatal(1,"unsafe change of current speed offer");
+                train_again(); wait(in_l0); @(negedge clk);
+                if (gen!=3 || !link_up) $fatal(1,"did not unlock Gen3");
+                $display("PASS requested Gen3, retained negotiated Gen2 until new Gen3 offer");
+                $finish;
+            end
+        end
+        if (RETRY==7 || RETRY==10) begin
+            wait(state==RC_LOCK && gen==2); @(negedge clk); abort_cfg=1;
+            wait(state==RC_EIOS); @(negedge clk); abort_cfg=0;
+        end else wait(state==RC_CONFIG);
+        offered=1;
+        wait(in_l0); @(negedge clk);
+        prior_changes=managed;
+        if (!link_up || gen!=1) $fatal(1,"did not retain Gen1");
+        if (RETRY==9) begin
+            count_window=1;
+            // A failed return to cached Gen3 still allows Gen2.
+            target_speed=2; offered=3; train_again();
+            wait(in_l0 && gen==2); @(negedge clk);
+            target_speed=3; train_again();
+            if (!rates[7] || rates[5:1]!=3) $fatal(1,"missing Gen3 wait at Gen2");
+            wait(in_l0); @(negedge clk);
+            if (gen!=2 || managed!=prior_changes+1) $fatal(1,"unexpected rate");
+            while (elapsed_ns<199999992) @(negedge clk);
+            if (elapsed_ns!=199999992) $fatal(1,"wrong clock boundary");
+            train_again(); count_window=0;
+            if (!rates[7] || rates[5:1]!=7) $fatal(1,"lost time across PCLK change");
+            offered=7; wait(in_l0); @(negedge clk);
+            if (gen!=3 || !link_up || managed!=prior_changes+2) $fatal(1,"Gen3 retry");
+            $display("PASS 200 ms across Gen1, Gen2 and Recovery, final Gen3");
+            $finish;
+        end
+        // A directed retrain still asserts speed_change (4.2.6.5).
+        // For a failed ordinary upgrade keep the offer below Gen2
+        // until 200 ms have elapsed or the partner offers Gen2 again.
+        clocks=RETRY==1 ? 2 : RETRY==2 ? 12500000 : RETRY==3 ? 12499999 : 8;
+        if (RETRY==4 || RETRY==6 || RETRY==8) target_speed=3;
+        if (RETRY==5) target_speed=5;
+        if (RETRY==10) target_speed=2;
+        force_eq=RETRY==8;
+        repeat(clocks-1) begin
+            @(negedge clk);
+            if (!in_l0 || !link_up) $fatal(1,"early autonomous retry");
+        end
+        train_again();
+        if (state!=RC_LOCK || !rates[7] ||
+            rates[5:1]!=((RETRY==4 || RETRY==5 || RETRY==8) ? 7 : RETRY==2 ? 3 : 1))
+            $fatal(1,"Gen2 retry at %0d clocks, offered %b",clocks,rates[5:1]);
+        force_eq=0;
+        if (RETRY==5) begin
+            offered=31; pause_grant=1;
+            for (int rate=3;rate<=5;rate++) begin
+                wait(in_l0); @(negedge clk);
+                if (gen!=rate || !link_up) $fatal(1,"intermediate rate Gen%0d",gen);
+                if (rate<5) wait(!in_l0);
+            end
+            if (dut.eq_done!=7 || managed!=prior_changes+3) $fatal(1,"missed intermediate EQ");
+        end else begin
+            if (RETRY!=3) offered=RETRY==4 || RETRY==8 ? 7 : 3;
+            wait(in_l0); @(negedge clk);
+            if (RETRY!=2 && RETRY!=4 && RETRY!=8) begin
+                if (gen!=1) $fatal(1,"changed offer during Recovery");
+                target_speed=2; train_again();
+                if (!rates[7] || rates[5:1]!=3) $fatal(1,"retry remained blocked");
+                offered=3;
+                wait(in_l0); @(negedge clk);
+            end
+            if (gen!=target_speed || !link_up || managed!=prior_changes+1 || autonomous)
+                $fatal(1,"directed retry result Gen%0d",gen);
+        end
+        $display("PASS speed retry %0d after %0d Gen1 clocks, final Gen%0d",RETRY,clocks,gen);
+    endtask
     initial begin
+        if (RETRY!=0) begin speed_retry(); $finish; end
         if (HISTORY) begin
             restart();
             train_again();
@@ -259,5 +371,5 @@ module tb_recovery #(parameter bit TIMING=0, TAIL=0, POWER=0, HISTORY=0);
         $display("PASS recovery: bounded idle retry, new speed mask, late directed EDS and Hot Reset");
         $finish;
     end
-    initial #12000000 $fatal(1,"timeout state=%0d gen=%0d",state,gen);
+    initial #(RETRY==9 ? 270000000 : RETRY==2 || RETRY==3 ? 140000000 : 12000000) $fatal(1,"timeout state=%0d gen=%0d",state,gen);
 endmodule

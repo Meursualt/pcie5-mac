@@ -2,12 +2,12 @@
 // The alternative x1 test starts at the post-descrambler boundary.
 module tb_peer #(
     parameter bit ROOT_PORT=0, PIPE=0, PRECODE=0, REVERSE=0, DYNAMIC=0, REJECT=0, PHASE1_ONLY=0,
-    parameter int LANES=1, TAGS=8
+    parameter int LANES=1, TAGS=8, PAYLOAD=512
 );
     timeunit 1ps;
     timeprecision 1ps;
     import pcie_pkg::*;
-    localparam int W=4096, T=W+160;
+    localparam int W=8*PAYLOAD, T=W+160;
     bit clk, rst_n;
     bit [3:0] offset;
     // Data and K flags share the command word with an application
@@ -150,7 +150,7 @@ module tb_peer #(
                     $fatal(1,"lane %0d taps=%h evaluations=%0d",J,bus.taps,bus.evaluations[trained_gen]);
             end
         end
-        pcie_controller #(.LANES(LANES),.MAX_PAYLOAD(512),.ROOT_PORT(ROOT_PORT),.TAGS(TAGS),
+        pcie_controller #(.LANES(LANES),.MAX_PAYLOAD(PAYLOAD),.ROOT_PORT(ROOT_PORT),.TAGS(TAGS),
             .DYNAMIC_PRESETS(DYNAMIC),.MIN_FOM(8'd160),.REQUEST_PRECODE(PRECODE),.ROOT_ID(16'h0008)) dut(
             .clk,.rst_n,.enable(1'b1),.wake(stimulus[164+36*LANES]),.pclk_stop_ok,.pclk_wake_req,
             .phy_status({LANES{phy_status}}),.rx_status({LANES{rx_status}}),
@@ -197,7 +197,7 @@ module tb_peer #(
         assign in_l0=rst_n;
         wire [pcie_tlp_pkg::POST_CFG_W-1:0] posted_cfg, rx_posted_cfg;
         wire old_post;
-        pcie_dl #(.POST_CFG_W(pcie_tlp_pkg::POST_CFG_W),.ROOT_PORT(ROOT_PORT),.LANES(1),.MAX_PAYLOAD(512),.CPL_DEPTH(64)) dl(
+        pcie_dl #(.POST_CFG_W(pcie_tlp_pkg::POST_CFG_W),.ROOT_PORT(ROOT_PORT),.LANES(1),.MAX_PAYLOAD(PAYLOAD),.CPL_DEPTH(64)) dl(
             .posted_cfg,.rx_posted_cfg,.old_post,
             .clk,.rst_n,.link_up(rst_n),.in_l0(rst_n),.capture_data(rst_n),
             .gen,.mps,.link_width(5'd1),.pclk_rate(5'(gen)-5'd1),.tx_k,
@@ -209,7 +209,7 @@ module tb_peer #(
             .block_tlp(1'b0),.ack_only(1'b0),.aspm_reject(1'b0),.outstanding,.recovery_req,
             .bad_tlp,.bad_dllp,.protocol_error,.fc_error,.overflow,.malformed_tlp,
             .replay_timeout,.replay_rollover,.framing_error);
-        pcie_tl #(.LANES(1),.MAX_PAYLOAD(512),.ROOT_PORT(ROOT_PORT),.ROOT_ID(16'h0008)) dut(
+        pcie_tl #(.LANES(1),.MAX_PAYLOAD(PAYLOAD),.ROOT_PORT(ROOT_PORT),.ROOT_ID(16'h0008)) dut(
             .posted_cfg,.rx_posted_cfg,.old_post,
             .clk,.rst_n,.tick_us(1'b0),.link_up(rst_n),.dl_up,.dl_active,.outstanding,.aspm_reject(1'b0),
             .state(pcie_pkg::L0),.gen,.link_width(5'd1),.tx_precode(1'b0),

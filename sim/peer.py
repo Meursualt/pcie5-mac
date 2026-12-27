@@ -56,7 +56,9 @@ class ShutdownMessage(Tlp):
 
 
 class Link:
-    def __init__(self, process, gen):
+    def __init__(self, process, gen, payload):
+        self.payload = payload
+        self.pd_scale = 4 if payload == 4096 else 1
         self.proc = process
         self.legacy = gen < 3
         self.offset = 0
@@ -69,9 +71,9 @@ class Link:
         self.results = deque()
         self.flags = 0
         self.timeouts, self.waiting_timeout = 0, False
-        self.limits = {D.UPDATE_FC_P: (8, 256), D.UPDATE_FC_NP: (8, 8)}
+        self.limits = {D.UPDATE_FC_P: (8, 8*payload//16), D.UPDATE_FC_NP: (8, 8)}
         self.expected = self.limits.copy()
-        self.grant = {D.UPDATE_FC_P: (1, 32), D.UPDATE_FC_NP: (1, 1)}
+        self.grant = {D.UPDATE_FC_P: (1, payload//16), D.UPDATE_FC_NP: (1, 1)}
 
     def exchange(self, word):
         self.proc.stdin.write(f"{word:x}\n")
@@ -111,7 +113,7 @@ class Link:
             assert not keys
             control = self.buf[:2] == SDP
             count = 2 if control else (int.from_bytes(self.buf[:2], "little") >> 4) & 2047
-            assert control or 5 <= count <= 135, self.buf.hex()
+            assert control or 5 <= count <= self.payload//4+7, self.buf.hex()
             if len(self.buf) < count * 4:
                 return
             body = self.buf[2:] if control else self.buf[4:-4]
@@ -119,8 +121,7 @@ class Link:
         if control:
             d = Dllp.unpack_crc(body)
             if d.type in self.limits:
-                assert (d.vc, d.hdr_scale, d.data_scale) == (0, 1, 1)
-                returned = d.hdr_fc, d.data_fc
+                returned = self.credit_limit(d, d.type == D.UPDATE_FC_P)
                 for old, new, bound in zip(self.limits[d.type], returned, self.expected[d.type]):
                     assert old <= new <= bound, d
                 self.limits[d.type] = returned
@@ -157,6 +158,11 @@ class Link:
             self.tick()
         raise TimeoutError(f"Port stalled, flags={self.flags:x}, last DLLP={self.dllps[-1:]}")
 
+    def credit_limit(self, d, posted):
+        scale = self.pd_scale if posted else 1
+        assert (d.vc, d.hdr_scale, d.data_scale) == (0, 1, 2 if scale == 4 else 1), d
+        return d.hdr_fc, d.data_fc*scale
+
     def initialize(self, initiate=False):
         feature = Dllp()
         feature.type, feature.feature_support = D.DATA_LINK_FEATURE, 1
@@ -179,10 +185,9 @@ class Link:
                 d.hdr_fc, d.data_fc = (*self.grant.values(), (0, 0))[index]
                 self.control(d)
             self.until(lambda: any(d.type == kinds[-1] for d in self.dllps))
-            for kind, expected in zip(kinds, ((8, 256), (8, 8), (0, 0))):
+            for kind, expected in zip(kinds, (*self.limits.values(), (0, 0))):
                 d = next(d for d in self.dllps if d.type == kind)
-                assert (d.vc, d.hdr_scale, d.data_scale) == (0, 1, 1), d
-                assert (d.hdr_fc, d.data_fc) == expected, d
+                assert self.credit_limit(d, kind == kinds[0]) == expected, d
         self.until(lambda: self.flags & 1)
 
     def charge(self, packet):
@@ -265,7 +270,8 @@ class Link:
         actual = self.results.popleft()
         header = ((address & 0xffff) << 48 | last << 43 | int(status) << 40 |
                   words << 24 | count << 8 | lower)
-        assert actual == (header << 4096 | data), f"response for {address:#x}, header {actual >> 4096:016x}"
+        width = self.payload*8
+        assert actual == (header << width | data), f"response for {address:#x}, header {actual >> width:016x}"
 
 
 class Gen1Codec:
@@ -303,8 +309,8 @@ class PipeLink(Link):
     IDLE = 1 << 160
     BURST = 96
 
-    def __init__(self, proc, gen):
-        super().__init__(proc, gen)
+    def __init__(self, proc, gen, payload):
+        super().__init__(proc, gen, payload)
         self.target, self.goal, self.speed = gen, gen, 1
         self.tx, self.rx = Gen1Codec(), Gen1Codec()
         self.partial_ts = bytearray()
@@ -1291,12 +1297,18 @@ class PipeLink(Link):
         seq, first = self.tlps.popleft()
         assert seq == self.dut_seq and first.fmt_type == T.CPL_DATA and first.data == write.data
         assert first.tag == read.tag and first.status == CplStatus.SC
+        replay, low, high = self.wait_replay(seq, first, extended)
+        print(f"PIPE timing: ACK {latency}/{limit}, replay {replay} in [{low}, {high}] symbol times")
+
+    def wait_replay(self, seq, first, extended):
         end = self.tlp_end
+        prior = self.timeouts
+        span = (len(first.pack())+7)//self.lanes+1
         low, high = (80000, 100000) if extended else (24000, 31000)
         self.waiting_timeout = True
         duplicate = False
         refresh = end
-        while not self.tlps and self.time-end <= high+64:
+        while not self.tlps and self.time-end <= high+span+64:
             if not duplicate and self.time-end >= low//2:
                 # An ACK which makes no progress must leave the timer running.
                 self.control(Dllp.create_ack((seq-1) % 4096))
@@ -1312,13 +1324,70 @@ class PipeLink(Link):
             else:
                 self.tick()
         self.waiting_timeout = False
-        assert self.tlps and self.timeouts == 1
+        assert self.tlps and self.timeouts == prior+1
         replay = self.tlp_start-end
         if replay > high:
             high = self.delay_limit(end, high)
         assert low <= replay <= high, (replay, low, high)
         assert self.receive().pack() == first.pack()
-        print(f"PIPE timing: ACK {latency}/{limit}, replay {replay} in [{low}, {high}] symbol times")
+        return replay, low, high
+
+    def overlap(self):
+        base = self.memory_window()
+        if self.root:
+            self.tick(1 << 41 | command(0, 0x68, 0x58b0))
+        else:
+            self.cfg(0x68, 0x58b0)
+        image = bytearray((i*23+(i>>8)*17) % 256 for i in range(4096))
+        write, read = Tlp(), Tlp()
+        write.fmt_type, read.fmt_type = ((T.MEM_WRITE, T.MEM_READ) if self.root else
+                                         (T.MEM_WRITE_64, T.MEM_READ_64))
+        write.requester_id = read.requester_id = EP if self.root else ROOT
+        write.set_addr_be_data(base, image)
+        self.request(write)
+        self.until(lambda: self.limits == self.expected)
+        assert self.writes == 1 and self.limits[D.UPDATE_FC_P] == (9, 2304)
+        # Each two-byte write crosses a DW boundary but consumes one PD
+        # credit. The advertised limit can move only on the fourth return.
+        for i in range(4):
+            address = 1024*i+3
+            image[address:address+2] = bytes((0x60+i, 0xee-i))
+            write.set_addr_be_data(base+address, image[address:address+2])
+            self.request(write)
+            self.until(lambda: self.limits[D.UPDATE_FC_P][0] == 10+i)
+            assert self.limits[D.UPDATE_FC_P][1] == (2308 if i == 3 else 2304)
+        assert self.writes == 5 and self.limits == self.expected
+
+        def completion(size):
+            self.until(lambda: self.tlps)
+            seq, reply = self.tlps.popleft()
+            assert seq == self.dut_seq and reply.fmt_type == T.CPL_DATA and reply.status == CplStatus.SC
+            assert reply.requester_id == read.requester_id and reply.completer_id == (ROOT if self.root else EP)
+            assert (reply.tag, reply.tc, reply.byte_count, reply.lower_address) == (read.tag, read.tc, size, 0)
+            assert reply.data == image[:size]
+            return seq, reply
+
+        for tc, threshold in ((3, 128), (7, 2048)):
+            # Withhold A's ACK until B is visibly on the wire.
+            read.tag, read.tc = 0x10f, tc
+            read.set_addr_be(base, 4)
+            self.request(read)
+            old, _ = completion(4)
+            self.dut_seq = (old+1) % 4096
+            read.tag = 0x210
+            read.set_addr_be(base, 4096)
+            self.charge(read)
+            self.send(frame(read.pack(), self.seq, self.legacy))
+            self.seq = (self.seq+1) % 4096
+            self.until(lambda: len(self.buf) >= threshold)
+            self.control(Dllp.create_ack(old))
+            ack_end = self.peer_end
+            seq, first = completion(4096)
+            assert self.tlp_start < ack_end < self.tlp_end
+            lead = self.tlp_end-ack_end
+            replay, _, _ = self.wait_replay(seq, first, False)
+            self.until(lambda: self.ack_seq == self.seq-1 and self.limits == self.expected)
+            print(f"PIPE 4 KiB: ACK {lead} symbols before tail, replay after {replay}, PD scale {self.pd_scale}")
 
     def burst(self):
         # Spend all eight posted headers in consecutive frames. An extra
@@ -2055,8 +2124,8 @@ if __name__ == "__main__":
     modes.add_argument("--retimers", action="store_true", help="Qualify Retimer presence at the Endpoint")
     modes.add_argument("--reads", action="store_true", help="32 outstanding reads with stalled response delivery")
     modes.add_argument("--page", action="store_true", help="Full-page read, in-flight NAK and masked write")
-    modes.add_argument("--timing", choices=("normal", "extended"),
-                        help="Measure ACK and replay delay at the PIPE boundary")
+    modes.add_argument("--timing", choices=("normal", "extended", "overlap"),
+                        help="Measure replay at PIPE, optionally acknowledging an older TLP during a 4 KiB Completion")
     modes.add_argument("--traffic", action="store_true", help="Concurrent writes and cumulative ACK deadlines")
     modes.add_argument("--margin", action="store_true", help="Lane margining commands, status and Control SKP")
     modes.add_argument("--power", action="store_true", help="PCI-PM D3hot, L1 wake and L2/L3 Ready")
@@ -2077,6 +2146,7 @@ if __name__ == "__main__":
     if args.rcb_128 and (not args.reads or args.root_port):
         parser.error("--rcb-128 requires --reads on an Endpoint")
     tags = 32 if args.reads else 8
+    payload = 4096 if args.timing == "overlap" else 512
     if (args.invert or args.poll_variation or args.delay_idle or args.lanes > 1) and not args.pipe:
         parser.error("--invert, --poll-variation, --delay-idle and multiple lanes require --pipe")
     if args.reverse and (args.root_port or not args.pipe or args.lanes == 1):
@@ -2111,25 +2181,25 @@ if __name__ == "__main__":
     if os.name == "nt":
         subprocess.run(["pwsh", "-NoProfile", "-Command",
                         f"./sim/run.ps1 peer -CompileOnly -Parameters @{{ROOT_PORT={root}; PIPE={pipe}; "
-                        f"PRECODE={pre_rx}; LANES={lanes}; TAGS={tags}; REVERSE={reverse}; "
+                        f"PRECODE={pre_rx}; LANES={lanes}; TAGS={tags}; REVERSE={reverse}; PAYLOAD={payload}; "
                         f"DYNAMIC={int(args.dynamic)}; REJECT={int(args.reject)}; "
                         f"PHASE1_ONLY={int(args.phase1_only)}}}"], check=True)
     else:
         Path("build").mkdir(exist_ok=True)
         subprocess.run(["iverilog", "-g2012", "-s", "tb_peer", f"-Ptb_peer.ROOT_PORT={root}",
                         f"-Ptb_peer.PIPE={pipe}", f"-Ptb_peer.PRECODE={pre_rx}",
-                        f"-Ptb_peer.DYNAMIC={int(args.dynamic)}", f"-Ptb_peer.TAGS={tags}",
+                        f"-Ptb_peer.DYNAMIC={int(args.dynamic)}", f"-Ptb_peer.TAGS={tags}", f"-Ptb_peer.PAYLOAD={payload}",
                         f"-Ptb_peer.REJECT={int(args.reject)}", f"-Ptb_peer.PHASE1_ONLY={int(args.phase1_only)}",
                         f"-Ptb_peer.LANES={lanes}", f"-Ptb_peer.REVERSE={reverse}", "-o", "build/tb_peer.vvp",
                         "-f", "rtl/files.f", "sim/pipe_sideband.sv", "sim/tb_peer.sv"], check=True)
     with subprocess.Popen(["vvp", "-i", "build/tb_peer.vvp", f"+gen={gen}"], text=True,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
-        timeout = 2700 if args.idle_timeout else 240 if args.margin or args.delay_idle else 60
+        timeout = 2700 if args.idle_timeout else 240 if args.margin or args.delay_idle or payload == 4096 else 60
         watchdog = Timer(timeout*lanes, proc.kill)
         watchdog.start()
         try:
             partner = Link if not pipe else PipeLink if gen < 3 else BlockLink
-            link = partner(proc, gen)
+            link = partner(proc, gen, payload)
             if pipe:
                 link.dynamic, link.reverse, link.retimers = args.dynamic, args.reverse, args.retimers
                 link.vary_precode, link.reject = args.vary_precode, args.reject
@@ -2148,7 +2218,9 @@ if __name__ == "__main__":
                 link.cross_skip()
             if pipe and gen == 2:
                 link.speed_change()
-            if args.margin:
+            if args.timing == "overlap":
+                link.overlap()
+            elif args.margin:
                 link.margining()
             elif args.reads:
                 link.reads(args.rcb_128)
@@ -2173,7 +2245,8 @@ if __name__ == "__main__":
             watchdog.cancel()
             if proc.poll() is None:
                 proc.kill()
-    summary = ("configuration and per-lane margining" if args.margin else
+    summary = ("4 KiB Completion overlap and replay" if args.timing == "overlap" else
+               "configuration and per-lane margining" if args.margin else
                "32 Tags, response backpressure, split Completions and Tag reuse" if args.reads else
                "page read replay, byte enables and split Completions" if args.page else
                "continuous writes, readback and ACK latency" if args.traffic else

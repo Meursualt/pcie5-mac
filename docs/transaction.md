@@ -98,6 +98,12 @@ RP 的 Root Status 保存当前和下一条 PME 的请求者 ID。依据 Base 5.
 
 RP 的 Bridge Control 位于配置偏移 03Eh。bit 0 控制 Secondary Status 中的主设备数据奇偶错误记录，bit 1 控制接收错误消息向上转发，bit 2 控制低 64 KiB 中的 ISA I/O 地址例外。错误报告依次经过转发控制、Device Control 与 Command 的报告使能，以及 Root Control 的系统错误使能。本地检测的错误直接进入报告使能判断。门控和状态记录按 Base 5.0 图 6-3、§6.2.8 和 §7.5.1 实现。
 
+## DMA 写与 MSI 共用发送队列
+
+在 EP 上，DMA 写与 MSI 都使用 Posted 额度。两路都在申请发送时，控制器先完成已选中的包。若两路从空闲时同时申请，先发送 DMA 写。此后每次握手把下一次机会交给另一方。上层分别按 `req_valid && req_ready`、`irq_valid && irq_ready` 统计已接纳的写和中断。用于通知 DMA 完成的中断应在相关写请求全部握手后提交。协议消息仍优先处理。
+
+`tb_tl` 先暂停发送，依次提交 DMA 写和 MSI，再交替开放和暂停发送。40 拍内完成 12 对 DMA 写与中断，检查等待期间包的选择和数据。独立参考端在耗尽 Posted 额度后，分别放行 16 笔 DMA 写与 16 笔 MSI，并在每次放行时核对线上内容。
+
 ## 错误上报
 
 当前配置使用基础错误报告，未声明 AER。按 Base 5.0 §6.2.3.2.4 与图 6-2，Advisory Non-Fatal 在判断 AER 为否后结束。因此针对 Non-Posted 的 UR、CA 与意外完成包不会产生 ERR_COR 或更新 Device Status。表 7-21 对 UR 状态给出了通用描述，本实现按图 6-2 的专门分支处理。常规 PCI Status / Secondary Status 独立记录目标中止、主设备中止和奇偶错误。Posted UR 仍记录并按报告使能发送消息。

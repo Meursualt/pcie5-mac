@@ -173,8 +173,15 @@ module pcie_tl #(
     wire [127:0] msi_header=request_header(MWR,msi_address,0,bdf,0,0,1,4'hf,0);
     wire [159:0] msi=msi_header[5] ? {16'h0,msi_data,msi_header} :
                      {32'h0,16'h0,msi_data,msi_header[95:0]};
-    wire can_irq=!ROOT_PORT && bus_master && msi_enable && dl_active && !send_msg && !stop_app;
+    // Keep the current Posted offer while stalled. After each transfer
+    // give the other source the next opportunity. Messages retain priority.
+    logic irq_turn;
+    wire can_irq=!ROOT_PORT && bus_master && msi_enable && dl_active && !send_msg && !stop_app &&
+                 (irq_turn || !rq_valid[0]);
     wire send_irq=can_irq && irq_valid;
+    always_ff @(posedge clk)
+        if (!rst_n || !dl_active || !tx_valid[0]) irq_turn<=0;
+        else if (!send_msg) irq_turn<=tx_ready[0] ? !send_irq : send_irq;
     assign irq_ready=can_irq && tx_ready[0];
     assign rq_ready={tx_ready[1],tx_ready[0] && !send_irq && !send_msg};
     assign tx_valid[0]=send_msg || send_irq || rq_valid[0];

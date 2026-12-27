@@ -317,7 +317,7 @@ class PipeLink(Link):
         self.time = 0
         self.intervals = []
         self.adjacent = 0
-        self.offering = False
+        self.offering = self.irq_left = 0
         self.hold_read = self.stall = 0
         self.ack_times = None
 
@@ -358,14 +358,18 @@ class PipeLink(Link):
         packed = sum(value << (36*i) for i, value in enumerate(payload))
         if self.offering:
             word |= 1 << 33 | command(1, self.remote_base+4*self.offer, 0xd7000000+self.offer)
+        if self.irq_left:
+            word |= 1 << 32
         raw = self.exchange(word | packed << 164 | self.hold_read | self.stall)
+        if self.irq_left and self.flags & 2:
+            self.irq_left -= 1
         if self.hold_read and self.flags & 4:
             self.freed = len(self.results)
             assert not self.stall and self.freed >= 2, "accepted a read before two response slots were free"
             self.hold_read = 0
         if self.offering and self.flags & 4:
             self.offer += 1
-            self.offering = self.offer < self.BURST
+            self.offering -= 1
         if self.power_check:
             assert self.flags & 0x11 == 0x11, "Link or DL dropped during PCI-PM"
             assert not self.flags & (1 << 21) or (self.flags >> 17) & 15 == 3, "early PCLK stop"
@@ -720,7 +724,7 @@ class PipeLink(Link):
         self.intervals.clear()
         ends = []
         self.offer = 0
-        self.offering = True
+        self.offering = self.BURST
         consumed = 0
         updates = len(self.dllps)
         for _ in range(4096):
@@ -778,6 +782,34 @@ class PipeLink(Link):
             assert c.fmt_type == T.CPL_DATA and c.status == CplStatus.SC and c.byte_count == 128
             assert c.data == b"".join((0x9a000000+n).to_bytes(4, "little") for n in range(i, i+32))
         self.until(lambda: self.limits == self.expected)
+
+        if not self.root:
+            self.dma_and_msi(pkt)
+
+    def dma_and_msi(self, previous):
+        # All initial Posted credits have been used. Queue the DMA first,
+        # then contend for one recycled header and data unit at a time.
+        self.cfg(0x54, 0xfee01000)
+        self.cfg(0x58, 1)
+        self.cfg(0x5c, 0xa55a)
+        self.cfg(0x50, 0x10000)
+        self.offer, self.offering = 0, 16
+        for _ in range(8):
+            self.tick()
+            assert self.offer == 0 and not self.tlps
+        self.irq_left = 16
+        for i in range(32):
+            self.release(previous)
+            previous = self.receive()
+            msi = i % 2
+            assert previous.requester_id == EP and previous.length == 1 and previous.first_be == 15
+            assert previous.fmt_type == (T.MEM_WRITE_64 if msi else T.MEM_WRITE)
+            assert previous.address == (0x1_fee01000 if msi else self.remote_base+4*(i//2))
+            data = 0xa55a if msi else 0xd7000000+i//2
+            assert previous.data == data.to_bytes(4, "little")
+            assert self.offer == i//2+1 and self.irq_left == 16-(i+1)//2
+        self.until(lambda: self.limits == self.expected)
+        print("PIPE Posted: 16 DMA writes and 16 MSI writes interleaved with one credit at a time")
 
     def reads(self):
         # Reserve two Completion slots per request, using the maximum

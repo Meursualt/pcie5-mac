@@ -107,6 +107,30 @@ module tl_events #(parameter bit ROOT=0)(input logic clk,output logic done);
         config_access(4,0,32'h88100046);
         config_access(12'h068,1,32'h000f0000);
     endtask
+    task automatic dma_and_msi;
+        bit expect_msi;
+        int written, interrupts;
+        // A late interrupt must not displace an already offered write.
+        tx_ready=0; req_valid=1;
+        @(negedge clk); irq_valid=1;
+        for (int i=0; i<40; i++) begin
+            tx_ready[0]=i%5>=2;
+            #1;
+            if (tx_valid!=1 || req_error || req_ready!==(tx_ready[0] && !expect_msi) ||
+                irq_ready!==(tx_ready[0] && expect_msi) ||
+                address_of(tx_tlp[127:0])!==(expect_msi ? 64'hfee01000 : address) ||
+                tx_tlp[127:96]!==(expect_msi ? 32'h1234 : 32'hfeedface))
+                $fatal(1,"DMA and MSI arbitration cycle %0d ready=%b",i,{req_ready,irq_ready});
+            if (tx_ready[0]) begin
+                if (expect_msi) interrupts++; else written++;
+                expect_msi=!expect_msi;
+            end
+            @(negedge clk);
+            address=64'h10000+4*written;
+        end
+        req_valid=0; irq_valid=0; tx_ready=7;
+        if (interrupts!=12 || written!=12) $fatal(1,"unfair Posted service");
+    endtask
     task automatic rp_errors;
         logic [127:0] sent;
         config_access(12'h018,1,32'h00010100);
@@ -274,6 +298,7 @@ module tl_events #(parameter bit ROOT=0)(input logic clk,output logic done);
             config_access(12'h054,1,32'hfee01000);
             config_access(12'h05c,1,32'h1234);
             config_access(12'h050,1,32'h10000);
+            dma_and_msi();
             irq_valid=1; #1;
             if (!irq_ready || !tx_valid[0] || tx_tlp[127:96]!=32'h1234 ||
                 address_of(tx_tlp[127:0])!=64'hfee01000) $fatal(1,"MSI format");

@@ -143,6 +143,11 @@ module tb_loopback #(parameter int G=3, N=1, TEST_LANE=0,
         repeat(NOISE ? 100 : 12) @(negedge clk);
         if (G>1) begin
             eios(0,0); eios(0,0); eios(1,0);
+            if (G==2) begin
+                // A stray COM must not consume the start of the next EIOS.
+                word={COM,24'b0}; keys=4'b1000;
+                @(negedge clk);
+            end
             repeat(3) eios(0,0);
         end
         eios(0,1); inject=0;

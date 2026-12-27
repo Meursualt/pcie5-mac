@@ -35,6 +35,8 @@ module pcie_rx_framer #(
     } parse_t;
     parse_t q, d;
     assign receiving_tlp=q.mode==LEGACY_TLP || q.mode==TLP_BODY;
+    // Deskew retires either a data beat or an ordered-set marker.
+    wire unexpected_os=!legacy && os_boundary && !q.expect_os;
     logic [8*HIST-1:0] history;
     wire [8*(HIST+BYTES)-1:0] joined={data,history};
     wire [6:0] beat_bytes=7'(link_width*B);
@@ -91,10 +93,7 @@ module pcie_rx_framer #(
         byte_bias=q.count; boundary=q.mode==TOKEN ? 0 : q.count;
         header_due=q.mode==STP_HEADER ? (3'd1<<(q.count[1:0]-1'b1)) : 0;
         block_bytes=block_start ? 9'(link_width*16) : q.block_left;
-        if (!legacy && os_boundary) begin
-            if (!q.expect_os) malformed=1;
-            d.expect_os=0;
-        end else if (!legacy && block_start && valid && q.expect_os) begin
+        if (!legacy && block_start && q.expect_os) begin
             malformed=1; faults='1;
         end
         for (int j=0;j<STEPS;j++) begin
@@ -109,7 +108,9 @@ module pcie_rx_framer #(
             before_slot=byte_bias+13'(pos);
             body_bytes=before_slot+13'(index);
             // A token sets the next boundary independently of error reporting.
-            slot=valid && pos<beat_bytes;
+            // Qualify the result once at the register boundary. A gap
+            // must not run through every token decision in this beat.
+            slot=pos<beat_bytes;
             in_body=13'(pos)<boundary;
             is_stp=ch[3:0]==4'hf;
             is_sdp=ch==SDP_TOKEN[7:0];
@@ -241,15 +242,13 @@ module pcie_rx_framer #(
             end
         end
         tail=T'(t);
-        if (valid) begin
-            if (legacy) begin
-                d.mode=legacy_mode;
-                d.count=byte_bias+13'(beat_bytes);
-            end else begin
-                d.block_left=block_bytes-9'(beat_bytes);
-                d.mode=boundary>13'(beat_bytes) || (boundary==13'(beat_bytes) && block_mode==TLP_BODY) ? block_mode : TOKEN;
-                d.count=boundary-13'(beat_bytes);
-            end
+        if (legacy) begin
+            d.mode=legacy_mode;
+            d.count=byte_bias+13'(beat_bytes);
+        end else begin
+            d.block_left=block_bytes-9'(beat_bytes);
+            d.mode=boundary>13'(beat_bytes) || (boundary==13'(beat_bytes) && block_mode==TLP_BODY) ? block_mode : TOKEN;
+            d.count=boundary-13'(beat_bytes);
         end
         if (malformed) d.mode=DISCARD;
     end
@@ -315,18 +314,22 @@ module pcie_rx_framer #(
             framing_lane<=0; interrupted_tlp<=0;
         end else begin
             if (clear) q<='0;
-            else if (valid || os_boundary) q<=d;
+            else if (valid) q<=d;
+            else if (!legacy && os_boundary) begin
+                q.expect_os<=0;
+                if (unexpected_os) q.mode<=DISCARD;
+            end
             tlp_valid<=valid && !clear ? emit : 0;
             bad_tlp<=valid && !clear ? corrupt : 0;
             dllp_valid<=valid && !clear ? dl_emit : 0;
             bad_dllp<=valid && !clear && dl_error;
-            framing_error<=(valid || os_boundary) && !clear && malformed && q.mode!=DISCARD;
+            framing_error<=!clear && q.mode!=DISCARD && (unexpected_os || (valid && malformed));
             framing_lane<=valid && !clear && q.mode!=DISCARD ? faults : 0;
-            interrupted_tlp<=valid && !clear && interrupted;
+            interrupted_tlp<=!clear && ((valid && interrupted) || (unexpected_os && receiving_tlp));
             stream_end<=valid && !clear && ended;
         end
     end
-    always_ff @(posedge clk) begin
+    always_ff @(posedge clk) if (valid) begin
         dwords<=sizes; seq<=numbers; dllp<=dl_data;
     end
 endmodule

@@ -2,6 +2,7 @@
 // Observe exactly what reached the receive framer after lane alignment.
 module tb_stream_rules;
     import pcie_pkg::*;
+    import pcie_dl_pkg::*;
     bit clk, rst_n, strobe, start;
     bit [1:0] hdr;
     bit [127:0] plain;
@@ -13,7 +14,10 @@ module tb_stream_rules;
     wire [15:0] stream_k;
     wire valid, block_start, os_boundary, rx_error, framing_error, stream_end;
     wire [3:0] framing_lane;
-    int errors, markers, streams;
+    wire receiving, interrupted, tv, corrupt, ack_valid;
+    wire [11:0] number;
+    wire [31:0] ack_dllp;
+    int errors, markers, streams, naks;
     bit [3:0] faulty;
     always #5 clk=!clk;
     for (genvar i=0;i<4;i++) begin : src
@@ -31,10 +35,19 @@ module tb_stream_rules;
         .stream_valid(valid),.block_start,.os_boundary,.rx_error);
     pcie_rx_framer parse(.clk,.rst_n,.clear(rx_error),.legacy(1'b0),.link_width(5'd4),
         .valid,.block_start,.os_boundary,.data(stream),.data_k(stream_k),
-        .framing_error,.stream_end,.framing_lane);
+        .framing_error,.stream_end,.framing_lane,.tlp_valid(tv),.bad_tlp(corrupt),
+        .seq(number),.receiving_tlp(receiving),.interrupted_tlp(interrupted));
+    pcie_sequence_rx sequence_check(.clk,.rst_n,.link_up(rst_n),
+        .receiver_error((rx_error && receiving) || interrupted),.ack_grant(ack_valid),
+        .valid(tv),.corrupt,.seq(number),.ack_valid,.ack_dllp);
     always @(posedge clk) begin
-        if (!rst_n) begin errors=0; markers=0; streams=0; faulty=0; end
+        if (!rst_n) begin errors=0; markers=0; streams=0; faulty=0; naks=0; end
         else begin
+            if (tv) $fatal(1,"unterminated TLP delivered");
+            if (ack_valid) begin
+                if (ack_dllp!==ack_packet(1,12'hfff)) $fatal(1,"wrong NAK after interruption");
+                naks++;
+            end
             if (framing_error || rx_error) errors++;
             faulty|=framing_lane;
             if (os_boundary) markers++;
@@ -44,10 +57,13 @@ module tb_stream_rules;
     localparam logic [127:0] START={ {15{8'h87}},8'he1 };
     localparam logic [127:0] SKIPS={32'h000000e1,{12{8'h99}}};
     localparam logic [127:0] EXIT={2{64'hffffffff00000000}};
-    task automatic emit(input logic [1:0] sync, input logic [127:0] os, input bit eds);
+    task automatic emit(input logic [1:0] sync, input logic [127:0] os, input bit eds,
+                        input logic [31:0] first=0);
         for (int j=0;j<4;j++) begin
             strobe=1; start=j==0; hdr=start ? sync : 0;
             plain={4{os[j*32+:32]}};
+            if (j==0 && first!=0)
+                for (int lane=0;lane<4;lane++) plain[32*lane+:8]=first[8*lane+:8];
             if (eds && j==3) begin
                 plain[31:24]=8'h1f; plain[63:56]=8'h80;
                 plain[95:88]=8'h90; plain[127:120]=8'h00;
@@ -61,8 +77,9 @@ module tb_stream_rules;
         if (state==RC_IDLE) repeat(2) emit(HDR_OS,EXIT,0);
         emit(HDR_OS,START,0);
     endtask
-    task automatic check(input int err, count, endings);
+    task automatic check(input int err, count, endings, wanted_naks=0);
         repeat(4) @(negedge clk);
+        if (naks!=wanted_naks) $fatal(1,"expected %0d NAKs, got %0d",wanted_naks,naks);
         if (errors!=err || markers!=count || streams!=endings)
             $fatal(1,"errors=%0d markers=%0d endings=%0d expected %0d/%0d/%0d",
                 errors,markers,streams,err,count,endings);
@@ -78,6 +95,20 @@ module tb_stream_rules;
         begin_stream();
         emit(HDR_DATA,0,0); emit(HDR_OS,EXIT,0);
         check(1,1,0);
+        // A marker without EDS is always a framing error. Only an
+        // interruption of an open TLP also requests a data-link retry.
+        begin_stream();
+        emit(HDR_DATA,0,0,stp_token(37,0));
+        plain='1;
+        check(0,0,0);
+        if (!receiving) $fatal(1,"PIPE pause dropped open TLP");
+        emit(HDR_OS,SKIPS,0);
+        check(1,1,0,1);
+        emit(HDR_DATA,0,0);
+        check(1,1,0,1);
+        begin_stream();
+        emit(HDR_DATA,0,0,stp_token(37,0)^32'h00100000);
+        check(1,0,0);
         begin_stream();
         emit(HDR_DATA,0,1); emit(HDR_OS,SKIPS,0); emit(HDR_OS,SKIPS,0);
         check(1,2,1);
@@ -110,7 +141,7 @@ module tb_stream_rules;
         if (rx_error || |lane_error) $fatal(1,"Polling error reported");
         state=CFG_WIDTH_START; @(negedge clk);
         if (!rx_error || lane_error!=2) $fatal(1,"Configuration decoder error");
-        $display("PASS stream transitions, IDL lanes, ordered sets and state-specific receiver errors");
+        $display("PASS stream transitions, interrupted TLP NAK, IDL lanes, ordered sets and state-specific receiver errors");
         $finish;
     end
 endmodule

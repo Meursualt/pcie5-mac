@@ -4,6 +4,7 @@
 
 | 版本 | 已交付功能 | 对应的模块功能测试或说明 |
 | --- | --- | --- |
+| v0.78.0 | 分开处理接收停顿和有序集边界，区分未完成 TLP 被打断与普通帧错误 | [stream_rules](sim/tb_stream_rules.sv)、[数据链路层](docs/data-link.md) |
 | v0.77.0 | 并行合并 ACK 和 NAK，检测同拍的越界、倒退与跨序号回绕 | [replay](sim/tb_replay.sv)、[数据链路层](docs/data-link.md) |
 | v0.76.0 | 独立 PIPE 对端验证读完成包在途时的两字节改写与重放、10 位 Tag、非整 DW 读回 | [peer.py](sim/peer.py)、[使用和结果](docs/peer.md) |
 | v0.75.0 | 以选定的 Gen1 PCLK 核对部分通道的 12 ms 等待，验证 ×2 对 ×1 及 ×8 对 ×16 的二次检测与变速 | [controller](sim/tb_controller.sv)、[周期与结果](docs/integration.md) |

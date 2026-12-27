@@ -1,7 +1,9 @@
 // A test instrument requests Loopback Slave before lane enumeration.
 // Exercise the Original PIPE bypass control, not a decoded-data echo.
-module tb_loopback #(parameter int G=3, N=1, parameter bit EQ=0, ROOT=0, FAST=0, NOISE=0, PHASE1_ONLY=0);
+module tb_loopback #(parameter int G=3, N=1, TEST_LANE=0,
+                     parameter bit EQ=0, ROOT=0, FAST=0, NOISE=0, PHASE1_ONLY=0, MIXED=0);
     import pcie_pkg::*;
+    localparam logic [N-1:0] SELECTED=N'(1)<<TEST_LANE;
     bit clk, rst_n, wake, inject, first;
     bit [31:0] word;
     bit [3:0] keys;
@@ -36,7 +38,11 @@ module tb_loopback #(parameter int G=3, N=1, parameter bit EQ=0, ROOT=0, FAST=0,
     wire step=training && power==0 && (legacy || pipe_beat!=64);
     wire send_exit=!legacy && exits<(gen==5 ? 2 : 1);
     wire [3:0] kind=send_exit ? OS_EIEOS : state==POLL_CONFIG ? OS_TS2 : OS_TS1;
-    wire [7:0] ctrl=state==CFG_WIDTH_START ? {1'b0,EQ,NOISE,FAST,4'h4} :
+    // Keep the other lanes in normal training. A single enhanced TS1
+    // interleaved with ordinary loopback requests must not select a lane.
+    bit [3:0] offers;
+    wire enhanced=EQ && (!MIXED || offers[0] || offers>=6);
+    wire [7:0] ctrl=state==CFG_WIDTH_START ? {1'b0,enhanced,NOISE,FAST,4'h4} :
                       state==LB_ENTRY ? 8'h04 : 0;
     wire [1:0] ec=state==EQ0 ? 1 : state==EQ1 ? (ROOT ? 1 : PHASE1_ONLY ? 0 : 2) : state==EQ2 ? (ROOT ? 3 : 2) :
                   state==EQ3 ? (ROOT ? 3 : 0) : state==LB_ENTRY && !EQ ? (ROOT ? 2 : 3) : 0;
@@ -46,11 +52,11 @@ module tb_loopback #(parameter int G=3, N=1, parameter bit EQ=0, ROOT=0, FAST=0,
     wire [15:0] symbol_k;
     wire [31:0] physical;
     wire [3:0] train_k=symbol_k[4*index+:4];
-    pcie_os_tx master(.gen,.kind,.link_id(8'd0),.lane_id(8'd0),.n_fts(8'd24),
+    pcie_os_tx master(.gen,.kind,.link_id(8'd0),.lane_id(8'(TEST_LANE)),.n_fts(8'd24),
         .rates({1'b0,1'b1,rate_mask(3'(G)),1'b0}),.control(ctrl),.eq(eq_fields),
         .pad_link(legacy),.pad_lane(legacy),.lfsr(23'd0),.parity(1'b0),.after_data(1'b0),
         .margin(15'd0),.symbols,.data_k(symbol_k));
-    pcie_lane_codec codec(.clear_parity(1'b0),.clk,.rst_n,.idle(!training),.step,.gen,.seed_index(3'b0),
+    pcie_lane_codec codec(.clear_parity(1'b0),.clk,.rst_n,.idle(!training),.step,.gen,.seed_index(3'(TEST_LANE)),
         .disable_scramble(1'b0),.precode(1'b0),.start_block(index==0),
         .header(pcie_pkg::HDR_OS),.data_k(train_k),.data_in(symbols[32*index+:32]),
         .controls({train_k,symbols[32*index+:32]}),.data_out(physical));
@@ -63,13 +69,21 @@ module tb_loopback #(parameter int G=3, N=1, parameter bit EQ=0, ROOT=0, FAST=0,
                 if (send_exit && index==3) exits<=exits+1'b1;
             end
         end
+        if (state==CFG_WIDTH_START && step && index==1 && offers<8) offers<=offers+1'b1;
+        if (MIXED && state==LB_EIOS && offers<7) $fatal(1,"single enhanced TS1 selected the lane");
         if (state>=EQ0 && state<=EQ3) eq_seen[state-EQ0]<=1;
         // Sample the qualified run at each opportunity to end the phase.
         if (state==(PHASE1_ONLY ? EQ1 : EQ3) && dut.training.sent_ts &&
-            !dut.ts2[0] && dut.last_ts[49:48]==0) ec0_count<=dut.run[3:0];
+            !dut.ts2[TEST_LANE] && dut.last_ts[80*TEST_LANE+48+:2]==0)
+            ec0_count<=dut.run[4*TEST_LANE+:4];
     end
-    wire [N-1:0] valid_lanes=state==POLL_ACTIVE || state==POLL_CONFIG ? '1 :
-                              (training || active ? N'(1) : 0);
+    wire mixed=MIXED && state==CFG_WIDTH_START;
+    wire [N*32-1:0] rx_words;
+    for (genvar i=0;i<N;i++)
+        assign rx_words[i*32+:32]=active ? word :
+            mixed && i!=TEST_LANE && index==1 ? physical & 32'hffff00ff : physical;
+    wire [N-1:0] valid_lanes=state==POLL_ACTIVE || state==POLL_CONFIG || mixed ? '1 :
+                              (training || active ? SELECTED : 0);
     pcie_phy #(.LANES(N),.ROOT_PORT(ROOT)) dut(
         .clk,.rst_n,.enable(1'b1),.target_speed(3'd5),.retrain(1'b0),.link_disable(1'b0),
         .hot_reset(1'b0),.dl_active(1'b0),.received_dllp(1'b0),.recovery_req(1'b0),.disable_bypass(1'b0),
@@ -80,13 +94,13 @@ module tb_loopback #(parameter int G=3, N=1, parameter bit EQ=0, ROOT=0, FAST=0,
         .rx_start_block({N{!legacy && (active ? first : index==0)}}),
         .rx_elec_idle({N{!(wake || training || active)}}),.pclk_change_ok(change_ok),
         .clock_switched(switched),.clock_request,.pclk_change_ack(change_ack),
-        .rx_header({N{2'b01}}),.rx_status,.rx_data({N{active ? word : physical}}),.rx_k({N{active ? keys : train_k}}),
+        .rx_header({N{2'b01}}),.rx_status,.rx_data(rx_words),.rx_k({N{active ? keys : train_k}}),
         .tx_detect_rx(detect_loop),.tx_elec_idle(tx_idle),.rate,.power_down(power),.pclk_rate,
         .tx_data,.tx_header,.tx_data_valid,.tx_start_block,
         .framing_lane({N{1'b0}}),.framing_error(1'b0),
         .tx_deemph,.eval_req,.eval_done(eval_req),.eval_good({N{1'b1}}),.tx_margin_cmd({N{15'h4e38}}),
         .data_in({N{32'b0}}),.k_in({N{4'd0}}),.stream_paused(1'b0),.block_align_control(align),.state,.gen,.link_up);
-    for (genvar i=1;i<N;i++) begin : other_lane
+    for (genvar i=0;i<N;i++) if (i!=TEST_LANE) begin : other_lane
         int words;
         always @(posedge clk) if (active && !tx_idle[i] && tx_data_valid[i]) begin
             if (!NOISE || tx_start_block[i]!==(words%4==0)) $fatal(1,"noise block phase");
@@ -100,7 +114,7 @@ module tb_loopback #(parameter int G=3, N=1, parameter bit EQ=0, ROOT=0, FAST=0,
     always @(posedge clk) begin
         cycles++;
         if (cycles>4400000) $fatal(1,"loop timeout state=%0d gen=%0d run=%d",state,gen,dut.run);
-        if (active && (detect_loop!=1 || tx_idle[0] || align || link_up)) $fatal(1,"PHY loopback controls");
+        if (active && (detect_loop!=SELECTED || tx_idle[TEST_LANE] || align || link_up)) $fatal(1,"PHY loopback controls");
         if (state==LB_EXIT && (detect_loop || !(&tx_idle))) $fatal(1,"loop exit controls");
         if (state==LB_CHANGE && !(&tx_idle)) $fatal(1,"speed change while driving");
     end
@@ -136,7 +150,7 @@ module tb_loopback #(parameter int G=3, N=1, parameter bit EQ=0, ROOT=0, FAST=0,
         idle_start=cycles;
         wait(state==DET_QUIET);
         if (cycles-idle_start<125000*(1<<(G-1))-1) $fatal(1,"short 2 ms exit");
-        $display("PASS loopback Gen%0d x%0d ROOT=%b fast=%b EQ=%b noise=%b EC=00 count=%0d PIPE bypass, EIOS and 2 ms idle",G,N,ROOT,FAST,EQ,NOISE,ec0_count);
+        $display("PASS loopback Gen%0d x%0d lane=%0d ROOT=%b fast=%b EQ=%b noise=%b offers=%0d EC=00 count=%0d PIPE bypass, EIOS and 2 ms idle",G,N,TEST_LANE,ROOT,FAST,EQ,NOISE,offers,ec0_count);
         $finish;
     end
 endmodule

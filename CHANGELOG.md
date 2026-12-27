@@ -4,6 +4,7 @@
 
 | 版本 | 已交付功能 | 对应的模块功能测试或说明 |
 | --- | --- | --- |
+| v0.124.0 | 在同一通道收齐两组增强环回 TS1 才启动 Gen5 单通道均衡，覆盖非零物理通道 | [loopback](sim/tb_loopback.sv)、[进入条件](docs/phy.md#环回从端) |
 | v0.123.0 | 按合规请求条件区分 Polling.Active 的两类 TS1，允许有效 TS1 和 TS2 的无关控制位变化 | [计数归纳证明](formal/polling.sv)、[独立 PIPE 对端](docs/peer.md#polling-的连续训练序列) |
 | v0.122.0 | 以独立输入模型证明三种 PIPE 位宽下 ×16 命令、换钟、供电、逐通道检测、块起点与补偿拍 | [PIPE 时序归纳](formal/pipe.sv)、[可达场景](docs/phy.md#时钟与有效数据拍) |
 | v0.121.0 | 分开记录对端最新通告和当前连接的历史能力，软件重训练时即便最终保持原速也按目标发起协商 | [tb_recovery](sim/tb_recovery.sv)、[tb_controller](sim/tb_controller.sv) |

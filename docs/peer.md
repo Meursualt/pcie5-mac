@@ -67,6 +67,12 @@ python sim/peer.py --pipe --poll-variation --root-port --gen 5 --lanes 2 --inver
 
 Gen1 ×1 EP 和 Gen5 ×2 RP 在 Polling 阶段分别发出 1064 和 1062 个 TS1，各发出 19 个 TS2。RP 直升 Gen5，在极性反转、单向预编码下完成配置与双向重发。[形式验证](../formal/polling.sv)用独立的 8 位记录核对两类 TS1 和两个 Polling 阶段的 TS2。首拍复位，Symbol 6 的比较目标任意，控制位、间隔和中断可变。基础检查与时序归纳通过，四个连续 8 组的场景均在第 9 步到达。
 
+以下反向接线的 Gen5 ×16 EP 场景先逐级完成 Gen3、Gen4、Gen5 均衡，然后发出 5 个 L1 和 5 个 L2/L3 Ready 请求，两段中的最长空闲均为 3 个符号时间。参考端观察到逻辑通道 0 发出 Beacon，PHY 从 P2 返回 P0。
+
+```sh
+python sim/peer.py --pipe --gen 5 --lanes 16 --reverse --dynamic --poll-variation --direct short --precode both --power
+```
+
 ### Gen2 切换速率
 
 ```sh

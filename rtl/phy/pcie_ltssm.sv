@@ -125,7 +125,7 @@ module pcie_ltssm #(
     logic [1:0] retimer_flags, reported_retimers;
     logic [2:0] peer_eq_request, seen_request;
     logic local_mismatch;
-    logic [LANES-1:0] loop_request, loop_enhanced, loop_ts, seen_ts1;
+    logic [LANES-1:0] loop_request, loop_enhanced, loop_ts, seen_ts1, previous_enhanced;
     logic [2:0] loop_rate;
     logic loop_eq, loop_fast, loop_pattern;
     logic [4:0] shared_rates;
@@ -133,6 +133,13 @@ module pcie_ltssm #(
     // Align the event with the updated run and last_ts from the watcher.
     always_ff @(posedge clk) new_ts<=os_valid & training;
     wire [LANES-1:0] fresh_ts=new_ts & ts_any & active;
+
+    // On a new TS1 last_ts still holds the preceding set. Only use the
+    // saved field with a qualified pair on this lane (4.2.6.3.1, 4.2.6.10.1).
+    always_ff @(posedge clk)
+        for (int i=0;i<LANES;i++)
+            if (os_valid[i] && training[i])
+                previous_enhanced[i]<=last_ts[80*i+46+:2]==1 && last_ts[80*i+37];
 
     // 4.2.6.3.6. Both 01 and 10 allow bypass. Keep the last complete
     // eight-set result on each Lane, including a TS2 at the Idle edge.
@@ -195,7 +202,8 @@ module pcie_ltssm #(
             seen_ts1[i]=active[i] && ts1 && n!=0;
             loop_ts[i]=active[i] && ts1 && n>=2;
             loop_request[i]=loop_ts[i] && t[42];
-            loop_enhanced[i]=MAX_GEN==5 && loop_request[i] && t[47:46]==1 && t[37];
+            loop_enhanced[i]=MAX_GEN==5 && loop_request[i] && previous_enhanced[i] &&
+                             t[47:46]==1 && t[37];
             extend[i]=new_ts[i] && loop_ts[i] && t[50];
             speed[i]=agree && all_eight && change && (gen>1 || (high_rate && |t[37:34]));
             width_ok[i]=agree && n!=0 && ((!speed_change && !change) ||

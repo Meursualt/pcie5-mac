@@ -1,6 +1,6 @@
 // A test instrument requests Loopback Slave before lane enumeration.
 // Exercise the Original PIPE bypass control, not a decoded-data echo.
-module tb_loopback #(parameter int G=3, N=1, parameter bit EQ=0, ROOT=0, FAST=0, NOISE=0);
+module tb_loopback #(parameter int G=3, N=1, parameter bit EQ=0, ROOT=0, FAST=0, NOISE=0, PHASE1_ONLY=0);
     import pcie_pkg::*;
     bit clk, rst_n, wake, inject, first;
     bit [31:0] word;
@@ -32,13 +32,13 @@ module tb_loopback #(parameter int G=3, N=1, parameter bit EQ=0, ROOT=0, FAST=0,
     bit [1:0] index;
     bit [1:0] exits;
     bit [6:0] pipe_beat;
-    bit [3:0] eq_seen;
+    bit [3:0] eq_seen, ec0_count;
     wire step=training && power==0 && (legacy || pipe_beat!=64);
     wire send_exit=!legacy && exits<(gen==5 ? 2 : 1);
     wire [3:0] kind=send_exit ? OS_EIEOS : state==POLL_CONFIG ? OS_TS2 : OS_TS1;
     wire [7:0] ctrl=state==CFG_WIDTH_START ? {1'b0,EQ,NOISE,FAST,4'h4} :
                       state==LB_ENTRY ? 8'h04 : 0;
-    wire [1:0] ec=state==EQ0 ? 1 : state==EQ1 ? (ROOT ? 1 : 2) : state==EQ2 ? (ROOT ? 3 : 2) :
+    wire [1:0] ec=state==EQ0 ? 1 : state==EQ1 ? (ROOT ? 1 : PHASE1_ONLY ? 0 : 2) : state==EQ2 ? (ROOT ? 3 : 2) :
                   state==EQ3 ? (ROOT ? 3 : 0) : state==LB_ENTRY && !EQ ? (ROOT ? 2 : 3) : 0;
     wire [3:0] preset=state==LB_ENTRY ? 8 : 4;
     wire [30:0] eq_fields=legacy ? 31'hb8 : {23'b0,1'b1,preset,1'b0,ec};
@@ -64,6 +64,9 @@ module tb_loopback #(parameter int G=3, N=1, parameter bit EQ=0, ROOT=0, FAST=0,
             end
         end
         if (state>=EQ0 && state<=EQ3) eq_seen[state-EQ0]<=1;
+        // Sample the qualified run at each opportunity to end the phase.
+        if (state==(PHASE1_ONLY ? EQ1 : EQ3) && dut.training.sent_ts &&
+            !dut.ts2[0] && dut.last_ts[49:48]==0) ec0_count<=dut.run[3:0];
     end
     wire [N-1:0] valid_lanes=state==POLL_ACTIVE || state==POLL_CONFIG ? '1 :
                               (training || active ? N'(1) : 0);
@@ -117,7 +120,10 @@ module tb_loopback #(parameter int G=3, N=1, parameter bit EQ=0, ROOT=0, FAST=0,
         wait(active); @(negedge clk);
         if (gen!=G || (G>=2 && cycles<125000*(1<<(G-1)))) $fatal(1,"loop speed or delay");
         if (dut.eq_status!==0) $fatal(1,"loopback changed link equalization status");
-        if (EQ && eq_seen!==(ROOT ? 4'he : 4'hf)) $fatal(1,"loop equalization %h",eq_seen);
+        if (EQ && eq_seen!==(ROOT ? 4'he : PHASE1_ONLY ? 4'h3 : 4'hf))
+            $fatal(1,"loop equalization %h",eq_seen);
+        if (EQ && !ROOT && ec0_count!==(PHASE1_ONLY ? 8 : 2))
+            $fatal(1,"phase %0d ended with %0d consecutive EC=00",PHASE1_ONLY ? 1 : 3,ec0_count);
         if (!EQ && !FAST && G>=3 && tx_deemph[17:0]!=={6'd5,6'd30,6'd5}) $fatal(1,"loop preset");
         if (G==2 && tx_deemph[17:0]!=1) $fatal(1,"loop de-emphasis");
         repeat(NOISE ? 100 : 12) @(negedge clk);
@@ -130,7 +136,7 @@ module tb_loopback #(parameter int G=3, N=1, parameter bit EQ=0, ROOT=0, FAST=0,
         idle_start=cycles;
         wait(state==DET_QUIET);
         if (cycles-idle_start<125000*(1<<(G-1))-1) $fatal(1,"short 2 ms exit");
-        $display("PASS loopback Gen%0d x%0d ROOT=%b fast=%b EQ=%b noise=%b PIPE bypass, EIOS and 2 ms idle",G,N,ROOT,FAST,EQ,NOISE);
+        $display("PASS loopback Gen%0d x%0d ROOT=%b fast=%b EQ=%b noise=%b EC=00 count=%0d PIPE bypass, EIOS and 2 ms idle",G,N,ROOT,FAST,EQ,NOISE,ec0_count);
         $finish;
     end
 endmodule

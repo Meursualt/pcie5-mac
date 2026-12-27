@@ -1,7 +1,7 @@
 // One little-endian 32-bit PIPE word per lane and per PCLK.
 // The alternative x1 test starts at the post-descrambler boundary.
 module tb_peer #(
-    parameter bit ROOT_PORT=0, PIPE=0, PRECODE=0, REVERSE=0, DYNAMIC=0, REJECT=0,
+    parameter bit ROOT_PORT=0, PIPE=0, PRECODE=0, REVERSE=0, DYNAMIC=0, REJECT=0, PHASE1_ONLY=0,
     parameter int LANES=1, TAGS=8
 );
     timeunit 1ps;
@@ -133,6 +133,8 @@ module tb_peer #(
             pipe_sideband #(.PIN(i),.DYNAMIC_PRESETS(DYNAMIC),.REJECT_EVALS(LOW_SCORES)) bus(
                 .clk,.rst_n,.link_up,.gen(clock_code+3'd1),.limits_ready(limits_ready[i]),
                 .m2p(m2p[8*i+:8]),.p2m(p2m[8*i+:8]),.polarity(invert[i]));
+            wire [17:0] expected_taps=bus.preset(PHASE1_ONLY ? 4 : 6,
+                                                 DYNAMIC ? bus.fs : 40,DYNAMIC ? bus.lf : 12);
             always @(posedge clk) if (rst_n) begin
                 if ({idle[i],step[i],start[i],detecting[i],invert[i],clock_ack[i]}!==
                     {tx_idle,tx_step,tx_start_block,detect,polarity,pclk_change_ack})
@@ -141,8 +143,8 @@ module tb_peer #(
                 if (DYNAMIC && !tx_idle && trained_gen>=3 && bus.queries!=11)
                     $fatal(1,"lane %d incomplete PHY table",J);
                 if (dl_active && trained_gen>=3 &&
-                    (bus.taps!==(DYNAMIC ? bus.preset(6,bus.fs,bus.lf) : {6'd0,6'd35,6'd5}) || bus.evaluations[trained_gen]!=LOW_SCORES+1))
-                    $fatal(1,"P6 or evaluation missing on lane %0d, taps=%h",J,bus.taps);
+                    (bus.taps!==expected_taps || bus.evaluations[trained_gen]!=(PHASE1_ONLY ? 0 : LOW_SCORES+1)))
+                    $fatal(1,"lane %0d taps=%h evaluations=%0d",J,bus.taps,bus.evaluations[trained_gen]);
             end
         end
         pcie_controller #(.LANES(LANES),.MAX_PAYLOAD(512),.ROOT_PORT(ROOT_PORT),.TAGS(TAGS),

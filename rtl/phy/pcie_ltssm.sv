@@ -163,7 +163,9 @@ module pcie_ltssm #(
                        (gen==1 && (!high_rate || t[37:34]==0)));
             lock_ok[i]=agree && all_eight && change==speed_change &&
                        (legacy || ts2[i] || t[49:48]==0);
-            ec0[i]=agree && ts1 && all_eight && t[49:48]==0;
+            // Upstream Phase 1 may finish early after eight EC=00
+            // sets. Phase 3 needs two (Base 5.0 4.2.6.4.2.2).
+            ec0[i]=agree && ts1 && t[49:48]==0 && (state==EQ3 ? n>=2 : all_eight);
             ec1[i]=agree && ts1 && n>=2 && t[49:48]==1;
             ec2[i]=agree && ts1 && n>=2 && t[49:48]==2;
             ec3[i]=agree && ts1 && n>=2 && t[49:48]==3;

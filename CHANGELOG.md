@@ -4,6 +4,7 @@
 
 | 版本 | 已交付功能 | 对应的模块功能测试或说明 |
 | --- | --- | --- |
+| v0.111.0 | 修正端点均衡第三阶段的退出次数，保留第一阶段提前结束的 8 组判据。独立对端核对两条路径的设置和状态 | [tb_loopback](sim/tb_loopback.sv)、[peer.py](sim/peer.py)、[tb_peer](sim/tb_peer.sv) |
 | v0.110.0 | 加扰控制与帧数据并行处理，分代更新均衡状态，提前读取块起点并隔离首个帧错误之后的位置 | [tb_codec_words](sim/tb_codec_words.sv)、[tb_framer_cut](sim/tb_framer_cut.sv)、[tb_loopback](sim/tb_loopback.sv)、[tb_controller](sim/tb_controller.sv) |
 | v0.109.0 | Gen4 和 Gen5 分别设定 PHY 接收端的时间与电压测量范围、步数。Gen4 支持只测时间，越界步进返回 NAK | [tb_margin](sim/tb_margin.sv)、[tb_margin_bus](sim/tb_margin_bus.sv)、[tb_controller](sim/tb_controller.sv) |
 | v0.108.0 | 按同拍先后顺序结束特性交换和锁存额度，保留随后收到的 InitFC2。核对两种更新周期和 8 个位置的并行接收 | [tb_flow](sim/tb_flow.sv)、[tb_dl_priority](sim/tb_dl_priority.sv)、[形式验证](formal/flow.sv) |

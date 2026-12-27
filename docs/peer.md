@@ -108,6 +108,18 @@ python sim/peer.py --pipe --gen 5 --lanes 4 --root-port --invert --dynamic --pre
 python sim/peer.py --pipe --gen 5 --lanes 16 --vary-precode --precode off --reverse --invert --reserved --dynamic
 ```
 
+### 第一阶段提前结束均衡
+
+```sh
+python sim/peer.py --pipe --gen 5 --lanes 2 --dynamic --reverse --phase1-only
+python sim/peer.py --pipe --gen 5 --lanes 4 --direct --invert --reverse --phase1-only --precode tx
+python sim/peer.py --pipe --gen 5 --lanes 1 --dynamic --invert
+```
+
+前两组由独立根端口在第一阶段发出 EC=00。检查端点保留 P4、没有向 PHY 发起接收评估、未发送 EC=10 或 EC=11，参与均衡的速率读回 3h。第三组走完整过程，核对 P6、评估次数及状态 Fh。三组均完成配置、重放和 DMA。
+
+逐级升速时，参考端从开始发出 EC=00 的 TS1 计数，到收到首个 EC=00 应答为止。第一组在 Gen3、Gen4、Gen5 分别发送了 11、11、12 组。第三组分别为 5、5、6 组。线上计数包含收发延迟。控制器内部的 8 组和 2 组判据由[回环功能测试](phy.md#端点结束均衡的条件)单独检查。
+
 ### Retimer 检测
 
 `--retimers` 在 EP 的 PIPE 接口依次发送 1、7、7、8 组 Gen1 TS2，每段报告的 Retimer 数量分别为 0、1、2、1。最后一段达到连续 8 组之前，检查 EP 是否提前进入 Idle。升速后读取 08Ch 的两项检测能力和 090h 的结果，期望一级。Gen5 ×2 反接及反相时，还检查了直接升速、双向预编码、重发、BAR、MSI 与 DMA。

@@ -1518,21 +1518,35 @@ class BlockLink(PipeLink):
         else:
             self.phase(1, 1)
             assert self.saw_initial
-            self.phase(2, 3)
-            self.request_preset(3)
-        assert self.saw_request and all(self.phase_count[1:]), self.phase_count
+            if not self.phase1_only:
+                self.phase(2, 3)
+                self.request_preset(3)
+        if self.phase1_only:
+            assert self.phase_count[1] and not any(self.phase_count[2:]) and not self.saw_request
+        else:
+            assert self.saw_request and all(self.phase_count[1:]), self.phase_count
         if self.reject:
             assert self.attempt_start is None, "unfinished trial"
             assert self.attempts == [4, 5, 6, 7, 6] and self.echo == 6, self.attempts
             print(f"PIPE Gen{goal} Lane 0 partner NACK P7, evaluation order {self.attempts}")
         self.exit_sequence()
         lock = self.TS1, self.number, 0, 0
-        for _ in range(32):
+        previous = self.phase_count[0]
+        first_zero = None
+        for sent in range(32):
+            if first_zero is None and self.phase_count[0] > previous:
+                first_zero = sent
             if (self.last == cfg or self.last == lock and self.identity[2] & 3 == 0) and self.consecutive >= 8:
                 break
             self.ts(*lock)
         else:
             raise TimeoutError(f"no Gen{self.speed} lock: {self.counts}")
+        if not self.root:
+            # Count at the wire, including the receiver and transmitter
+            # pipelines. The LTSSM threshold itself is checked in tb_loopback.
+            required = 8 if self.phase1_only else 2
+            assert first_zero is not None and first_zero >= required
+            print(f"PIPE Gen{self.speed}: first EC=00 response after {first_zero} partner TS1s")
         self.exchange_ts2(cfg, 16)
         if self.speed >= 4:
             self.block([codec.skip(control=True) for codec in self.encoders])
@@ -1544,7 +1558,8 @@ class BlockLink(PipeLink):
         if not self.root:
             assert not self.dllps, "Upstream DLLP before first Downstream DLLP"
         self.recovery = False
-        print(f"PIPE Gen{self.speed}: EQ P6 accepted, EC counts {self.phase_count}, "
+        result = "Phase 1 only" if self.phase1_only else "EQ P6 accepted"
+        print(f"PIPE Gen{self.speed}: {result}, EC counts {self.phase_count}, "
               f"{self.exits} EIEOS, SDS and data, DUT precoding "
               f"TX={int(self.decoder.precode)} RX={int(self.encoder.precode)}")
 
@@ -1662,14 +1677,15 @@ def endpoint(link):
         assert link.cfg(0x90) >> 22 & 3 == 1
         print("PIPE Retimer: 1/7/7/8 TS2 runs, one Retimer in Link Status 2")
     if isinstance(link, BlockLink):
-        lower = 0 if link.direct else 15
+        completed = 3 if link.phase1_only else 15
+        lower = 0 if link.direct else completed
         assert link.cfg(0x90) >> 17 & 15 == lower
         assert link.cfg(0x70) >> 16 & 0x3ff == (link.lanes << 4) + link.speed
         if link.speed >= 4:
             assert link.cfg(0x16c) & 31 == lower
             assert link.cfg(0x170) == 0
         if link.speed == 5:
-            status = 15 | link.direct << 6 | link.pre_tx << 8 | link.pre_rx << 9
+            status = completed | link.direct << 6 | link.pre_tx << 8 | link.pre_rx << 9
             assert link.cfg(0x1ac) == status
             assert link.cfg(0x1c0) & 255 == link.initial << 4
         if link.initial > 10 and not link.direct:
@@ -1855,6 +1871,8 @@ if __name__ == "__main__":
     modes.add_argument("--margin", action="store_true", help="Lane margining commands, status and Control SKP")
     modes.add_argument("--power", action="store_true", help="PCI-PM D3hot, L1 wake and L2/L3 Ready")
     parser.add_argument("--dynamic", action="store_true", help="Exercise per-lane PHY preset discovery")
+    parser.add_argument("--phase1-only", action="store_true",
+                        help="End Endpoint equalization after Phase 1 using EC=00")
     parser.add_argument("--reject", action="store_true", help="Reject the P7 request on logical lane zero")
     parser.add_argument("--reserved", action="store_true",
                         help="Send a reserved initial preset and a rejected adjustment to the Endpoint")
@@ -1872,6 +1890,8 @@ if __name__ == "__main__":
         parser.error("--margin requires --pipe and Gen4 or Gen5")
     if args.retimers and (root or not pipe):
         parser.error("--retimers requires a PIPE Endpoint")
+    if args.phase1_only and (root or not pipe or gen < 3 or args.reject or args.reserved):
+        parser.error("--phase1-only needs a Gen3+ PIPE Endpoint without preset adjustment requests")
     if args.reserved and not (pipe and gen >= 3 and not root):
         parser.error("--reserved requires a Gen3+ PIPE Endpoint")
     if (args.dynamic or args.reject) and not (pipe and gen >= 3):
@@ -1885,13 +1905,14 @@ if __name__ == "__main__":
         subprocess.run(["pwsh", "-NoProfile", "-Command",
                         f"./sim/run.ps1 peer -CompileOnly -Parameters @{{ROOT_PORT={root}; PIPE={pipe}; "
                         f"PRECODE={pre_rx}; LANES={lanes}; TAGS={tags}; REVERSE={reverse}; "
-                        f"DYNAMIC={int(args.dynamic)}; REJECT={int(args.reject)}}}"], check=True)
+                        f"DYNAMIC={int(args.dynamic)}; REJECT={int(args.reject)}; "
+                        f"PHASE1_ONLY={int(args.phase1_only)}}}"], check=True)
     else:
         Path("build").mkdir(exist_ok=True)
         subprocess.run(["iverilog", "-g2012", "-s", "tb_peer", f"-Ptb_peer.ROOT_PORT={root}",
                         f"-Ptb_peer.PIPE={pipe}", f"-Ptb_peer.PRECODE={pre_rx}",
                         f"-Ptb_peer.DYNAMIC={int(args.dynamic)}", f"-Ptb_peer.TAGS={tags}",
-                        f"-Ptb_peer.REJECT={int(args.reject)}",
+                        f"-Ptb_peer.REJECT={int(args.reject)}", f"-Ptb_peer.PHASE1_ONLY={int(args.phase1_only)}",
                         f"-Ptb_peer.LANES={lanes}", f"-Ptb_peer.REVERSE={reverse}", "-o", "build/tb_peer.vvp",
                         "-f", "rtl/files.f", "sim/pipe_sideband.sv", "sim/tb_peer.sv"], check=True)
     with subprocess.Popen(["vvp", "-i", "build/tb_peer.vvp", f"+gen={gen}"], text=True,
@@ -1904,6 +1925,7 @@ if __name__ == "__main__":
             if pipe:
                 link.dynamic, link.reverse, link.retimers = args.dynamic, args.reverse, args.retimers
                 link.vary_precode, link.reject = args.vary_precode, args.reject
+                link.phase1_only = args.phase1_only
                 link.initial = 15 if args.reserved else 4
                 link.train(root, args.invert, args.direct, pre_tx, pre_rx, lanes)
                 for goal in range(5 if args.direct else 3, gen+1):

@@ -53,7 +53,6 @@ module pcie_requester #(
     logic cancel_all;
     wire disconnected=ROOT_PORT && !dl_up;
     wire cancel=disconnected || cancel_all;
-    logic [A-1:0] free_id, retry_id, timeout_id;
     logic [15:0] cookie[0:TAGS-1], source[0:TAGS-1];
     logic [2:0] op[0:TAGS-1];
     logic [10:0] words[0:TAGS-1];
@@ -91,16 +90,20 @@ module pcie_requester #(
         else invalid=invalid || !ROOT_PORT || !io_enable || req_op>IO_WR ||
                      req_len!=1 || !io_downstream(req_addr,io_base,io_limit,isa_enable);
     end
-    always @* begin
-        free_id=0; retry_id=0; timeout_id=0;
-        for (int i=TAGS-1;i>=0;i--) begin
-            expired[i]=busy[i] && (cancel || (!timeout_disable &&
-                       age[i]>=(op[i]==CFG_RD || op[i]==CFG_WR ? 1000000 : 20000)));
-            if (!busy[i]) free_id=A'(i);
-            if (retry[i] && !expired[i]) retry_id=A'(i);
-            if (expired[i]) timeout_id=A'(i);
-        end
-    end
+    // Extract the lowest set bit once and encode its index in parallel.
+    // With 32 Tags this avoids a chain of 32 priority multiplexers.
+    function automatic logic [A-1:0] first(input logic [TAGS-1:0] mask);
+        logic [31:0] bit0;
+        bit0=32'(mask & -mask);
+        return A'({|bit0[31:16],|(bit0 & 32'hff00ff00),|(bit0 & 32'hf0f0f0f0),
+                   |(bit0 & 32'hcccccccc),|(bit0 & 32'haaaaaaaa)});
+    endfunction
+    for (genvar i=0;i<TAGS;i++)
+        assign expired[i]=busy[i] && (cancel || (!timeout_disable &&
+                          age[i]>=(op[i]==CFG_RD || op[i]==CFG_WR ? 1000000 : 20000)));
+    wire [A-1:0] free_id=first(~busy);
+    wire [A-1:0] retry_id=first(retry & ~expired);
+    wire [A-1:0] timeout_id=first(expired);
 
     wire [127:0] header=request_header(req_op,req_addr,req_target,bdf,type1,
         posted ? 8'b0 : 8'(free_id),req_len,req_first_be,req_last_be);

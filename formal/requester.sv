@@ -26,6 +26,13 @@ module proof_requester #(
         .tx_tlp(),.tx_len(),.cpl_ready(),.transactions_pending(),.unexpected_cpl(),
         .malformed_cpl(),.cpl_timeout());
 
+    // A priority scan is the reference for the three parallel selectors.
+    localparam int A=$clog2(TAGS);
+    function automatic logic [A-1:0] lowest(input logic [TAGS-1:0] mask);
+        lowest=0;
+        for (int i=TAGS-1;i>=0;i--) if (mask[i]) lowest=A'(i);
+    endfunction
+
     // Count touched RCB regions directly from the first and last DW.
     localparam int SHIFT=ROOT_PORT ? 7 : 6;
     wire [12:0] last_byte={1'b0,req_addr[11:0]}+{req_len,2'b00}-1'b1;
@@ -61,6 +68,9 @@ module proof_requester #(
         if (!started) assume(!rst_n);
         assume(!dl_active || dl_up);
         if (started) begin
+            assert(dut.free_id==lowest(~dut.busy));
+            assert(dut.retry_id==lowest(dut.retry & ~dut.expired));
+            assert(dut.timeout_id==lowest(dut.expired));
             assert(occupancy<=64);
             assert(dut.wp==dut.rp+dut.queued[5:0]);
             assert((dut.retry & ~dut.busy)==0);

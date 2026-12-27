@@ -4,6 +4,7 @@
 
 | 版本 | 已交付功能 | 对应的模块功能测试或说明 |
 | --- | --- | --- |
+| v0.92.0 | 并行选取空闲、重试和超时的 Tag，覆盖五种容量、交错复用和满表同时到期 | [tb_requester](sim/tb_requester.sv)、[形式验证](formal/requester.sv)、[独立对端](docs/peer.md) |
 | v0.91.0 | 修正 DMA 写和 MSI 竞争发送额度时的抢占与长期等待，检查背压保持和单份额度下的连续交替发送 | [tb_tl](sim/tb_tl.sv)、[peer](sim/peer.py)、[事务接口](docs/transaction.md) |
 | v0.90.0 | 分开应用侧 Posted 写与读和 I/O 的握手，修复读阻塞导致后到写被卡住的问题，支持同拍接收两路请求 | [接口变更](docs/transaction.md)、[tb_completer](sim/tb_completer.sv)、[tb_windows](sim/tb_windows.sv)、[peer](sim/peer.py) |
 | v0.89.0 | 对 EP 和 RP 的请求端做时序归纳，核对 32 个 Tag 的预留、释放和 64 个返回槽的总占用 | [requester.sv](formal/requester.sv)、[requester.ys](formal/requester.ys) |

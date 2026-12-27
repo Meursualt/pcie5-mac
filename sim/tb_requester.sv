@@ -1,4 +1,4 @@
-module tb_requester #(parameter bit ROOT=1);
+module tb_requester #(parameter bit ROOT=1, parameter int TAGS=4);
     import pcie_tlp_pkg::*;
     bit clk, rst_n, dl_up, dl_active, tick_us;
     always #5 clk=!clk;
@@ -23,7 +23,7 @@ module tb_requester #(parameter bit ROOT=1);
     wire [21:0] tx_len;
     bit [1183:0] cpl;
     logic [127:0] sent;
-    pcie_requester #(.ROOT_PORT(ROOT),.TAGS(4)) req(.*,
+    pcie_requester #(.ROOT_PORT(ROOT),.TAGS(TAGS)) req(.*,
         .bdf(16'h0010),.bus_master(1'b1),.memory_enable(1'b1),.io_enable(1'b1),.d3hot(1'b0),.timeout_disable(1'b0),
         .isa_enable(1'b0),.mps(3'd0),.mrrs(3'd5),.secondary_bus(8'd2),.subordinate_bus(8'd3),
         .io_base(32'h00001000),.io_limit(32'h00001fff),
@@ -126,10 +126,59 @@ module tb_requester #(parameter bit ROOT=1);
         pop(41,32,94,1,SC);
         if (transactions_pending || req.reserved!=0) $fatal(1,"BCM tag or slot leak");
     endtask
+    task automatic tag_pressure;
+        logic [127:0] cfg[0:TAGS-1];
+        for (int i=0;i<TAGS;i++) begin
+            issue(MRD,64'h80000000+128*i,1,15,256+i,0);
+            if (sent[55:48]!=i) $fatal(1,"expected free Tag %0d",i);
+        end
+        req_valid=1; #1;
+        if (req_ready || tx_valid[1]) $fatal(1,"allocated while all Tags busy");
+        req_valid=0;
+        // Leave the odd Tags busy. Return even Tags in descending order
+        // and refill in ascending order. Every remaining read expires together.
+        for (int i=TAGS-2;i>=0;i-=2) begin
+            complete(i,SC,1,4,0,i,0);
+            pop(256+i,1,i,1,SC);
+        end
+        for (int i=0;i<TAGS;i+=2) begin
+            issue(MRD,64'h80001000+128*i,1,15,512+i,0);
+            if (sent[55:48]!=i) $fatal(1,"sparse allocation Tag %0d",i);
+        end
+        tick_us=1; repeat(20000) @(negedge clk); tick_us=0;
+        for (int i=0;i<TAGS;i++) begin
+            if (!cpl_timeout || cpl_ready) $fatal(1,"missing timeout for Tag %0d",i);
+            @(negedge clk);
+        end
+        for (int i=0;i<TAGS;i++) pop((i%2 ? 256 : 512)+i,0,0,1,TIMEOUT);
+        if (ROOT) begin
+            req_target=16'h0200;
+            for (int i=0;i<TAGS;i++) begin
+                req_data[31:0]=i;
+                issue(i%2 ? CFG_WR : CFG_RD,4*i,1,15,768+i,0);
+                cfg[i]=sent;
+            end
+            tx_ready=0;
+            for (int i=TAGS-1;i>=0;i--) complete(i,CRS,0,4,0,0,0);
+            tx_ready=3;
+            for (int i=0;i<TAGS;i++) begin
+                if (!tx_valid[1] || tx_tlp[1184+:128]!==cfg[i] || tx_len[21:11]!=3+i%2)
+                    $fatal(1,"wrong CRS retry for Tag %0d",i);
+                @(negedge clk);
+            end
+            for (int i=TAGS-1;i>=0;i--) begin
+                complete(i,SC,1-i%2,4,0,i,0);
+                pop(768+i,1-i%2,i,1,SC);
+            end
+        end
+        if (transactions_pending || req.reserved || rsp_valid) $fatal(1,"pending Tag or response");
+        $display("PASS %0d Tags: sparse reuse, concurrent timeouts, CRS=%b",TAGS,ROOT);
+    endtask
     initial begin
         repeat(3) @(negedge clk);
         rst_n=1; dl_up=1; dl_active=1; tx_ready=3;
         @(negedge clk);
+        tag_pressure();
         modified_count();
         if (!ROOT) begin
             issue(MRD,64'h10000003c,34,8'h3c,17,0);
@@ -243,5 +292,5 @@ module tb_requester #(parameter bit ROOT=1);
         $display("PASS requester: addressing, BE, split/reordered reads, CRS, reservation and timeout");
         $finish;
     end
-    initial #250000 $fatal(1,"requester timeout");
+    initial #500000 $fatal(1,"requester timeout");
 endmodule

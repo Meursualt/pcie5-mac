@@ -899,7 +899,30 @@ module tb_controller #(
             issue(1,MRD,64'h42001000,32,0); receive_data(1,32,1,pattern[1023:0]);
             $display("PASS unidirectional lane loss: DL retained, Gen%0d x%0d, data preserved",gen[0],width[0]);
         end
-        if (MANAGE==7) begin
+        if (MANAGE==8) begin
+            // Request training twice during one autonomous speed change.
+            // Both causes must be visible when the first L0 is reached.
+            stage=26;
+            csr(12'h070,32'hc0000400);
+            csr(12'h090,1);
+            wait(state[0]==RC_LOCK); @(negedge clk);
+            csr(12'h070,32'h420);
+            if (!csr_rdata[0][27] || csr_rdata[0][5]) $fatal(1,"pending Link Training");
+            wait(state[0]==RC_CONFIG); @(negedge clk);
+            csr(12'h070,32'h420);
+            wait(l0[0]); @(negedge clk);
+            if (gen[0]!=1 || csr_rdata[0][27] || csr_rdata[0][31:30]!==3 || !root_irq[0])
+                $fatal(1,"retrain during Recovery: %h IRQ=%b",csr_rdata[0],root_irq[0]);
+            csr(12'h070,32'h40000400); #1;
+            if (root_irq[0] || csr_rdata[0][31:30]!==2) $fatal(1,"management W1C");
+            csr(12'h070,32'h80000000);
+            repeat(96) begin
+                @(negedge clk);
+                if (!l0[0] || csr_rdata[0][31:30]) $fatal(1,"duplicate retrain");
+            end
+            cfg(0,12'h010,BASE[31:0] | 12);
+            $display("PASS retrain in Recovery: one L0 return, both status bits, independent W1C");
+        end else if (MANAGE==7) begin
             stage=25; expected_swing[0]=1; expected_swing[1]=3;
             cfg(1,12'h090,32'h180 | COMMON);
             csr(12'h090,32'ha1);

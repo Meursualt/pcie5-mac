@@ -91,8 +91,10 @@ module pcie_config #(
     wire [11:0] offset={addr[11:2],2'b0};
     wire trained=state==L0 && !was_l0;
     wire training=(state>=CFG_WIDTH_START && state<=CFG_IDLE) ||
-                  (state>=RC_LOCK && state<=EQ3) || state==RC_EXIT || retrain;
-    wire [15:0] link_status={bandwidth,ROOT_PORT && dl_active,1'b1,ROOT_PORT && training,
+                  (state>=RC_LOCK && state<=EQ3) || state==RC_EXIT || state==DIRECT_EXIT;
+    wire ask_retrain=ROOT_PORT && offset==12'h070 && clear_bits[5];
+    wire [1:0] link_bw=bandwidth | {1'b0,BW && dl_up && trained && retrain_busy};
+    wire [15:0] link_status={link_bw,ROOT_PORT && dl_active,1'b1,ROOT_PORT && (training || retrain),
                              1'b0,1'b0,link_width,1'b0,gen};
     wire [15:0] link_status2={8'b0,retimers,eq_requests[0],eq_status[3:0],gen==2 && gen2_deemphasis};
     wire [15:0] cmd_mask=ROOT_PORT ? 16'h0547 : 16'h0546;
@@ -122,7 +124,7 @@ module pcie_config #(
     wire clear_pme=offset==12'h080 && clear_bits[16];
     // One vector, independent edges. Clearing a queued PME can expose
     // the next requester without a low cycle on the status bit.
-    wire [6:0] causes={eq_requests & {3{eq_irq_enable}},bandwidth & link_ctl[11:10],
+    wire [6:0] causes={eq_requests & {3{eq_irq_enable}},link_bw & link_ctl[11:10],
                        active_changed && notify_change,pme_status && root_control[3]};
     logic [6:0] previous_causes;
     wire int_pending=ROOT_PORT && !msi_enable && |causes;
@@ -293,12 +295,13 @@ module pcie_config #(
             end
             if (!dl_active) margin_control<={LANES{16'h9c38}};
             dev_status<=(dev_status & ~(offset==12'h068 ? clear_bits[19:16] : 4'h0)) | errors;
-            if (retrain && state==L0) begin
-                retrain<=0;
-                retrain_busy<=dl_up;
-            end else if (trained || !dl_up) retrain_busy<=0;
-            if (BW) bandwidth<=(bandwidth & ~clear_bandwidth) |
-                (dl_up ? (bw_event | {1'b0,trained && retrain_busy}) : 2'b0);
+            // Base 5.0 7.5.3.7-8. A write during training is serviced
+            // by that training. Report completion on the first L0 cycle.
+            if (ask_retrain && !training) retrain<=1;
+            else if (state==L0) retrain<=0;
+            if (ask_retrain) retrain_busy<=dl_up;
+            else if (trained || !dl_up) retrain_busy<=0;
+            if (BW) bandwidth<=(link_bw & ~clear_bandwidth) | (dl_up ? bw_event : 2'b0);
             if (write) begin
                 if (!ROOT_PORT) bdf<={target_id[15:3],3'b000};
                 case (offset)
@@ -336,10 +339,7 @@ module pcie_config #(
                         if (merged[7:5]<=MPS_CAP) dev_ctl[7:5]<=merged[7:5];
                         if (merged[14:12]<=5) dev_ctl[14:12]<=merged[14:12];
                     end
-                    12'h070: begin
-                        link_ctl<=(merged[15:0] & lnk_mask) | (ROOT_PORT ? 16'h0008 : 16'h0000);
-                        if (ROOT_PORT && clear_bits[5]) retrain<=1;
-                    end
+                    12'h070: link_ctl<=(merged[15:0] & lnk_mask) | (ROOT_PORT ? 16'h0008 : 16'h0000);
                     12'h07c: if (ROOT_PORT) root_control<=merged[3:0];
                     12'h078: if (ROOT_PORT) notify_change<=merged[12];
                     12'h088: if (!ROOT_PORT) timeout_disable<=merged[4];

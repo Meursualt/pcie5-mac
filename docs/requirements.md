@@ -53,6 +53,7 @@
 | §2.2.5、§2.2.9、§2.3.1.1 | 字节使能、跨 4 KiB 页、内存读分段、128 B 边界、剩余字节数和中途 CA | [completer](../rtl/tl/pcie_completer.sv) | [形式验证](../formal/completer.sv)、[Yosys 脚本](../formal/completer.ys) |
 | §2.2.5、§2.2.9、§2.3.1.1 | 全零字节使能、无副作用读写与完成包字段 | [completer](../rtl/tl/pcie_completer.sv) | [windows](../sim/tb_windows.sv)、[独立对端](../sim/peer.py) |
 | §7.5.1.3、§6.12.1.1 | 32 位和 64 位窗口、命令位与单端口回指策略 | [tlp_pkg](../rtl/tl/pcie_tlp_pkg.sv)、[completer](../rtl/tl/pcie_completer.sv) | [windows](../sim/tb_windows.sv)、[controller](../sim/tb_controller.sv) |
+| §4.2.6.3.6、§4.2.6.4.5、§7.5.3.7–8 | 训练期间再次请求重训练、L0 首拍的状态与中断、断链取消和独立清除 | [config](../rtl/tl/pcie_config.sv) | [config](../sim/tb_config.sv)、[controller](../sim/tb_controller.sv) |
 | §7.7.3、§7.7.5–6 | 逐通道预设、均衡请求、两级 Retimer 奇偶错误、带宽事件 | [config](../rtl/tl/pcie_config.sv)、[phy](../rtl/phy/pcie_phy.sv) | [lane_status](../sim/tb_lane_status.sv)、[eq_cache](../sim/tb_eq_cache.sv)、[controller](../sim/tb_controller.sv) |
 
 另有[独立参考端](peer.md)，执行 `python sim/peer.py` 从逻辑物理层与数据链路层的接口送入和接收线上字节。添加 `--pipe` 从 Gen1 的 Detect 开始，配合 `--lanes` 指定宽度、`--gen` 指定最终速率，添加 `--root-port` 将受测端切到主机角色。Python 端控制流量、产生错误并核对结果。

@@ -233,6 +233,15 @@ Link Status 的带宽通知按 Base 5.0 §4.2.6 和 §7.5.3.8 区分。第 30 �
 
 `MANAGE=5` 已分别验证从 Gen1 ×1、Gen3 ×2 和 Gen4 ×4 启动，上调至 Gen5 然后用软件重训练到 Gen1。`tb_recovery` 另模拟对端要求自主变速和异常电气空闲导致的降速。`tb_rewidth` 让训练对端从 ×4 缩至高两条通道，再缩至最高一条通道，检查 LinkUp 连续、禁用通道保持空闲以及 §4.2.2.4 规定的初始加扰种子保持。
 
+若 RP 在 Configuration 或 Recovery 中收到新的 Retrain Link 写请求，本实现选择合并到当前训练。Link Training 在 Recovery.Idle 尾部发送 EDS 期间仍保持 1。在首次回到 L0 时，软件可直接读到管理状态，中断也在同一周期可用。若期间经过 DL_Down，则撤销待报告的管理事件。依据为 Base 5.0 §7.5.3.7–8。
+
+`tb_config` 检查合并请求、断链取消和重新配置后单次 MSI。`MANAGE=8` 在 RP 自主降速的 RcvrLock 和 RcvrCfg 各写一次重训练请求。回到 L0 时，管理状态和自主状态都置位。只清除管理状态后，检查中断撤销且自主状态保持。再清除自主状态，观察 96 拍保持 L0，随后经配置读核对 BAR。Gen3 ×1 和反接 Gen5 ×4 两种场景均通过。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{N=1; G=3; W=32; MANAGE=8; POWER=0}
+./sim/run.ps1 controller -Parameters @{N=4; G=5; W=16; MANAGE=8; REVERSE=1; RP_INVERT=5; EP_INVERT=10; WRITE_COUNT=128; WINDOW_GUARD=1; PM_RESTART=1; STRESS=1; SEQUENTIAL=1}
+```
+
 双端控制器的 `LANE_LOSS=1` 在链路运行时断开 EP 到 RP 方向低半数通道，反方向仍然接通。下面这组 Gen1 ×2 场景保留真实的 Recovery 超时计数。两端通过重新编号恢复为 ×1，整个协商过程保持 LinkUp 和 DL_Active。用例检查带宽中断及清除、故障前写入值、恢复后的双向数据访问，以及 L1 和 L2/L3 Ready 的进入和唤醒。
 
 ```powershell

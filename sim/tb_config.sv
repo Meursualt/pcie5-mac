@@ -3,7 +3,7 @@ module cfg_scenario #(parameter bit ROOT=0, parameter int N=16, MAX_GEN=5)
     import pcie_pkg::*;
     bit rst_n, write, hot_reset, dl_active=1, dl_up=1;
     bit [1:0] bw_event;
-    wire bw_irq;
+    wire bw_irq, root_msi_write;
     bit [11:0] addr;
     bit [3:0] be, errors;
     bit [31:0] wdata;
@@ -21,7 +21,7 @@ module cfg_scenario #(parameter bit ROOT=0, parameter int N=16, MAX_GEN=5)
         .clk,.rst_n,.state,.write,.addr,.be,.wdata,.hot_reset,.target_id(16'h4200),.rdata,
         .gen(3'(MAX_GEN)),.link_width(5'(N)),.link_up(1'b1),.dl_up,.dl_active,
         .tx_precode(1'b0),.eq_status(12'hfff),.retimers(2'b11),.lane_error({N{1'b0}}),
-        .eq_event(3'd0),.enhanced_rx(2'd0),.bw_event,.legacy_irq(bw_irq),.gen2_deemphasis(1'b0),
+        .eq_event(3'd0),.enhanced_rx(2'd0),.bw_event,.legacy_irq(bw_irq),.root_msi_write,.gen2_deemphasis(1'b0),
         .parity_error,.trained_presets({N{15'h0444}}),.feature_valid(1'b1),
         .first_parity_error({N{1'b0}}),.second_parity_error({N{1'b0}}),
         .transactions_pending(1'b0),.remote_features(23'd1),.errors,.margin_status({N{16'h1809}}),
@@ -138,6 +138,29 @@ module cfg_scenario #(parameter bit ROOT=0, parameter int N=16, MAX_GEN=5)
             wr(12'h1a8,1,1);
             read_check(12'h1a8,1,'1);
         end
+        // A request merged with Recovery must be forgotten on DL_Down.
+        // DIRECT_EXIT is still finishing the Recovery.Idle data stream.
+        state=RC_LOCK;
+        wr(12'h070,32'h420,3);
+        state=DIRECT_EXIT;
+        read_check(12'h070,ROOT ? 32'h08000000 : 0,32'hc8000020);
+        if (retrain) $fatal(1,"queued extra retrain in Recovery");
+        state=HOT_RESET; dl_up=0; dl_active=0; @(negedge clk);
+        dl_up=1; dl_active=1; state=L0;
+        read_check(12'h070,0,32'hc8000020);
+        if (root_msi_write) $fatal(1,"retrain MSI after link loss");
+        @(negedge clk);
+        state=CFG_LANE_WAIT;
+        wr(12'h070,32'h420,3);
+        state=CFG_IDLE;
+        read_check(12'h070,ROOT ? 32'h08000000 : 0,32'hc8000020);
+        @(negedge clk); state=L0;
+        read_check(12'h070,ROOT ? 32'h40000000 : 0,32'hc8000020);
+        if (root_msi_write!==ROOT || retrain) $fatal(1,"management MSI at L0");
+        @(negedge clk);
+        if (root_msi_write) $fatal(1,"duplicate management MSI");
+        wr(12'h070,32'h40000000,8);
+        read_check(12'h070,0,32'hc8000020);
         wr(12'h090,1,1);
         wr(12'h070,32'h20,1);
         if (retrain!==ROOT || target_speed!=1) $fatal(1,"%m retrain request");

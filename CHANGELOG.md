@@ -4,6 +4,7 @@
 
 | 版本 | 已交付功能 | 对应的模块功能测试或说明 |
 | --- | --- | --- |
+| v0.76.0 | 独立 PIPE 对端验证读完成包在途时的两字节改写与重放、10 位 Tag、非整 DW 读回 | [peer.py](sim/peer.py)、[使用和结果](docs/peer.md) |
 | v0.75.0 | 以选定的 Gen1 PCLK 核对部分通道的 12 ms 等待，验证 ×2 对 ×1 及 ×8 对 ×16 的二次检测与变速 | [controller](sim/tb_controller.sv)、[周期与结果](docs/integration.md) |
 | v0.74.0 | 有序集按当前符号位置识别，超长 SKP 保持报错，核对 EIOS 的全部 K 标记组合 | [os_events](sim/tb_os_events.sv)、[逻辑物理层](docs/phy.md) |
 | v0.73.0 | 整拍预编码和训练序列直流平衡，按活动通道汇总训练事件、速率与均衡请求 | [tb_codec_words](sim/tb_codec_words.sv)、[tb_controller](sim/tb_controller.sv) |

@@ -187,6 +187,24 @@ python sim/peer.py --pipe --gen 1 --lanes 4 --root-port --traffic
 python sim/peer.py --pipe --gen 5 --lanes 4 --reverse --dynamic --invert --traffic --precode rx
 ```
 
+### 在完成包传输中重发整页读的开头
+
+`--page` 将 MPS 设为 512 B。参考端先写入 8 个不同的 512 B 分组，再用 10 位 Tag 读取整页。首份完成包已收到、后一份仍在发送时，参考端改写页内偏移 133、134 的两个字节，并发送 NAK 要求重发首份完成包。检查原先已经开始的包正常收尾，重放从原序号开始，头、数据、序号及 LCRC 和原包一致。
+
+第二次从偏移 125 开始读 3970 B，使用另一个 10 位 Tag。检查请求者和完成者 ID、Tag、状态、Byte Count、Lower Address、分片边界和有效字节。预期首份载荷 388 B，之后七份各 512 B。首尾各有一个未使能的字节。新的读数据只在两个改写位置发生变化。依据为 Base 5.0 §2.2.6.2、§2.2.9、§2.3.1.1 和 §3.6.2–3。
+
+| 受测端 | 重发完成包数 | 写入 ACK 等待 / 表列上限，符号时间 |
+| --- | ---: | ---: |
+| EP Gen1 ×1 | 2 | 492 / 559 |
+| RP Gen2 ×8，反相 | 2 | 65 / 137 |
+| EP Gen5 ×16，反接、直升、动态预设、仅发送预编码 | 2 | 66 / 182 |
+
+```sh
+python sim/peer.py --pipe --gen 1 --lanes 1 --page
+python sim/peer.py --pipe --gen 2 --lanes 8 --root-port --invert --page
+python sim/peer.py --pipe --gen 5 --lanes 16 --reverse --direct --precode tx --dynamic --page
+```
+
 ### 独立对端发起休眠和唤醒
 
 `--power` 单独执行 PCI-PM 流程。先写 PMCSR 请求 D3hot。受测端为 EP 时，参考端扣住配置写完成包的 ACK 约 2.5 μs，检查 EP 仍保持工作，再用 NAK 要求重发。受测端为 RP 时，参考端在收到三次 PM_Request_Ack 后继续保持逻辑空闲，逐个符号时间检查 RP 是否持续确认，随后才发 EIOS。

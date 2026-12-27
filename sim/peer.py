@@ -681,11 +681,7 @@ class PipeLink(Link):
             self.data_word(data[i:i+self.size], keys >> i, command)
         self.peer_end = self.time-(len(data)-end)//self.lanes
 
-    def traffic(self):
-        # Continuous single-DW writes from both sides. The DUT has
-        # eight posted credits. Our single initial grant covers its burst.
-        self.remote_base = 0x80000000 if self.root else 0x42001000
-        local_base = 0x41000000 if self.root else BASE
+    def memory_window(self):
         if self.root:
             self.tick(1 << 41 | command(0, 0x20, 0x80008000))
             self.tick(1 << 41 | command(0, 4, 6))
@@ -693,6 +689,13 @@ class PipeLink(Link):
             self.cfg(0x10, BASE & 0xffffffff)
             self.cfg(0x14, BASE >> 32)
             self.cfg(4, 6)
+        return 0x41000000 if self.root else BASE
+
+    def traffic(self):
+        # Continuous single-DW writes from both sides. The DUT has
+        # eight posted credits. Our single initial grant covers its burst.
+        self.remote_base = 0x80000000 if self.root else 0x42001000
+        local_base = self.memory_window()
         self.until(lambda: self.limits == self.expected)
         first, initial, before = self.seq, self.dut_seq, self.adjacent
         self.ack_times = []
@@ -731,7 +734,7 @@ class PipeLink(Link):
             raise TimeoutError(f"duplex stalled, accepted={self.offer} received={consumed}/{len(ends)}")
         assert initial+consumed == self.dut_seq and self.writes == self.BURST and not self.offering
         # First unacknowledged TLP in a group determines the deadline.
-        limit = (237, 128, 73, 67, 48)[self.lanes.bit_length()-1] + (0, 51, 96, 96, 96)[self.speed-1]
+        limit = self.ack_limit(128)
         oldest = maximum = 0
         for number, at in self.ack_times:
             if number == (first+oldest-1) % 4096:
@@ -757,6 +760,93 @@ class PipeLink(Link):
             assert c.fmt_type == T.CPL_DATA and c.status == CplStatus.SC and c.byte_count == 128
             assert c.data == b"".join((0x9a000000+n).to_bytes(4, "little") for n in range(i, i+32))
         self.until(lambda: self.limits == self.expected)
+
+    def page(self):
+        # Seed one aligned page. A write into the first fragment during
+        # replay must affect later reads, but not the saved Completion.
+        base = self.memory_window()
+        if self.root:
+            self.tick(1 << 41 | command(0, 0x68, 0x5850))
+        else:
+            self.cfg(0x68, 0x5850)
+        requester, completer = (EP, ROOT) if self.root else (ROOT, EP)
+        image = bytearray((j*73 + (j >> 8)*19) & 255 for j in range(4096))
+        write, read = Tlp(), Tlp()
+        write.requester_id = read.requester_id = requester
+        write.fmt_type, read.fmt_type = ((T.MEM_WRITE, T.MEM_READ) if self.root else
+                                         (T.MEM_WRITE_64, T.MEM_READ_64))
+        for at in range(0, 4096, 512):
+            write.set_addr_be_data(base+at, image[at:at+512])
+            self.request(write)
+        self.until(lambda: self.limits == self.expected)
+        assert self.writes == 8
+
+        def check_fragment(c, start, stop, at):
+            first, last = max(at, start), min(at+512-at%128, 4096)
+            assert c.fmt_type == T.CPL_DATA and c.status == CplStatus.SC
+            assert c.completer_id == completer and c.requester_id == requester and c.tag == read.tag
+            assert c.byte_count == stop-first and c.lower_address == first % 128, c
+            assert c.length*4 == last-at
+            used = min(last, stop)
+            assert c.data[first-at:used-at] == image[first:used]
+            return last
+
+        self.intervals.clear()
+        read.tag = 0x2fe
+        read.set_addr_be(base, 4096)
+        self.request(read)
+        self.until(lambda: self.tlps and len(self.buf) >= 16)
+        # Drop the first Completion at the receiving port. Reject it while
+        # a later TLP is still in progress, with an ACK due in reverse.
+        write.set_addr_be_data(base+133, b"\x9e\x7a")
+        self.charge(write)
+        self.send(frame(write.pack(), self.seq, self.legacy))
+        end = self.peer_end
+        self.seq += 1
+        self.control(Dllp.create_nak((self.dut_seq-1) % 4096))
+        original, replay, at = [], False, 0
+        while not replay or at < 4096:
+            self.until(lambda: self.tlps)
+            seq, packet = self.tlps.popleft()
+            if seq == self.dut_seq and original:
+                assert not replay and len(original) >= 2
+                replay, at = True, 0
+            index = at//512
+            assert seq == self.dut_seq+index
+            if not replay:
+                original.append(packet.pack())
+            elif index < len(original):
+                assert packet.pack() == original[index]
+            at = check_fragment(packet, 0, 4096, at)
+        self.dut_seq += 8
+        self.control(Dllp.create_ack(self.dut_seq-1))
+        self.until(lambda: self.ack_seq == self.seq-1 and self.limits == self.expected)
+        latency = self.ack_start-end
+        limit = self.ack_limit(512)
+        if latency > limit:
+            limit = self.delay_limit(end, limit)
+        assert 0 <= latency <= limit and self.writes == 9, (latency, limit)
+        assert any(a < end < b for a, b in self.intervals)
+        image[133:135] = write.data[1:3]
+
+        # A second read skips the first 125 bytes and the very last byte.
+        # Disabled edge bytes do not have specified values.
+        read.tag = 0x355
+        read.set_addr_be(base+125, 3970)
+        self.request(read)
+        at, parts = 124, []
+        while at < 4096:
+            c = self.receive()
+            at = check_fragment(c, 125, 4095, at)
+            parts.append(4*c.length)
+        self.until(lambda: self.limits == self.expected)
+        print(f"PIPE page: 4096 bytes, {len(original)} replayed Completions, "
+              f"concurrent masked write ACK {latency}/{limit}, second read sizes {parts}")
+
+    def ack_limit(self, mps):
+        # Tables 3-7 through 3-9, at the two MPS settings used by the peer.
+        base = (237, 128, 73, 67, 48) if mps == 128 else (559, 289, 154, 86, 86)
+        return base[self.lanes.bit_length()-1] + (0, 51, 96, 96, 96)[self.speed-1]
 
     def pm_config(self, state):
         # Request a D-state change from either side of the PIPE model.
@@ -928,7 +1018,7 @@ class PipeLink(Link):
         assert self.ack_seq == tag
         latency = self.ack_start-self.peer_end
         # MPS=512 throughout this directed exchange (Tables 3-7 to 3-9).
-        limit = (559, 289, 154, 86, 86)[self.lanes.bit_length()-1] + (0, 51, 96, 96, 96)[self.speed-1]
+        limit = self.ack_limit(512)
         if latency > limit:
             limit = self.delay_limit(self.peer_end, limit)
         assert 0 <= latency <= limit, (latency, limit)
@@ -1466,20 +1556,18 @@ if __name__ == "__main__":
     parser.add_argument("--direct", action="store_true", help="Negotiate Gen1 to Gen5 equalization bypass")
     parser.add_argument("--precode", choices=("off", "tx", "rx", "both"),
                         help="Gen5 precoding, specified from the DUT's viewpoint (default both)")
-    parser.add_argument("--timing", choices=("normal", "extended"),
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--page", action="store_true", help="Full-page read, in-flight NAK and masked write")
+    modes.add_argument("--timing", choices=("normal", "extended"),
                         help="Measure ACK and replay delay at the PIPE boundary")
-    parser.add_argument("--traffic", action="store_true", help="Concurrent writes and cumulative ACK deadlines")
-    parser.add_argument("--power", action="store_true", help="PCI-PM D3hot, L1 wake and L2/L3 Ready")
+    modes.add_argument("--traffic", action="store_true", help="Concurrent writes and cumulative ACK deadlines")
+    modes.add_argument("--power", action="store_true", help="PCI-PM D3hot, L1 wake and L2/L3 Ready")
     parser.add_argument("--dynamic", action="store_true", help="Exercise per-lane PHY preset discovery")
     parser.add_argument("--reserved", action="store_true",
                         help="Send a reserved initial preset and a rejected adjustment to the Endpoint")
     args = parser.parse_args()
-    if args.traffic and (not args.pipe or args.power or args.timing):
-        parser.error("--traffic requires --pipe and runs separately from --timing or --power")
-    if args.power and (not args.pipe or args.timing):
-        parser.error("--power requires --pipe and runs separately from --timing")
-    if args.timing and not args.pipe:
-        parser.error("--timing requires --pipe")
+    if (args.traffic or args.page or args.timing or args.power) and not args.pipe:
+        parser.error("--traffic, --page, --timing and --power require --pipe")
     if (args.invert or args.lanes > 1) and not args.pipe:
         parser.error("--invert and multiple lanes require --pipe")
     if args.reverse and (args.root_port or not args.pipe or args.lanes == 1):
@@ -1526,7 +1614,9 @@ if __name__ == "__main__":
                 link.cross_skip()
             if pipe and gen == 2:
                 link.speed_change()
-            if args.traffic:
+            if args.page:
+                link.page()
+            elif args.traffic:
                 link.traffic()
             elif args.power:
                 link.power_exchange()
@@ -1545,7 +1635,8 @@ if __name__ == "__main__":
             watchdog.cancel()
             if proc.poll() is None:
                 proc.kill()
-    summary = ("continuous writes, readback and ACK latency" if args.traffic else
+    summary = ("page read replay, byte enables and split Completions" if args.page else
+               "continuous writes, readback and ACK latency" if args.traffic else
                "D3hot, L1, D0, PME_Turn_Off/Ack and L2/L3 Ready" if args.power else
                "both replay directions, configuration, DMA")
     print(f"PASS Gen{gen} x{lanes} {'RP' if root else 'EP'}: {link.seq} peer TLPs, {link.dut_seq} DUT TLPs, "

@@ -303,3 +303,5 @@ verilator --binary --timing -Wno-fatal --top-module tb_controller \
 ```sh
 yosys -p 'read_slang --unroll-limit=50000 --top pcie_controller -G ROOT_PORT=1 -G LANES=16 -G PIPE_WIDTH=32 -f rtl/files.f; hierarchy -check -top pcie_controller; proc; opt; memory -nomap; opt; check -assert; stat'
 ```
+
+在 v0.121.0 的同一条命令中加入 `-G MAX_PAYLOAD=256 -G TAGS=32 -G CPL_DEPTH=128`，得到 67,665 个通用中间单元，结构检查报告 0 个问题。此处保留存储器，单元数随工具版本和优化设置变化。

@@ -359,7 +359,7 @@ module tb_controller #(
             .HANDSHAKE_ALL_RATES(ALL_RATES),.MAX_PAYLOAD(PAYLOAD),
             .GEN4_TIME_STEPS(8),.GEN4_TIME_RANGE(25),.GEN4_VOLT_STEPS(p==0 ? 32 : 0),
             .GEN5_TIME_STEPS(63),.GEN5_TIME_RANGE(50),.GEN5_VOLT_STEPS(127),.GEN5_VOLT_RANGE(45),
-            .ROOT_PORT(p==0),.ROOT_ID(HOST_ENUM ? 16'h0008 : 0),
+            .ROOT_PORT(p==0),.ROOT_ID(HOST_ENUM ? 16'h0008 : 0),.TAGS(POSTED_BYPASS ? 16 : 8),
             .CPL_DEPTH(p==0 ? RP_CPL : 64),.REQUEST_PRECODE(p==0 ? RP_PRECODE : EP_PRECODE)) dut(
             .clk,.rst_n,.enable(1'b1),.wake(restore_link && p==REMOTE_WAKE),
             .phy_status(phy_status[S+:L]),.rx_valid(rx_valid[S+:L]),.rx_data_valid(rx_data_valid[S+:L]),
@@ -819,20 +819,47 @@ module tb_controller #(
         issue(1,MRD,64'h42001000,32,0); receive_data(1,32,1,~pattern);
         if (POSTED_BYPASS) begin
             stage=24;
-            fork
-                issue(0,MRD,BASE+124,1,0);
-                issue(1,MRD,64'h42001000,1,0);
-            join
-            wait(port[0].mem_np_valid && port[1].mem_np_valid);
-            repeat(5) @(negedge clk);
+            // One read stalls in the completer and eight more fill its
+            // NP queue. Plenty of Tags remain, but neither side has NPH.
+            for (int i=0;i<9;i++) begin
+                fork
+                    issue(0,MRD,BASE+124,1,0);
+                    issue(1,MRD,64'h42001000,1,0);
+                join
+            end
+            wait(port[0].dut.dl.store.queue[1].count==8 && port[1].dut.dl.store.queue[1].count==8);
+            @(negedge clk);
+            // Repeat the EP read and offer an RP configuration write.
+            // Neither has been accepted when the two doorbells arrive.
+            req_op[0]=CFG_WR; req_addr[0]=4; req_data[0]=6;
+            cookie[0]++; cookie[1]++; req_valid=3;
+            repeat(5) begin
+                @(posedge clk);
+                if (|req_ready || |req_error || !port[0].dut.tx_valid[1] || !port[1].dut.tx_valid[1])
+                    $fatal(1,"expected two NP requests awaiting credit");
+            end
+            @(negedge clk);
             fork
                 issue(0,MWR,BASE+768,1,32'h12340000);
                 issue(1,MWR,64'h42001300,1,32'h12340001);
             join
             wait(&doorbell); @(negedge clk); stage=3;
-            receive_data(0,1,1,pattern[31:0]);
+            // issue() increments each Cookie. Restore both withheld IDs.
+            cookie[0]--; cookie[1]--;
+            fork
+                issue(0,CFG_WR,4,1,6);
+                issue(1,MRD,64'h42001000,1,0);
+            join
+            for (int i=9;i>0;i--) begin
+                receive_data(0,1,1,pattern[31:0],0,i);
+                receive_data(1,1,1,~pattern[31:0],0,i);
+            end
+            receive_data(0,0,1,0);
             receive_data(1,1,1,~pattern[31:0]);
-            $display("PASS both directions: Posted writes released stalled Non-Posted reads");
+            if (|rsp_valid || port[0].dut.transactions_pending || port[1].dut.transactions_pending ||
+                port[0].dut.tl.requester.reserved!=0 || port[1].dut.tl.requester.reserved!=0)
+                $fatal(1,"unretired request or response after Posted bypass");
+            $display("PASS both directions: Posted writes bypassed a read and a write with NPH exhausted");
         end
         if (WINDOW_GUARD) begin
             stage=20;

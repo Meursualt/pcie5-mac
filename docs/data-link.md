@@ -2,7 +2,7 @@
 
 `pcie_dl` 接收和交付整包。三个并行接口按切片 0、1、2 分别承载 Posted、Non-Posted 和 Completion。每个切片宽度为 `8 × (MAX_PAYLOAD + 20)` 位，预留最大四 DW 包头与一个 DW Digest 的空间。低 8 位是线上第一个字节。长度按 DW 计算，含包头和实际携带的 Digest。序号、LCRC 和物理层定界由控制器添加。
 
-发送端保持 valid、长度和整包内容到 ready 握手。发送端口之间的顺序按实际握手定义。接收端对三个队列分别提供 ready。队列会保留先前 Posted 请求对后续 Non-Posted 与 Completion 的顺序约束，并允许后到的 Posted 和 Completion 通过阻塞的 Non-Posted。参考 Base 5.0 §2.4、§2.6 和第 3 章。
+发送端按上升沿采样 valid、长度、内容和 ready，握手发生时才保存新包。尚未握手的 Non-Posted 候选可以撤回以[让写入通过](transaction.md#发起端的写入优先通行)。发送端口之间的顺序按实际握手定义。接收端对三个队列分别提供 ready。队列会保留先前 Posted 请求对后续 Non-Posted 与 Completion 的顺序约束，并允许后到的 Posted 和 Completion 通过阻塞的 Non-Posted。参考 Base 5.0 §2.4、§2.6 和第 3 章。
 
 ## 额度与缓存
 

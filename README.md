@@ -115,6 +115,13 @@ yosys-smtbmc -s bitwuzla -i -t 3 build/queues.smt2
 yosys-smtbmc -s bitwuzla -t 3 build/queues_rp.smt2
 yosys-smtbmc -s bitwuzla -i -t 3 build/queues_rp.smt2
 yosys-smtbmc -s bitwuzla -c -t 8 build/queues_rp.smt2
+yosys -s formal/restart.ys
+for payload in 128 4096
+do
+  yosys-smtbmc -s bitwuzla -t 10 build/restart_$payload.smt2
+  yosys-smtbmc -s bitwuzla -i -t 4 build/restart_$payload.smt2
+  yosys-smtbmc -s bitwuzla -c -t 36 build/restart_$payload.smt2
+done
 yosys -s formal/completer.ys
 yosys-smtbmc -s bitwuzla -t 6 build/completer.smt2
 yosys-smtbmc -s bitwuzla -i -t 6 build/completer.smt2

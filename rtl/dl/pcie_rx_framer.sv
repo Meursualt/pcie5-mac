@@ -122,9 +122,9 @@ module pcie_rx_framer #(
             is_stp=ch[3:0]==4'hf;
             is_sdp=ch==SDP_TOKEN[7:0];
             // The last byte of an x1/x2 STP is three slots after its first.
-            end_header=j<NARROW && !legacy && slot && !wide && header_due[0];
+            end_header=j<NARROW && &{!legacy,!wide,j<beat_bytes,header_due[0]};
             header_due={is_stp && !in_body,header_due[2:1]};
-            advance=(slot && !legacy && ch!=0 && !in_body) || end_header;
+            advance=(slot && !legacy && ch!=0 && available[j]) || end_header;
             if (end_header || (wide && is_stp)) begin
                 next_item=token==EDS_TOKEN ? TOKEN : TLP_BODY;
                 next_limit=13'(pos+stride)+((13'(length)-1'b1)<<2);
@@ -182,11 +182,10 @@ module pcie_rx_framer #(
                     endcase
                 end else if (in_body) begin
                     // A partial STP, SDP or EDB can span beats at x1/x2.
-                    if (block_mode==DLLP_BODY) begin
-                        if (13'(pos+7)==boundary && ch!=SDP_TOKEN[15:8]) bad=1;
+                    if (block_mode==DLLP_BODY)
                         finish_dl=13'(pos+stride)==boundary;
-                    end
-                    if (block_mode==EDB_BODY && ch!=8'hc0) bad=1;
+                    bad=bit'((block_mode==DLLP_BODY && 13'(pos+7)==boundary && ch!=SDP_TOKEN[15:8]) ||
+                             (block_mode==EDB_BODY && ch!=8'hc0));
                 end else begin
                     // A new token can also commit the preceding TLP.
                     complete=block_mode==TLP_BODY && 13'(pos)==boundary;
@@ -209,10 +208,10 @@ module pcie_rx_framer #(
             end
             eds[j]=header && token==EDS_TOKEN && block_bytes==9'(pos+stride);
             accepted_eds[j]=eds[j] && !malformed;
+            if (header && !eds[j] && (length<5 || length>=1152 || token!=stp_token(length,new_number))) begin
+                bad=1; bad_pos=pos+stride-1;
+            end
             if (header && !eds[j]) begin
-                if (length<5 || length>=1152 || token!=stp_token(length,new_number)) begin
-                    bad=1; bad_pos=pos+stride-1;
-                end
                 launch=1; update_number=1;
             end
             if (!malformed && bad) begin

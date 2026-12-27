@@ -5,14 +5,14 @@ module tb_token_edges;
     import pcie_dl_pkg::*;
     bit clk, rst_n, clear, valid, legacy, block_start, os_boundary;
     bit [4:0] link_width;
-    bit [511:0] data;
+    logic [511:0] data;
     bit [63:0] data_k;
     wire [3:0] tv, bad;
     wire [7:0] dv;
     wire [47:0] seq;
     wire [15:0] framing_lane;
     wire framing_error, bad_dllp, stream_end;
-    bit [8:0] bytes[0:383];
+    logic [8:0] bytes[0:383];
     int span, last, good, failures, streams;
 
     pcie_rx_framer #(.LANES(16)) dut(
@@ -115,6 +115,23 @@ module tb_token_edges;
                 repeat(6) emit(0);
                 emit(END_K,1); bytes[k]={1'b1,8'h31};
                 consume(k,0);
+            end
+            // An unknown nibble must not hide a definite violation.
+            for (int z=0;z<2;z++) begin
+                if (width<4) begin
+                    prepare(0); last=span-width;
+                    emit(8'hf0); emit(z ? 8'hbz : 8'hbx);
+                    consume(last-1,0);
+                    prepare(0); last=span-width;
+                    frame(1,12);
+                    bytes[last-3]=z ? 8'hcz : 8'hcx;
+                    bytes[last-2]=0;
+                    consume(last-2,0);
+                end else for (int lane=0;lane<width;lane+=4) begin
+                    prepare(0); last=span-width+lane;
+                    emit(z ? 8'h0z : 8'h0x); emit(1);
+                    consume(last-1,0);
+                end
             end
             if (width>=4) begin
                 // All erroneous bytes following one IDL or EDB start

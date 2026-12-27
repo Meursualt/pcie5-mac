@@ -166,9 +166,10 @@ module tb_framer_cut #(parameter int W=32, MAX_PAYLOAD=128);
                 len=seen==0 ? 19+extra : seen==(kind>=5 ? 8 : 2) ? 4 : 3;
                 if (seen>=wanted || seq[12*i+:12]!==12'(12'hffe+seen) || dwords[11*i+:11]!==len)
                     $fatal(1,"x%0d TLP %0d sequence or length",width,seen);
-                for (int k=0;k<T/8;k++)
-                    if (tlp[T*i+8*k+:8] !== (k<len*4 ? content(4094+seen,k,len) : 0))
+                for (int k=0;k<len*4;k++)
+                    if (tlp[T*i+8*k+:8] !== content(4094+seen,k,len))
                         $fatal(1,"x%0d TLP %0d byte %0d",width,seen,k);
+                if ((tlp[T*i+:T]>>(32*len))!=='0) $fatal(1,"x%0d TLP %0d padding",width,seen);
                 seen++;
             end
             for (int i=0;i<ND;i++) if (dllp_valid[i]) begin

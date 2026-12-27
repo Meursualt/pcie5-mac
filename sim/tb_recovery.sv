@@ -1,6 +1,6 @@
 // A training partner that can withdraw a speed, withhold idle, or
 // acknowledge a directed Hot Reset. Uses the real LTSSM timeout counters.
-module tb_recovery #(parameter bit TIMING=0, TAIL=0, POWER=0);
+module tb_recovery #(parameter bit TIMING=0, TAIL=0, POWER=0, HISTORY=0);
     import pcie_pkg::*;
     bit clk, rst_n, retrain, dl_active, hot_reset, idle_ok=1, pause_grant, acknowledge;
     bit [2:0] target_speed=1, gen=1;
@@ -129,6 +129,31 @@ module tb_recovery #(parameter bit TIMING=0, TAIL=0, POWER=0);
         end
     endtask
     initial begin
+        if (HISTORY) begin
+            restart();
+            train_again();
+            wait(state==RC_CONFIG); offered=1;
+            wait(in_l0); @(negedge clk); dl_active=1; target_speed=3;
+            repeat(32) begin
+                @(negedge clk);
+                if (!in_l0) $fatal(1,"autonomous increase on a withdrawn rate");
+            end
+            train_again();
+            if (state!=RC_LOCK || !rates[7] || rates[5:1]!=7)
+                $fatal(1,"forgot earlier speed support");
+            wait(state==RC_CONFIG); wait(state!=RC_CONFIG);
+            if (state!=RC_IDLE) $fatal(1,"Gen1-only response entered Recovery.Speed");
+            wait(in_l0); @(negedge clk);
+            if (gen!=1 || |bw_event) $fatal(1,"unsupported speed selected");
+            // Re-advertise the higher speed on the next directed exchange.
+            offered=7; train_again();
+            wait(state==RC_CONFIG); wait(state!=RC_CONFIG);
+            if (state!=RC_EIOS) $fatal(1,"restored speed skipped Recovery.Speed");
+            wait(in_l0); @(negedge clk);
+            if (gen!=3 || !link_up) $fatal(1,"restored speed not negotiated");
+            $display("PASS speed history: latest rate for autonomous, earlier support for Retrain");
+            $finish;
+        end
         if (POWER) begin
             sleep_exchange(0,0,0); sleep_exchange(0,1,0);
             sleep_exchange(1,0,0); sleep_exchange(1,1,0);

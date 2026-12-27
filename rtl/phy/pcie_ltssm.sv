@@ -83,7 +83,7 @@ module pcie_ltssm #(
 
     logic [5:0] next, exit_to, idle_target;
     logic [LANES-1:0] present, exits, trained, got_idle, preset_seen, pre_seen;
-    logic [2:0] best_gen, stable_gen, change_to, rate_cap;
+    logic [2:0] best_gen, fastest_seen, stable_gen, change_to, rate_cap;
     logic changed_rate;
     logic speed_change, failed, need_eq, wait_gen1, received, idle_seen, retry_blocked;
     logic bypass, initial_speed, hot_confirmed, disabled_eios, disabled_idle;
@@ -297,7 +297,11 @@ module pcie_ltssm #(
     wire changed=|changed_number && |(pair_ts1 & ~link_pad);
     wire numbers_ready=changed || (ROOT_PORT ? &(confirmed | ~active) : |pair_ts2);
     wire [2:0] common=max_rate(shared_rates);
-    wire [2:0] capped=best_gen<target_speed ? best_gen : target_speed;
+    // 4.2.6.5. Autonomous changes follow the latest offer. A software
+    // Retrain may probe an earlier speed, even if the Link stays put.
+    wire [2:0] peer_cap=ROOT_PORT && retrain ? fastest_seen : best_gen;
+    wire [2:0] capped=peer_cap<target_speed ? peer_cap : target_speed;
+    wire directed_change=ROOT_PORT && retrain && fastest_seen>1 && target_speed!=gen;
     wire [2:0] step_up=gen<3 ? 3 : gen+1'b1;
     wire need_lower=gen>capped && capped>=3 && !eq_done[capped-3];
     wire [2:0] goal=need_lower ? 1 : bypass && !disable_bypass && capped==5 ? 5 :
@@ -381,6 +385,8 @@ module pcie_ltssm #(
                      (got_eios || inferred_idle);
     wire fallback=state!=RC_CONFIG || speed_abort;
     wire [2:0] negotiated_rate=fallback ? (changed_rate ? stable_gen : 3'd1) : agreed;
+    wire negotiated_speed=state==RC_CONFIG && next==RC_EIOS && !fallback;
+    wire [2:0] advert=negotiated_speed ? max_rate(speed_offer[4:0] & rate_mask(MAX_GEN[2:0])) : common;
     wire peer_auto=last_ts[80*lane_base+38];
     logic local_auto, width_repair;
     logic [1:0] speed_event;
@@ -912,7 +918,7 @@ module pcie_ltssm #(
         if (!rst_n) begin
             present<=0; active<=0; exits<=0; rx_polarity<=0;
             link_id<=LINK_NUMBER; reversed<=0; seed_index<=0;
-            best_gen<=1; stable_gen<=1; proposed_gen<=1; change_to<=1;
+            best_gen<=1; fastest_seen<=1; stable_gen<=1; proposed_gen<=1; change_to<=1;
             wait_gen1<=0; speed_change<=0; failed<=0; need_eq<=0;
             retry_blocked<=0; link_up<=0; disable_scramble<=0; tx_precode<=0;
             pending_redo<=0; limit_rates<=0; use_initial<=0; directed_steps<=0;
@@ -921,7 +927,7 @@ module pcie_ltssm #(
             if (state!=DET_QUIET) wait_gen1<=gen!=1;
             present<=0; active<=0; exits<=0; rx_polarity<=0;
             link_id<=LINK_NUMBER; reversed<=0; seed_index<=0;
-            best_gen<=1; stable_gen<=1; proposed_gen<=1; change_to<=1;
+            best_gen<=1; fastest_seen<=1; stable_gen<=1; proposed_gen<=1; change_to<=1;
             speed_change<=0; failed<=0; need_eq<=0; retry_blocked<=0;
             pending_redo<=0; limit_rates<=0; use_initial<=0; directed_steps<=0;
             link_up<=0; disable_scramble<=0; tx_precode<=0;
@@ -954,13 +960,16 @@ module pcie_ltssm #(
             end
             if (state==CFG_COMPLETE && next==CFG_IDLE) begin
                 link_up<=1;
-                best_gen<=common;
                 // A qualifying pair can precede the last TS2 by many sets.
                 disable_scramble<=legacy && &(disable_seen | disable_scr | ~active);
                 if (!link_up)
                     for (int i=0;i<LANES;i++) seed_index[3*i+:3]<=lane_id[8*i+:3];
             end
-            if (state==RC_CONFIG && next==RC_IDLE && config_complete) best_gen<=common;
+            if ((state==CFG_COMPLETE && next==CFG_IDLE) || negotiated_speed ||
+                    (state==RC_CONFIG && next==RC_IDLE && config_complete)) begin
+                best_gen<=advert;
+                if (advert>fastest_seen) fastest_seen<=advert;
+            end
             // L2/L3 Ready precedes platform power removal. Hold LinkUp
             // until Detect, disable or reset actually takes the link down.
             if (next==HOT_RESET || next==DISABLED ||
@@ -968,8 +977,8 @@ module pcie_ltssm #(
             if (next==L0) stable_gen<=gen;
             if (state==L0 && (capped==gen || retry_blocked)) directed_steps<=0;
             if (state==L0 && next==RC_EXIT) begin
-                speed_change<=role_speed || (ROOT_PORT && retrain && capped!=gen && best_gen>1);
-                need_eq<=ROOT_PORT && retrain && force_eq && capped==gen && gen>=3;
+                speed_change<=role_speed || directed_change;
+                need_eq<=ROOT_PORT && retrain && force_eq && target_speed==gen && gen>=3;
                 pending_redo<=ROOT_PORT && (retrain || directed_steps) && force_eq && goal==capped;
                 limit_rates<=goal>=3 && (role_speed || retrain);
                 proposed_gen<=goal;

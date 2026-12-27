@@ -229,6 +229,23 @@ v0.72.0 将下一帧的开头放进上一帧末拍的剩余位置，并使用 v0
 
 RP 通过偏移 090h 的 Target Link Speed 指定代际上限。Polling 与初始通道编号交换通告全部硬件能力。从 Configuration.Complete 起锁存速率限制，在同一次 Recovery 的连续训练序列中保持速率掩码。偏移 070h 的第 5 位写 1 可要求重训练，第 27 位反映待开始或正在执行的训练。
 
+按 Base 5.0 §4.2.6.5，RP 在本次离开 Detect 后只要记录过更高速率支持，软件要求重训练且 Target Link Speed 与当前速度不同，就发送 `speed_change=1`。对端最新通告用于自动调速，历史最高通告用于软件请求，进入 Detect 后清除。实际切换仍受双方本次 TS2 通告约束。
+
+| RP 目标为 Gen5 | 协商时的速率 | 重训练的行为 |
+| --- | --- | --- |
+| EP 始终只支持 Gen1 | Gen1 | 不置 speed_change，直接经过 Recovery.Idle |
+| EP 曾通告 Gen3，现仅通告 Gen1 | Gen1 | 置 speed_change，对端仍仅通告 Gen1 时经 Recovery.Idle 保持 Gen1。其后重新通告 Gen3 可再次协商 |
+| EP 最高为 Gen3 或 Gen4 | Gen3 或 Gen4 | 置 speed_change，完成 Recovery.Speed，保持双方共同速率 |
+
+`tb_recovery HISTORY=1` 检查能力撤回、两条状态路径和恢复通告。`MANAGE=9` 在双端分别核对 TS1、TS2、Recovery.Speed 是否执行、带宽状态和配置读。测试覆盖 Gen1 ×2、Gen3 ×1 及 Gen4 ×8 对端。反接的 Gen4 ×8 场景还核对两个方向各 32 KiB 的写入、两笔整页读和 Beacon 唤醒后的重新枚举。
+
+```powershell
+./sim/run.ps1 recovery -Parameters @{HISTORY=1}
+./sim/run.ps1 controller -Parameters @{N=2; G=5; EP_MAX=1; MANAGE=9; REVERSE=1; REMOTE_WAKE=1}
+./sim/run.ps1 controller -Parameters @{N=1; G=5; EP_MAX=3; MANAGE=9; POWER=0}
+./sim/run.ps1 controller -Parameters @{N=8; G=5; EP_MAX=4; MANAGE=9; REVERSE=1; RP_INVERT=85; EP_INVERT=170; WRITE_COUNT=256; STRESS=1; REMOTE_WAKE=1}
+```
+
 Link Status 的带宽通知按 Base 5.0 §4.2.6 和 §7.5.3.8 区分。第 30 位记录完成的软件重训练或因可靠性问题变更带宽，第 31 位记录自主变化。由对端发起的变化参考训练序列中的 Autonomous Change 位。第 10、11 位分别控制两种中断，状态写 1 清除。DL_Down 期间初始均衡的变速会被过滤。
 
 `MANAGE=5` 已分别验证从 Gen1 ×1、Gen3 ×2 和 Gen4 ×4 启动，上调至 Gen5 然后用软件重训练到 Gen1。`tb_recovery` 另模拟对端要求自主变速和异常电气空闲导致的降速。`tb_rewidth` 让训练对端从 ×4 缩至高两条通道，再缩至最高一条通道，检查 LinkUp 连续、禁用通道保持空闲以及 §4.2.2.4 规定的初始加扰种子保持。
@@ -253,7 +270,7 @@ Link Status 的带宽通知按 Base 5.0 §4.2.6 和 §7.5.3.8 区分。第 30 �
 
 在 Gen5 ×2 上断开同一方向的一条通道后，RP 先在 1 GHz 的时钟参数下等待 24 ms，再退回 Gen1。在 62.5 MHz 下重试接收锁定，随后重新编号为 ×1。在第 25,509,155 个 PCLK，RP 已进入 Gen1 ×1 的 L0。请求软件重训练后，第 25,510,255 个 PCLK 回到 Gen5 ×1 的 L0。故障前的写入仍能读回，恢复后双向传输和电源切换通过。仿真保留了两次等待的完整计数。按 Base 5.0 §4.2.6.3–4 检查 Recovery、Configuration 和重新协商。
 
-反接 Gen5 ×4 运行中让 EP 至 RP 的低两条通道失效。RP 在第 25,514,603 拍回到 Gen1 ×2，软件请求重训练后经 Gen3、Gen4，在第 25,518,177 拍恢复到 Gen5 ×2。DL_Active 连续，故障前的数据保持。停钟后验证 RP 只接受物理引脚 2 上的 Beacon，此时它对应逻辑 0 号通道。
+反接 Gen5 ×4 运行中让 EP 至 RP 的低两条通道失效。RP 在第 25,514,603 拍回到 Gen1 ×2，软件请求重训练后经 Gen3、Gen4，在第 25,518,177 拍恢复到 Gen5 ×2。DL_Active 连续，故障前的数据保持。停钟后验证 RP 只接受物理引脚 2 上的 Beacon，此时它对应逻辑 0 号通道。另用每向 64 笔写入，在第 25,522,930 拍由 EP 引脚 1 发出 Beacon，RP 在第 25,522,933 拍进入 Detect 后恢复模拟线路。第 25,659,843 拍双方的 DL_Active 均已置位。确认恢复 Gen5 ×4 后重新枚举，BAR 与 DMA 数据读回通过。
 
 ```powershell
 ./sim/run.ps1 controller -Parameters @{N=4; G=5; W=32; REVERSE=1; RP_INVERT=5; EP_INVERT=10; LANE_LOSS=1; SEQUENTIAL=1; WRITE_COUNT=128; POWER=1; REMOTE_WAKE=1; TRACE=1}

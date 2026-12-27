@@ -899,7 +899,30 @@ module tb_controller #(
             issue(1,MRD,64'h42001000,32,0); receive_data(1,32,1,pattern[1023:0]);
             $display("PASS unidirectional lane loss: DL retained, Gen%0d x%0d, data preserved",gen[0],width[0]);
         end
-        if (MANAGE==8) begin
+        if (MANAGE==9) begin
+            // The configured target exceeds the partner's maximum speed.
+            // A faster-than-Gen1 advert requires a speed handshake even
+            // when both ends will eventually keep their current rate.
+            int goal;
+            bit change, notify;
+            goal=BOOT_SPEED ? BOOT_SPEED : RP_MAX;
+            change=COMMON>1 && goal!=COMMON;
+            notify=RP_LANES>1 || RP_MAX>1;
+            stage=27;
+            csr(12'h070,32'hc0000420);
+            wait(state[0]==RC_LOCK); @(negedge clk);
+            if (port[0].dut.phy.rates[7]!==change) $fatal(1,"wrong speed_change on retrain");
+            wait(state[0]==RC_CONFIG); @(negedge clk);
+            if (port[0].dut.phy.rates[7]!==change) $fatal(1,"missing TS2 speed flag");
+            wait(state[0]!=RC_CONFIG); @(negedge clk);
+            if (state[0]!=(change ? RC_EIOS : RC_IDLE)) $fatal(1,"wrong Recovery path");
+            wait(&l0); @(negedge clk);
+            if (gen[0]!=COMMON || gen[1]!=COMMON || root_irq[0]!==notify || csr_rdata[0][31:30]!==2'(notify))
+                $fatal(1,"peer rate cap %h",csr_rdata[0]);
+            csr(12'h070,32'h40000000);
+            cfg(0,12'h010,BASE[31:0] | 12);
+            $display("PASS Gen%0d target, Gen%0d peer: speed_change=%b, stable speed",goal,COMMON,change);
+        end else if (MANAGE==8) begin
             // Request training twice during one autonomous speed change.
             // Both causes must be visible when the first L0 is reached.
             stage=26;

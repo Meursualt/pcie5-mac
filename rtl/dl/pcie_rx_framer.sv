@@ -137,7 +137,10 @@ module pcie_rx_framer #(
                     available[k]=(!end_header && ch==0) || next_limit<=13'(wide ? 4*k : k);
             update_number=0; new_number={token[19:16],token[31:24]};
             finished_length=legacy ? 11'((body_bytes-6)>>2) : d.length;
-            launch=0; complete=0; nullify=0; finish_dl=0; header=0; bad=0; broken_tlp=0;
+            // STP and EDB have different first bytes. Header detection
+            // does not depend on whether a previous TLP is ending here.
+            header=slot && !legacy && (in_body ? end_header : wide && is_stp);
+            launch=0; complete=0; nullify=0; finish_dl=0; bad=0; broken_tlp=0;
             last=pos; bad_pos=pos; bad_bytes=0;
             if (slot) begin
                 if (legacy) begin
@@ -179,7 +182,6 @@ module pcie_rx_framer #(
                     endcase
                 end else if (in_body) begin
                     // A partial STP, SDP or EDB can span beats at x1/x2.
-                    header=end_header;
                     if (block_mode==DLLP_BODY) begin
                         if (13'(pos+7)==boundary && ch!=SDP_TOKEN[15:8]) bad=1;
                         finish_dl=13'(pos+stride)==boundary;
@@ -194,12 +196,11 @@ module pcie_rx_framer #(
                         bad=|bad_bytes;
                     end else if (link_width==2 && pos[0]) begin
                         if (ch!=0) bad=1;
-                    end else if (is_stp) header=wide;
-                    else if (is_sdp) begin
+                    end else if (is_sdp) begin
                         if (wide && group[15:8]!=SDP_TOKEN[15:8]) begin
                             bad=1; bad_pos=pos+1;
                         end
-                    end else if (ch!=0) bad=1;
+                    end else if (ch!=0) bad=!bit'(is_stp);
                     else begin
                         for (int k=1;k<4;k++) bad_bytes[k]=group[8*k+:8]!=0;
                         bad=|bad_bytes;

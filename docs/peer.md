@@ -204,14 +204,20 @@ Gen2 ×16 的 EP 在反接并反相的情况下完成每向 96 笔连续写入�
 
 第二次从偏移 125 开始读 3970 B，使用另一个 10 位 Tag。检查请求者和完成者 ID、Tag、状态、Byte Count、Lower Address、分片边界和有效字节。预期首份载荷 388 B，之后七份各 512 B。首尾各有一个未使能的字节。新的读数据只在两个改写位置发生变化。依据为 Base 5.0 §2.2.6.2、§2.2.9、§2.3.1.1 和 §3.6.2–3。
 
+从 v0.84.0 起，整页测试使用 TC0 至 TC7 各写 512 B，用 TC7 读取整页，用 TC3 读取非对齐区间，随后用八种 TC 分别读取各自区域的前 32 B。每次读回均核对数据、TC 和 Tag。下表中 RP Gen1 ×1、EP Gen3 ×4、RP Gen5 ×2 和逐代均衡的 EP Gen5 ×16 已执行该流程。
+
 | 受测端 | 重发完成包数 | 写入 ACK 等待 / 表列上限，符号时间 |
 | --- | ---: | ---: |
 | EP Gen1 ×1 | 2 | 492 / 559 |
+| RP Gen1 ×1 | 2 | 492 / 559 |
 | RP Gen2 ×8，反相 | 2 | 65 / 137 |
 | EP Gen3 ×2，反接、反相、保留预设 | 2 | 246 / 385 |
+| EP Gen3 ×4，反接、反相、动态预设 | 2 | 121 / 250 |
 | RP Gen4 ×1，动态预设 | 2 | 500 / 655 |
+| RP Gen5 ×2，直升、仅发送预编码 | 2 | 244 / 385 |
 | RP Gen5 ×8，反相、动态预设、双向预编码 | 2 | 65 / 182 |
 | EP Gen5 ×16，反接、直升、动态预设、仅发送预编码 | 2 | 66 / 182 |
+| EP Gen5 ×16，反接、反相、逐代均衡、保留预设、双向预编码 | 2 | 66 / 182 |
 
 ```sh
 python sim/peer.py --pipe --gen 1 --lanes 1 --page
@@ -220,6 +226,10 @@ python sim/peer.py --pipe --gen 3 --lanes 2 --reverse --reserved --invert --page
 python sim/peer.py --pipe --gen 4 --lanes 1 --root-port --dynamic --page
 python sim/peer.py --pipe --gen 5 --lanes 8 --root-port --dynamic --invert --precode both --page
 python sim/peer.py --pipe --gen 5 --lanes 16 --reverse --direct --precode tx --dynamic --page
+python sim/peer.py --pipe --gen 1 --lanes 1 --root-port --page
+python sim/peer.py --pipe --gen 3 --lanes 4 --reverse --dynamic --invert --page
+python sim/peer.py --pipe --gen 5 --lanes 2 --root-port --direct --precode tx --page
+python sim/peer.py --pipe --gen 5 --lanes 16 --reverse --dynamic --reserved --invert --precode both --page
 ```
 
 ### 独立对端发起休眠和唤醒

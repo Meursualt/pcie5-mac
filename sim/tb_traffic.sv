@@ -13,28 +13,30 @@ module tb_traffic;
     always #5 clk=!clk;
     pcie_rx_queues #(.NT(3),.DEPTH(2),.CPL_DEPTH(2)) queue(
         .clk,.rst_n,.link_up(rst_n),.accept,.packets,.sizes,.valid,.ready,.data,.overflow,.malformed_tlp);
-    task automatic offer(input int invalid_slot);
+    task automatic offer(input logic [2:0] tc, input int invalid_slot=3);
         logic [127:0] wr,rd;
         logic [95:0] cpl;
         wr=request_header(MWR,32'h120,0,16'h100,0,0,1,15,0);
         wr[127:96]=32'h12345678;
         rd=request_header(MRD,32'h140,0,16'h100,0,8'h42,1,15,0);
-        {rd[15],rd[11]}=2'b11;
+        wr[14:12]=tc;
+        {rd[15],rd[14:12],rd[11]}={1'b1,tc+3'd1,1'b1};
         cpl=completion_header(rd[63:0],16'h200,UR,0,4,0);
+        cpl[14:12]=tc+3'd2;
         packets={T'(cpl),T'(rd),T'(wr)}; sizes={11'd3,11'd3,11'd4};
-        packets[T*invalid_slot+12+:3]=3'd7;
+        if (invalid_slot<3) packets[T*invalid_slot+:8]=8'h90; // unsupported prefix
         accept=7; #1;
-        if (!malformed_tlp || overflow) $fatal(1,"TC classification");
+        if (malformed_tlp!==(invalid_slot<3) || overflow) $fatal(1,"TC classification");
         @(negedge clk); accept=0;
         if (invalid_slot==0) begin
             if (valid!==6) $fatal(1,"dropped Posted packet still blocks");
         end else begin
             if (valid!==1 || data[127:0]!==wr) $fatal(1,"Posted order or data");
             ready=1; @(negedge clk); ready=0;
-            if (valid!==(invalid_slot==1 ? 4 : 2)) $fatal(1,"queue release %b",valid);
+            if (valid!==(invalid_slot==1 ? 4 : invalid_slot==2 ? 2 : 6)) $fatal(1,"queue release %b",valid);
         end
         if ((valid[1] && data[T+:96]!==rd[95:0]) || (valid[2] && data[2*T+:96]!==cpl))
-            $fatal(1,"TC0 packet or 10-bit Tag damaged");
+            $fatal(1,"TC or 10-bit Tag damaged");
         ready=7; @(negedge clk); ready=0;
         if (valid || malformed_tlp) $fatal(1,"phantom packet");
     endtask
@@ -74,10 +76,11 @@ module tb_traffic;
     endtask
     initial begin
         repeat(3) @(negedge clk); rst_n=1;
-        for (int i=0;i<3;i++) offer(i);
+        for (int i=0;i<8;i++) offer(i[2:0]);
+        for (int i=0;i<3;i++) offer(7,i);
         for (int i=0;i<3;i++) collide(i);
         $display("PASS overflow: exactly-once retirement, capacity and independent queues");
-        $display("PASS mixed TC queue: invalid P, NP or Cpl discarded, TC0 order and 10-bit tags preserved");
+        $display("PASS mixed TC queue: TC0..7, VC0 order, invalid neighbours and 10-bit tags preserved");
         $finish;
     end
 endmodule

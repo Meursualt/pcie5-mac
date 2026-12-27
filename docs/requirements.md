@@ -34,6 +34,7 @@
 | §3.6.2.1–2 | 任意槽内容保持、发送许可、重放进度和累计确认 | [replay](../rtl/dl/pcie_replay.sv) | [形式验证](../formal/replay.sv)、[Yosys 脚本](../formal/replay.ys) |
 | §4.2.1.2、§4.2.2.3 | 多通道定界、跨拍包头、作废包尾和定界错误的通道 | [rx_framer](../rtl/dl/pcie_rx_framer.sv) | [token_edges](../sim/tb_token_edges.sv)、[framer_cut](../sim/tb_framer_cut.sv) |
 | §2.4–6、§3.4.2 | 三类接收队列、Posted 顺序、额度耗尽及回绕、同拍溢出 | [rx_queues](../rtl/dl/pcie_rx_queues.sv)、[flow](../rtl/dl/pcie_flow.sv) | [traffic](../sim/tb_traffic.sv)、[burst](../sim/tb_burst.sv)、[max_packet](../sim/tb_max_packet.sv)、[fc_window](../sim/tb_fc_window.sv) |
+| §2.2.7–9、§2.3.2、§2.5 | 默认 VC0 上的全部八种 TC、TC0 限制、分片及错误完成回显 | [rx_queues](../rtl/dl/pcie_rx_queues.sv)、[messages](../rtl/tl/pcie_messages.sv)、[tlp_pkg](../rtl/tl/pcie_tlp_pkg.sv) | [traffic](../sim/tb_traffic.sv)、[rx_limits](../sim/tb_rx_limits.sv)、[tl](../sim/tb_tl.sv)、[独立对端](peer.md) |
 | §2.2.2–7、§2.3.1 | 请求类型、长度、字节使能、地址窗口、零字节访问 | [tlp_pkg](../rtl/tl/pcie_tlp_pkg.sv)、[requester](../rtl/tl/pcie_requester.sv)、[completer](../rtl/tl/pcie_completer.sv) | [requester](../sim/tb_requester.sv)、[completer](../sim/tb_completer.sv)、[rx_limits](../sim/tb_rx_limits.sv) |
 | §2.2.9、§2.3.1.1、§2.3.2、§2.8–9 | 读边界与分段、Tag、CRS、超时、断链时在途请求的收尾 | [requester](../rtl/tl/pcie_requester.sv)、[completer](../rtl/tl/pcie_completer.sv) | [requester](../sim/tb_requester.sv)、[segments](../sim/tb_segments.sv)、[disconnect](../sim/tb_disconnect.sv)、[controller](../sim/tb_controller.sv) |
 | §2.2.8、§5.3.3、§5.7 | 消息类型与路由、PME 记录及溢出、关机握手 | [messages](../rtl/tl/pcie_messages.sv)、[config](../rtl/tl/pcie_config.sv) | [tl](../sim/tb_tl.sv)、[pme](../sim/tb_pme.sv)、[disconnect](../sim/tb_disconnect.sv) |
@@ -49,7 +50,7 @@
 
 ## 应用范围
 
-- 每个实例固定为一个 Root Port 或一个单功能 Endpoint，使用固定连接、TC0 和 VC0。RP 连接一个下游链路，主机处理枚举和地址分配。两端接公共 PCLK 的 Original PIPE PHY。
+- 每个实例固定为一个 Root Port 或一个单功能 Endpoint，使用固定连接和默认 VC0。本地发起 TC0 请求，完成者接收所有合规 TC 标签。RP 连接一个下游链路，主机处理枚举和地址分配。两端接公共 PCLK 的 Original PIPE PHY。
 - 系统选择 1、2、4、8 或 16 条通道，以及 Gen1 至 Gen5 的速率上限。运行时读实际协商结果。逐代 PCLK 选择受 PIPE 5.1 表 3-1 约束。
 - 采用基础错误报告、一个 MSI 向量和软件发起的 PCI-PM。当前版本未通告 ASPM、L1 子状态、MSI-X、AER、ECRC 生成及检查、原子操作执行等能力。EP 保持 D3hot 上下文。上层应处理毒化标志和失败状态。
 - [能力寄存器](../rtl/tl/pcie_config.sv)和[顶层参数](../rtl/pcie_controller.sv)是评审端口能力的入口。更换 PHY 时需重新核对均衡系数表、消息总线时序、支持的时钟、采样范围和实际可用的功能。

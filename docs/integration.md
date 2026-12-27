@@ -1,6 +1,6 @@
 # 控制器接入
 
-以 [pcie_controller](../rtl/pcie_controller.sv) 为顶层，按 [rtl/files.f](../rtl/files.f) 的顺序读入源文件。每个实例实现一个端口、一个功能、TC0 / VC0。构建时选择 `ROOT_PORT=1` 作为主机端，选 0 作为设备端。
+以 [pcie_controller](../rtl/pcie_controller.sv) 为顶层，按 [rtl/files.f](../rtl/files.f) 的顺序读入源文件。每个实例实现一个端口、一个功能及 VC0。本地请求使用 TC0，完成包沿用收到的请求类别。构建时选择 `ROOT_PORT=1` 作为主机端，选 0 作为设备端。
 
 | 参数 | 默认值 | 用途 |
 | --- | --- | --- |

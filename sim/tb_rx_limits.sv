@@ -13,13 +13,14 @@ module tb_rx_limits;
     bit [11:0] csr_addr;
     wire [31:0] rx_data, tx_data, csr_rdata;
     wire [3:0] rx_k, tx_k, errors;
-    wire [2:0] rx_tlp_valid, rx_ready;
-    wire [3*T-1:0] rx_tlp;
+    wire [2:0] rx_tlp_valid, rx_ready, tx_valid;
+    wire [3*T-1:0] rx_tlp, tx_tlp;
     wire [32:0] rx_dwords;
     wire dl_up, dl_active, ready, sent_tlp, bad_tlp, recovery_req, mem_valid, mem_write, malformed_tlp;
     wire [1023:0] mem_wdata;
     wire [10:0] mem_len;
-    int accepted, naks, bad, malformed, writes;
+    bit read_rsp;
+    int accepted, naks, bad, malformed, writes, reads, unexpected;
     always #5 clk=!clk;
     always @(posedge clk) offset<=rst_n ? offset+4 : 0;
 
@@ -47,14 +48,15 @@ module tb_rx_limits;
         .remote_features(23'd0),.lane_error(1'b0),.eq_event(3'd0),.enhanced_rx(2'd0),.bw_event(2'd0),
         .gen2_deemphasis(1'b0),.parity_error(1'b0),.first_parity_error(1'b0),
         .second_parity_error(1'b0),.trained_presets(15'h0444),.margin_status(16'h9c38),
-        .correctable(bad_tlp),.fatal_error(malformed_tlp),.tx_ready(3'b111),.rx_tlp_valid,.rx_ready,
+        .correctable(bad_tlp),.fatal_error(malformed_tlp),.tx_ready(3'b111),.tx_valid,.tx_tlp,.rx_tlp_valid,.rx_ready,
         .rx_tlp,.rx_dwords,.csr_write,.csr_addr,.csr_be(4'hf),.csr_wdata(32'd6),.csr_rdata,
         .req_valid(1'b0),.req_op(3'b0),.req_addr(64'd0),.req_target(16'd0),.req_cookie(16'd0),
         .req_len(11'd1),.req_first_be(4'hf),.req_last_be(4'h0),.req_data(1024'd0),
         .rsp_ready(1'b1),.mem_ready(1'b1),.mem_valid,.mem_write,.mem_wdata,.mem_len,
-        .mem_rsp_valid(1'b0),.mem_rdata(1024'd0),.mem_abort(1'b0),.irq_valid(1'b0),
+        .mem_rsp_valid(read_rsp),.mem_rdata(1024'h55aa00ff),.mem_abort(1'b0),.irq_valid(1'b0),
         .turn_off(1'b0),.errors);
 
+    always @(posedge clk) read_rsp<=rst_n && mem_valid && !mem_write;
     always @(posedge clk) if (rst_n && external_tx) begin
         if (recovery_req || dl.overflow || dl.bad_dllp || dl.protocol_error || dl.fc_error)
             $fatal(1,"recovery/overflow/dllp/protocol/fc %b",{recovery_req,dl.overflow,dl.bad_dllp,dl.protocol_error,dl.fc_error});
@@ -67,8 +69,15 @@ module tb_rx_limits;
         end
         if (errors[2]) malformed++;
         if (|errors[3] || errors[1] || errors[0]!==bad_tlp) $fatal(1,"wrong error type %b",errors);
-        if (mem_valid) begin
-            if (!mem_write || mem_len!=32 || mem_wdata!=={32{32'h55aa00ff}})
+        if (tl.unexpected_cpl) unexpected++;
+        if (tx_valid[2]) begin
+            if (tx_tlp[2*T+:8]!==CPLD || tx_tlp[2*T+11+:5]!==packet[15:11] ||
+                tx_tlp[2*T+53+:3]!==SC || tx_tlp[2*T+96+:32]!==32'h55aa00ff)
+                $fatal(1,"TC, Tag or payload changed %h",tx_tlp[2*T+:128]);
+            reads++;
+        end
+        if (mem_valid && mem_write) begin
+            if (mem_len!=32 || mem_wdata!=={32{32'h55aa00ff}})
                 $fatal(1,"invalid payload escaped validation");
             writes++;
         end
@@ -78,7 +87,8 @@ module tb_rx_limits;
         packet=0;
         packet[7:0]=fmt; packet[23]=digest; packet[14:12]=tc;
         packet[17:16]=declared[9:8]; packet[31:24]=declared[7:0];
-        packet[63:56]=fmt==8'h30 ? 8'h18 : 8'hff;
+        packet[63:56]=fmt==8'h30 ? 8'h18 : declared==1 ? 8'h0f : 8'hff;
+        if (fmt==8'h00) {packet[15],packet[11]}=2'b11;
         for (int i=0;i<actual;i++) packet[96+32*i+:32]=32'h55aa00ff;
         words=3+actual;
         number=accepted;
@@ -89,12 +99,15 @@ module tb_rx_limits;
         do @(posedge clk); while(!ready);
         @(negedge clk); launch=0;
         wait(sent_tlp);
-        repeat(7) @(negedge clk);
+        if (fmt==8'h00) begin
+            do @(posedge clk); while (!tx_valid[2]);
+            @(negedge clk);
+        end else repeat(7) @(negedge clk);
     endtask
     initial begin
         for (int g=0;g<2;g++) begin
             legacy=g==0; rst_n=0; external_tx=0;
-            accepted=0; naks=0; bad=0; malformed=0; writes=0;
+            accepted=0; naks=0; bad=0; malformed=0; writes=0; reads=0; unexpected=0;
             repeat(3) @(negedge clk); rst_n=1;
             do @(negedge clk); while (!dl_active || !dl.ready); external_tx=1;
             csr_addr=4; csr_write=1; @(negedge clk); csr_write=0;
@@ -113,25 +126,31 @@ module tb_rx_limits;
             transmit(8'h2a,0,1,0);
             if (dl.flow.local_h[0]!=10 || dl.flow.local_h[1]!=8)
                 $fatal(1,"credits returned for ambiguous or oversized TLP");
-            // The only enabled mapping is TC0 -> VC0. These packets
-            // have valid LCRC and sequence numbers, but no credit pool.
-            for (int tc=1;tc<=7;tc++) transmit(8'h40,32,32,0,0,tc);
-            transmit(8'h00,1,0,0,0,1);
-            transmit(8'h4a,1,1,0,0,3);
-            transmit(8'h30,0,1,0,0,7);
-            if (malformed!=19 || writes || dl.flow.local_h[0]!=10 || dl.flow.local_h[1]!=8)
-                $fatal(1,"unmapped TC escaped, malformed=%0d writes=%0d",malformed,writes);
+            // No VC Capability: all memory requests share VC0. Only
+            // packet types explicitly requiring TC0 reject another TC.
+            for (int tc=1;tc<=7;tc++) begin
+                transmit(8'h40,32,32,0,0,tc);
+                transmit(8'h00,1,0,0,0,tc);
+                if (writes!=tc || reads!=tc || malformed!=9) $fatal(1,"TC%0d delivery",tc);
+            end
+            transmit(8'h4a,1,1,0,0,3); // no outstanding tag
+            transmit(8'h30,0,1,0,0,7); // PM_PME
+            transmit(8'h02,1,0,0,0,2); // I/O
+            transmit(8'h04,1,0,0,0,4); // CfgRd0
+            if (malformed!=12 || unexpected!=1 || dl.flow.local_h[0]!=18 || dl.flow.local_h[1]!=17)
+                $fatal(1,"TC rules or credit return: malformed=%0d unexpected=%0d P=%0d NP=%0d",
+                       malformed,unexpected,dl.flow.local_h[0],dl.flow.local_h[1]);
             transmit(8'h4a,34,34,0);
             transmit(8'h40,32,32,0,1);
             transmit(8'h40,32,33,0,1);
             transmit(8'h40,32,32,0);
-            if (accepted!=23 || naks!=1 || bad!=1 || malformed!=21 || writes!=2)
+            if (accepted!=31 || naks!=1 || bad!=1 || malformed!=14 || writes!=9)
                 $fatal(1,"legacy=%b accepted=%0d naks=%0d bad=%0d malformed=%0d writes=%0d",
                        legacy,accepted,naks,bad,malformed,writes);
             csr_addr=12'h068; #1;
             if (csr_rdata[19:16]!==5) $fatal(1,"device status %h",csr_rdata);
         end
-        $display("PASS Gen1/Gen5 RX limits, 4 KiB CplD, CRC, prefixes, TC/VC mapping, MPS and valid writes");
+        $display("PASS Gen1/Gen5 RX limits, 4 KiB CplD, CRC, prefixes, TC preservation and restrictions, MPS and valid writes");
         $finish;
     end
     initial #50000 $fatal(1,"receive limit timeout");

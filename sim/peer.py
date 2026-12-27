@@ -784,6 +784,7 @@ class PipeLink(Link):
         write.fmt_type, read.fmt_type = ((T.MEM_WRITE, T.MEM_READ) if self.root else
                                          (T.MEM_WRITE_64, T.MEM_READ_64))
         for at in range(0, 4096, 512):
+            write.tc = at//512
             write.set_addr_be_data(base+at, image[at:at+512])
             self.request(write)
         self.until(lambda: self.limits == self.expected)
@@ -793,6 +794,7 @@ class PipeLink(Link):
             first, last = max(at, start), min(at+512-at%128, 4096)
             assert c.fmt_type == T.CPL_DATA and c.status == CplStatus.SC
             assert c.completer_id == completer and c.requester_id == requester and c.tag == read.tag
+            assert c.tc == read.tc
             assert c.byte_count == stop-first and c.lower_address == first % 128, c
             assert c.length*4 == last-at
             used = min(last, stop)
@@ -800,7 +802,7 @@ class PipeLink(Link):
             return last
 
         self.intervals.clear()
-        read.tag = 0x2fe
+        read.tag, read.tc = 0x2fe, 7
         read.set_addr_be(base, 4096)
         self.request(read)
         self.until(lambda: self.tlps and len(self.buf) >= 16)
@@ -839,7 +841,7 @@ class PipeLink(Link):
 
         # A second read skips the first 125 bytes and the very last byte.
         # Disabled edge bytes do not have specified values.
-        read.tag = 0x355
+        read.tag, read.tc = 0x355, 3
         read.set_addr_be(base+125, 3970)
         self.request(read)
         at, parts = 124, []
@@ -847,8 +849,16 @@ class PipeLink(Link):
             c = self.receive()
             at = check_fragment(c, 125, 4095, at)
             parts.append(4*c.length)
+        for tc in range(8):
+            at = 512*tc
+            read.tc, read.tag = tc, 0x180+tc
+            read.set_addr_be(base+at, 32)
+            self.request(read)
+            c = self.receive()
+            assert c.fmt_type == T.CPL_DATA and c.status == CplStatus.SC
+            assert c.tc == tc and c.tag == read.tag and c.data == image[at:at+32]
         self.until(lambda: self.limits == self.expected)
-        print(f"PIPE page: 4096 bytes, {len(original)} replayed Completions, "
+        print(f"PIPE page: TC0..7, 4096 bytes, {len(original)} replayed Completions, "
               f"concurrent masked write ACK {latency}/{limit}, second read sizes {parts}")
 
     def ack_limit(self, mps):

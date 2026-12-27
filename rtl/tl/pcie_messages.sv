@@ -27,16 +27,21 @@ module pcie_messages #(parameter bit ROOT_PORT=0) (
     wire power_limit=!ROOT_PORT && kind==8'h74 && code==8'h50;
     wire unlock=!ROOT_PORT && kind==8'h33 && code==0;
     wire active_nak=!ROOT_PORT && local_msg && code==8'h14;
-    wire int_event=ROOT_PORT && local_msg && code[7:3]==5'b00100;
+    wire interrupt_code=code[7:3]==5'b00100;
+    wire int_event=ROOT_PORT && local_msg && interrupt_code;
     wire off_msg=!ROOT_PORT && kind==8'h33 && code==8'h19;
     wire ack_msg=ROOT_PORT && kind==8'h35 && code==8'h1b;
     wire pme_msg=ROOT_PORT && kind==8'h30 && code==8'h18;
-    wire err_msg=ROOT_PORT && kind==8'h30 && (code==8'h30 || code==8'h31 || code==8'h33);
+    wire error_code_match=code==8'h30 || code==8'h31 || code==8'h33;
+    wire err_msg=ROOT_PORT && kind==8'h30 && error_code_match;
+    // Check the required TC before routing or support decisions.
+    wire tc0_only=interrupt_code || error_code_match || code==0 || code==8'h50 ||
+                  code==8'h14 || code==8'h18 || code==8'h19 || code==8'h1b;
     wire silent=ignored || code==8'h7f;
     wire known=power_limit || unlock || active_nak || int_event || off_msg || ack_msg || pme_msg || err_msg;
     wire decoded=message_valid && !malformed_msg;
     wire good=decoded && !(message[6] && message[22]);
-    assign malformed_msg=message_valid && ((known && message[14:12]!=0) ||
+    assign malformed_msg=message_valid && ((tc0_only && message[14:12]!=0) ||
                          (power_limit && length_dw(message[31:0])!=1));
     assign unsupported_msg=decoded && !known && !silent;
     assign pme=good && pme_msg;

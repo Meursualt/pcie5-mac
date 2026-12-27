@@ -43,6 +43,7 @@ module tb_completer;
     task automatic check_cpl(input int status, words, bytes, lo, input bit locked=0);
         #1;
         if (!cpl_valid || cpl[55:53]!==status[2:0] || cpl_len!=3+words ||
+            cpl[15:11]!==rx_tlp[1184+11+:5] ||
             cpl[7:0]!=((words ? 8'h4a : 8'h0a) | locked) || cpl[31:24]!==words[7:0] ||
             {cpl[51:48],cpl[63:56]}!==bytes[11:0] || cpl[94:88]!==lo[6:0] ||
             cpl[47:32]!==16'h1002 || cpl[87:64]!==24'h761000)
@@ -87,10 +88,10 @@ module tb_completer;
         if (mem_valid) $fatal(1,"zero-byte read caused a side effect");
         check_cpl(SC,1,1,8);
 
-        h=hdr(MRD,BAR+124,34,8'h1c); h[15]=1; h[11]=1;
+        h=hdr(MRD,BAR+124,34,8'h1c); h[15:11]=5'b11011;
         request(h,4,0,0);
         serve(124,1,12,11,0);
-        if (cpl[127:96]!=11 || !cpl[15] || !cpl[11]) $fatal(1,"10-bit tag");
+        if (cpl[127:96]!=11) $fatal(1,"first fragment");
         rx_tlp[127:0]=hdr(MWR,BAR+16,1,15);
         rx_tlp[159:128]=32'h12345678; rx_len[10:0]=5; rx_valid=1; mem_ready=1;
         #1;
@@ -102,7 +103,8 @@ module tb_completer;
         check_cpl(SC,32,129,0);
         serve(256,1,1,33,0);
         check_cpl(SC,1,1,0);
-        request(hdr(MRD,BAR+32,1,6),4,0,0);
+        h=hdr(MRD,BAR+32,1,6); h[14:12]=6;
+        request(h,4,0,0);
         serve(32,1,6,0,1);
         check_cpl(CA,0,2,33);
         request(hdr(MRD,BAR+16,1,15),4,0,0);
@@ -117,7 +119,8 @@ module tb_completer;
         @(negedge clk);
         rx_valid=0; mem_ready=0; mem_rsp_valid=0;
         check_cpl(SC,1,4,16);
-        request(hdr(MRD,BAR+4096,2,255),4,0,4);
+        h=hdr(MRD,BAR+4096,2,255); h[14:12]=7;
+        request(h,4,0,4);
         check_cpl(UR,0,8,0);
         request(hdr(MRD,BAR+4092,2,255),4,0,8);
         if (cpl_valid || mem_valid) $fatal(1,"malformed TLP processed");
@@ -136,7 +139,7 @@ module tb_completer;
         h=hdr(MRD,BAR+24,1,8'h37); h[8]=1; h[10]=1; h[14:12]=3; h[21:20]=3;
         request(h,4,0,0);
         serve(24,1,15,44,0);
-        if (cpl[10] || cpl[14:12]!=3 || cpl[21:20]!=3) $fatal(1,"IDO, TC or attribute");
+        if (cpl[10] || cpl[21:20]!=3) $fatal(1,"IDO or attribute");
         check_cpl(SC,1,4,24);
         request(hdr(MRD,BAR+508,1,15),4,0,0);
         serve(508,1,15,77,0); check_cpl(SC,1,4,124);
@@ -155,7 +158,7 @@ module tb_completer;
         #1;
         if (mem_valid || !unsupported[0] || !rx_ready[0] || malformed) $fatal(1,"write beyond BAR");
         @(negedge clk); rx_valid=0;
-        $display("PASS completer: config, poison, 10-bit Tag, RCB split, posted bypass, UR and CA");
+        $display("PASS completer: config, poison, TC echo, 10-bit Tag, RCB split, posted bypass, UR and CA");
         $finish;
     end
     initial #10000 $fatal(1,"completion timeout");

@@ -39,15 +39,17 @@ module tb_requester #(parameter bit ROOT=1);
         if (!rejected) begin
             if (tx_valid!==(!dl_up ? 0 : operation==MWR ? 1 : 2)) $fatal(1,"%m TX class");
             sent=operation==MWR ? tx_tlp[127:0] : tx_tlp[1184+:128];
+            if (|tx_valid && sent[14:12]!==0) $fatal(1,"local request TC");
         end
         @(negedge clk);
         req_valid=0;
     endtask
     task automatic complete(input int tag, status, words, bytes, lo, value, input int fault,
-                            input logic [2:0] attr=0, input bit bcm=0);
+                            input logic [2:0] attr=0, input bit bcm=0, input logic [2:0] tc=0);
         cpl=0;
         cpl[7:0]=words ? 8'h4a : 8'h0a;
         cpl[31:24]=words;
+        cpl[14:12]=tc;
         {cpl[10],cpl[21:20]}=attr;
         cpl[47:32]=16'h0002;
         cpl[55:48]={status[2:0],bcm,bytes[11:8]};
@@ -110,6 +112,8 @@ module tb_requester #(parameter bit ROOT=1);
         if (sent[95:0]!==96'h3c000080_3c001000_22000000) $fatal(1,"3DW header %h",sent);
         issue(MRD,64'h100001000,1,8'h0f,18,0);
         if (sent!==128'h00100000_01000000_0f011000_01000020) $fatal(1,"4DW header %h",sent);
+        // A matching ID with a different TC is malformed. Keep the tag.
+        for (int i=1;i<=7;i++) complete(1,SC,1,4,0,88,1,0,0,i);
         complete(1,SC,1,4,0,88,0);
         complete(0,SC,1,132,62,1,1);
         complete(0,SC,17,132,62,1,0);

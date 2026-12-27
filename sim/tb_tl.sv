@@ -136,9 +136,12 @@ module tl_events #(parameter bit ROOT=0)(input logic clk,output logic done);
             rx_tlp[127:0]=pkt; accept_rx(1,0);
             rx_tlp[12]=1; accept_rx(1,4);
         end
-        rx_tlp[127:0]=message_header(0,4,8'h48); accept_rx(1,0);
-        rx_tlp[127:0]=message_header(0,2,8'h7f); accept_rx(1,0);
+        rx_tlp[127:0]=message_header(0,4,8'h48); rx_tlp[14:12]=7; accept_rx(1,0);
+        rx_tlp[127:0]=message_header(0,2,8'h7f); rx_tlp[14:12]=6; accept_rx(1,0);
         rx_tlp[127:0]=message_header(0,5,8'h30); accept_rx(1,4'ha);
+        rx_tlp[14:12]=2; accept_rx(1,4);
+        rx_tlp[127:0]=message_header(0,4,8'h20); rx_tlp[14:12]=3; accept_rx(1,4);
+        rx_tlp[127:0]=message_header(0,0,8'h18); rx_tlp[14:12]=1; accept_rx(1,4);
         pkt=message_header(0,4,8'h50); pkt[6]=1; pkt[31:24]=1;
         rx_dwords[10:0]=5; rx_tlp[159:0]={32'hfffffe5a,pkt};
         accept_rx(1,0);

@@ -78,18 +78,20 @@ module pcie_requester #(
     wire [Q+1:0] capacity=(Q+2)'(CPL_DEPTH)+(Q+2)'(pop);
     wire has_space=(Q+2)'(reserved)+(Q+2)'(queued)+(Q+2)'(need)<=capacity;
     wire have_retry=|(retry & ~expired);
-    logic invalid;
+    logic bad_route;
     always @* begin
-        invalid=d3hot || req_addr[1:0]!=0 || req_len==0 || req_len>1024 ||
-                !legal_be(req_len,req_addr[2],req_first_be,req_last_be);
-        if (mem) invalid=invalid || cross_page || req_len>limit_dw ||
+        if (mem) bad_route=cross_page || req_len>limit_dw ||
                         (ROOT_PORT ? (!memory_enable || !routed) : !bus_master);
-        else if (cfg) invalid=invalid || !ROOT_PORT || req_len!=1 || |req_addr[63:12] ||
+        else if (cfg) bad_route=!ROOT_PORT || req_len!=1 || |req_addr[63:12] ||
                         secondary_bus==0 || req_target[15:8]<secondary_bus ||
                         req_target[15:8]>subordinate_bus || (!type1 && req_target[7:3]!=0);
-        else invalid=invalid || !ROOT_PORT || !io_enable || req_op>IO_WR ||
-                     req_len!=1 || !io_downstream(req_addr,io_base,io_limit,isa_enable);
+        else bad_route=!ROOT_PORT || !io_enable || req_op>IO_WR ||
+                       req_len!=1 || !io_downstream(req_addr,io_base,io_limit,isa_enable);
     end
+    wire invalid=d3hot || req_addr[1:0]!=0 || req_len==0 || req_len>1024 ||
+                 !legal_be(req_len,req_addr[2],req_first_be,req_last_be) || bad_route;
+    wire [12:0] request_bytes=mem ? byte_count(req_len,req_first_be,req_last_be) : 13'd4;
+    wire [6:0] request_lower=mem ? {req_addr[6:2],first_offset(req_first_be)} : 7'd0;
     // Extract the lowest set bit once and encode its index in parallel.
     // With 32 Tags this avoids a chain of 32 priority multiplexers.
     function automatic logic [A-1:0] first(input logic [TAGS-1:0] mask);
@@ -118,13 +120,14 @@ module pcie_requester #(
     assign tx_tlp[TLP_W+:TLP_W]=have_retry ? TLP_W'(cfg_packet[retry_id]) : outbound;
     assign tx_len[10:0]=length;
     assign tx_len[21:11]=have_retry ? (op[retry_id]==CFG_WR ? 11'd4 : 11'd3) : length;
-    assign req_ready=disconnected ? (invalid || posted || (busy==0 && (Q+2)'(queued)<capacity)) :
+    wire local_slot=busy==0 && (Q+2)'(queued)<capacity;
+    assign req_ready=disconnected ? (invalid || posted || local_slot) :
         dl_active && (invalid || (posted ? tx_ready[0] : (np_room && tx_ready[1])));
     assign req_error=req_valid && req_ready && (invalid || (disconnected && posted));
     assign transactions_pending=|busy;
-    wire accept_np=req_valid && req_ready && !invalid && !posted;
-    wire local_ur=accept_np && disconnected;
-    wire allocate=accept_np && !disconnected;
+    wire request_np=req_valid && !invalid && !posted;
+    wire local_ur=request_np && disconnected && local_slot;
+    wire allocate=request_np && !disconnected && req_ready;
 
     // Validate a Completion against the live tag, including a split read's
     // remaining byte count and the address of its next enabled byte.
@@ -201,8 +204,8 @@ module pcie_requester #(
                 words[free_id]<=req_len;
                 slots[free_id]<=need;
                 wide_rcb[free_id]<=wide;
-                bytes_left[free_id]<=mem ? byte_count(req_len,req_first_be,req_last_be) : 4;
-                lower[free_id]<=mem ? {req_addr[6:2],first_offset(req_first_be)} : 0;
+                bytes_left[free_id]<=request_bytes;
+                lower[free_id]<=request_lower;
                 if (cfg) cfg_packet[free_id]<=outbound[127:0];
             end
             for (int i=0;i<TAGS;i++)
@@ -224,8 +227,7 @@ module pcie_requester #(
             if (enqueue) begin
                 wp<=wp+1'b1;
                 if (local_ur)
-                    responses[wp]<={req_cookie,UR,11'b0,mem ? byte_count(req_len,req_first_be,req_last_be) : 13'd4,
-                                     mem ? {req_addr[6:2],first_offset(req_first_be)} : 7'b0,1'b1,1'b0,
+                    responses[wp]<={req_cookie,UR,11'b0,request_bytes,request_lower,1'b1,1'b0,
                                      req_op==CFG_RD ? ABSENT : {W{1'b0}}};
                 else if (expire)
                     responses[wp]<={cookie[timeout_id],cancel ? UR : TIMEOUT,11'b0,bytes_left[timeout_id],

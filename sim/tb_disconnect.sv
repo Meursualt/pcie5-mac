@@ -7,6 +7,9 @@ module loss_scenario #(parameter bit ROOT=0) (input logic clk, output logic done
     bit [31:0] wdata;
     bit [15:0] cookie;
     bit [2:0] op;
+    bit [3:0] mask=4'hf;
+    wire [12:0] rsp_byte_count;
+    wire [6:0] rsp_lower;
     bit [2:0] rx_valid;
     bit [T*3-1:0] rx;
     wire [2:0] tx_valid, rx_ready, rsp_status, target_speed;
@@ -28,9 +31,10 @@ module loss_scenario #(parameter bit ROOT=0) (input logic clk, output logic done
         .rx_tlp_valid(rx_valid),.rx_ready,.rx_tlp(rx),.rx_dwords({11'd0,11'd4,11'd0}),
         .csr_write(write),.csr_addr(addr),.csr_be(4'hf),.csr_wdata(wdata),.csr_rdata(rdata),
         .req_valid,.req_op(op),.req_addr(64'h81000004),.req_target(16'h100),
-        .req_cookie(cookie),.req_len(11'd1),.req_first_be(4'hf),.req_last_be(4'd0),
+        .req_cookie(cookie),.req_len(11'd1),.req_first_be(mask),.req_last_be(4'd0),
         .req_data(1024'd0),.req_ready(ready),.req_error(rejected),.transactions_pending(busy),
-        .rsp_valid,.rsp_ready,.rsp_cookie,.rsp_status,.rsp_last,.mem_p_ready(1'b1),.mem_np_ready(1'b1),
+        .rsp_valid,.rsp_ready,.rsp_cookie,.rsp_status,.rsp_last,.rsp_byte_count,.rsp_lower,
+        .mem_p_ready(1'b1),.mem_np_ready(1'b1),
         .mem_rsp_valid(1'b0),.mem_abort(1'b0),.mem_rdata(1024'd0),.irq_valid(1'b0),
         .root_irq(irq),.turn_off,.turn_off_ack(ack),.bar0,.bdf);
     task automatic program_dw(input logic [11:0] off, input logic [31:0] val);
@@ -51,15 +55,17 @@ module loss_scenario #(parameter bit ROOT=0) (input logic clk, output logic done
         if (!ready || rejected!==(!up && posted) || (!up && |tx_valid)) $fatal(1,"request %0d",index);
         @(negedge clk); req_valid=0;
     endtask
-    task automatic drain(input int count);
+    task automatic check_ur(input int index, input logic [12:0] bytes, input logic [6:0] lower);
+        if ({rsp_valid,rsp_cookie,rsp_status,rsp_last,rsp_byte_count,rsp_lower} !==
+            {1'b1,16'(index),UR,1'b1,bytes,lower}) $fatal(1,"UR response %0d",index);
+    endtask
+    task automatic drain(input int first, count);
         rsp_ready=1;
-        for (int i=0;i<count;i++) begin
-            if (!rsp_valid || rsp_cookie!=i || rsp_status!=UR || !rsp_last)
-                $fatal(1,"drop UR response %0d cookie %0d status %0d",i,rsp_cookie,rsp_status);
+        for (int i=first;i<first+count;i++) begin
+            check_ur(i,4,4);
             @(negedge clk);
         end
         rsp_ready=0;
-        if (busy || rsp_valid) $fatal(1,"leaked completion");
     endtask
     initial begin
         done=0;
@@ -78,13 +84,32 @@ module loss_scenario #(parameter bit ROOT=0) (input logic clk, output logic done
             program_dw(12'h078,32'h01001000);
             up=1; repeat(9) @(negedge clk);
             if (!irq) $fatal(1,"missing reconnect");
-            drain(8);
+            drain(0,8);
+            if (busy || rsp_valid) $fatal(1,"leaked completion");
             addr=12'h020; #1;
             if (rdata!=32'h81008100) $fatal(1,"RP lost configuration");
             issue(0,0); turn_off=1; @(negedge clk); turn_off=0;
             up=0; repeat(3) @(negedge clk);
             if (!ack) $fatal(1,"pending TurnOff lost");
-            issue(1,0); issue(2,1); drain(2);
+            // One aborted request and 63 local URs fill the FIFO. A
+            // masked read can enter on the same edge its first entry leaves.
+            for (int i=1;i<64;i++) issue(i,0);
+            issue(65,1);
+            req_valid=1; cookie=64; op=MRD; mask=4'b0110;
+            repeat(3) begin
+                #1; check_ur(0,4,4);
+                if ({ready,rejected,tx_valid}!==0) $fatal(1,"local UR full");
+                @(negedge clk);
+            end
+            rsp_ready=1; #1;
+            if ({ready,rejected,tx_valid}!==5'b10000) $fatal(1,"local UR reuse");
+            check_ur(0,4,4);
+            @(negedge clk); req_valid=0;
+            drain(1,63);
+            check_ur(64,2,5);
+            rsp_ready=1;
+            @(negedge clk);
+            if (busy || rsp_valid) $fatal(1,"local UR drain");
         end else begin
             program_dw(12'h010,32'h91234000);
             program_dw(12'h090,2);
@@ -116,7 +141,7 @@ module tb_disconnect;
     loss_scenario #(1) rp(clk,done[1]);
     initial begin
         wait(&done);
-        $display("PASS DL_Down: 8 tags, UR, root status, TurnOff, timeout enable and EP reset");
+        $display("PASS DL_Down: 8 tags, 64 local response slots, UR, root status, TurnOff, timeout enable and EP reset");
         $finish;
     end
     initial #500000 $fatal(1,"disconnect timeout");

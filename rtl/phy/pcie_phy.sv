@@ -101,7 +101,10 @@ module pcie_phy #(
     wire [7:0] link_id, rates, control;
     wire [LANES*8-1:0] lane_id;
     wire force_exit, reset_interval, stop_stream, clear_runs, disable_scramble;
-    wire in_stream=in_l0 || stop_stream;
+    // The Idle symbols following TS2 or SDS are already part of the
+    // data stream. Keep the framer available for scheduled SKPs and EDS.
+    wire idle_stream=(state==CFG_IDLE || state==RC_IDLE) && request==OS_DATA;
+    wire in_stream=in_l0 || stop_stream || idle_stream;
     wire [LANES*B-1:0] packet_mark;
     for (genvar i=0;i<LANES*B;i++)
         assign packet_mark[i]=k_out[i] && (data_out[8*i+:8]==STP || data_out[8*i+:8]==SDP);

@@ -66,7 +66,7 @@ module tb_recovery #(parameter bit TIMING=0, TAIL=0, POWER=0, HISTORY=0, paramet
             peer_idle && enter_l2 ? pcie_pkg::OS_SKP : drop || peer_idle ? pcie_pkg::OS_EIOS :
             ts2 ? pcie_pkg::OS_TS2 : pcie_pkg::OS_TS1),
         .run(train && !first_pair ? 4'd8 : 4'd0),.idles(idle_ok ? 4'd8 : 4'd0),.last_ts(ts),
-        .finished,.stream_paused(pause_grant),.packet_start(1'b0),.sent,.eq_accepted(1'b1),
+        .finished,.stream_paused(pause_grant && stop_stream),.packet_start(1'b0),.sent,.eq_accepted(1'b1),
         .received_dllp(1'b0),.setting_error(1'b0),.state,.target_gen,.detect,.tx_enable,
         .link_up,.in_l0,.request,.rates,.control,.stop_stream);
     task automatic restart;

@@ -30,6 +30,7 @@ module tb_lane_numbers #(parameter int N=8, parameter bit ROOT=0, RESET_GAPS=0);
         assign run[4*i+:4]=polling ? 8 : seen[i] ? copies : 0;
         assign os_kind[4*i+:4]=skip[i] ? OS_SKP : ts2[i] ? OS_TS2 : OS_TS1;
     end
+    wire stop_stream;
     pcie_ltssm #(.LANES(N),.MAX_GEN(1),.ROOT_PORT(ROOT),.LINK_NUMBER(3)) dut(
         .clk,.rst_n,.enable(1'b1),.target_speed(3'd1),.retrain(1'b0),.link_disable(1'b0),
         .hot_reset(directed_reset),.dl_active(link_up),.recovery_req(1'b0),.received_dllp(1'b0),
@@ -41,7 +42,7 @@ module tb_lane_numbers #(parameter int N=8, parameter bit ROOT=0, RESET_GAPS=0);
         .detect_done(detect),.detected(ALL),.rx_elec_idle(~ALL),.rx_valid(ALL),
         .os_valid(polling ? ALL : seen),.disable_pair({N{1'b0}}),.inverted(~ALL),.ts2,.os_kind,.os_tail({4*N{1'b0}}),
         .link_pad(polling ? ALL : unlinked),.lane_pad(polling ? ALL : unnumbered),
-        .run,.idles({N{4'd8}}),.last_ts,.finished,.stream_paused(1'b1),.packet_start(1'b1),
+        .run,.idles({N{4'd8}}),.last_ts,.finished,.stop_stream,.stream_paused(stop_stream),.packet_start(1'b1),
         .sent(request),.eq_accepted(ALL),.setting_error(~ALL),.state,.detect,.tx_enable,.rx_termination,
         .request,.link_up,.active,.link_width,.lane_base,.lane_id,.link_id,.pad_link,.pad_lane,.reversed);
 

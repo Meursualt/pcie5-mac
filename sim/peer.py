@@ -320,6 +320,7 @@ class PipeLink(Link):
         self.offering = self.irq_left = 0
         self.hold_read = self.stall = 0
         self.ack_times = None
+        self.idle_marks = None
 
     def observe(self, ts):
         self.idles = 0
@@ -401,7 +402,7 @@ class PipeLink(Link):
         if keys == 15 and data == self.SKP:
             assert not self.buf and not self.partial_ts
             self.rx.reset()
-            self.skips += 1
+            self.note_skip()
         elif keys == 15 and data == self.EIOS:
             assert not self.buf and not self.partial_ts
             self.eios += 1
@@ -427,6 +428,36 @@ class PipeLink(Link):
             decoded = words if self.plain else self.rx.transform(words)
             self.idles = self.idles+4 if not self.buf and not any(decoded) else 0
             self.accept_beat(decoded)
+
+    def note_skip(self):
+        self.skips += 1
+        if self.idle_marks is not None:
+            self.idle_marks.append(self.time)
+
+    def delay_idle(self, cfg):
+        if not self.wait_idle or self.speed != self.target:
+            return
+        # Keep transmitting TS2 beyond the DUT's first Idle symbols.
+        # The link has no packets to postpone clock compensation here.
+        high = self.speed >= 3
+        # At Gen2 we have just sent 16 TS2s after the first reply.
+        before = len(self.intervals)
+        for i in range(1180 if high else 272):
+            if self.speed == 2 and i % 32 == 16:
+                self.ordered(self.EXIT2, 0x7fff)
+            self.ts(*cfg)
+            if i == 23:
+                assert (self.sds_seen if high else self.idles >= 8), "no Idle from DUT"
+                self.idle_marks = []
+            if i >= 23:
+                assert self.flags & 0x10 and len(self.intervals) == before, "traffic before partner Idle"
+        marks = self.idle_marks
+        self.idle_marks = None
+        gaps = [b-a for a, b in zip(marks, marks[1:])]
+        # 372 blocks plus one extra PCLK per 16 blocks for sync headers.
+        expected = (6044, 6048) if high else (1280,)
+        assert len(marks) >= 3 and all(x in expected for x in gaps), (self.speed, marks)
+        print(f"PIPE Gen{self.speed} delayed Idle: {len(marks)} SKPs, gaps {gaps} symbol times")
 
     def skip(self):
         if self.sent >= 320:
@@ -541,6 +572,7 @@ class PipeLink(Link):
                 number = self.number ^ (self.disable == "foreign" and disable)
                 flag = int(self.disable == "mixed" and i == 4)
                 PipeLink.ts(self, self.TS2, number, 0, 0, retimers=flag, disable=disable)
+        self.delay_idle(confirm)
         self.until(lambda: self.idles >= 8)
         for _ in range(4):
             self.tick()
@@ -563,6 +595,8 @@ class PipeLink(Link):
             self.ts(*cfg)
         self.pre_tx = wanted
         assert self.best_ts2 >= 8
+        if not cfg[3] and not self.waking:
+            self.delay_idle(cfg)
 
     def enter_speed(self):
         self.recovery = True
@@ -1384,7 +1418,7 @@ class BlockLink(PipeLink):
             else:
                 self.control_seen = control
             self.ended = False
-            self.skips += 1
+            self.note_skip()
         else:
             assert self.exits and raw[0] in (0x1e, 0x2d), raw.hex()
             decoded = [codec.train(block, receive=True) for codec, block in zip(self.decoders, blocks)]
@@ -1938,6 +1972,7 @@ if __name__ == "__main__":
     parser.add_argument("--pipe", action="store_true", help="Connect a PIPE peer to the full RTL")
     parser.add_argument("--lanes", type=int, default=1, choices=(1, 2, 4, 8, 16))
     parser.add_argument("--reverse", action="store_true", help="Reverse the incoming lane order at the DUT Endpoint")
+    parser.add_argument("--delay-idle", action="store_true", help="Keep sending TS2 during DUT Idle")
     parser.add_argument("--poll-variation", action="store_true",
                         help="Vary Loopback and Compliance Receive during Gen1 Polling")
     parser.add_argument("--invert", action="store_true", help="Swap the incoming pair during PIPE training")
@@ -1972,8 +2007,8 @@ if __name__ == "__main__":
     if args.rcb_128 and (not args.reads or args.root_port):
         parser.error("--rcb-128 requires --reads on an Endpoint")
     tags = 32 if args.reads else 8
-    if (args.invert or args.poll_variation or args.lanes > 1) and not args.pipe:
-        parser.error("--invert, --poll-variation and multiple lanes require --pipe")
+    if (args.invert or args.poll_variation or args.delay_idle or args.lanes > 1) and not args.pipe:
+        parser.error("--invert, --poll-variation, --delay-idle and multiple lanes require --pipe")
     if args.reverse and (args.root_port or not args.pipe or args.lanes == 1):
         parser.error("--reverse requires a multi-lane PIPE Endpoint")
     lanes, reverse = args.lanes, int(args.reverse)
@@ -2015,7 +2050,7 @@ if __name__ == "__main__":
                         "-f", "rtl/files.f", "sim/pipe_sideband.sv", "sim/tb_peer.sv"], check=True)
     with subprocess.Popen(["vvp", "-i", "build/tb_peer.vvp", f"+gen={gen}"], text=True,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
-        watchdog = Timer((240 if args.margin else 60)*lanes, proc.kill)
+        watchdog = Timer((240 if args.margin or args.delay_idle else 60)*lanes, proc.kill)
         watchdog.start()
         try:
             partner = Link if not pipe else PipeLink if gen < 3 else BlockLink
@@ -2024,6 +2059,7 @@ if __name__ == "__main__":
                 link.dynamic, link.reverse, link.retimers = args.dynamic, args.reverse, args.retimers
                 link.vary_precode, link.reject = args.vary_precode, args.reject
                 link.phase1_only, link.disable = args.phase1_only, args.disable
+                link.wait_idle = args.delay_idle
                 link.poll_variation = args.poll_variation
                 link.initial = 15 if args.reserved else 4
                 link.train(root, args.invert, args.direct, pre_tx, pre_rx, lanes)

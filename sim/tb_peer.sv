@@ -162,6 +162,19 @@ module tb_peer #(
             .power_down,.rate,.pclk_rate,.pclk_change_ok({LANES{pclk_change_ok}}),
             .clock_switched,.clock_request,.pclk_change_ack(clock_ack),
             .m2p,.p2m,.gen(trained_gen),.link_up,.dl_active,.errors,`APP_PORTS);
+        // Count actual transfers after the first received Idle.
+        // Exclude SKPs, header gaps and the symbols occupied by EDS.
+        int idle_sent;
+        bit waiting;
+        wire at_idle=dut.state==pcie_pkg::CFG_IDLE || dut.state==pcie_pkg::RC_IDLE;
+        always @(posedge clk) begin
+            waiting<=at_idle;
+            if (!at_idle || !dut.phy.training.idle_seen) idle_sent<=0;
+            else if (dut.tx_take) idle_sent<=idle_sent+4-
+                ((rate>=2 && dut.stream_paused) ? (4+LANES-1)/LANES : 0);
+            if (waiting && dut.in_l0 && idle_sent<16)
+                $fatal(1,"only %0d Idle symbols after first Idle at Gen%0d",idle_sent,trained_gen);
+        end
         assign parity_mismatch=|(dut.parity_error | dut.first_parity_error | dut.second_parity_error);
         assign bad_tlp=dut.bad_tlp;
         assign replay_timeout=dut.replay_timeout;

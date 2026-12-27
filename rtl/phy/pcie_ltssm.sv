@@ -373,8 +373,11 @@ module pcie_ltssm #(
     wire speed_sent=|(speed_ready & (LANES'(1)<<source_lane));
     wire tx_after_rx=received && finished && sent==OS_TS2;
     wire all_idle= &((got_idle | idle_ok) | ~active);
+    // The first block to end after the partner's Idle may be partial.
+    // Wait through the next full Idle block. An EDS uses its last DW.
+    wire sent_enough_idle=legacy ? post_count>=11'(16-B) : post_count!=0 && !stream_paused;
     wire idle_complete=!idle_after_timeout && all_idle && idle_seen && sent_idle &&
-                       post_count+(legacy ? 11'(B) : 11'd16)>=11'd16 && preamble==0;
+                       sent_enough_idle && preamble==0;
     wire eq_ready= &(eq_accepted | ~active) && (gen==3 || &(no_extend | ~active));
     // Autonomous EQ precedes feature exchange and FC initialization. The
     // upstream component waits for the first downstream DLLP (4.2.3).
@@ -922,7 +925,7 @@ module pcie_ltssm #(
                     got_idle<=got_idle | idle_ok;
                     if (saw_idle) idle_seen<=1;
                     if (idle_seen && sent_idle && post_count<32)
-                        post_count<=post_count+(legacy ? 11'(B) : 11'd16);
+                        post_count<=legacy ? post_count+11'(B) : 11'd1;
                 end else begin
                     if (sizing) received<=rx_first;
                     else if (rx_first) received<=1;
@@ -1079,7 +1082,7 @@ module pcie_ltssm #(
             if (state!=next && (next==CFG_IDLE || next==RC_IDLE)) begin
                 preamble<=legacy ? 0 : gen==3 ? 1 : 2;
                 speed_change<=0;
-            end else if (at_idle && finished && (sent==OS_CTL || sent==OS_SDS))
+            end else if (at_idle && preamble!=0 && finished && (sent==OS_CTL || sent==OS_SDS))
                 preamble<=preamble-1'b1;
         end
     end

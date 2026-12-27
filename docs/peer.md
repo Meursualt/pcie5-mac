@@ -226,6 +226,27 @@ python sim/peer.py --pipe --gen 5 --lanes 4 --reverse --direct --reject --reserv
 python sim/peer.py --pipe --gen 5 --lanes 8 --root-port --dynamic --reject --precode tx --invert --traffic
 ```
 
+### 等待对端空闲时的时钟补偿
+
+`--delay-idle` 在目标速率继续发送 TS2，让受测端停留在 Configuration.Idle 或 Recovery.Idle。依据 Base 5.0 §4.2.6.3.6、§4.2.6.4.5、§4.2.7.3，此时应维持时钟补偿。对端等受测端开始发送空闲数据后，按收到的 PIPE 数据记录 SKP 的时间。32 位 PIPE 每拍为 4 个符号时间，包含同步头补偿周期。Gen1 和 Gen2 的调度间隔为 1280 个符号时间，Gen3 至 Gen5 为 372 个块，加上同步头补偿后相邻两组的测量值为 6044 或 6048。测试要求每个场景至少三组。
+
+数据链路层在等待期间提供 Idle 和 EDS，正常 TLP、DLLP 等进入 L0 后才发送。Gen3 以上在每组 SKP 之前检查块末尾的 EDS。Gen4 和 Gen5 的周期性 Control SKP 与开头紧接 SDS 的 Control SKP 分开处理。收到对端首个 Idle 后，Gen1 和 Gen2 按实际符号数计数。Gen3 以上先等当前块尾结束，再发完一个完整的空闲块。测试环境扣掉 EDS 占用的符号，核对进入 L0 前至少已发送 16 个 Idle。
+
+| 目标链路 | 等待期间的 SKP 组数 | 相邻间隔，单位为符号时间 |
+| --- | ---: | --- |
+| Gen1 ×1 RP | 3 | 1280、1280 |
+| Gen1 ×8 反接 EP | 3 | 1280、1280 |
+| Gen2 ×4 RP | 3 | 1280、1280 |
+| Gen3 ×2 RP | 3 | 6044、6044 |
+| Gen4 ×1 RP | 4 | 6044、6044、6048 |
+| Gen4 ×2 反接 EP | 3 | 6048、6044 |
+| Gen5 ×4 RP 和 ×2 反接 EP | 各 3 | 6044、6048 |
+
+```sh
+python sim/peer.py --pipe --delay-idle --gen 4 --lanes 2 --reverse --invert --reserved --reject
+python sim/peer.py --pipe --delay-idle --gen 5 --lanes 4 --root-port --invert --direct edge --precode tx --dynamic
+```
+
 ### 连续帧和作废包
 
 ×8 和 ×16 会继续执行一组连续传输。先单独发送 EDB 和取反后的 LCRC，等待 256 个符号时间，核对没有 ACK、NAK 或内存写入。再只改变一个 LCRC 位，确认控制器返回上一正确序号的 NAK 并报告 Bad TLP。

@@ -81,6 +81,7 @@ module tb_speed #(
         if (|bw_event && gen==TARGET) event_seen<=bw_event;
         if (cycles>1700000) $fatal(1,"speed timeout state=%0d gen=%0d tx=%0d",state,gen,sets);
     end
+    wire stop_stream;
     pcie_ltssm #(.LANES(2),.ROOT_PORT(1)) dut(
         .clk,.rst_n,.enable(1'b1),.target_speed,.retrain,.link_disable(1'b0),.hot_reset(1'b0),
         .dl_active(link_up),.recovery_req(1'b0),.received_dllp(1'b0),.disable_bypass(1'b0),
@@ -93,7 +94,7 @@ module tb_speed #(
         .disable_pair(2'b0),.ts2({2{secondary}}),.link_pad({2{polling}}),.lane_pad({2{pad}}),
         .os_tail(8'b0),.os_kind({2{state==pcie_pkg::RC_WAIT ? pcie_pkg::OS_EIOS :
                   secondary ? pcie_pkg::OS_TS2 : pcie_pkg::OS_TS1}}),
-        .run(runs),.idles(8'h88),.last_ts,.finished,.stream_paused(1'b1),
+        .run(runs),.idles(8'h88),.last_ts,.finished,.stop_stream,.stream_paused(stop_stream),
         .packet_start(1'b0),.sent,.eq_accepted(2'b11),.setting_error(2'd0),
         .state,.target_gen,.proposed_gen,.detect,.tx_enable,.request,.rates,.lane_id,.rx_preset_gen,
         .link_up,.in_l0,.tx_precode,.bw_event);

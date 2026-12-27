@@ -67,6 +67,7 @@ module tb_rewidth #(parameter bit FOREIGN=0, parameter int G=1, GAP=0);
             events<=bw_event;
         end
     end
+    wire stop_stream;
     pcie_ltssm #(.LANES(4),.ROOT_PORT(1)) dut(
         .clk,.rst_n,.enable(1'b1),.target_speed(G[2:0]),.retrain(1'b0),.link_disable(1'b0),
         .hot_reset(1'b0),.dl_active(link_up),.recovery_req,.received_dllp(1'b0),
@@ -79,7 +80,7 @@ module tb_rewidth #(parameter bit FOREIGN=0, parameter int G=1, GAP=0);
         .os_valid(visible),.disable_pair(4'b0),.inverted(4'd0),.ts2({4{second}}),
         .link_pad({4{polling || resize}}),.lane_pad({4{polling || resize || offers}}),
         .os_tail(16'b0),.os_kind({4{partner}}),.run(runs),.idles(16'h8888),
-        .last_ts,.finished,.stream_paused(1'b1),.packet_start(1'b1),.sent,
+        .last_ts,.finished,.stop_stream,.stream_paused(stop_stream),.packet_start(1'b1),.sent,
         .eq_accepted(4'hf),.setting_error(4'd0),.state,.detect,.tx_enable,
         .request,.link_up,.in_l0,.active,.link_width,.lane_id,.seed_index,.bw_event);
 

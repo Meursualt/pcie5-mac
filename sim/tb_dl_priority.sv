@@ -40,6 +40,44 @@ module tb_dl_priority #(parameter int G=5);
             @(negedge clk);
         end
     endtask
+    task automatic power_batch;
+        // x16 carries four legacy or eight block-encoded DLLPs per beat.
+        int slots, stride;
+        bit [7:0] kind;
+        for (int i=0;i<4;i++) begin
+            kind=i==0 ? PM_L1 : i==1 ? PM_L23 : i==2 ? PM_ACK : PM_ASPM;
+            rx_data=control(kind); rx_k=OLD ? 16'hff81 : 0;
+            if (OLD) rx_data[127:64]={8{PAD}};
+            @(negedge clk);
+            if ({dut.rx_pm_aspm,dut.rx_pm_ack,dut.rx_pm_l23,dut.rx_pm_l1}!==(4'b1<<i))
+                $fatal(1,"wrong flags for isolated PM event %h",kind);
+        end
+        slots=OLD ? 4 : 8;
+        stride=OLD ? 128 : 64;
+        request=0;
+        for (int alt=0;alt<2;alt++) for (int pos=0;pos<=slots;pos++) begin
+            rx_data=0; rx_k=0;
+            for (int i=0;i<slots;i++) begin
+                kind=i==pos ? (alt ? PM_L23 : PM_L1) :
+                     i==pos+1 ? (alt ? PM_L1 : PM_L23) :
+                     i%2 ? PM_ACK : PM_ASPM;
+                rx_data[stride*i+:64]=control(kind);
+                if (OLD) begin
+                    rx_data[stride*i+64+:64]={8{PAD}};
+                    rx_k[16*i+:16]=16'hff81;
+                end
+            end
+            @(negedge clk);
+            if (dut.rx_pm_l1!==(pos<slots && !alt) || dut.rx_pm_l23!==(pos<slots && alt) ||
+                dut.rx_pm_ack!==1 || dut.rx_pm_aspm!==1)
+                $fatal(1,"parallel PM decode position %0d of %0d",pos,slots);
+        end
+        rx_data=0; rx_k=0;
+        @(negedge clk);
+        if (dut.rx_pm_l1 || dut.rx_pm_l23 || dut.rx_pm_ack || dut.rx_pm_aspm)
+            $fatal(1,"stale PM indication");
+        $display("PASS PM decode across %0d parallel DLLP positions",slots);
+    endtask
     task automatic write_one(input int n);
         bit [127:0] body;
         bit [31:0] crc;
@@ -102,6 +140,7 @@ module tb_dl_priority #(parameter int G=5);
         rx_data=0; rx_k=0;
         repeat(14) @(negedge clk);
         if (received!=N || acked!=N || updated!=N) $fatal(1,"not drained");
+        power_batch();
         $display("PASS Gen%0d x16: %0d writes, PM %h sent %0d times, max idle %0d, all credits returned, max ACK %0d/%0d",
                  G,N,pm_type,requests,longest,latest,LIMIT);
         $finish;

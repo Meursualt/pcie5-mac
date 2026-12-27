@@ -107,20 +107,22 @@ module pcie_dl #(
             else if (symbol_step && !urgent) ack_age<=ack_age+6'(PIPE_WIDTH/8);
         end
     end
-    always @* begin
-        // Decode every DLLP in wire order. Reserved types never cancel
-        // a valid power management event earlier in the same beat.
-        rx_pm_l1=0; rx_pm_l23=0; rx_pm_ack=0; rx_pm_aspm=0;
-        for (int i=0;i<ND;i++) if (dv[i]) begin
-            case (dllps[i*32+:8])
-                PM_L1:  if (!rx_pm_l23) rx_pm_l1=1;
-                PM_L23: if (!rx_pm_l1) rx_pm_l23=1;
-                PM_ACK: rx_pm_ack=1;
-                PM_ASPM: rx_pm_aspm=1;
-                default: ;
-            endcase
-        end
+    // Decode all positions in parallel. The first L1/L23 request wins
+    // in wire order. ACK and ASPM indications are independent events.
+    wire [ND-1:0] l1, l23, pm_ack, pm_aspm;
+    for (genvar i=0;i<ND;i++) begin : decode_pm
+        wire [7:0] kind=dllps[32*i+:8];
+        assign l1[i]=dv[i] && kind==PM_L1;
+        assign l23[i]=dv[i] && kind==PM_L23;
+        assign pm_ack[i]=dv[i] && kind==PM_ACK;
+        assign pm_aspm[i]=dv[i] && kind==PM_ASPM;
     end
+    wire [ND-1:0] requests=l1 | l23;
+    wire [ND-1:0] oldest=requests & -requests;
+    assign rx_pm_l1=|(oldest & l1);
+    assign rx_pm_l23=|(oldest & l23);
+    assign rx_pm_ack=|pm_ack;
+    assign rx_pm_aspm=|pm_aspm;
 
     pcie_rx_framer #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.MAX_PAYLOAD(MAX_PAYLOAD)) deframe(
         .clk,.rst_n,.clear(!capture_data || rx_error),.legacy,.link_width,.valid(rx_valid),

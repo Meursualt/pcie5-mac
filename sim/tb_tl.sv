@@ -5,6 +5,7 @@ module tl_events #(parameter bit ROOT=0)(input logic clk,output logic done);
     bit [2:0] operation=MWR;
     bit [63:0] address=64'h10000;
     bit [11:0] csr_addr;
+    bit [3:0] csr_be;
     bit [31:0] csr_wdata;
     bit [2:0] tx_ready=7, rx_tlp_valid;
     bit [3*T-1:0] rx_tlp;
@@ -36,7 +37,7 @@ module tl_events #(parameter bit ROOT=0)(input logic clk,output logic done);
         .parity_error(1'b0),.first_parity_error(1'b0),.second_parity_error(1'b0),
         .trained_presets(15'h0444),.margin_status(16'h9c38),
         .correctable,.fatal_error,.tx_valid,.tx_ready,.tx_tlp,.rx_tlp_valid,.rx_ready,
-        .rx_tlp,.rx_dwords,.csr_write,.csr_addr,.csr_be(4'hf),.csr_wdata,.csr_rdata,
+        .rx_tlp,.rx_dwords,.csr_write,.csr_addr,.csr_be,.csr_wdata,.csr_rdata,
         .req_valid,.req_op(operation),.req_addr(address),.req_target(16'h0100),
         .req_cookie(16'd0),.req_len(11'd1),.req_first_be(4'hf),.req_last_be(4'h0),
         .req_data(1024'hfeedface),.req_ready,.req_error,.rsp_ready(1'b1),.mem_p_ready(1'b1),.mem_np_ready(1'b1),
@@ -45,14 +46,15 @@ module tl_events #(parameter bit ROOT=0)(input logic clk,output logic done);
         .mem_rsp_valid,.mem_rdata(1024'd0),.mem_abort,.irq_valid,
         .irq_ready,.root_irq,.system_error,.intx,.turn_off,.turn_off_ack,.bdf);
 
-    task automatic config_access(input logic [11:0] off,input logic wr, input logic [31:0] value);
+    task automatic config_access(input logic [11:0] off,input logic wr, input logic [31:0] value,
+                                 input logic [3:0] enables=15);
         logic [127:0] hdr;
         if (ROOT) begin
-            csr_write=wr; csr_addr=off; csr_wdata=value; #1;
+            csr_write=wr; csr_addr=off; csr_wdata=value; csr_be=enables; #1;
             if (!wr && csr_rdata!==value) $fatal(1,"RP %h got %h expected %h",off,csr_rdata,value);
             @(negedge clk); csr_write=0;
         end else begin
-            hdr=request_header(wr ? CFG_WR : CFG_RD,off,16'h0100,0,0,0,1,15,0);
+            hdr=request_header(wr ? CFG_WR : CFG_RD,off,16'h0100,0,0,0,1,enables,0);
             rx_tlp[T+:128]={value,hdr[95:0]};
             rx_dwords[21:11]=wr ? 4 : 3;
             rx_tlp_valid=2;
@@ -222,6 +224,12 @@ module tl_events #(parameter bit ROOT=0)(input logic clk,output logic done);
     initial begin
         logic [127:0] h;
         done=0; repeat(2) @(negedge clk); rst_n=1;
+        // Use Configuration TLPs on the EP and local CSR writes on the RP.
+        for (int i=0;i<16;i++) begin
+            config_access(12'h00c,1,32'hffffffff,1);
+            config_access(12'h00c,1,i,i[3:0]);
+            config_access(12'h00c,0,(ROOT ? 32'h10000 : 0) | (i[0] ? i : 255));
+        end
         config_access(4,1,32'h46);
         h=request_header(MWR,0,0,0,0,0,1,15,0); h[22]=1;
         post(h);

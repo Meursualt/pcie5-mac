@@ -496,6 +496,13 @@ module tb_controller #(
     endtask
     task automatic enumerate_ep;
         cfg(0,0,32'h00051234); cfg(0,4,32'h00100000);
+        // Secondary reset and link disable reset EP configuration only.
+        csr_addr=12'h00c; #1;
+        if (csr_rdata[0]!==(stage==1 ? 32'h10000 : 32'h10010))
+            $fatal(1,"RP header after reset %h",csr_rdata[0]);
+        @(negedge clk);
+        if (stage==1) csr(12'h00c,16);
+        cfg(0,12'h00c,0); cfg(1,12'h00c,16); cfg(0,12'h00c,16);
         cfg(0,12'h010,12); cfg(0,12'h014,0);
         cfg(1,12'h010,'1); cfg(0,12'h010,32'hfffff00c);
         cfg(1,12'h010,BASE[31:0]); cfg(1,12'h014,BASE[63:32]); cfg(1,4,6);

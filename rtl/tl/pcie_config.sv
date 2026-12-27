@@ -63,7 +63,7 @@ module pcie_config #(
 
     logic [15:0] command, dev_ctl, link_ctl, link_ctl2;
     logic [3:0] dev_status;
-    logic [7:0] interrupt_line, primary_bus;
+    logic [7:0] interrupt_line, primary_bus, cache_line_size;
     logic [1:0] bandwidth;
     logic [LANES-1:0] lane_status, local_parity, first_parity, second_parity;
     logic [2:0] eq_requests;
@@ -138,7 +138,7 @@ module pcie_config #(
             12'h004: rdata={16'h0010 | (ROOT_PORT ?
                 {1'b0,primary_serr,10'b0,int_pending,3'b0} : pci_status),command};
             12'h008: rdata={ROOT_PORT ? 24'h060400 : CLASS_CODE,8'h01};
-            12'h00c: rdata=ROOT_PORT ? 32'h00010000 : 0;
+            12'h00c: rdata={15'b0,ROOT_PORT,8'b0,cache_line_size};
             12'h010: if (!ROOT_PORT) rdata=bar0[31:0] | 32'hc;
             12'h014: if (!ROOT_PORT) rdata=bar0[63:32];
             12'h018: if (ROOT_PORT) rdata={8'h00,subordinate_bus,secondary_bus,primary_bus};
@@ -252,7 +252,7 @@ module pcie_config #(
     always_ff @(posedge clk) begin
         if (!rst_n || hot_reset) begin
             bdf<=ROOT_PORT ? ROOT_ID : 0;
-            command<=0; bar0<=0; interrupt_line<=0; d3hot<=0; timeout_disable<=0;
+            command<=0; bar0<=0; interrupt_line<=0; cache_line_size<=0; d3hot<=0; timeout_disable<=0;
             primary_bus<=0; secondary_bus<=0; subordinate_bus<=0; bridge_reset<=0; bridge_parity<=0;
             bridge_serr<=0; primary_serr<=0; isa_enable<=0; pme_enable<=0;
             io_base<=32'h0000f000; io_limit<=32'h00000fff;
@@ -302,6 +302,7 @@ module pcie_config #(
                 if (!ROOT_PORT) bdf<={target_id[15:3],3'b000};
                 case (offset)
                     12'h004: command<=merged[15:0] & cmd_mask;
+                    12'h00c: cache_line_size<=merged[7:0];
                     12'h010: if (!ROOT_PORT) bar0[31:0]<=merged & BAR_MASK[31:0];
                     12'h014: if (!ROOT_PORT) bar0[63:32]<=merged;
                     12'h018: if (ROOT_PORT) {subordinate_bus,secondary_bus,primary_bus}<=merged[23:0];

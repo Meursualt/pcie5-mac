@@ -48,7 +48,14 @@ module cfg_scenario #(parameter bit ROOT=0, parameter int N=16, MAX_GEN=5)
         read_check(0,32'h00051234,'1);
         wr(0,0,15);
         read_check(0,32'h00051234,'1);
-        read_check(12'h00c,ROOT ? 32'h10000 : 0,32'hff0000);
+        // The low byte is writable for legacy software, while Latency
+        // Timer, Header Type and unsupported BIST must remain fixed.
+        read_check(12'h00c,ROOT ? 32'h10000 : 0,'1);
+        wr(12'h00c,32'hffffff40,15);
+        read_check(12'h00c,ROOT ? 32'h10040 : 32'h40,'1);
+        wr(12'h00c,0,14);
+        read_check(12'h00c,ROOT ? 32'h10040 : 32'h40,'1);
+        wr(12'h00c,32'h10,1);
         read_check(12'h034,32'h40,'1);
         pos=rdata[7:0]; total=0;
         while (pos!=0 && total<6) begin
@@ -112,6 +119,7 @@ module cfg_scenario #(parameter bit ROOT=0, parameter int N=16, MAX_GEN=5)
         if (!d3hot || bus_master || memory_enable) $fatal(1,"%m D3hot");
         wr(12'h044,0,1);
         if (d3hot || !bus_master) $fatal(1,"%m D0");
+        read_check(12'h00c,ROOT ? 32'h10010 : 32'h10,'1);
         if (MAX_GEN>=4) begin
             parity_error='1; @(negedge clk); parity_error=0;
             read_check(12'h170,(1<<N)-1,'1);
@@ -139,6 +147,7 @@ module cfg_scenario #(parameter bit ROOT=0, parameter int N=16, MAX_GEN=5)
         @(negedge clk);
         if (bus_master || memory_enable || msi_enable || |bar0 || target_speed!=1)
             $fatal(1,"%m reset classes");
+        read_check(12'h00c,ROOT ? 32'h10000 : 0,'1);
         done=1;
     end
 endmodule

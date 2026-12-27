@@ -88,35 +88,44 @@ module pcie_os_rx #(
             endcase
         end else for (int i=0;i<B;i++) begin
             sym=data_in[8*i+:8]; k=data_k[i]; short_kind=OS_DATA;
+            // Compare the incoming symbol with the pre-increment count.
+            // A COM always starts a fresh set, including after an error.
             if (k && sym==COM) begin
                 if (mode_d==COLLECT) short_kind=OS_BAD;
-                mode_d=COLLECT; count_d=0;
-            end else if (mode_d==SKIP_RUN && !(k && sym==SKP)) mode_d=STREAM;
-            if (mode_d==IDL_TAIL) mode_d=STREAM;
-            else if (mode_d==STREAM) keep[i]=step && !idle;
-            else if (mode_d!=WAIT_HDR) begin
-                recent=window[104+8*i+:32];
-                keys=window_k[13+i+:4];
-                idl1=keys[1] && recent[15:8]==IDL;
-                idl2=keys[2] && recent[23:16]==IDL;
-                idl3=k && sym==IDL;
-                count_d=count_d+1'b1;
-                if (count_d==2 && k && sym==SKP) begin
-                    mode_d=SKIP_RUN; short_kind=OS_SKP;
-                end else if (mode_d==SKIP_RUN) begin
-                    if (count_d>6) short_kind=OS_BAD;
-                end else if (count_d==3 && idl2 && idl3) begin
-                    mode_d=IDL_TAIL; short_kind=OS_EIOS;
-                end else if (count_d==4 && idl3 && (idl1 || idl2)) begin
-                    mode_d=STREAM; short_kind=OS_EIOS;
-                end else if (count_d==4 && keys==4'hf && recent[31:8]=={3{FTS}}) begin
-                    mode_d=STREAM; short_kind=OS_FTS;
-                end else if (count_d==16) begin
-                    full=1; mode_d=STREAM;
-                    collected=window[8*(i+1)+:128];
-                    collected_k=window_k[i+1+:16];
+                mode_d=COLLECT; count_d=1;
+            end else case (mode_d)
+                STREAM: keep[i]=step && !idle;
+                SKIP_RUN: if (k && sym==SKP) begin
+                    if (count_d>=6) short_kind=OS_BAD;
+                    else count_d=count_d+1'b1;
+                end else begin
+                    mode_d=STREAM;
+                    keep[i]=step && !idle;
                 end
-            end
+                IDL_TAIL: mode_d=STREAM;
+                COLLECT: begin
+                    recent=window[104+8*i+:32];
+                    keys=window_k[13+i+:4];
+                    idl1=keys[1] && recent[15:8]==IDL;
+                    idl2=keys[2] && recent[23:16]==IDL;
+                    idl3=k && sym==IDL;
+                    if (count_d==1 && k && sym==SKP) begin
+                        mode_d=SKIP_RUN; short_kind=OS_SKP;
+                    end else if (count_d==2 && idl2 && idl3) begin
+                        mode_d=IDL_TAIL; short_kind=OS_EIOS;
+                    end else if (count_d==3 && idl3 && (idl1 || idl2)) begin
+                        mode_d=STREAM; short_kind=OS_EIOS;
+                    end else if (count_d==3 && keys==4'hf && recent[31:8]=={3{FTS}}) begin
+                        mode_d=STREAM; short_kind=OS_FTS;
+                    end else if (count_d==15) begin
+                        full=1; mode_d=STREAM;
+                        collected=window[8*(i+1)+:128];
+                        collected_k=window_k[i+1+:16];
+                    end
+                    count_d=count_d+1'b1;
+                end
+                default: ;
+            endcase
             if (short_kind!=OS_DATA) begin
                 if (event_d) tail_d=short_kind;
                 else begin event_d=1; kind_d=short_kind; end

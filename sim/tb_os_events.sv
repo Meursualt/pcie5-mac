@@ -96,6 +96,37 @@ module os_event_lane #(parameter int W=32) (output bit done);
         scenarios++;
     endtask
 
+    // The byte value alone is insufficient. At least two of the three
+    // IDLs must be K symbols for an 8b/10b electrical idle entry.
+    task automatic idle_entry(input int lead, input bit [2:0] key_mask);
+        bit match;
+        reset_lane();
+        repeat(lead) put(0);
+        put(COM,1);
+        for (int i=0;i<3;i++) put(IDL,key_mask[i]);
+        match=$countones(key_mask)>=2;
+        if (!match) repeat(12) put(0);
+        send_symbols(lead,1);
+        if (count!=1 || observed[0]!=(match ? OS_EIOS : OS_BAD))
+            $fatal(1,"W%0d lead %0d IDL keys %b",W,lead,key_mask);
+        scenarios++;
+    endtask
+
+    task automatic long_skips;
+        reset_lane(); step=1; data_k='1;
+        for (int n=0;n<40;n+=B) begin
+            count=0; data_in={B{SKP}};
+            if (n==0) data_in[7:0]=COM;
+            clock_event(0);
+            if (n+B>6 && (count==0 || observed[0]!=OS_BAD))
+                $fatal(1,"W%0d overlong SKP lost at %0d",W,n);
+        end
+        // A data byte matching SKP ends the run and is preserved.
+        data_k=0; count=0; clock_event('1);
+        if (count) $fatal(1,"W%0d SKP did not end",W);
+        scenarios++;
+    endtask
+
     task automatic block_set(input int n, input bit ctl, broken, missing=0);
         reset_lane(); data_k=0;
         repeat(n*4) put(skp_id(gen));
@@ -123,6 +154,9 @@ module os_event_lane #(parameter int W=32) (output bit done);
         clock_event(0); rst_n=1;
         for (int g=1;g<=2;g++) begin
             gen=g;
+            long_skips();
+            for (int pos=0;pos<B;pos++)
+                for (int keys=0;keys<8;keys++) idle_entry(pos,keys);
             for (int pos=0;pos<B;pos++)
                 for (int n=-1;n<=5;n++) begin
                     swap=n%2; legacy_sets(pos,n,0);

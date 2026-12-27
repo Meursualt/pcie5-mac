@@ -52,6 +52,13 @@ python sim/host_probe.py build/host/Vtb_controller
 | Gen3 | ×4 | 8 位 | 65 | 71 | 反相、两笔并发 4 KiB 读的 64 份返回 |
 | Gen4 | ×8 | 16 位 | 67 | 73 | 反接、反相、地址窗口检查、双向各 16 KiB 写入 |
 | Gen5 | ×4 | 32 位 | 68 | 74 | 反接、反相、写请求越过停顿的读、双向各 16 KiB 写入 |
+| Gen5 | ×8 | 16 位 | 68 | 74 | 反接、反相、NPH 用尽、两笔并发整页读、双向各 64 KiB 写入、MSI 和 L1/L2 唤醒 |
+
+v0.154.0 的 ×8 场景选用每通道 16 位，最低 PCLK 500 MHz。Gen5 的 PCLK 为 2 GHz。在仿真模型中 RP 发往 EP 的 512 笔写入耗时 5,237 拍，反向为 5,218 拍。两笔 4 KiB 读共收到 64 份完成包。沿用上面的 Verilator 命令，将配置换成以下选项。
+
+```sh
+-GHOST_ENUM=1 -GG=5 -GN=8 -GW=16 -GFLOOR=500000 -GREVERSE=1 -GRP_INVERT=180 -GEP_INVERT=59 -GPOSTED_BYPASS=1 -GSTRESS=1 -GPOWER=1 -GWRITE_COUNT=512
+```
 
 ## 设备端场景
 

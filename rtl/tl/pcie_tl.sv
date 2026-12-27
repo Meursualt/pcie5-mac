@@ -172,7 +172,7 @@ module pcie_tl #(
         .cpl_len(tx_dwords[32:22]));
     pcie_messages #(.ROOT_PORT(ROOT_PORT)) messages(
         .*,.valid(send_msg),.ready(tx_ready[0]),.packet(msg),
-        .quiescent(!outstanding && !transactions_pending && !completer_busy && !rx_tlp_valid[1]));
+        .quiescent(~|{outstanding,transactions_pending,completer_busy,rx_tlp_valid[1]}));
 
     // MSI uses an ordinary posted write. The payload remains little-endian.
     wire [127:0] msi_header=request_header(MWR,msi_address,0,bdf,0,0,1,4'hf,0);

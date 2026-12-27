@@ -76,7 +76,7 @@ module pcie_dl #(
     wire pm_priority=ack_only || (pm_valid && pm_turn);
     // Test eligibility in parallel. Resolve priority only for the
     // selected payload and the grant returned to each producer.
-    wire choose_ack=!pm_priority && ack_valid && (urgent || !(fc_valid || pending_tlp || pm_valid));
+    wire choose_ack=!pm_priority && ack_valid && (urgent || ~|{fc_valid,pending_tlp,pm_valid});
     wire want_fc=!pm_priority && fc_valid && (priority_fc || !(pending_tlp || pm_valid) || !dl_active);
     wire want_pm=pm_valid && dl_active;
     wire send_control=choose_ack || want_fc || want_pm;

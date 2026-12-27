@@ -63,8 +63,8 @@ package pcie_dl_pkg;
     function automatic logic [8:0] data_credits(input logic [31:0] dw0);
         logic [9:0] dwords;
         dwords={dw0[17:16],dw0[31:24]};
-        if (!dw0[6]) return 0;
-        if (dwords==0) return 256;
-        return 9'((11'(dwords)+11'd3)>>2);
+        data_credits=9'((11'(dwords)+11'd3)>>2);
+        if (dwords==0) data_credits=256;
+        if (!dw0[6]) data_credits=0;
     endfunction
 endpackage

@@ -1,6 +1,6 @@
 // Base 5.0 section 3.6.2. Check admission, cumulative Ack/Nak purge
 // and replay data with four retry slots and eight incoming DLLPs per beat.
-module proof_replay (
+module proof_replay #(parameter int WIDTH=32) (
     input logic clk, rst_n, link_up, in_l0, extended_sync, symbol_step,
     input logic [7:0] dllp_valid,
     input logic [255:0] dllp,
@@ -15,7 +15,7 @@ module proof_replay (
     wire [10:0] dwords;
     wire [11:0] seq;
     wire [31:0] lcrc;
-    pcie_replay #(.DEPTH(4),.ND(8)) dut(.*);
+    pcie_replay #(.DEPTH(4),.ND(8),.PIPE_WIDTH(WIDTH)) dut(.*);
 
     // Count backwards from the last issue. The number of packets newer
     // than an Ack/Nak may shrink within a beat, but must never grow.
@@ -46,13 +46,44 @@ module proof_replay (
     wire issue=new_valid && new_ready;
     wire [11:0] head=issued-level;
     wire [1:0] distance=watched-head[1:0];
-    // The timer expiration and retrain indications are boundaries
-    // of this proof. A replay walks the remaining count toward zero.
-    wire request=(nak || dut.expired || (retry_again && left==level)) && left!=0;
+    // Count eligible symbol times continuously. A timestamp at the
+    // reference event gives the age without starting or stopping a counter.
+    localparam int STEP=WIDTH/8;
+    localparam logic [1:0] RUN=0, AWAIT_HEAD=1, AWAIT_TAIL=2;
+    logic [16:0] stamp, origin;
+    logic [1:0] phase;
+    logic armed, elapsed_pulse;
+    wire [16:0] age=stamp-origin;
+    wire tick=symbol_step && in_l0;
+    wire [16:0] after_tick=stamp+(tick ? 17'(STEP) : 0);
+    wire advanced=left<level;
+    wire expired=armed && tick && !advanced &&
+                 18'(age)+STEP>=(extended_sync ? 90000 : 27000);
+    wire request=(nak || expired || (retry_again && !advanced)) && left!=0;
     wire [11:0] remaining=todo<left ? todo : left;
     wire [11:0] from_cursor=issued-dut.cursor;
     wire sending=link_up && in_l0 && !retrain;
     wire admit=sending && !replaying && !request && level<4;
+    // An advancing ACK leaves an older complete original, or the
+    // current frame must finish before it can be timed.
+    wire waiting=finished>level-left || (left!=0 ? sent_tlp : issue && new_end);
+    wire retry_accepted=todo!=0 && sending && remaining!=0 && grant;
+    wire replay_tail=sent_tlp && (phase==AWAIT_TAIL || (phase==AWAIT_HEAD && retry_accepted));
+    always_ff @(posedge clk) begin
+        if (!rst_n || !link_up) begin
+            stamp<=0; origin<=0; armed<=0; elapsed_pulse<=0; phase<=RUN;
+        end else begin
+            stamp<=after_tick;
+            elapsed_pulse<=expired;
+            if (request && todo==0) phase<=AWAIT_HEAD;
+            else if ((left==0 && !issue) || replay_tail) phase<=RUN;
+            else if (phase==AWAIT_HEAD && retry_accepted) phase<=AWAIT_TAIL;
+            if (!waiting || expired || (request && todo==0)) armed<=0;
+            else if (advanced || replay_tail || (!armed && phase==RUN && sent_tlp)) begin
+                armed<=1; origin<=after_tick;
+            end
+        end
+    end
     always_ff @(posedge clk) begin
         started<=1;
         // An advancing ACK that leaves an already complete prefix
@@ -83,7 +114,11 @@ module proof_replay (
         assert(finished<=level && level-finished<=1);
         if (level!=0) assert(dut.unfinished==(finished!=level));
         if (finished==0) assert(!dut.timer_on && dut.timer==0);
-        assert(dut.timer<90000 && (dut.timer_on || dut.timer==0));
+        assert(phase<=AWAIT_TAIL && dut.wait_first==(phase!=RUN));
+        if (phase!=RUN) assert(dut.first_started==(phase==AWAIT_TAIL));
+        assert(armed==dut.timer_on && timeout==elapsed_pulse);
+        assert(dut.timer<90000 && dut.timer==(armed ? age : 0));
+        assert(dut.expired==expired);
         if (restart_due) assert(dut.timer_on && dut.timer==0);
         cover(rst_n && link_up && !replaying && !nak && level>=2 && left==1 &&
               finished==level-1 && !sent_tlp);

@@ -52,9 +52,14 @@ module tb_loopback #(parameter int G=3, N=1, TEST_LANE=0,
     wire [15:0] symbol_k;
     wire [31:0] physical;
     wire [3:0] train_k=symbol_k[4*index+:4];
-    pcie_os_tx master(.gen,.kind,.link_id(8'd0),.lane_id(8'(TEST_LANE)),.n_fts(8'd24),
+    // 4.2.6.10.1. Alternate both numbers on adjacent Loopback.Entry
+    // TS1s while keeping the scrambling seed tied to the physical lane.
+    wire alternate=state==LB_ENTRY && pipe_beat[2];
+    wire padded=legacy || (ROOT && alternate);
+    pcie_os_tx master(.gen,.kind,.link_id(8'(alternate)),
+        .lane_id(8'(TEST_LANE)^8'(alternate)),.n_fts(8'd24),
         .rates({1'b0,1'b1,rate_mask(3'(G)),1'b0}),.control(ctrl),.eq(eq_fields),
-        .pad_link(legacy),.pad_lane(legacy),.lfsr(23'd0),.parity(1'b0),.after_data(1'b0),
+        .pad_link(padded),.pad_lane(padded),.lfsr(23'd0),.parity(1'b0),.after_data(1'b0),
         .margin(15'd0),.symbols,.data_k(symbol_k));
     pcie_lane_codec codec(.clear_parity(1'b0),.clk,.rst_n,.idle(!training),.step,.gen,.seed_index(3'(TEST_LANE)),
         .disable_scramble(1'b0),.precode(1'b0),.start_block(index==0),
@@ -110,10 +115,14 @@ module tb_loopback #(parameter int G=3, N=1, TEST_LANE=0,
         end
         always @(posedge clk) if (state==LB_EXIT && NOISE && words<12) $fatal(1,"missing noise");
     end
-    int cycles, idle_start;
+    int cycles, idle_start, entry_sets;
     always @(posedge clk) begin
         cycles++;
         if (cycles>4400000) $fatal(1,"loop timeout state=%0d gen=%0d run=%d",state,gen,dut.run);
+        if (state==LB_ENTRY && !legacy && !send_exit && step && index==3) begin
+            entry_sets++;
+            if (entry_sets>6) $fatal(1,"changing Link/Lane numbers held Loopback.Entry");
+        end
         if (active && (detect_loop!=SELECTED || tx_idle[TEST_LANE] || align || link_up)) $fatal(1,"PHY loopback controls");
         if (state==LB_EXIT && (detect_loop || !(&tx_idle))) $fatal(1,"loop exit controls");
         if (state==LB_CHANGE && !(&tx_idle)) $fatal(1,"speed change while driving");
@@ -133,6 +142,7 @@ module tb_loopback #(parameter int G=3, N=1, TEST_LANE=0,
         repeat(8) @(negedge clk); wake=0;
         wait(active); @(negedge clk);
         if (gen!=G || (G>=2 && cycles<125000*(1<<(G-1)))) $fatal(1,"loop speed or delay");
+        if (G>=3 && !FAST && entry_sets<2) $fatal(1,"missing TS1 pair");
         if (dut.eq_status!==0) $fatal(1,"loopback changed link equalization status");
         if (EQ && eq_seen!==(ROOT ? 4'he : PHASE1_ONLY ? 4'h3 : 4'hf))
             $fatal(1,"loop equalization %h",eq_seen);
@@ -155,7 +165,7 @@ module tb_loopback #(parameter int G=3, N=1, TEST_LANE=0,
         idle_start=cycles;
         wait(state==DET_QUIET);
         if (cycles-idle_start<125000*(1<<(G-1))-1) $fatal(1,"short 2 ms exit");
-        $display("PASS loopback Gen%0d x%0d lane=%0d ROOT=%b fast=%b EQ=%b noise=%b offers=%0d EC=00 count=%0d PIPE bypass, EIOS and 2 ms idle",G,N,TEST_LANE,ROOT,FAST,EQ,NOISE,offers,ec0_count);
+        $display("PASS loopback Gen%0d x%0d lane=%0d ROOT=%b fast=%b EQ=%b noise=%b offers=%0d entry=%0d EC=00 count=%0d PIPE bypass, EIOS and 2 ms idle",G,N,TEST_LANE,ROOT,FAST,EQ,NOISE,offers,entry_sets,ec0_count);
         $finish;
     end
 endmodule

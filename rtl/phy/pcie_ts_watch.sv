@@ -29,8 +29,10 @@ module pcie_ts_watch #(
     wire control_ok=state==POLL_ACTIVE ? os_kind==OS_TS2 ||
                     (last[44] && !last[42])==(ts[44] && !ts[42]) :
                     state==POLL_CONFIG || ~|((last[47:40]^ts[47:40]) & ctrl_fields);
-    wire same_ts = ts2==(os_kind==OS_TS2) && pad_link==link_pad && pad_lane==lane_pad &&
-                   last[23:8]==ts[23:8] && last[55:48]==ts[55:48] &&
+    // Loopback.Entry ignores Link and Lane numbers, including PAD.
+    wire numbers=pad_link==link_pad && pad_lane==lane_pad && last[23:8]==ts[23:8];
+    wire same_ts = ts2==(os_kind==OS_TS2) && (state==LB_ENTRY || numbers) &&
+                   last[55:48]==ts[55:48] &&
                    (legacy || last[79:56]==ts[79:56]);
     wire same = same_ts && control_ok && ~|((last[39:32]^ts[39:32]) & rate_fields);
     logic [3:0] idle_d;

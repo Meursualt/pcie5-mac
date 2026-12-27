@@ -225,6 +225,14 @@ Gen1、Gen2 按每个可能的字节起点检查 COM 和紧随的三个符号，
 ./sim/run.ps1 loopback -Parameters @{G=5; N=4; TEST_LANE=3; ROOT=1; EQ=1; MIXED=1; NOISE=1}
 ```
 
+按 §4.2.6.10.1，在 Loopback.Entry，接收器忽略 Link 和 Lane 编号及其 PAD 标志。符号 6 至 9、序列类型和控制位仍按环回状态检查。测试在相邻 TS1 中切换编号，保持受测物理通道的扰码种子。Gen3 ×1 和 Gen5 ×4 的 EP 分别在物理通道 0 和 2 上完成环回。Gen5 ×2 RP 在通道 1 上交替接收数值和双 PAD。三个场景各收到两组 TS1 后进入 Loopback.Active，随后完成 EIOS 识别和退出计时。
+
+```powershell
+./sim/run.ps1 loopback -Parameters @{G=3; N=1}
+./sim/run.ps1 loopback -Parameters @{G=5; N=4; TEST_LANE=2; EQ=1; MIXED=1; NOISE=1}
+./sim/run.ps1 loopback -Parameters @{G=5; N=2; TEST_LANE=1; ROOT=1; EQ=1; MIXED=1}
+```
+
 ## 端点结束均衡的条件
 
 Base 5.0 §4.2.6.4.2.2.2 和 §4.2.6.4.2.2.4 对两条路径规定了不同的 EC=00 接收次数。每条活动通道都要满足连续 TS1 的条件，且链路号和通道号正确。端点发完当前训练序列后进入 Recovery.RcvrLock。测试模式下进入 Loopback.Entry。

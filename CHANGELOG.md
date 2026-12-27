@@ -4,6 +4,7 @@
 
 | 版本 | 已交付功能 | 对应的模块功能测试或说明 |
 | --- | --- | --- |
+| v0.128.0 | Loopback.Entry 忽略相邻训练序列的链路号与通道号变化，保持受测通道的物理扰码种子 | [环回功能](sim/tb_loopback.sv)、[入口](docs/phy.md#环回从端) |
 | v0.127.0 | 核对 RP 热复位的应答和 2 ms 超时，在 Gen5 原速率触发双端热复位与禁用，验证重新枚举和读写 | [分通道应答](sim/tb_lane_numbers.sv)、[确认保持](sim/tb_recovery.sv)、[双端控制器](sim/tb_controller.sv) |
 | v0.126.0 | 在普通接收路径保留损坏成 COM 或 SKP 的 EIOS 候选，按剩余两枚 IDL 判断，提前对齐跨拍训练序列 | [接收场景](sim/tb_os_events.sv)、[有界检查](formal/idle_entry.sv)、[低功耗握手](docs/peer.md#独立对端发起休眠和唤醒) |
 | v0.125.0 | 逐符号识别 Gen1 和 Gen2 环回退出序列，保留紧邻多余 COM 的有效 EIOS 起点 | [环回功能](sim/tb_loopback.sv)、[滑动窗口证明](formal/loop_exit.sv) |

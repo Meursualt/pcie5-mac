@@ -40,7 +40,7 @@ module pcie_config #(
     output logic [63:0] bar0,
     output logic [7:0] secondary_bus, subordinate_bus,
     output logic [31:0] io_base, io_limit, mem_window, pref_window, pref_upper_base, pref_upper_limit,
-    output logic memory_enable, bus_master, io_enable, serr_enable, isa_enable, timeout_disable,
+    output logic memory_enable, bus_master, io_enable, serr_enable, isa_enable, timeout_disable, rcb_128,
     output logic [3:0] report_enable,
     output logic [2:0] mps, mrrs, target_speed,
     output logic retrain, link_disable, bridge_reset, extended_sync, d3hot,
@@ -104,6 +104,7 @@ module pcie_config #(
     assign report_enable=dev_ctl[3:0];
     assign mps=dev_ctl[7:5];
     assign mrrs=dev_ctl[14:12];
+    assign rcb_128=link_ctl[3];
     assign extended_sync=link_ctl[7];
     assign link_disable=link_ctl[4];
     assign target_speed=link_ctl2[2:0];

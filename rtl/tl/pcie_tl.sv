@@ -91,7 +91,7 @@ module pcie_tl #(
     import pcie_tlp_pkg::*;
     wire [7:0] secondary_bus, subordinate_bus;
     wire [31:0] io_base, io_limit, mem_window, pref_window, pref_upper_base, pref_upper_limit;
-    wire memory_enable, bus_master, io_enable, isa_enable, serr_enable, msi_enable, timeout_disable;
+    wire memory_enable, bus_master, io_enable, isa_enable, serr_enable, msi_enable, timeout_disable, rcb_128;
     wire [3:0] report_enable;
     wire [2:0] mrrs;
     wire [63:0] msi_address;

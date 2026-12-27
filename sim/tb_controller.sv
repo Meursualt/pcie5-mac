@@ -475,12 +475,12 @@ module tb_controller #(
             issue(sender,MWR,write_target(sender,i),PAYLOAD/4,write_data(sender,i));
     endtask
     task automatic receive_data(input int p, words,input bit last,input logic [APP_W-1:0] data,
-                                input int remaining=0);
+                                input int remaining=0, older=0);
         wait (rsp_valid[p]); repeat(2) @(negedge clk);
         if (remaining!=0 && (rsp_bytes[p]!==remaining[12:0] || rsp_lower[p]!==0))
             $fatal(1,"split completion p%0d byte count %0d lower %0d",p,rsp_bytes[p],rsp_lower[p]);
         if (rsp_status[p]!==0 || rsp_len[p]!==words || rsp_last[p]!==last ||
-            rsp_cookie[p]!==cookie[p] || rsp_data[p]!==(data & ({APP_W{1'b1}}>>(APP_W-32*words))))
+            rsp_cookie[p]!==cookie[p]-16'(older) || rsp_data[p]!==(data & ({APP_W{1'b1}}>>(APP_W-32*words))))
             $fatal(1,"stage%0d p%0d status %h words %0d last %b data %h expected %h",
                    stage,p,rsp_status[p],rsp_len[p],rsp_last[p],rsp_data[p],data);
         rsp_ready[p]=1; @(negedge clk); rsp_ready[p]=0; last_progress=cycles;
@@ -745,8 +745,17 @@ module tb_controller #(
             issue(0,MRD,BASE,1024,0);
             for (int i=0;i<32;i++) receive_data(0,32,i==31,pattern+i,4096-i*128);
             for (int i=0;i<32;i++) issue(1,MWR,64'h42001000+i*128,32,(~pattern)+i);
-            issue(1,MRD,64'h42001000,1024,0);
-            for (int i=0;i<32;i++) receive_data(1,32,i==31,(~pattern)+i,4096-i*128);
+            // This RP advertises a fixed 128-byte RCB. Two complete
+            // pages must fit before the application consumes any data.
+            csr_addr=12'h070; #1;
+            if (!csr_rdata[0][3]) $fatal(1,"Root RCB");
+            @(negedge clk);
+            cfg(1,12'h070,8);
+            repeat(2) issue(1,MRD,64'h42001000,1024,0);
+            cfg(1,12'h070,0);
+            for (int n=1;n>=0;n--)
+                for (int i=0;i<32;i++) receive_data(1,32,i==31,(~pattern)+i,4096-i*128,n);
+            $display("PASS RCB 128 B: two concurrent EP 4 KiB reads, 64 verified fragments");
         end
         if (FAULT) begin
             int pins, expected, first_pin;

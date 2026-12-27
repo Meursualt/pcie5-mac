@@ -812,12 +812,15 @@ class PipeLink(Link):
         self.until(lambda: self.limits == self.expected)
         print("PIPE Posted: 16 DMA writes and 16 MSI writes interleaved with one credit at a time")
 
-    def reads(self):
+    def reads(self, host_128):
         # Reserve two Completion slots per request, using the maximum
         # 32 ordinary Tags. Hold the application while both halves arrive.
         self.memory_window()
         base = 0x80000000 if self.root else 0x42000000
-        size = 128 if self.root else 64
+        if host_128:
+            self.cfg(0x70, 8)
+            assert self.cfg(0x70) & 8
+        size = 128 if self.root or host_128 else 64
         issuer, responder = (ROOT, EP) if self.root else (EP, ROOT)
         requests, expected = [], []
         for i in range(32):
@@ -1879,6 +1882,8 @@ if __name__ == "__main__":
     modes.add_argument("--traffic", action="store_true", help="Concurrent writes and cumulative ACK deadlines")
     modes.add_argument("--margin", action="store_true", help="Lane margining commands, status and Control SKP")
     modes.add_argument("--power", action="store_true", help="PCI-PM D3hot, L1 wake and L2/L3 Ready")
+    parser.add_argument("--rcb-128", action="store_true",
+                        help="Set the Endpoint's Link Control RCB to 128 bytes for --reads")
     parser.add_argument("--dynamic", action="store_true", help="Exercise per-lane PHY preset discovery")
     parser.add_argument("--phase1-only", action="store_true",
                         help="End Endpoint equalization after Phase 1 using EC=00")
@@ -1888,6 +1893,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if (args.traffic or args.page or args.timing or args.power or args.reads) and not args.pipe:
         parser.error("--traffic, --page, --timing, --power and --reads require --pipe")
+    if args.rcb_128 and (not args.reads or args.root_port):
+        parser.error("--rcb-128 requires --reads on an Endpoint")
     tags = 32 if args.reads else 8
     if (args.invert or args.lanes > 1) and not args.pipe:
         parser.error("--invert and multiple lanes require --pipe")
@@ -1949,7 +1956,7 @@ if __name__ == "__main__":
             if args.margin:
                 link.margining()
             elif args.reads:
-                link.reads()
+                link.reads(args.rcb_128)
             elif args.page:
                 link.page()
             elif args.traffic:

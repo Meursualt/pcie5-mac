@@ -1,6 +1,6 @@
 module tb_requester #(parameter bit ROOT=1, parameter int TAGS=4);
     import pcie_tlp_pkg::*;
-    bit clk, rst_n, dl_up, dl_active, tick_us;
+    bit clk, rst_n, dl_up, dl_active, tick_us, rcb_128;
     always #5 clk=!clk;
     bit req_valid, rsp_ready, cpl_valid;
     bit [2:0] req_op;
@@ -108,6 +108,25 @@ module tb_requester #(parameter bit ROOT=1, parameter int TAGS=4);
         $display("PASS %0d B RCB: 64 responses and same-cycle slot reuse",4*w);
     endtask
 
+    task automatic change_rcb;
+        // 60..131 spans three 64-byte regions or two 128-byte regions.
+        issue(MRD,32'h8000003c,18,8'hff,51,0);
+        rcb_128=1;
+        issue(MRD,32'h8000003c,18,8'hff,52,0);
+        if (req.reserved!=5) $fatal(1,"wrong mixed RCB reservation");
+        complete(0,SC,1,72,60,501,0);
+        rcb_128=0;
+        complete(1,SC,1,72,60,999,1);
+        complete(1,SC,17,72,60,502,0);
+        complete(0,SC,16,68,64,503,0);
+        complete(1,SC,1,4,0,504,0);
+        complete(0,SC,1,4,0,505,0);
+        pop(51,1,501,0,SC); pop(52,17,502,0,SC);
+        pop(51,16,503,0,SC); pop(52,1,504,1,SC); pop(51,1,505,1,SC);
+        if (transactions_pending || req.reserved || rsp_valid) $fatal(1,"mixed RCB leak");
+        $display("PASS simultaneous 64 and 128 B RCB reads across Link Control changes");
+    endtask
+
     task automatic modified_count;
         // A PCI-X bridge returns only 2 enabled bytes before a 128 B
         // boundary. The application still needs the total remaining 128.
@@ -190,6 +209,7 @@ module tb_requester #(parameter bit ROOT=1, parameter int TAGS=4);
         tag_pressure();
         modified_count();
         if (!ROOT) begin
+            change_rcb();
             issue(MRD,64'h10000003c,34,8'h3c,17,0);
             complete(0,SC,1,132,62,1,0);
             complete(0,SC,32,130,64,2,0);

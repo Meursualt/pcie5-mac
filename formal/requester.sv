@@ -4,7 +4,7 @@ module proof_requester #(
     parameter bit ROOT_PORT=0,
     parameter int TAGS=8
 ) (
-    input logic clk, rst_n, tick_us, dl_active, dl_up, timeout_disable,
+    input logic clk, rst_n, tick_us, dl_active, dl_up, timeout_disable, rcb_128,
     input logic [15:0] bdf, req_target,
     input logic bus_master, memory_enable, io_enable, isa_enable, d3hot,
     input logic [2:0] mps, mrrs, req_op,
@@ -34,9 +34,9 @@ module proof_requester #(
     endfunction
 
     // Count touched RCB regions directly from the first and last DW.
-    localparam int SHIFT=ROOT_PORT ? 7 : 6;
+    wire [2:0] shift=ROOT_PORT || rcb_128 ? 3'd7 : 3'd6;
     wire [12:0] last_byte={1'b0,req_addr[11:0]}+{req_len,2'b00}-1'b1;
-    wire [6:0] blocks=7'((last_byte>>SHIFT)-(req_addr[11:0]>>SHIFT)+1);
+    wire [6:0] blocks=7'((last_byte>>shift)-(req_addr[11:0]>>shift)+1);
     wire [7:0] occupancy={1'b0,dut.queued}+{1'b0,dut.reserved};
     wire consume=rsp_ready && rsp_valid;
     wire issue=req_valid && req_ready && !req_error && req_op!=MWR && dl_up;
@@ -49,8 +49,16 @@ module proof_requester #(
         mps<=5 && length!=0 && length<=32 && length==dut.words[id] && cpl_len==length+3;
     wire [11:0] raw_count={cpl[51:48],cpl[63:56]};
     wire wrong_position=cpl[94:88]!=dut.lower[id] || {raw_count==0,raw_count}!=dut.bytes_left[id];
-    logic started=0;
-    always_ff @(posedge clk) started<=1;
+    // Track the advertised boundary by the Tag on the actual NP header.
+    logic [TAGS-1:0] large_rcb;
+    always_ff @(posedge clk)
+        if (issue) large_rcb[dut.tx_tlp[1184+48+:A]]<=ROOT_PORT || rcb_128;
+    wire page=issue && req_op==MRD && req_len==1024 && (ROOT_PORT || rcb_128);
+    logic started=0, last_page;
+    always_ff @(posedge clk) begin
+        started<=1;
+        last_page<=rst_n && page;
+    end
     // prefix[i] tracks reservations for Tags below i. Prove conservation
     // at every boundary, using the hardware's actual total at the far end.
     wire [6:0] prefix[0:TAGS];
@@ -92,6 +100,8 @@ module proof_requester #(
             assert(!dut.enqueue || consume || dut.queued<64);
             assert(!(dut.local_ur && dut.push));
             assert(dut.allocate==issue);
+            assert(((dut.wide_rcb ^ large_rcb) & dut.busy)==0);
+            cover(rst_n && last_page && page && dut.reserved==32 && !dut.push);
             assert(!(dut.unexpected_cpl && dut.malformed_cpl));
             if (dut.unexpected_cpl || dut.malformed_cpl)
                 assert(!dut.enqueue && !dut.retry_cfg && !dut.retire);

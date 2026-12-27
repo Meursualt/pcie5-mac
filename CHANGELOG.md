@@ -4,6 +4,7 @@
 
 | 版本 | 已交付功能 | 对应的模块功能测试或说明 |
 | --- | --- | --- |
+| v0.113.0 | EP 按软件设置的读完成边界分配返回空间。按 Tag 锁存 64 或 128 B 边界，默认深度下支持两笔按 128 B 分段的整页读 | [tb_requester](sim/tb_requester.sv)、[tb_controller](sim/tb_controller.sv)、[独立对端](sim/peer.py)、[形式验证](formal/requester.sv) |
 | v0.112.0 | 将仅有低地址或字节数不符的内存读完成包作为意外包丢弃，保留原请求。检查分段后每个 Tag 的剩余字节数 | [tb_requester](sim/tb_requester.sv)、[tb_tl](sim/tb_tl.sv)、[peer.py](sim/peer.py)、[形式验证](formal/requester.sv) |
 | v0.111.0 | 修正端点均衡第三阶段的退出次数，保留第一阶段提前结束的 8 组判据。独立对端核对两条路径的设置和状态 | [tb_loopback](sim/tb_loopback.sv)、[peer.py](sim/peer.py)、[tb_peer](sim/tb_peer.sv) |
 | v0.110.0 | 加扰控制与帧数据并行处理，分代更新均衡状态，提前读取块起点并隔离首个帧错误之后的位置 | [tb_codec_words](sim/tb_codec_words.sv)、[tb_framer_cut](sim/tb_framer_cut.sv)、[tb_loopback](sim/tb_loopback.sv)、[tb_controller](sim/tb_controller.sv) |

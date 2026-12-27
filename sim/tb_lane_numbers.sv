@@ -1,11 +1,12 @@
 // Drive the LTSSM from Detect through L0. All lanes detect a partner,
 // but only selected lanes receive usable TS1s during numbering.
-module tb_lane_numbers #(parameter int N=8, parameter bit ROOT=0, RESET_GAPS=0);
+module tb_lane_numbers #(parameter int N=8, parameter bit ROOT=0, RESET_GAPS=0, parameter int DISABLE_TEST=0);
     import pcie_pkg::*;
     localparam logic [7:0] LINK=ROOT ? 8'd3 : 8'd53;
     localparam logic [N-1:0] ALL='1;
     bit clk, rst_n, directed_reset;
-    bit [N-1:0] reset_request, skip;
+    bit [N-1:0] reset_request, disable_request, skip, eios, electrical_idle;
+    wire [7:0] control;
     bit [N-1:0] seen, second, unlinked, unnumbered, foreign_id;
     bit [8*N-1:0] numbers;
     bit [3:0] copies;
@@ -26,9 +27,9 @@ module tb_lane_numbers #(parameter int N=8, parameter bit ROOT=0, RESET_GAPS=0);
     always #5 clk=!clk;
     always @(posedge clk) beat<=!tx_enable || finished ? 0 : beat+1'b1;
     for (genvar i=0;i<N;i++) begin : partner
-        assign last_ts[80*i+:80]={39'd0,reset_request[i],8'd2,8'd32,numbers[8*i+:8],LINK+8'(foreign_id[i]),COM};
+        assign last_ts[80*i+:80]={38'd0,disable_request[i],reset_request[i],8'd2,8'd32,numbers[8*i+:8],LINK+8'(foreign_id[i]),COM};
         assign run[4*i+:4]=polling ? 8 : seen[i] ? copies : 0;
-        assign os_kind[4*i+:4]=skip[i] ? OS_SKP : ts2[i] ? OS_TS2 : OS_TS1;
+        assign os_kind[4*i+:4]=eios[i] ? OS_EIOS : skip[i] ? OS_SKP : ts2[i] ? OS_TS2 : OS_TS1;
     end
     wire stop_stream;
     pcie_ltssm #(.LANES(N),.MAX_GEN(1),.ROOT_PORT(ROOT),.LINK_NUMBER(3)) dut(
@@ -39,12 +40,12 @@ module tb_lane_numbers #(parameter int N=8, parameter bit ROOT=0, RESET_GAPS=0);
         .modified_compliance(1'b0),.compliance_sos(1'b0),.compliance_preset(4'd0),
         .tx_margin(3'd0),.loop_end({N{1'b0}}),.enter_sleep(1'b0),.enter_l2(1'b0),
         .wake_link(1'b0),.pclk_rate(5'd0),.gen(3'd1),.pipe_ready(1'b1),
-        .detect_done(detect),.detected(ALL),.rx_elec_idle(~ALL),.rx_valid(ALL),
+        .detect_done(detect),.detected(ALL),.rx_elec_idle(electrical_idle),.rx_valid(~electrical_idle),
         .os_valid(polling ? ALL : seen),.disable_pair({N{1'b0}}),.inverted(~ALL),.ts2,.os_kind,.os_tail({4*N{1'b0}}),
         .link_pad(polling ? ALL : unlinked),.lane_pad(polling ? ALL : unnumbered),
         .run,.idles(4'd8),.last_ts,.finished,.stop_stream,.stream_paused(stop_stream),.packet_start(1'b1),
         .sent(request),.eq_accepted(ALL),.setting_error(~ALL),.state,.detect,.tx_enable,.rx_termination,
-        .request,.link_up,.active,.link_width,.lane_base,.lane_id,.link_id,.pad_link,.pad_lane,.reversed);
+        .request,.control,.link_up,.active,.link_width,.lane_base,.lane_id,.link_id,.pad_link,.pad_lane,.reversed);
 
     task automatic expect_state(input logic [5:0] goal, input int limit=128);
         for (int i=0;i<limit && state!=goal;i++) @(negedge clk);
@@ -217,7 +218,57 @@ module tb_lane_numbers #(parameter int N=8, parameter bit ROOT=0, RESET_GAPS=0);
         directed_reset=0; reset_request=0;
     endtask
 
+    // Base 5.0 4.2.6.9. Receive EIOS during TS1, at the timeout
+    // boundary, or never. Only one physical lane sees Electrical Idle.
+    task automatic disable_link;
+        int elapsed, ts_count, idle_sets;
+        bit [N-1:0] pin;
+        pin=N'(1)<<(N-1);
+        negotiate(ALL,N>1);
+        seen=ALL; second=0; copies=8;
+        expect_state(RC_CONFIG);
+        second=ALL; expect_state(RC_IDLE);
+        second=0; copies=2; disable_request=pin;
+        expect_state(DISABLED);
+        if (link_up || rx_termination!==ALL) $fatal(1,"Disabled entry");
+        seen=0; disable_request=0;
+        elapsed=0; ts_count=0; idle_sets=0;
+        while (|tx_enable && elapsed<160) begin
+            if (finished) begin
+                if (request==OS_TS1 && control[1] && !idle_sets) ts_count++;
+                else if (request==OS_EIOS) idle_sets++;
+                else $fatal(1,"Disabled sequence %h",request);
+            end
+            eios=(DISABLE_TEST==1 || DISABLE_TEST==4) && elapsed==6 ? pin : 0;
+            if (DISABLE_TEST==4) electrical_idle=elapsed>=10 && elapsed<16 ? pin : 0;
+            seen=eios;
+            @(negedge clk); elapsed++;
+        end
+        if (ts_count<16 || ts_count>32 || idle_sets!=1 || |tx_enable)
+            $fatal(1,"Disabled sent %0d TS1 and %0d EIOS",ts_count,idle_sets);
+        if (DISABLE_TEST==2 || DISABLE_TEST==3)
+            repeat(125000-elapsed) @(negedge clk);
+        if (state!=DISABLED) $fatal(1,"left before EIOS timeout");
+        if (DISABLE_TEST==5) begin
+            electrical_idle=pin;
+            repeat(3) @(negedge clk);
+            eios=1; seen=eios; electrical_idle=0;
+        end else if (DISABLE_TEST==1 || DISABLE_TEST==2) begin
+            if (DISABLE_TEST==2) begin
+                eios=pin; seen=pin; @(negedge clk); eios=0; seen=0;
+                if (state!=DISABLED) $fatal(1,"discarded EIOS at 2 ms");
+            end
+            electrical_idle=pin;
+            repeat(6) @(negedge clk);
+            if (state!=DISABLED) $fatal(1,"no exit edge on any Lane");
+            electrical_idle=0;
+        end
+        expect_state(DET_QUIET,1);
+        $display("PASS Disabled x%0d: mode %0d, %0d TS1, EIOS, return to Detect",N,DISABLE_TEST,ts_count);
+    endtask
+
     initial begin
+        if (DISABLE_TEST!=0) begin disable_link(); $finish; end
         if (RESET_GAPS) begin
             if (ROOT) begin
                 initiate_reset(1); initiate_reset(0);

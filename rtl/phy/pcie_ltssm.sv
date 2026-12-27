@@ -87,7 +87,7 @@ module pcie_ltssm #(
     logic [2:0] best_gen, fastest_seen, stable_gen, change_to, rate_cap;
     logic changed_rate;
     logic speed_change, failed, need_eq, wait_gen1, received, idle_seen, retry_blocked;
-    logic bypass, initial_speed, hot_confirmed, disabled_eios, disabled_idle;
+    logic bypass, initial_speed, hot_confirmed, disabled_eios, disabled_exit;
     logic pending_redo, limit_rates, use_initial, directed_steps;
     logic [LANES-1:0] redo_peer, ec_nonzero;
     logic idle_sds;
@@ -527,6 +527,9 @@ module pcie_ltssm #(
     wire forced, passive, from_peer;
     logic force_on_entry;
     logic [LANES-1:0] idle_q, qualified;
+    // A single configured Lane may leave Electrical Idle while other
+    // receivers never indicated entry. Retain its edge until TX drains.
+    wire leave_idle=(disabled_eios || got_eios) && |(active & idle_q & ~rx_elec_idle);
     wire [LANES-1:0] polling_match=qualified | (state==POLL_CONFIG ? poll_cfg : poll_good);
     wire test_entry=state==POLL_ACTIVE && (next==POLL_EIOS || next==POLL_CHANGE || next==POLL_COMPLIANCE);
     wire test_exit=forced ? (!enter_compliance || (!ROOT_PORT && got_eios)) :
@@ -583,10 +586,10 @@ module pcie_ltssm #(
             if (|(ts_any & ~ts2 & active)) saw_ts1<=1;
             if (ts2_sent && saw_ts1 && ts2_after_ts1<16) ts2_after_ts1<=ts2_after_ts1+1'b1;
         end
-        if (!rst_n || state!=DISABLED) begin disabled_eios<=0; disabled_idle<=0; end
+        if (!rst_n || state!=DISABLED) begin disabled_eios<=0; disabled_exit<=0; end
         else begin
             if (got_eios) disabled_eios<=1;
-            if (disabled_eios && &(rx_elec_idle | ~active)) disabled_idle<=1;
+            if (leave_idle) disabled_exit<=1;
         end
     end
 
@@ -776,8 +779,8 @@ module pcie_ltssm #(
                 end else if (ticks>=125000 && !reset_pair) next=DET_QUIET;
             end
             DISABLED: if (disable_sent) begin
-                if (ROOT_PORT ? !link_disable : (disabled_idle && |(~rx_elec_idle & active)) ||
-                    (!disabled_eios && ticks>=125000)) next=DET_QUIET;
+                if (ROOT_PORT ? !link_disable : disabled_exit || leave_idle ||
+                    (!disabled_eios && !got_eios && ticks>=125000)) next=DET_QUIET;
             end
             POLL_EIOS: if (finished && sent==OS_EIOS) next=POLL_CHANGE;
             POLL_CHANGE: if (pipe_ready && ticks>=75000) next=POLL_COMPLIANCE;

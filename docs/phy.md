@@ -326,6 +326,27 @@ v0.80.0 的编号测试对 ×1、×2、×4、×8、×16 分别覆盖了 1、3、
 ./sim/run.ps1 rewidth -Parameters @{G=5}
 ```
 
+## 禁用后重新检测
+
+按 Base 5.0 §4.2.6.9，进入 Disabled 后，本端先发送 16 到 32 组带 Disable Link 的 TS1，随后发送 EIOSQ，最后切到电气空闲。RP 等待软件解除禁用。EP 在任一活动通道上收到 EIOS 后，单独检测每条活动通道退出电气空闲的边沿。该边沿可以在本端仍发送 TS1 时出现。若到 2 ms 时仍未收到 EIOS，EP 回到 Detect。末拍的有效 EIOS 也会被接收。
+
+[tb_lane_numbers](../sim/tb_lane_numbers.sv) 各场景均从 Gen1 Detect 开始，完成编号、L0 和 Recovery，检查 16 组带禁用标志的 TS1 和 1 组 EIOS。多通道场景交换通道顺序。
+
+| `DISABLE_TEST` | 通道数 | 对端行为 | 结果 |
+| ---: | ---: | --- | --- |
+| 1 | ×2 | 本端发 TS1 时送入 EIOS，随后仅一条通道进入和退出电气空闲 | 保持 Disabled 到该通道退出 |
+| 2 | ×4 | 在 62.5 MHz 的 125,000 拍边界送入 EIOS | 等待退出沿，避免误判超时 |
+| 3 | ×1 | 全程没有 EIOS | 等满 2 ms 后回到 Detect |
+| 4 | ×16 | 本端仍在发送 TS1 时，对端一条通道短暂退出电气空闲 | 记住退出沿，发完本端 EIOS 后回到 Detect |
+| 5 | ×8 | 引脚 0 收到第一个 EIOS 的同一拍，引脚 7 退出电气空闲 | 捕获同拍的两个事件，回到 Detect |
+
+双端 Gen5 ×4 场景先执行热复位和重新枚举。禁用期间让反接 EP 只有物理引脚 0 观察到电气空闲，其他接收器始终报告活动。RP 解除禁用后检查 EP 响应，重新枚举并完成读写。
+
+```powershell
+./sim/run.ps1 lane_numbers -Parameters @{N=4; DISABLE_TEST=2}
+./sim/run.ps1 controller -Parameters @{G=5; N=4; MANAGE=10; REVERSE=1; EP_INVERT=9; RP_INVERT=6; POWER=0; WRITE_COUNT=48}
+```
+
 ## 热复位计时
 
 Base 5.0 表 4-20 规定 RP 和 EP 在 Hot Reset 期间都清除 LinkUp。按 §4.2.6.11，RP 发出的热复位需要同一条已配置通道的两个连续 TS1 确认。它们都要置位热复位标志，链路号与通道号都要匹配。确认后即使应答消失，软件仍可保持复位。没有有效确认时，RP 在 2 ms 后转入 Detect。

@@ -22,6 +22,24 @@
 - 按 Base 5.0 §2.3.1.1，PCI-X 桥返回的首个内存读完成包允许设置 BCM。接收端核对该包覆盖的字节数，向应用返回的 `rsp_byte_count` 仍是含当前包的剩余总字节数。后续包再次设置 BCM 按格式错误处理。控制器自身生成的完成包将 BCM 清零。
 - 配置请求收到 CRS 后，原请求在线上结束。重发被阻塞时，提前收到的同 Tag 完成包按 Unexpected Completion 处理。新请求握手后重新开放匹配。参考 Base 5.0 §2.3.2。
 
+### 请求端返回空间的形式验证
+
+[验证模块](../formal/requester.sv)分别连接 EP 和 RP，使用 32 个 Tag、64 个返回槽、128 B 最大载荷。首个时钟要求复位，并约束 DL_Active 只会在 DL_Up 时出现。其余时间，链路、复位、输入请求、收到的完成包和应用接收许可均可变化。请求负载与应用编号固定为零，只验证控制和容量。
+
+参考模型根据请求首尾字节所在的读完成边界独立计算最坏分段数。按 Tag 顺序累加，每个位置的差值必须正好是对应请求仍占用的预留槽，末尾累计数必须等于 RTL 的总预留量。检查已排队和仍预留的总量始终不超过 64，退休、超时、断链收尾和同拍释放时的计数和环形队列指针保持一致。该证明覆盖所列参数下任意长度的输入序列。包内容、地址路由和实际时限另由模块功能测试及[独立对端](peer.md)检查。
+
+在 Windows OSS CAD Suite 中运行以下命令，两种角色的基础检查和时序归纳均应通过。
+
+```powershell
+New-Item -ItemType Directory -Force build | Out-Null
+yosys -s formal/requester.ys
+$checker = Join-Path (Split-Path -Parent (Get-Command yosys-smtbmc).Source) 'yosys-smtbmc-script.py'
+foreach ($role in 'ep','rp') {
+    python -B $checker -s bitwuzla --noprogress -t 3 "build/requester_$role.smt2"
+    python -B $checker -s bitwuzla --noprogress -i -t 3 "build/requester_$role.smt2"
+}
+```
+
 ## 处理对端访问
 
 - EP 使用一个 64 位、可预取、默认 4 KiB 的 BAR0。RP 用本地 `csr_*` 访问 Type 1 配置空间，`csr_addr` 为字节偏移，读为组合逻辑，按 `csr_be` 同步写。先设置总线号和转发窗口，再发下游请求。

@@ -64,7 +64,7 @@ iverilog -g2012 -s tb_link -Ptb_link.N=16 -Ptb_link.REVERSE=1 -o link.vvp -f rtl
 vvp link.vvp
 ```
 
-用带 `read_slang` 的 Yosys 证明接收序号逻辑。发送重放和接收队列另用 `yosys-smtbmc` 和 Bitwuzla 做基础检查与时序归纳。证明范围和 Windows 命令见[数据链路层](docs/data-link.md)。
+用带 `read_slang` 的 Yosys 证明接收序号逻辑。发送重放、接收队列和请求端的返回空间另用 `yosys-smtbmc` 和 Bitwuzla 做基础检查与时序归纳。证明范围和 Windows 命令见[数据链路层](docs/data-link.md)与[事务接口](docs/transaction.md)。
 
 ```sh
 mkdir -p build
@@ -75,6 +75,12 @@ yosys-smtbmc -s bitwuzla -i -t 3 build/replay.smt2
 yosys -s formal/queues.ys
 yosys-smtbmc -s bitwuzla -t 3 build/queues.smt2
 yosys-smtbmc -s bitwuzla -i -t 3 build/queues.smt2
+yosys -s formal/requester.ys
+for role in ep rp
+do
+  yosys-smtbmc -s bitwuzla -t 3 build/requester_$role.smt2
+  yosys-smtbmc -s bitwuzla -i -t 3 build/requester_$role.smt2
+done
 ```
 
 [链路层次与验证记录](docs/phy.md)说明测试覆盖、接口约定和 PHY 假设。

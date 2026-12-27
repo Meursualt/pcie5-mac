@@ -4,6 +4,7 @@
 
 | 版本 | 已交付功能 | 对应的模块功能测试或说明 |
 | --- | --- | --- |
+| v0.89.0 | 对 EP 和 RP 的请求端做时序归纳，核对 32 个 Tag 的预留、释放和 64 个返回槽的总占用 | [requester.sv](formal/requester.sv)、[requester.ys](formal/requester.ys) |
 | v0.88.0 | 双端模拟 L2/L3 Ready 后关机和 PME_Turn_Off 超时，验证停钟复位、二次上电、重新枚举及双向读写 | [tb_controller](sim/tb_controller.sv)、[接入说明](docs/integration.md) |
 | v0.87.0 | 以实际协商的速率保存均衡预设，按最新合格的 Gen5 EQ TS2 更新预编码请求，隔离其他速率的迟到提议 | [tb_speed](sim/tb_speed.sv)、[peer](sim/peer.py)、[物理层](docs/phy.md) |
 | v0.86.0 | 请求端即时使用本拍释放的完成槽，核对 32 个在途 Tag、64 份暂存结果、跨请求乱序分片和断链原位应答 | [tb_requester](sim/tb_requester.sv)、[peer](sim/peer.py)、[tb_peer](sim/tb_peer.sv) |

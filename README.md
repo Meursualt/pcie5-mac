@@ -12,6 +12,7 @@
 | 连接 PIPE PHY | [端口映射、切频、均衡与假设](docs/phy.md) |
 | 核对协议 | [规范条款、RTL 与功能测试](docs/requirements.md) |
 | 接入独立仿真对端 | [Python 参考端、逐通道核对和 Gen5 ×16 用例](docs/peer.md) |
+| 由主机程序枚举双端控制器 | [外部主机](docs/peer.md#外部主机枚举双端控制器)、[枚举脚本](sim/host_probe.py) |
 | 查看版本 | [逐版变更与验证记录](CHANGELOG.md) |
 
 从 v0.90.0 开始，应用接收内存写使用 `mem_p_*`，接收需要应答的读和 I/O 请求使用 `mem_np_*`。两路可以同拍接收。已有集成请按[事务接口](docs/transaction.md)分别连接两组握手，保留原有读应答接口。

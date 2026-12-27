@@ -7,7 +7,7 @@ module tb_controller #(
     parameter int RP_MAX=G, EP_MAX=G, BOOT_SPEED=0, RP_CPL=64,
     parameter int F1=0, F2=0, F3=0, F4=0, EQ_RTT=500,
     parameter bit ALL_RATES=0, EQ_REPAIR=0, SEQUENTIAL=0, FAULT=0, WIRE_ERRORS=0,
-    parameter bit REVERSE=0, TRACE=0, POWER=1, HOST_TIMING=0, STRESS=0, EQ_CHANGE=0,
+    parameter bit REVERSE=0, TRACE=0, POWER=1, HOST_TIMING=0, HOST_ENUM=0, STRESS=0, EQ_CHANGE=0,
     parameter bit POSTED_BYPASS=0, RP_PRECODE=!EQ_CHANGE, EP_PRECODE=!EQ_CHANGE, RETRY_EQ=0, LANE_LOSS=0
 );
     import pcie_pkg::*;
@@ -54,6 +54,8 @@ module tb_controller #(
     bit [EP_LANES-1:0] ep_activity;
     wire [1:0] stop_ok, wake_req;
     bit [11:0] csr_addr;
+    bit [3:0] cfg_be=15;
+    bit [15:0] cfg_target=16'h0100;
     bit [31:0] csr_wdata;
     bit [1:0] req_valid, rsp_ready;
     bit [2:0] req_op[2];
@@ -337,7 +339,8 @@ module tb_controller #(
             .HANDSHAKE_ALL_RATES(ALL_RATES),.MAX_PAYLOAD(PAYLOAD),
             .GEN4_TIME_STEPS(8),.GEN4_TIME_RANGE(25),.GEN4_VOLT_STEPS(p==0 ? 32 : 0),
             .GEN5_TIME_STEPS(63),.GEN5_TIME_RANGE(50),.GEN5_VOLT_STEPS(127),.GEN5_VOLT_RANGE(45),
-            .ROOT_PORT(p==0),.CPL_DEPTH(p==0 ? RP_CPL : 64),.REQUEST_PRECODE(p==0 ? RP_PRECODE : EP_PRECODE)) dut(
+            .ROOT_PORT(p==0),.ROOT_ID(HOST_ENUM ? 16'h0008 : 0),
+            .CPL_DEPTH(p==0 ? RP_CPL : 64),.REQUEST_PRECODE(p==0 ? RP_PRECODE : EP_PRECODE)) dut(
             .clk,.rst_n,.enable(1'b1),.wake(restore_link && p==REMOTE_WAKE),
             .phy_status(phy_status[S+:L]),.rx_valid(rx_valid[S+:L]),.rx_data_valid(rx_data_valid[S+:L]),
             .rx_start_block(rx_start[S+:L]),.rx_elec_idle(rx_idle[S+:L] & ~activity),.rx_termination(term),
@@ -349,10 +352,10 @@ module tb_controller #(
             .tx_data_valid(send),.tx_start_block(start),.power_down(power[p]),.rate(rate[p]),
             .m2p,.p2m,.state(state[p]),.gen(gen[p]),.link_width(width[p]),.link_up(link[p]),
             .in_l0(l0[p]),.dl_active(dl[p]),.d3hot(d3[p]),
-            .csr_write(csr_write && p==0),.csr_addr,.csr_be(4'hf),.csr_wdata,.csr_rdata(csr_rdata[p]),
+            .csr_write(csr_write && p==0),.csr_addr,.csr_be(cfg_be),.csr_wdata,.csr_rdata(csr_rdata[p]),
             .req_valid(req_valid[p]),.req_op(req_op[p]),.req_addr(req_addr[p]),
-            .req_target(16'h0100),.req_cookie(cookie[p]),.req_len(req_len[p]),
-            .req_first_be(4'hf),.req_last_be(req_len[p]==1 ? 4'h0 : 4'hf),.req_data(req_data[p]),
+            .req_target(cfg_target),.req_cookie(cookie[p]),.req_len(req_len[p]),
+            .req_first_be(cfg_be),.req_last_be(req_len[p]==1 ? 4'h0 : 4'hf),.req_data(req_data[p]),
             .req_ready(req_ready[p]),.req_error(req_error[p]),.rsp_valid(rsp_valid[p]),
             .rsp_ready(rsp_ready[p]),.rsp_cookie(rsp_cookie[p]),.rsp_status(rsp_status[p]),
             .rsp_len(rsp_len[p]),.rsp_last(rsp_last[p]),.rsp_data(rsp_data[p]),
@@ -467,7 +470,9 @@ module tb_controller #(
                 if (p==1 && (stage==14 || stage==15 || stage==17)) accepted_writes++;
                 if (mem_p_first_be!=15 || mem_p_last_be!=(mem_p_len==1 ? 0 : 15)) $fatal(1,"write enables");
                 if (p==0 && mem_p_addr==64'hfee00000) begin
-                    if (mem_p_data[31:0]!==32'ha55a || mem_p_len!=1) $fatal(1,"bad MSI");
+                    if (mem_p_len!=1) $fatal(1,"bad MSI length");
+                    if (HOST_ENUM) $display("MSI %h %h",mem_p_addr,mem_p_data[31:0]);
+                    else if (mem_p_data[31:0]!==32'ha55a) $fatal(1,"bad MSI");
                     msi_seen++;
                 end else for (int i=0;i<mem_p_len;i++) ram[mem_p_addr[11:2]+i]<=mem_p_data[i*32+:32];
             end
@@ -630,6 +635,33 @@ module tb_controller #(
             cfg(0,12'h12c+2*i,expected);
         end
     endtask
+    // The host enumerator addresses the RP on bus 0 through its CSR
+    // port. All other accesses traverse the trained link as real TLPs.
+    task automatic host_probe;
+        logic [64:0] cmd;
+        logic [11:0] addr;
+        logic [31:0] value;
+        bit writing;
+        while ($fscanf(32'h80000000,"%h",cmd)==1) begin
+            {writing,cfg_target,addr,cfg_be,value}=cmd;
+            if (cfg_target==16'h0008) begin
+                if (writing) csr(addr,value);
+                else begin
+                    csr_addr=addr; #1; value=csr_rdata[0]; @(negedge clk);
+                end
+            end else begin
+                issue(0,writing ? CFG_WR : CFG_RD,addr,1,value);
+                wait(rsp_valid[0]); @(negedge clk);
+                value=rsp_data[0][31:0];
+                receive_data(0,!writing,1,writing ? 0 : value,4);
+            end
+            $display("CFG %08h",value);
+            $fflush();
+        end
+        cfg_be=15; cfg_target=16'h0100;
+        if (bdf[1]!==cfg_target || bar0[1]!==BASE) $fatal(1,"host BDF or BAR assignment");
+    endtask
+
     task automatic start_ports;
         stage=0;
         repeat(4) @(negedge clk);
@@ -656,9 +688,12 @@ module tb_controller #(
                 $fatal(1,"Gen%0d equalization completion status",i+3);
         end
         stage=1;
-        csr(12'h018,32'h00010100); csr(12'h024,32'h90019001);
-        csr(12'h028,1); csr(12'h02c,1); csr(4,6);
-        enumerate_ep();
+        if (HOST_ENUM) host_probe();
+        else begin
+            csr(12'h018,32'h00010100); csr(12'h024,32'h90019001);
+            csr(12'h028,1); csr(12'h02c,1); csr(4,6);
+            enumerate_ep();
+        end
     endtask
     initial begin
         logic [1023:0] pattern;
@@ -737,7 +772,9 @@ module tb_controller #(
             issue(1,MRD,64'h42001000,32,0); receive_data(1,32,1,~pattern);
             $display("PASS Root Port: own-window rejection, blocked DMA and preserved host RAM");
         end
-        cfg(1,12'h054,32'hfee00000); cfg(1,12'h05c,32'ha55a); cfg(1,12'h050,32'h10000);
+        if (!HOST_ENUM) begin
+            cfg(1,12'h054,32'hfee00000); cfg(1,12'h05c,32'ha55a); cfg(1,12'h050,32'h10000);
+        end
         irq=1; do @(posedge clk); while (!irq_ready[1]);
         @(negedge clk); irq=0; wait(msi_seen==1); @(negedge clk);
         stage=4;

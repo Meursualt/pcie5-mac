@@ -14,6 +14,45 @@ python sim/peer.py --gen 5 --root-port
 
 `--gen` 可以选择 1 至 5。Gen1 和 Gen2 交换数据字节和 K 标志，Gen3 至 Gen5 交换定界 Token 和数据。软件端依次在每拍第 0、1、2、3 字节开始送包，部分包头跨越拍边界。运行时保留 Python 断言。脚本自行编译并启动仿真器。
 
+## 外部主机枚举双端控制器
+
+[host_probe.py](../sim/host_probe.py) 使用 cocotbext-pcie 0.2.16 的 `PciHostBridge`、`PciDevice` 和 `MsiRegion` 直接操作 [tb_controller](../sim/tb_controller.sv)。两端都运行本项目的 RTL，使用各自的 PIPE 接口和数字 PHY。主机程序控制枚举与资源分配。若需由独立对端产生物理层和数据链路层的符号，见下文的 `peer.py --pipe`。
+
+主机总线只接入 `00:01.0` 这一个 RP，访问它时走本地配置接口。模型扫描到桥后写入总线号，在下游发现 `01:00.0`。下游配置读写用真实的 Type 0 请求和完成包穿过链路。测试检查以下行为。
+
+- 读回两侧的厂商 ID、设备 ID、头类型、端口类型、标准能力链与按速率排列的扩展能力链。
+- 探测 EP 的 64 位可预取 BAR0，核对大小为 4 KiB，基址为 `0x1_90000000`。主机设置桥的转发窗口并开启内存译码和总线主控。
+- 保持 MSI 关闭，向 64 位 MSI 地址的高 DWORD 逐字节写入 `12h`、`34h`、`56h`、`78h`。每次都读回整个 DWORD，检查其他三个字节保持原值。分配向量并启用 MSI 后再次检查地址。
+- 用上述结果运行 BAR 读写、DMA 和中断。主机模型接收 EP 的真实写包，检查分配给设备的向量事件仅到达一次。当前主机资源池给 EP 分配地址 `0xfee00000`、数据 `0x20`。
+
+在 Windows 上从仓库根目录执行。先加 `-CompileOnly` 生成镜像，随后由 Python 启动并驱动仿真。
+
+```powershell
+./sim/run.ps1 controller -CompileOnly -Parameters @{HOST_ENUM=1; G=1; N=1; W=32; POWER=0}
+python sim/host_probe.py
+```
+
+Linux 下可用 Verilator 运行同一组端口。将程序路径作为参数传给 Python。
+
+```sh
+mkdir -p build
+verilator --binary --timing -Wno-fatal --top-module tb_controller --Mdir build/host \
+  -GHOST_ENUM=1 -GG=5 -GN=4 -GW=32 -GREVERSE=1 -GRP_INVERT=5 -GEP_INVERT=10 \
+  -GPOWER=0 -GWRITE_COUNT=128 -GPOSTED_BYPASS=1 -f rtl/files.f \
+  sim/pipe_channel.sv sim/pipe_sideband.sv sim/tb_controller.sv
+python sim/host_probe.py build/host/Vtb_controller
+```
+
+下表按一次下游请求和对应的完成包合计一次配置访问，统计到枚举程序完成并交还控制权为止。Windows 数字仿真使用 Icarus 或 Verilator。默认场景压缩主机等待时间，`HOST_TIMING=1` 按[主机等待周期](integration.md#主机软件的等待时间)逐拍执行。
+
+| 速率 | 通道 | 每通道 PIPE | RP 本地访问 | EP 配置访问 | 附加场景 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Gen1 | ×1 | 32 位 | 64 | 70 | Icarus，首次分配资源 |
+| Gen2 | ×2 | 16 位 | 64 | 70 | 反接、反相、中断 L1 协商并唤醒、L2 唤醒 |
+| Gen3 | ×4 | 8 位 | 65 | 71 | 反相、两笔并发 4 KiB 读的 64 份返回 |
+| Gen4 | ×8 | 16 位 | 67 | 73 | 反接、反相、地址窗口检查、双向各 16 KiB 写入 |
+| Gen5 | ×4 | 32 位 | 68 | 74 | 反接、反相、写请求越过停顿的读、双向各 16 KiB 写入 |
+
 ## 设备端场景
 
 1. 参考端发起 Data Link Feature Exchange、InitFC1 和 InitFC2。分别核对六种额度的初始值、缩放、UpdateFC 增量与最后回收值。

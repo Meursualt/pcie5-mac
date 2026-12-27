@@ -391,7 +391,8 @@ module pcie_ltssm #(
     assign stop_stream=state==RC_EXIT || state==PM_EXIT || state==DIRECT_EXIT;
     assign capture_data=driving || at_idle || state==CFG_COMPLETE || state==RC_CONFIG ||
                         (state==RC_LOCK && link_up && !(&(ts_any | ~active)));
-    assign target_power=state==L2_IDLE && ticks>=4 ? 4'd3 :
+    wire wake_received=|(~rx_elec_idle & l2_listen);
+    assign target_power=(state==L2_IDLE && ticks>=4) || state==L2_WAKE ? 4'd3 :
                         in_detect || state==L1_IDLE ? 4'd2 : 4'd0;
     // Downstream assigns Lane 0 to the lowest configured pin. Upstream
     // listens on every pin that could become Lane 0 after a new Detect.
@@ -651,8 +652,13 @@ module pcie_ltssm #(
             L1_IDLE: if (pipe_ready && (gen==1 || ticks>=3) &&
                         (wake_link || retrain || hot_reset || link_disable || |(~rx_elec_idle & active)))
                 next=RC_LOCK;
-            L2_IDLE: if (pipe_ready && ticks>=4 && (wake_link || |(~rx_elec_idle & l2_listen)))
-                next=DET_QUIET;
+            L2_IDLE: if (pipe_ready && ticks>=4) begin
+                if (wake_received || (ROOT_PORT && wake_link)) next=DET_QUIET;
+                else if (!ROOT_PORT && wake_link) next=L2_WAKE;
+            end
+            // The Endpoint keeps sending Beacon until the partner drives
+            // the Link (Base 5.0 4.2.6.8.2). Leave P2 only after it stops.
+            L2_WAKE: if (wake_received) next=DET_QUIET;
             RC_EXIT: if (stream_paused) next=RC_LOCK;
             RC_LOCK: begin
                 if (need_eq && gen>=3) next=ROOT_PORT ? EQ1 : EQ0;
@@ -757,7 +763,7 @@ module pcie_ltssm #(
         request=OS_TS1;
         case (state)
             DET_QUIET,DET_ACTIVE,DET_WAIT,DET_REPEAT,RC_WAIT,RC_SPEED,
-            PM_WAIT,L1_ENTRY,L1_IDLE,L2_IDLE,POLL_CHANGE,POLL_RETURN,LB_CHANGE,LB_EXIT: tx_enable='0;
+            PM_WAIT,L1_ENTRY,L1_IDLE,L2_IDLE,L2_WAKE,POLL_CHANGE,POLL_RETURN,LB_CHANGE,LB_EXIT: tx_enable='0;
             POLL_ACTIVE,POLL_CONFIG: begin
                 tx_enable=state==POLL_ACTIVE && enter_compliance && force_on_entry ? '0 : present;
                 pad_lane='1; pad_link='1;

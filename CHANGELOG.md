@@ -4,6 +4,7 @@
 
 | 版本 | 已交付功能 | 对应的模块功能测试或说明 |
 | --- | --- | --- |
+| v0.116.0 | EP 在 L2 用逻辑通道 0 发出 Beacon，等主机响应并停止 Beacon 后离开 P2，验证重新枚举和双向读写 | [tb_controller](sim/tb_controller.sv)、[独立对端](sim/peer.py)、[接入说明](docs/integration.md#设备端发起唤醒) |
 | v0.115.0 | 主机端在发送接口提前给出 ready 时保留配置重试，按实际发送的 Tag 核对 32 笔读写的重发与取消 | [tb_requester](sim/tb_requester.sv)、[形式验证](formal/requester.sv) |
 | v0.114.0 | 分开检查两组关闭加扰请求与八组建链条件。逐通道保留编号匹配的有效请求，按速率和检测能力核对 Retimer 标志 | [独立对端](sim/peer.py)、[形式验证](formal/training.sv) |
 | v0.113.0 | EP 按软件设置的读完成边界分配返回空间。按 Tag 锁存 64 或 128 B 边界，默认深度下支持两笔按 128 B 分段的整页读 | [tb_requester](sim/tb_requester.sv)、[tb_controller](sim/tb_controller.sv)、[独立对端](sim/peer.py)、[形式验证](formal/requester.sv) |

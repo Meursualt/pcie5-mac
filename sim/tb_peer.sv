@@ -48,7 +48,7 @@ module tb_peer #(
     wire tx_start_block;
     wire [1:0] tx_header;
     wire [3:0] rate, power_down;
-    wire pclk_stop_ok, turn_off_ack, parity_mismatch;
+    wire pclk_stop_ok, pclk_wake_req, turn_off_ack, parity_mismatch;
     wire switch_now;
     bit [2:0] clock_code;
     always begin
@@ -79,7 +79,7 @@ module tb_peer #(
         wire [2*LANES-1:0] headers;
         wire [LANES-1:0] idle, step, start, detecting, invert, clock_ack, limits_ready;
         assign tx_header=headers[1:0];
-        assign tx_idle=idle[0];
+        assign tx_idle=&idle;
         assign tx_step=step[0];
         assign tx_start_block=start[0];
         assign detect=detecting[0];
@@ -136,7 +136,10 @@ module tb_peer #(
             wire [17:0] expected_taps=bus.preset(PHASE1_ONLY ? 4 : 6,
                                                  DYNAMIC ? bus.fs : 40,DYNAMIC ? bus.lf : 12);
             always @(posedge clk) if (rst_n) begin
-                if ({idle[i],step[i],start[i],detecting[i],invert[i],clock_ack[i]}!==
+                if (power_down==3 && !tx_idle) begin
+                    if (ROOT_PORT || idle[i]!=(J!=0) || start[i] || detecting[i])
+                        $fatal(1,"Beacon on wrong lane %0d",J);
+                end else if ({idle[i],step[i],start[i],detecting[i],invert[i],clock_ack[i]}!==
                     {tx_idle,tx_step,tx_start_block,detect,polarity,pclk_change_ack})
                     $fatal(1,"inconsistent lane %0d PIPE signals",J);
                 if (tx_start_block && headers[2*i+:2]!==tx_header) $fatal(1,"lane %0d header",J);
@@ -149,7 +152,7 @@ module tb_peer #(
         end
         pcie_controller #(.LANES(LANES),.MAX_PAYLOAD(512),.ROOT_PORT(ROOT_PORT),.TAGS(TAGS),
             .DYNAMIC_PRESETS(DYNAMIC),.MIN_FOM(8'd160),.REQUEST_PRECODE(PRECODE),.ROOT_ID(16'h0008)) dut(
-            .clk,.rst_n,.enable(1'b1),.wake(stimulus[164+36*LANES]),.pclk_stop_ok,
+            .clk,.rst_n,.enable(1'b1),.wake(stimulus[164+36*LANES]),.pclk_stop_ok,.pclk_wake_req,
             .phy_status({LANES{phy_status}}),.rx_status({LANES{rx_status}}),
             .rx_elec_idle({LANES{stimulus[160]}}),.rx_valid({LANES{!stimulus[160] && power_down==0}}),
             .rx_data_valid({LANES{!stimulus[161]}}),.rx_start_block({LANES{|stimulus[163:162]}}),
@@ -172,6 +175,7 @@ module tb_peer #(
         assign power_down=0;
         assign parity_mismatch=0;
         assign pclk_stop_ok=0;
+        assign pclk_wake_req=0;
         assign switch_now=0;
         assign tx_idle=0;
         assign tx_step=1;
@@ -227,7 +231,7 @@ module tb_peer #(
         while ($fscanf(32'h80000000,"%h",stimulus)==1) begin
             #1;
             $display("%h %h %0d %0h %h",output_lanes,
-                {parity_mismatch,mem_np_valid,turn_off_ack,pclk_stop_ok,power_down,replay_timeout,tx_start_block,tx_header,
+                {pclk_wake_req,parity_mismatch,mem_np_valid,turn_off_ack,pclk_stop_ok,power_down,replay_timeout,tx_start_block,tx_header,
                  switch_now,rate[2:0],polarity,tx_idle,tx_step,detect,link_up,bad_tlp,
                  req_ready,irq_ready,dl_active},writes,result,csr_rdata);
             $fflush();

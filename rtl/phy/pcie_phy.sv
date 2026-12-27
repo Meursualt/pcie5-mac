@@ -86,7 +86,7 @@ module pcie_phy #(
     wire [LANES*4-1:0] test_preset;
     wire [LANES*8-1:0] pattern_status;
     wire [LANES-1:0] jitter;
-    wire [LANES-1:0] loop_end, loop_noise, detect_pins;
+    wire [LANES-1:0] loop_end, loop_noise, detect_pins, data_idle;
     wire [LANES-1:0] setting_error;
     wire [LANES-1:0] local_error;
     logic recover_after_idle;
@@ -113,7 +113,7 @@ module pcie_phy #(
         .PCLK_GEN1_KHZ(PCLK_GEN1_KHZ),.PCLK_GEN2_KHZ(PCLK_GEN2_KHZ),
         .PCLK_GEN3_KHZ(PCLK_GEN3_KHZ),.PCLK_GEN4_KHZ(PCLK_GEN4_KHZ),
         .HANDSHAKE_ALL_RATES(HANDSHAKE_ALL_RATES)) pipe_ctl(
-        .*,.tx_detect_rx(detect_pins),.ready(rate_ready),.block_start());
+        .*,.tx_detect_rx(detect_pins),.tx_elec_idle(data_idle),.ready(rate_ready),.block_start());
     assign pipe_ready=rate_ready && (!DYNAMIC_PRESETS || &presets_ready);
     pcie_ltssm #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.MAX_GEN(MAX_GEN),
         .ROOT_PORT(ROOT_PORT),.LINK_NUMBER(LINK_NUMBER)) training(
@@ -121,6 +121,9 @@ module pcie_phy #(
         .recovery_req(recover_after_idle || recovery_req || rx_error || |(active & ~rx_valid & ~rx_elec_idle)));
 
     for (genvar i=0;i<LANES;i++) begin : adapt
+        // PIPE 5.1 8.10. The PHY generates Beacon in P2. Keep the
+        // digital transmitter idle and select the negotiated Lane 0.
+        assign tx_elec_idle[i]=data_idle[i] && !(state==L2_WAKE && active[i] && lane_id[i*8+:8]==0);
         if (LANES==1) assign lane_error[i]=local_error[i] || (active[i] && framing_lane[0]);
         else assign lane_error[i]=local_error[i] ||
             (active[i] && framing_lane[lane_id[8*i+:$clog2(LANES)]]);
@@ -147,7 +150,7 @@ module pcie_phy #(
         .link_width(in_stream ? link_width : 5'd0),.lane_base,.reversed,
         .data_in,.k_in,.data_out(striped),.k_out(striped_k));
     pcie_phy_tx #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH)) transmit(
-        .*, .step(tx_step), .idle(tx_elec_idle), .n_fts(N_FTS), .precode(tx_precode),
+        .*, .step(tx_step), .idle(data_idle), .n_fts(N_FTS), .precode(tx_precode),
         .margin(tx_margin_cmd), .stream_data(striped), .stream_k(striped_k), .stream_last(tx_last));
     pcie_phy_rx #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.DETECT_RETIMERS(MAX_GEN>=4)) receive_path(
         .*, .precode(REQUEST_PRECODE && gen==5 && state!=POLL_COMPLIANCE),

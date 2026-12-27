@@ -21,7 +21,7 @@ package pcie_pkg;
         L1_ENTRY=29, L1_IDLE=30, L2_IDLE=31, DIRECT_EXIT=32, POLL_EIOS=33,
         POLL_CHANGE=34, POLL_DRAIN=35, POLL_RETURN=36,
         LB_EIOS=37, LB_CHANGE=38, LB_ENTRY=39, LB_ACTIVE=40, LB_EXIT=41,
-        PM_WAIT=42;
+        PM_WAIT=42, L2_WAKE=43;
 
     function automatic logic [4:0] rate_mask(input logic [2:0] gen);
         return (5'b00001 << gen)-1'b1;

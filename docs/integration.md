@@ -86,16 +86,27 @@ Gen1 ×1、32 位 PIPE 的完整等待用例在 62.5 MHz 下运行。上电训�
 
 1. 每条通道完成 P2 的 PhyStatus 握手后，控制器在 PCLK 上升沿置位 `pclk_stop_ok`。外部时钟管理器确认许可、复位已解除且无唤醒请求后，使用无毛刺时钟门控停止 PCLK。
 2. `pclk_wake_req` 是异步电平。P2 期间，本地 `wake`、撤销 `enable` 或指定通道的 RxElecIdle 下降会触发请求。RP 监听逻辑 0 号通道，在线缩宽后对应保留的最低物理引脚。EP 监听全部可能成为 0 号通道的引脚，包括当前闲置的通道。依据为 Base 5.0 §4.2.6.8.1 和 PIPE 5.1 §8.12。外部常开逻辑负责捕获唤醒并恢复稳定时钟。请求优先于停钟许可，复位期间也要恢复 PCLK。
-3. 保持本地唤醒请求到停钟许可撤销。对于短促的外部唤醒，平台在常开域锁存请求并驱动 `wake`。恢复 PCLK 后，控制器同步采样唤醒输入，进入 Detect、清除链路状态，并按 P2 → P0 → 切回 Gen1（如需）→ P1 的顺序执行命令。
+3. 保持本地 `wake` 到停钟许可撤销。RP 收到本地请求或 Beacon 后回到 Detect。EP 收到电气空闲退出才回到 Detect。两端各自在进入 Detect 时清除链路状态，按 P2 → P0 → 切回 Gen1（如需）→ P1 的顺序执行命令。常开域应维持时钟至控制器撤销停钟许可，并保证进入 Detect 前主电源稳定。
 
-`tb_recovery POWER=1` 覆盖对端 EIOS 早到、迟到和丢失。持续静默达到 128 μs 后进入 Recovery。`tb_pipe` 逐通道错开 PhyStatus 验证电源切换。`tb_controller` 在两端都允许停钟后暂停仿真时钟，并检查状态、地址和唤醒。默认使用主机唤醒，`REMOTE_WAKE=1` 保持主机唤醒为低，仅模拟对端 Beacon 引起的 RxElecIdle 变化。
+### 设备端发起唤醒
 
-Gen4 的 ×2 主机反接 ×4 设备时，设备端在 L0 及 L1 只接通高两条通道的端接。在 P2 逐个激活 EP 的四个引脚，检查每个引脚都能请求恢复时钟。在 RP 上只激活 0 号以外的引脚，恢复六拍时钟，检查仍然处于 L2。随后唤醒 RP，再从 EP 闲置的引脚触发退出，检查两端分别返回 Gen1 Detect。
+采用支持 Beacon 发送的 PIPE PHY 时，EP 在 P2 收到本地 `wake` 会进入 L2.TransmitWake。在本次协商的逻辑通道 0 拉低 TxElecIdle，数字发送器保持空闲，由 PHY 产生线上 Beacon。即便撤销 `wake`，EP 也会继续发送，直到接收器检测到对端退出电气空闲。EP 先恢复 TxElecIdle，下一拍才发起 P2 → P0。依据为 Base 5.0 §4.2.6.8.2 与 PIPE 5.1 §8.10、§8.12。
+
+PIPE 的 Beacon 发送能力可选。若 PHY 缺少这项能力，EP 在 P2 应保持 `wake` 为低，由平台唤醒主机。外部电源与时钟管理器要锁存短暂的唤醒指示并恢复时钟。EP 的本地请求仅用于指示发送 Beacon。主电源被移除后，重新上电按前文的基本复位流程处理。
+
+`tb_recovery POWER=1` 覆盖对端 EIOS 早到、迟到和丢失。持续静默达到 128 μs 后进入 Recovery。`tb_pipe` 逐通道错开 PhyStatus 验证电源切换。`tb_controller` 在两端都允许停钟后暂停仿真时钟，并检查状态、地址和唤醒。默认由主机发起。`REMOTE_WAKE=1` 只向 EP 给出本地请求，经过数字通道将 EP 的 Beacon 传到 RP，核对引脚、重新枚举、BAR 和 DMA 读回。反接 Gen5 ×4 经物理引脚 3 唤醒 RP，随后重新协商到 Gen5 ×4。
+
+另一次 Gen1 ×2 测试先切断设备到主机方向的物理通道 0，链路缩为 ×1。两端的逻辑通道 0 都落在引脚 1。设备从引脚 1 唤醒主机。仿真通道在主机返回 Detect 后修复接线，两端恢复 ×2，重新枚举和双向读写通过。
+
+Gen4 的 ×2 主机反接 ×4 设备时，设备端在 L0 及 L1 只接通高两条通道的端接。在 P2 逐个激活 EP 的四个引脚，检查每个引脚都能请求恢复时钟。在 RP 上只激活 0 号以外的引脚，恢复六拍时钟，检查仍然处于 L2。主机本地唤醒时，再从 EP 闲置的引脚触发退出，检查两端分别返回 Gen1 Detect。采用 16 位 PIPE 且由 EP 发起时，设备端经过 125 MHz 下的 1,500,001 拍等待再次检测，完成第二次枚举和双向传输。
 
 ```powershell
 ./sim/run.ps1 controller -Parameters @{N=2; G=2; W=16; REVERSE=1; ALL_RATES=1}
-./sim/run.ps1 controller -Parameters @{N=1; G=5; W=32; REMOTE_WAKE=1}
+./sim/run.ps1 controller -Parameters @{N=1; G=1; W=32; REMOTE_WAKE=1}
+./sim/run.ps1 controller -Parameters @{N=2; G=1; W=32; REMOTE_WAKE=1; RP_INVERT=1; EP_INVERT=2; LANE_LOSS=1; WRITE_COUNT=32}
+./sim/run.ps1 controller -Parameters @{N=4; G=5; W=32; REVERSE=1; REMOTE_WAKE=1; RP_INVERT=5; EP_INVERT=10; WRITE_COUNT=96}
 ./sim/run.ps1 controller -Parameters @{RP_LANES=2; EP_LANES=4; G=4; REVERSE=1; RP_INVERT=1; EP_INVERT=4; WRITE_COUNT=128; MANAGE=1}
+./sim/run.ps1 controller -Parameters @{RP_LANES=2; EP_LANES=4; G=4; W=16; REVERSE=1; REMOTE_WAKE=1; RP_INVERT=1; EP_INVERT=4; WRITE_COUNT=64; MANAGE=1; ALL_RATES=1}
 ```
 
 ## PHY 要求

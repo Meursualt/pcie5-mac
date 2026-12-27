@@ -33,6 +33,7 @@ module tb_controller #(
     bit clk, rst_n, wake, turn_off, csr_write, irq, restore_link;
     bit stopped;
     localparam int RP_ZERO=LANE_LOSS ? CONNECTED/2 : 0;
+    localparam int EP_ZERO=REVERSE ? PINS-1-RP_ZERO : RP_ZERO;
     bit [RP_LANES-1:0] rp_activity;
     bit [EP_LANES-1:0] ep_activity;
     wire [1:0] stop_ok, wake_req;
@@ -275,7 +276,7 @@ module tb_controller #(
             .GEN4_TIME_STEPS(8),.GEN4_TIME_RANGE(25),.GEN4_VOLT_STEPS(p==0 ? 32 : 0),
             .GEN5_TIME_STEPS(63),.GEN5_TIME_RANGE(50),.GEN5_VOLT_STEPS(127),.GEN5_VOLT_RANGE(45),
             .ROOT_PORT(p==0),.CPL_DEPTH(p==0 ? RP_CPL : 64),.REQUEST_PRECODE(p==0 ? RP_PRECODE : EP_PRECODE)) dut(
-            .clk,.rst_n,.enable(1'b1),.wake(restore_link && p==0),
+            .clk,.rst_n,.enable(1'b1),.wake(restore_link && p==REMOTE_WAKE),
             .phy_status(phy_status[S+:L]),.rx_valid(rx_valid[S+:L]),.rx_data_valid(rx_data_valid[S+:L]),
             .rx_start_block(rx_start[S+:L]),.rx_elec_idle(rx_idle[S+:L] & ~activity),.rx_termination(term),
             .pclk_rate,.pclk_change_ok(pclk_change_ok[S+:L]),.pclk_change_ack(clock_ack),
@@ -332,6 +333,11 @@ module tb_controller #(
                 $fatal(1,"p%0d EIOS interrupted last DLLP",p);
             if (state[p]==PM_WAIT && (power[p]!=0 || !link[p] || !dl[p]))
                 $fatal(1,"p%0d disabled RX before peer EIOS",p);
+            if (power[p]==3 && !(&idle) && (p==0 || state[p]!=L2_WAKE || |det))
+                $fatal(1,"unexpected Beacon from p%0d",p);
+            if (state[p]==L2_WAKE && (power[p]!=3 || !link[p] || !dl[p] || stop_ok[p] ||
+                    ~tx_idle[p]!=(PINS'(1)<<EP_ZERO) || dut.phy.tx_step))
+                $fatal(1,"Beacon on wrong Lane or outside P2");
             if (stop_ok[p] && (state[p]!=L2_IDLE || power[p]!=3 || !dut.phy.pipe_ready))
                 $fatal(1,"p%0d early PCLK removal",p);
             if ((state[p]==L1_ENTRY || state[p]==L2_IDLE) &&
@@ -1065,21 +1071,43 @@ module tb_controller #(
                 if (!(&stop_ok)) $fatal(1,"L2 exit without Lane 0");
                 rp_activity=0;
             end
-            if (REMOTE_WAKE) rp_activity=RP_LANES'(1)<<RP_ZERO; else restore_link=1;
+            restore_link=1;
             #3;
-            if (clk || wake_req!==1 || !(&stop_ok)) $fatal(1,"no wake while PCLK stopped");
-            stopped=0; wait(state[0]==DET_QUIET); @(negedge clk);
-            rp_activity=0; restore_link=0;
+            if (clk || wake_req!==(REMOTE_WAKE ? 2 : 1) || !(&stop_ok))
+                $fatal(1,"no wake while PCLK stopped");
+            stopped=0;
+            if (REMOTE_WAKE) begin
+                wait(state[1]==L2_WAKE); @(negedge clk); restore_link=0;
+                #1;
+                if (!wake_req[0] || !stop_ok[0] || stop_ok[1]) $fatal(1,"Beacon did not wake RP");
+            end
+            wait(state[0]==DET_QUIET); @(negedge clk);
+            // Restore the failed wires after the RP recognizes Beacon
+            // on the surviving Lane 0, before the new receiver detection.
+            restore_link=0; one_way_loss=0;
             if (link[0] || dl[0] || stop_ok[0]) $fatal(1,"restoration failed to drop LinkUp");
             wait(power[0]!=3);
             if (power[0]!=0) $fatal(1,"illegal P2 exit");
             wait(power[0]==2 && port[0].dut.phy.pipe_ready);
             if (gen[0]!=1) $fatal(1,"Detect at the wrong rate");
-            ep_activity=(&port[1].expected_lanes) ? EP_LANES'(1) : ~port[1].expected_lanes;
+            if (!REMOTE_WAKE)
+                ep_activity=(&port[1].expected_lanes) ? EP_LANES'(1) : ~port[1].expected_lanes;
             wait(state[1]==DET_QUIET); @(negedge clk); ep_activity=0;
             if (link[1] || dl[1] || stop_ok[1]) $fatal(1,"EP retained link after exit");
+            if (REMOTE_WAKE && (power[1]!=3 || !(&tx_idle[1]))) $fatal(1,"P2 exit with active Beacon");
             wait(power[1]==2 && port[1].dut.phy.pipe_ready);
             if (gen[1]!=1) $fatal(1,"EP Detect at the wrong rate");
+            if (REMOTE_WAKE) begin
+                wait(&dl && &l0); @(negedge clk);
+                if (width[0]!=CONNECTED || width[1]!=CONNECTED) $fatal(1,"width after Beacon");
+                host_delay(100,L0);
+                enumerate_ep();
+                issue(0,MWR,BASE+256,32,~pattern);
+                issue(0,MRD,BASE+256,32,0); receive_data(0,32,1,~pattern);
+                issue(1,MWR,64'h42001100,32,pattern);
+                issue(1,MRD,64'h42001100,32,0); receive_data(1,32,1,pattern);
+                $display("PASS Endpoint Beacon from channel pin %0d, re-enumeration, BAR and DMA",EP_ZERO);
+            end
             $display("PASS L2 wake RP Lane 0 at pin %0d and EP %0d pins",RP_ZERO,EP_LANES);
         end
         if (msi_seen!=1) $fatal(1,"MSI count");
@@ -1091,7 +1119,8 @@ module tb_controller #(
         cycles<=cycles+1;
         if (cycles>1800000*SCALE+REDETECT+host_cycles+rate_recovery_cycles || cycles-last_progress>
             (stage==19 ? (1520000<<port[0].pclk_rate) :
-            (state[0]==DET_WAIT || state[1]==DET_WAIT ? 760000 : stage==10 ? 140000 : 18000)*SCALE))
+            (state[0]==DET_WAIT || state[1]==DET_WAIT || state[0]==DET_QUIET || state[1]==DET_QUIET ?
+             760000 : stage==10 ? 140000 : 18000)*SCALE))
             $fatal(1,"stage=%0d, states=%0d/%0d Gen=%0d/%0d FC=%0d/%0d PM=%0d/%0d TLP valid=%b/%b outstanding=%b/%b",
                 stage,state[0],state[1],gen[0],gen[1],port[0].dut.dl.flow.state,port[1].dut.dl.flow.state,
                 port[0].dut.pm.phase,port[1].dut.pm.phase,port[0].dut.tx_valid,port[1].dut.tx_valid,

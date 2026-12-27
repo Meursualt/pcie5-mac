@@ -1128,6 +1128,33 @@ class PipeLink(Link):
             self.release(msg)
         self.sleep(True)
 
+        # Sample the PIPE pins directly. A Beacon is a P2 command, not
+        # part of the 8b/10b or 128b/130b stream. Delay the RP response.
+        if not self.root:
+            for _ in range(8):
+                self.exchange(self.IDLE | 1 << (164+36*self.lanes))
+                assert self.flags & 1 << 25
+                if not self.flags & 0x80:
+                    break
+            else:
+                raise TimeoutError("Endpoint did not request Beacon")
+            for _ in range(64):
+                self.exchange(self.IDLE)
+                assert self.flags & 0x11 == 0x11 and not self.flags & (0x80 | 1 << 21)
+                assert self.flags >> 17 & 15 == 3, "left P2 before receiving a response"
+        for _ in range(8):
+            self.exchange(1 << 161)
+            if not self.flags & 0x10:
+                break
+            assert self.flags & 1 << 25, "no wake request on electrical idle exit"
+        else:
+            raise TimeoutError("L2 wake did not reach Detect")
+        assert self.flags & 0x80 and not self.flags & (1 << 21 | 1)
+        assert self.flags >> 17 & 15 == 3, "must stop Beacon before leaving P2"
+        self.exchange(self.IDLE)
+        assert self.flags >> 17 & 15 == 0 and self.flags & 0x80
+        print(f"PIPE Beacon {'received' if self.root else 'transmitted'} on Lane 0, P2 to P0")
+
     def delay_limit(self, origin, nominal):
         # Only a TLP or DLLP already in progress at the deadline can
         # defer it to the first symbol after that packet (§3.6.2–3).
@@ -1999,7 +2026,7 @@ if __name__ == "__main__":
                "32 Tags, response backpressure, split Completions and Tag reuse" if args.reads else
                "page read replay, byte enables and split Completions" if args.page else
                "continuous writes, readback and ACK latency" if args.traffic else
-               "D3hot, L1, D0, PME_Turn_Off/Ack and L2/L3 Ready" if args.power else
+               "D3hot, L1, D0, PME_Turn_Off/Ack, L2/L3 Ready and Beacon" if args.power else
                "both replay directions, configuration, DMA")
     print(f"PASS Gen{gen} x{lanes} {'RP' if root else 'EP'}: {link.seq} peer TLPs, {link.dut_seq} DUT TLPs, "
           f"{summary}, "

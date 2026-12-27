@@ -99,12 +99,18 @@ class BlockCodec:
         self.data = True
         return scrambled ^ mask if receive else self.line(scrambled, 32, False)
 
-    def skip(self, control=False):
+    def skip(self, control=False, margin=0x9c38):
         upper = self.parity if self.data else 1 ^ (self.register >> 22)
         self.data = False
         if control:
-            # No Command (Base 5.0, §4.2.13): CRC=19h, even margin parity=0.
-            tail = bytes([0x78, 0x19 | self.parity*0xe0, 0x38, 0x9c])
+            # Base 5.0 section 4.2.7.2. Divide d(x) * x^5 by x^5 + x^2 + 1.
+            bits = margin & 0x7f | (margin >> 8) << 7
+            crc = bits << 5
+            for bit in range(14, -1, -1):
+                if crc & (32 << bit):
+                    crc ^= 0x25 << bit
+            parity = (bits.bit_count() + crc.bit_count()) & 1
+            tail = bytes([0x78, crc | self.parity*0xe0, margin & 127 | parity << 7, margin >> 8])
         else:
             tail = b"\xe1" + (upper << 23 | self.register).to_bytes(3, "big")
         if control or self.speed == 3:

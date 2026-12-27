@@ -257,6 +257,20 @@ python sim/peer.py --pipe --gen 5 --lanes 2 --root-port --direct --precode tx --
 python sim/peer.py --pipe --gen 5 --lanes 16 --reverse --dynamic --reserved --invert --precode both --page
 ```
 
+### 逐通道核对接收端裕量命令
+
+`--margin` 适用于 Gen4 和 Gen5。受测端是 EP 时，通过 Configuration TLP 读写配置空间。受测端是 RP 时，直接访问主机侧寄存器，并由参考端提供中继器回报。依次检查能力报告、误码门限、左右时间步进、上下电压步进、恢复默认位置和清除误码。多通道测试将不同方向分给各条通道并行执行。测试关注命令和寄存器，测量驻留时间采用仿真缩短值。
+
+每次换命令前，先确认全部通道完整发出一次预期的 Control SKP，再写入 No Command 并确认。EP 的上行内容始终应为 No Command。RP 的下行内容应与各条通道的控制寄存器一致。参考端按 Base 5.0 §4.2.7.2 的多项式作长除法，独立计算五位 Margin CRC，再核对奇偶位和逐通道原始字节。
+
+两次注错分开进行。第一次翻转两个 CRC 位，保持偶校验成立。第二次仅翻转 Margin Parity。两次都要求旧状态保持，Lane Error Status 只置位实际出错的物理通道，写 1 清除。随后发送正确回报，确认 RP 接收，EP 仍从本地寄存器取得命令。反接的 Gen4 ×4 EP 在逻辑通道 0 注入故障，读到物理通道 3 的错误位，共处理 146 对配置请求和完成包。
+
+```sh
+python sim/peer.py --pipe --gen 4 --lanes 4 --reverse --margin --dynamic --invert
+python sim/peer.py --pipe --gen 5 --root-port --direct --margin --precode tx
+python sim/peer.py --pipe --gen 5 --lanes 16 --root-port --direct --margin --dynamic --precode both --invert
+```
+
 ### 独立对端发起休眠和唤醒
 
 `--power` 单独执行 PCI-PM 流程。先写 PMCSR 请求 D3hot。受测端为 EP 时，参考端扣住配置写完成包的 ACK 约 2.5 μs，检查 EP 仍保持工作，再用 NAK 要求重发。受测端为 RP 时，参考端在收到三次 PM_Request_Ack 后继续保持逻辑空闲，逐个符号时间检查 RP 是否持续确认，随后才发 EIOS。

@@ -4,6 +4,7 @@
 
 | 版本 | 已交付功能 | 对应的模块功能测试或说明 |
 | --- | --- | --- |
+| v0.100.0 | 独立对端按多项式核对每条通道的 Control SKP，检查裕量命令、错误隔离和物理通道编号 | [peer.py](sim/peer.py)、[pipe_blocks.py](sim/pipe_blocks.py)、[tb_peer](sim/tb_peer.sv) |
 | v0.99.0 | 超过误码门限后等 PHY 提交最终读数，再报告结束。准备时限包含上一次停止的等待时间，同速 Recovery 期间继续更新状态 | [tb_margin](sim/tb_margin.sv)、[tb_margin_bus](sim/tb_margin_bus.sv)、[tb_controller](sim/tb_controller.sv) |
 | v0.98.0 | 接收控制字符与数据解扰并行，按逐位参考模型证明 Gen1 和 Gen2 在任意字节位置的加扰、解扰和状态推进 | [形式验证](formal/legacy.sv)、[tb_os_events](sim/tb_os_events.sv)、[tb_controller](sim/tb_controller.sv)、[peer.py](sim/peer.py) |
 | v0.97.0 | 将训练字的直流平衡计数移出发送数据路径，按符号核对三种位宽的饱和和修正阈值 | [tb_codec_words](sim/tb_codec_words.sv)、[形式验证](formal/balance.sv)、[物理层](docs/phy.md) |

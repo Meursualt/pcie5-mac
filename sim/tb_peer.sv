@@ -15,6 +15,7 @@ module tb_peer #(
     bit [167+36*LANES:0] stimulus;
     wire [36*LANES-1:0] output_lanes;
     bit [2:0] gen;
+    wire [31:0] csr_rdata;
     wire [32*LANES-1:0] tx_data;
     wire [4*LANES-1:0] tx_k;
     wire [2:0] mps, tx_valid, tx_ready, rx_tlp_valid, rx_ready;
@@ -56,7 +57,7 @@ module tb_peer #(
         #(8000 >> clock_code) clk=0;
     end
 `define APP_PORTS \
-        .csr_write(stimulus[41]),.csr_addr(stimulus[59:48]),.csr_be(4'hf),.csr_wdata(stimulus[143:112]), \
+        .csr_rdata,.csr_write(stimulus[41]),.csr_addr(stimulus[59:48]),.csr_be(4'hf),.csr_wdata(stimulus[143:112]), \
         .req_valid(stimulus[33]),.req_ready,.req_error,.req_op(stimulus[40:38]), \
         .req_addr(stimulus[111:48]),.req_target(stimulus[159:144]),.req_cookie(stimulus[63:48]),.req_len, \
         .req_first_be(4'hf),.req_last_be(req_len==1 ? 4'h0 : 4'hf),.req_data(W'(stimulus[143:112])), \
@@ -222,10 +223,10 @@ module tb_peer #(
         repeat(4) @(negedge clk); rst_n=1;
         while ($fscanf(32'h80000000,"%h",stimulus)==1) begin
             #1;
-            $display("%h %h %0d %0h",output_lanes,
+            $display("%h %h %0d %0h %h",output_lanes,
                 {parity_mismatch,mem_np_valid,turn_off_ack,pclk_stop_ok,power_down,replay_timeout,tx_start_block,tx_header,
                  switch_now,rate[2:0],polarity,tx_idle,tx_step,detect,link_up,bad_tlp,
-                 req_ready,irq_ready,dl_active},writes,result);
+                 req_ready,irq_ready,dl_active},writes,result,csr_rdata);
             $fflush();
             @(negedge clk);
         end

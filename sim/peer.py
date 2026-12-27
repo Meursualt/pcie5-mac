@@ -79,7 +79,7 @@ class Link:
         line = self.proc.stdout.readline()
         if not line or line.startswith("FATAL"):
             raise RuntimeError(line or "Icarus stopped during a packet")
-        raw, flags, writes, result = line.split()
+        raw, flags, writes, result, self.csr = line.split()
         self.flags, self.writes = int(flags, 16), int(writes)
         if int(result, 16):
             self.results.append(int(result, 16))
@@ -1258,6 +1258,8 @@ class BlockLink(PipeLink):
         if first:
             self.header = (self.flags >> 13) & 3
             assert self.header in (1, 2)
+            if self.header == 1:
+                self.os_margin = self.out_margin.copy()
         self.in_count += 1
         if self.header == 2:
             assert self.stream and not self.ended
@@ -1299,8 +1301,10 @@ class BlockLink(PipeLink):
         elif raw[0] == self.decoder.skp:
             control = self.speed >= 4 and (bool(self.stream_skips % 2) if self.stream else raw[12] == 0x78)
             for i, (codec, block) in enumerate(zip(self.decoders, blocks)):
-                assert block == codec.skip(control), (i, block.hex())
+                assert block == codec.skip(control, self.os_margin[i]), (i, block.hex())
             if self.stream:
+                if control:
+                    self.checked_margin = self.os_margin
                 self.stream_skips += 1
             else:
                 self.control_seen = control
@@ -1372,7 +1376,13 @@ class BlockLink(PipeLink):
                 self.end_stream()
                 control = self.speed >= 4 and self.sent_skips % 2 == 1
                 self.sent_skips += 1
-            self.block([codec.skip(control) for codec in self.encoders])
+            blocks = [codec.skip(control, value) for codec, value in zip(self.encoders, self.in_margin)]
+            if control and self.corrupt:
+                lane, pos, mask = self.corrupt
+                blocks[lane] = bytearray(blocks[lane])
+                blocks[lane][pos] ^= mask
+                self.corrupt = None
+            self.block(blocks)
             self.next_skip += 372*4
 
     def exit_sequence(self):
@@ -1444,6 +1454,9 @@ class BlockLink(PipeLink):
 
     def reset_blocks(self):
         self.in_count = self.exits = 0
+        self.out_margin = [0x9c38]*self.lanes
+        self.in_margin = self.out_margin.copy()
+        self.corrupt = None
         self.sds_seen = self.control_seen = self.saw_initial = False
         self.stream_skips = self.sent_skips = 0
         self.stream = self.tx_stream = self.ended = self.sending_cfg = self.saw_request = False
@@ -1504,6 +1517,96 @@ class BlockLink(PipeLink):
         print(f"PIPE Gen{self.speed}: EQ P6 accepted, EC counts {self.phase_count}, "
               f"{self.exits} EIEOS, SDS and data, DUT precoding "
               f"TX={int(self.decoder.precode)} RX={int(self.encoder.precode)}")
+
+    def margining(self):
+        """Exercise both the configuration and Control SKP paths of §4.2.13."""
+        def reg(addr, value=None):
+            if not self.root:
+                return self.cfg(addr, value)
+            if value is None:
+                self.tick(command(0, addr))
+                return int(self.csr, 16)
+            self.tick(1 << 41 | command(0, addr, value))
+            if addr >= 0x1e8:
+                self.out_margin[(addr-0x1e8)//4] = value
+
+        def controls(incoming=False):
+            # For a write, wait until the command was captured at the
+            # start of a Control SKP and checked on every transmitted lane.
+            # For a fault, check the first response before a clean repeat.
+            self.checked_margin = None
+            previous = self.sent_skips//2
+            for _ in range(6200):
+                self.tick()
+                if (self.sent_skips//2 > previous if incoming else self.checked_margin == self.out_margin):
+                    for _ in range(4):
+                        self.tick()
+                    return
+            raise TimeoutError("missing Control SKP")
+
+        assert reg(0x1e0) == 0x10027 and reg(0x1e4) & 0x10000
+        speed = reg(0x90) & 0xffff
+        reg(0x90, speed | 32)
+        receiver = 1 if self.root else 6
+        idle = 0x9c38
+        addresses = [0x1e8+4*i for i in range(self.lanes)]
+        reports = (0x17, 32, 32, 20, 5, 0, 0, 0, self.lanes-1)
+
+        def issue(pairs):
+            for addr, (cmd, _) in zip(addresses, pairs, strict=True):
+                assert reg(addr) == idle*0x10001
+                reg(addr, cmd)
+            controls()
+            for addr, (cmd, status) in zip(addresses, pairs):
+                value = reg(addr)
+                assert value == status << 16 | cmd, (hex(addr), hex(cmd), hex(status), hex(value))
+                reg(addr, idle)
+            controls()
+
+        # Each command, including the intervening No Command, stays
+        # latched long enough to check an entire Control SKP on the wire.
+        def groups(choices):
+            n = len(choices)
+            for start in range(0, n, self.lanes):
+                yield [choices[(start+i) % n] for i in range(self.lanes)]
+
+        for group in groups(list(enumerate(reports))):
+            issue([((0x88+field) << 8 | 8 | receiver, value << 8 | 8 | receiver)
+                   for field, value in group])
+        issue([(0xc310 | receiver, 0xc310 | receiver)]*self.lanes)
+        for group in groups([(24, 6), (24, 70), (32, 9), (32, 137)]):
+            for delta in (0, 1):
+                issue([((offset+delta) << 8 | kind | receiver, 0x8000 | kind | receiver)
+                       for kind, offset in group])
+            for cmd in (0x0f10, 0x5510):
+                issue([(cmd, cmd | receiver)]*self.lanes)
+
+        pin = self.lanes-1
+        lane = 0 if self.reverse else pin
+        addr = addresses[pin]
+        # A retimer response for Receiver 2 is visible only through a
+        # validated Control SKP. An EP always uses local command registers.
+        assert reg(addr) == idle*0x10001 and reg(0x128) == 0
+        expected = 0x880a if self.root else idle
+        if self.root:
+            reg(addr, expected)
+        self.in_margin[lane] = 0x170a if self.root else 0x880e
+        for position, mask in ((13, 3), (14, 0x80)):
+            # Two flipped CRC bits preserve parity. The next fault
+            # changes just the parity bit, keeping the CRC correct.
+            self.corrupt = lane, position, mask
+            controls(incoming=True)
+            assert not self.corrupt and reg(0x128) == 1 << pin
+            assert reg(addr) == idle << 16 | expected
+            reg(0x128, 1 << pin)
+            assert reg(0x128) == 0
+        controls(incoming=True)
+        assert reg(addr) == (0x170a if self.root else idle) << 16 | expected
+        assert reg(0x128) == 0
+        reg(addr, idle)
+        self.in_margin[lane] = idle
+        reg(0x90, speed)
+        print(f"PIPE margin: {self.lanes} lanes, timing, voltage, control CRC/parity faults on pin {pin}")
 
     def cross_skip(self):
         count = 1 if self.speed == 3 else 2
@@ -1699,6 +1802,7 @@ if __name__ == "__main__":
     modes.add_argument("--timing", choices=("normal", "extended"),
                         help="Measure ACK and replay delay at the PIPE boundary")
     modes.add_argument("--traffic", action="store_true", help="Concurrent writes and cumulative ACK deadlines")
+    modes.add_argument("--margin", action="store_true", help="Lane margining commands, status and Control SKP")
     modes.add_argument("--power", action="store_true", help="PCI-PM D3hot, L1 wake and L2/L3 Ready")
     parser.add_argument("--dynamic", action="store_true", help="Exercise per-lane PHY preset discovery")
     parser.add_argument("--reserved", action="store_true",
@@ -1713,6 +1817,8 @@ if __name__ == "__main__":
         parser.error("--reverse requires a multi-lane PIPE Endpoint")
     lanes, reverse = args.lanes, int(args.reverse)
     gen, root, pipe = args.gen or (1 if args.pipe else 5), int(args.root_port), int(args.pipe)
+    if args.margin and not (pipe and gen >= 4):
+        parser.error("--margin requires --pipe and Gen4 or Gen5")
     if args.retimers and (root or not pipe):
         parser.error("--retimers requires a PIPE Endpoint")
     if args.reserved and not (pipe and gen >= 3 and not root):
@@ -1737,7 +1843,7 @@ if __name__ == "__main__":
                         "-f", "rtl/files.f", "sim/pipe_sideband.sv", "sim/tb_peer.sv"], check=True)
     with subprocess.Popen(["vvp", "-i", "build/tb_peer.vvp", f"+gen={gen}"], text=True,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
-        watchdog = Timer(60*lanes, proc.kill)
+        watchdog = Timer((240 if args.margin else 60)*lanes, proc.kill)
         watchdog.start()
         try:
             partner = Link if not pipe else PipeLink if gen < 3 else BlockLink
@@ -1756,7 +1862,9 @@ if __name__ == "__main__":
                 link.cross_skip()
             if pipe and gen == 2:
                 link.speed_change()
-            if args.reads:
+            if args.margin:
+                link.margining()
+            elif args.reads:
                 link.reads()
             elif args.page:
                 link.page()
@@ -1779,7 +1887,8 @@ if __name__ == "__main__":
             watchdog.cancel()
             if proc.poll() is None:
                 proc.kill()
-    summary = ("32 Tags, response backpressure, split Completions and Tag reuse" if args.reads else
+    summary = ("configuration and per-lane margining" if args.margin else
+               "32 Tags, response backpressure, split Completions and Tag reuse" if args.reads else
                "page read replay, byte enables and split Completions" if args.page else
                "continuous writes, readback and ACK latency" if args.traffic else
                "D3hot, L1, D0, PME_Turn_Off/Ack and L2/L3 Ready" if args.power else

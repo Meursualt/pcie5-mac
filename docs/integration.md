@@ -184,6 +184,25 @@ Gen5 ×16 使用每通道 16 位 PIPE、2 GHz 时钟参数和 512 B 载荷，两
 -GN=16 -GG=5 -GW=16 -GREVERSE=1 -GRP_INVERT=21845 -GEP_INVERT=43690 -GPOWER_CYCLE=1 -GPOSTED_BYPASS=1 -GWRITE_COUNT=512 -GPAYLOAD=512 -GSTRESS=1 -GFAULT=1 -GWINDOW_GUARD=1 -GEP_PRECODE=0
 ```
 
+### 训练末期的软件禁用和热复位
+
+在 Configuration.Complete 写入控制位时，物理层还在交换最后几组 TS2。RP 在第一次进入 L0 后转入 Recovery，按软件要求进入 Disabled 或 Hot Reset。这次先处理软件命令，跳过控制器自行发起的升速。软件明确要求的 Retrain Link 和对端通过训练序列提出的变速继续按原规则处理。依据为 Base 5.0 §4.2.6.4.5、§4.2.6.5。
+
+- `MANAGE=14` 写入 Link Disable。按 §3.2.1，若数据链路仍在 DL_Inactive，物理 LinkUp 置位后也保持未启动。此时检查无本端流控包、无自动提速请求。两端进入 Disabled 后才清位。原先的 Gen5 ×16 逐代均衡用例会在禁用前多跑一次均衡。修正后第一次在 Gen1 进入 Disabled，重连时只在 Gen3、Gen4、Gen5 各运行一次。按每通道 32 位、Gen5 时钟 1 GHz 仿真，每方向各写入 96 KiB，检查两笔并发 4 KiB 读共 64 份完成包，再做降速、休眠和唤醒。
+- `MANAGE=15` 写入 Secondary Bus Reset。两端以初始速度进入 Hot Reset。主机清位后先重新检测。按 §4.2.6.11，设备从最后一对带热复位标志的 TS1 重新计时，2 ms 超时后进入 Detect。初始 PCLK 为 62.5 MHz 和 500 MHz 时，仿真分别测得 125,001 拍和 1,000,001 拍。重连后分别达到 Gen5 ×4 和 Gen4 ×1，完成枚举、双向写入和读回。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{G=5; N=2; W=32; REVERSE=1; POWER=0; MANAGE=14; POSTED_BYPASS=1}
+./sim/run.ps1 controller -Parameters @{G=5; N=4; W=32; REVERSE=1; POWER=0; MANAGE=15; RP_INVERT=3; EP_INVERT=9; STRESS=1; WRITE_COUNT=128}
+./sim/run.ps1 controller -Parameters @{G=4; N=1; W=16; FLOOR=500000; MANAGE=15; RP_INVERT=1; ALL_RATES=1; POWER=0; WRITE_COUNT=96}
+```
+
+以下参数用于本页的 Verilator 双端仿真命令。
+
+```sh
+-GN=16 -GG=5 -GW=32 -GMANAGE=14 -GEP_INVERT=38250 -GRP_INVERT=56899 -GREVERSE=1 -GPOWER=1 -GPOSTED_BYPASS=1 -GSTRESS=1 -GWRITE_COUNT=768 -GSEQUENTIAL=1 -GALL_RATES=1
+```
+
 ### 连续两次断链
 
 `MANAGE=13` 检查 RP 收到但主机应用尚未取走的写入。场景从两端各积压八笔单 DW 写开始，确认双方重试缓存排空后，通过 Link Disable 断开链路。EP 清空接收队列，RP 保留八笔。

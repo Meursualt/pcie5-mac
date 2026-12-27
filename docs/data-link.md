@@ -37,7 +37,7 @@ RP 的 Posted 队列有 `RX_DEPTH + 1` 个物理位置，通常只通告 `RX_DEP
 
 `tb_dl_priority` 在 Gen1 至 Gen5 的 ×16 接口送入带定界和 CRC 的流控帧。最后两个位置依次送入补齐初值的 InitFC1-Cpl 和带不同额度的 InitFC2-P，验证进入正常状态后仍采用初始 64 份 PH。×16、32 位 PIPE 下流控接收逻辑并行处理 8 个候选位置。在相同的 Yosys 通用逻辑结构比较中，v0.107.0 和 v0.108.0 均为 849 个单元，最长组合路径从 59 级降至 33 级。
 
-[逐包参考模型](../formal/flow.sv)按顺序处理 8 个位置，用 [Yosys 脚本](../formal/flow.ys)和 Bitwuzla 核对并行接收逻辑。允许任意进入状态、有效位和 32 位 DLLP 值。比较特性向量、结束协商的标志、FI2、三类额度的记录许可和有效内容、缩放错误。基础检查和归纳均通过。此性质针对一个时钟拍内的译码，计时与跨拍发包由上述功能测试检查。
+[逐包参考模型](../formal/flow.sv)按顺序处理 8 个位置，用 [Yosys 脚本](../formal/flow.ys)和 Bitwuzla 核对并行接收逻辑。允许任意进入状态、有效位和 32 位 DLLP 值。比较特性向量、结束协商的标志、FI2、三类额度的记录许可和有效内容、缩放错误。基础检查和归纳均通过。从 v0.152.0 起，模型还核对下一个时刻的状态。复位或物理断链时进入 DL_Inactive，软件禁用时保持在 DL_Inactive，允许启动后按特性交换使能选择 DL_Feature 或 DL_Init。已进入 DL_Active 时，软件置位 Link Disable 后继续工作，直到物理层撤销 LinkUp。计时与跨拍发包另由上述功能测试检查。
 
 ## 返回 L0 后的额度更新
 
@@ -215,8 +215,8 @@ Yosys 将首次发送时的 LCRC 替换为独立的任意 32 位值。这样重�
 New-Item -ItemType Directory -Path build -Force | Out-Null
 $checker = Join-Path (Split-Path -Parent (Get-Command yosys-smtbmc).Source) 'yosys-smtbmc-script.py'
 yosys -s formal/flow.ys
-python -B $checker -s bitwuzla --noprogress -t 1 build/flow.smt2
-python -B $checker -s bitwuzla --noprogress -i -t 1 build/flow.smt2
+python -B $checker -s bitwuzla --noprogress -t 2 build/flow.smt2
+python -B $checker -s bitwuzla --noprogress -i -t 2 build/flow.smt2
 yosys -s formal/replay.ys
 python -B $checker -s bitwuzla --noprogress -t 3 build/replay.smt2
 python -B $checker -s bitwuzla --noprogress -i -t 3 build/replay.smt2

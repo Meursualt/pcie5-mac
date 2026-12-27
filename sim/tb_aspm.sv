@@ -28,7 +28,7 @@ module tb_aspm #(parameter int G=5);
         .link_width(5'd16),.pclk_rate,.symbol_step(in_l0),.tx_take(take),.pause_req(1'b0),
         .block_offset(offset),.tx_data,.tx_k,.rx_valid(in_l0),.block_start(offset==0),
         .os_boundary(1'b0),.rx_error(1'b0),.rx_data(external_rx ? incoming : tx_data),
-        .rx_k(external_rx ? keys : tx_k),.feature_enable(1'b0),.extended_sync(1'b0),.dl_up,.dl_active,
+        .rx_k(external_rx ? keys : tx_k),.link_disable(1'b0),.feature_enable(1'b0),.extended_sync(1'b0),.dl_up,.dl_active,
         .tx_valid({completion,read_req,send_msg}),.tx_tlp({T'(cpl),T'(rd),T'(msg)}),
         .tx_dwords({11'd3,11'd3,11'd4}),.tx_ready,.rx_ready(3'd7),
         .pm_valid,.pm_type,.block_tlp,.ack_only,.aspm_reject,.rx_pm_l1,.rx_pm_l23,

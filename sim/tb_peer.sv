@@ -203,7 +203,7 @@ module tb_peer #(
             .gen,.mps,.link_width(5'd1),.pclk_rate(5'(gen)-5'd1),.tx_k,
             .symbol_step(rst_n),.tx_take(rst_n),.pause_req(1'b0),.block_offset(offset),.tx_data,
             .rx_valid(rst_n),.block_start(offset==0),.os_boundary(1'b0),.rx_error(1'b0),
-            .rx_data(stimulus[31:0]),.rx_k(stimulus[37:34]),.feature_enable(1'b1),.extended_sync,
+            .rx_data(stimulus[31:0]),.rx_k(stimulus[37:34]),.link_disable(1'b0),.feature_enable(1'b1),.extended_sync,
             .dl_up,.dl_active,.feature_valid,.remote_features,.tx_valid,.tx_ready,.tx_tlp,.tx_dwords,
             .rx_tlp_valid,.rx_ready,.rx_tlp,.rx_dwords,.pm_valid(1'b0),.pm_type(8'd0),
             .block_tlp(1'b0),.ack_only(1'b0),.aspm_reject(1'b0),.outstanding,.recovery_req,

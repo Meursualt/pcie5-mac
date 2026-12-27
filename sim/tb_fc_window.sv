@@ -14,7 +14,7 @@ module fc_window #(
     wire valid, dl_up, dl_active, scaled, fc_error;
     wire [31:0] packet;
     pcie_flow #(.MAX_PAYLOAD(PAYLOAD),.RX_DEPTH(DEPTH)) flow(
-        .clk,.rst_n,.link_up,.in_l0(link_up),.feature_enable(1'b1),.old_post,.posted_full,.extended_sync(1'b0),
+        .clk,.rst_n,.link_up,.in_l0(link_up),.link_disable(1'b0),.feature_enable(1'b1),.old_post,.posted_full,.extended_sync(1'b0),
         .pclk_rate(5'd4),.mps(3'($clog2(UNIT/8))),.dllp_valid,.dllp,.received_tlp(1'b0),
         .consume,.released,.costs,.returned,.grant,.credit_ok,.valid,.dl_up,.dl_active,
         .scaled,.fc_error,.packet);

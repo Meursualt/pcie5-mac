@@ -2,7 +2,7 @@
 // Track a balance per pool in single credits, adding changes in the
 // peer's raw advertisement. Multi-slot event selection is in flow.sv.
 module proof_credits (
-    input logic clk, rst_n, link_up, in_l0, feature_enable, grant, received_tlp,
+    input logic clk, rst_n, link_up, link_disable, in_l0, feature_enable, grant, received_tlp,
     input logic [2:0] mps, request,
     input logic [26:0] costs,
     input logic dllp_valid,

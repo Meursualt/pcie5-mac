@@ -1,6 +1,6 @@
 module tb_flow;
     import pcie_dl_pkg::*;
-    bit clk, rst_n, link_up, in_l0, grant, feature_enable=1, extended_sync;
+    bit clk, rst_n, link_up, link_disable, in_l0, grant, feature_enable=1, extended_sync;
     bit [4:0] pclk_rate;
     bit [2:0] consume, released, dllp_valid;
     bit [95:0] dllp;
@@ -33,7 +33,14 @@ module tb_flow;
     endtask
     initial begin
         repeat(2) @(negedge clk);
-        rst_n=1; link_up=1; in_l0=1;
+        rst_n=1; link_up=1; in_l0=1; link_disable=1;
+        for (int i=0;i<2;i++) begin
+            feature_enable=i;
+            update(32'h01008002);
+            update(32'h00104040);
+            if (valid || dl_up || feature_valid || |dut.seen) $fatal(1,"started while disabled");
+        end
+        link_disable=0;
         @(negedge clk);
         if (packet!==32'h01000002) $fatal(1,"feature vector");
         update(32'h01000002);
@@ -54,9 +61,11 @@ module tb_flow;
         costs={9'd256,9'd1,9'd4};
         #1;
         if (!dl_active || credit_ok!==7) $fatal(1,"initial limits %b",credit_ok);
-        consume=7;
+        // Until the PHY actually drops LinkUp an active link stays active.
+        link_disable=1; consume=7;
         repeat (4) @(negedge clk);
-        consume=0;
+        if (!dl_active) $fatal(1,"premature link loss");
+        link_disable=0; consume=0;
         if (credit_ok!==3'b100) $fatal(1,"scaled exhaustion %b",credit_ok);
         // A change of scale is invalid even before a good UpdateFC in
         // the same beat. Ignore the stale InitFC2 following both updates.
@@ -151,7 +160,7 @@ module tb_flow;
         in_l0=1; #1;
         advance(8'h90); advance(8'h80);
         if (valid) $fatal(1,"redundant return");
-        $display("PASS VC0: ordered discovery, adjacent FI1/FI2, finite and infinite pools, 30/120 us and Recovery");
+        $display("PASS VC0: Link Disable, ordered discovery, adjacent FI1/FI2, finite and infinite pools, 30/120 us and Recovery");
         $finish;
     end
 endmodule

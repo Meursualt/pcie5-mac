@@ -2,7 +2,7 @@
 // consumes only credits observed in transmitted VC0 DLLPs. The receiver
 // may stall at any time, including while the link is down.
 module proof_restart #(parameter int PAYLOAD=4096) (
-    input logic clk, rst_n, link_up, in_l0, feature_enable,
+    input logic clk, rst_n, link_up, link_disable, in_l0, feature_enable,
     input logic send_fc, drop_fc, send_write, take_write, dllp_valid,
     input logic [31:0] dllp,
     input logic [$clog2(PAYLOAD/4)-1:0] size_m1
@@ -33,7 +33,7 @@ module proof_restart #(parameter int PAYLOAD=4096) (
         .posted_cfg(1'b0),.rx_posted_cfg(),.valid(heads),.ready({2'b00,take_write}),
         .data(),.dwords(),.returned,.old_post,.posted_full,.overflow,.malformed_tlp());
     pcie_flow #(.RX_DEPTH(4),.MAX_PAYLOAD(PAYLOAD)) fc(
-        .clk,.rst_n,.link_up,.in_l0,.feature_enable,.extended_sync(1'b0),
+        .clk,.rst_n,.link_up,.link_disable,.in_l0,.feature_enable,.extended_sync(1'b0),
         .pclk_rate(5'd0),.mps(3'd0),.dllp_valid,.dllp,.received_tlp(accept),
         .old_post,.posted_full,.consume('0),.released({2'b0,pop}),.costs('0),.returned,
         .grant,.credit_ok(),.valid,.dl_up,.dl_active,.scaled(),.feature_valid(),

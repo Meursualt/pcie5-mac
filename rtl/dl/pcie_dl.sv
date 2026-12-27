@@ -15,7 +15,7 @@ module pcie_dl #(
     input  logic rx_valid, block_start, os_boundary, rx_error,
     input  logic [8*BYTES-1:0] rx_data,
     input  logic [BYTES-1:0] rx_k,
-    input  logic feature_enable, extended_sync,
+    input  logic link_disable, feature_enable, extended_sync,
     output logic dl_up, dl_active, scaled, feature_valid, received_dllp,
     output logic [22:0] remote_features,
     input  logic [2:0] tx_valid,
@@ -148,7 +148,7 @@ module pcie_dl #(
         .valid(rx_tlp_valid),
         .ready(rx_ready),.data(rx_tlp),.dwords(rx_dwords),.returned,.overflow,.malformed_tlp);
     pcie_flow #(.MAX_PAYLOAD(MAX_PAYLOAD),.RX_DEPTH(RX_DEPTH),.ND(ND)) flow(
-        .clk,.rst_n,.link_up,.in_l0,.feature_enable,.extended_sync,.pclk_rate,.mps,
+        .clk,.rst_n,.link_up,.link_disable,.in_l0,.feature_enable,.extended_sync,.pclk_rate,.mps,
         .old_post,.posted_full,.dllp_valid(dv),.dllp(dllps),.received_tlp(|tv),.consume(tx_ready),
         .released(rx_tlp_valid & rx_ready),.costs,.returned,.grant(fc_grant),
         .credit_ok,.valid(fc_valid),.dl_up,.dl_active,.scaled,.feature_valid,.remote_features,

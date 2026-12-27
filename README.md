@@ -100,8 +100,8 @@ yosys -s formal/balance.ys
 yosys-smtbmc -s bitwuzla -t 3 build/balance.smt2
 yosys-smtbmc -s bitwuzla -i -t 3 build/balance.smt2
 yosys -s formal/flow.ys
-yosys-smtbmc -s bitwuzla -t 1 build/flow.smt2
-yosys-smtbmc -s bitwuzla -i -t 1 build/flow.smt2
+yosys-smtbmc -s bitwuzla -t 2 build/flow.smt2
+yosys-smtbmc -s bitwuzla -i -t 2 build/flow.smt2
 yosys -s formal/credits.ys
 yosys-smtbmc -s bitwuzla -t 4 build/credits.smt2
 yosys-smtbmc -s bitwuzla -i -t 4 build/credits.smt2

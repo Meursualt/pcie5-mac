@@ -26,7 +26,7 @@ module tb_max_packet #(parameter bit ENABLE_DLF=1, parameter int N=4, G=5);
         .clk,.rst_n,.link_up(rst_n),.in_l0(running),.capture_data(running),.gen(G[2:0]),
         .mps(3'd5),.link_width(N[4:0]),.pclk_rate(RATE[4:0]),.symbol_step(running),.tx_take(running),
         .pause_req(1'b0),.block_offset(offset),.tx_data,.tx_k,.rx_valid,.block_start,
-        .os_boundary(1'b0),.rx_error(1'b0),.rx_data,.rx_k,.feature_enable(ENABLE_DLF),
+        .os_boundary(1'b0),.rx_error(1'b0),.rx_data,.rx_k,.link_disable(1'b0),.feature_enable(ENABLE_DLF),
         .extended_sync(1'b0),.dl_active,.scaled,.tx_valid,.tx_ready,
         .tx_tlp({{2*T{1'b0}},submitted}),.tx_dwords(33'd1028),.rx_tlp_valid,.rx_tlp,.rx_dwords,
         .rx_ready,.aspm_reject(1'b0),.pm_valid(1'b0),.pm_type(8'd0),.block_tlp(1'b0),.ack_only(1'b0),

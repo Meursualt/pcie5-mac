@@ -40,7 +40,7 @@ module tb_rx_limits;
         .pause_req(1'b0),.block_offset(offset),.tx_data,.tx_k,.rx_valid(rst_n),
         .block_start(offset==0),.os_boundary(1'b0),.rx_error(1'b0),
         .rx_data(external_tx ? rx_data : tx_data),.rx_k(external_tx ? rx_k : tx_k),
-        .feature_enable(1'b0),.extended_sync(1'b0),.dl_up,.dl_active,
+        .link_disable(1'b0),.feature_enable(1'b0),.extended_sync(1'b0),.dl_up,.dl_active,
         .tx_valid(3'b0),.tx_tlp({3*T{1'b0}}),.tx_dwords(33'd0),
         .rx_tlp_valid,.rx_tlp,.rx_dwords,.rx_ready,.aspm_reject(1'b0),.pm_valid(1'b0),.pm_type(8'd0),
         .block_tlp(1'b0),.ack_only(1'b0),.recovery_req,.bad_tlp,.malformed_tlp);

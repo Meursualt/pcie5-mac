@@ -1,7 +1,7 @@
 // Compare the x16 parallel decoder with a serial receiver for any
 // entering state, any set of valid slots and all 32-bit DLLP contents.
 module proof_flow (
-    input logic clk, rst_n, link_up, in_l0, feature_enable, grant, received_tlp,
+    input logic clk, rst_n, link_up, link_disable, in_l0, feature_enable, grant, received_tlp,
     input logic [7:0] dllp_valid,
     input logic [255:0] dllp
 );
@@ -9,6 +9,17 @@ module proof_flow (
     pcie_flow #(.ND(8)) dut(.*,.old_post(1'b0),.posted_full(1'b0),.extended_sync(1'b0),.pclk_rate(5'd0),.mps(3'd0),
         .consume(3'd0),.released(3'd0),.costs(27'd0),.returned(27'd0),
         .credit_ok(),.valid(),.dl_active(),.feature_valid(),.have_fc(),.remote_features(),.packet());
+
+    // Check both ends of the state machine across the clock edge.
+    logic check_state=0;
+    logic [2:0] expected;
+    always_ff @(posedge clk) begin
+        check_state<=!rst_n || !link_up || dut.state==0 || dut.state==4;
+        if (!rst_n || !link_up) expected<=0;
+        else if (dut.state==4) expected<=4;
+        else expected<=link_disable ? 0 : feature_enable ? 1 : 2;
+    end
+    always_comb if (check_state) assert(dut.state==expected);
 
     always_comb begin : serial
         logic [31:0] p, limit[0:2];

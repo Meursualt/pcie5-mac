@@ -694,6 +694,11 @@ module tb_controller #(
         if (bdf[1]!==cfg_target || bar0[1]!==BASE) $fatal(1,"host BDF or BAR assignment");
     endtask
 
+    int last_reset_pair;
+    always @(posedge clk)
+        if (MANAGE==15 && state[1]==HOT_RESET && port[1].dut.phy.training.reset_pair)
+            last_reset_pair<=cycles;
+
     task automatic start_ports;
         stage=0;
         repeat(4) @(negedge clk);
@@ -704,10 +709,49 @@ module tb_controller #(
         if (BOOT_SPEED!=0) csr(12'h090,BOOT_SPEED);
         if (SEQUENTIAL) csr(12'h1a8,1);
         if (EQ_CHANGE) csr(12'h124,2);
+        if (MANAGE==14 || MANAGE==15) begin
+            // The software write precedes physical LinkUp by a few TS2s.
+            wait(state[0]==CFG_COMPLETE); @(negedge clk);
+            if (MANAGE==14) csr(12'h070,16);
+            else csr(12'h03c,32'h00400000);
+            wait(link[0]); @(negedge clk);
+            while (link[0]) begin
+                if (MANAGE==14 && (port[0].dut.dl.flow.state!==0 || port[0].dut.dl.flow.valid || port[0].dut.dl_up))
+                    $fatal(1,"DL started with Link Disable set");
+                if (gen[0]!=1 || gen[1]!=1 || port[0].dut.phy.rates[7])
+                    $fatal(1,"autonomous speed change before disable or reset");
+                @(negedge clk);
+            end
+            if (MANAGE==14) begin
+                wait(state[0]==DISABLED && state[1]==DISABLED && &tx_idle[0] && &tx_idle[1]);
+                repeat(16) @(negedge clk);
+                csr(12'h070,0);
+                wait(state[0]==DET_QUIET);
+            end else begin
+                int delay, minimum;
+                wait(state[0]==HOT_RESET && state[1]==HOT_RESET);
+                repeat(80) @(negedge clk);
+                if (|link || port[0].dut.dl_up || port[1].dut.dl_up)
+                    $fatal(1,"link active in Hot Reset");
+                csr(12'h03c,0);
+                // The RP may be polling before the EP's 2 ms timer expires.
+                wait(state[0]==DET_QUIET);
+                wait(state[1]==DET_QUIET); @(negedge clk);
+                delay=cycles-1-last_reset_pair;
+                minimum=125000<<port[1].pclk_rate;
+                if (!last_reset_pair || delay<minimum || delay>minimum*3/2)
+                    $fatal(1,"hot reset delay %0d clocks, minimum %0d",delay,minimum);
+                $display("PASS hot reset: %0d clocks from the last TS1 pair",delay);
+            end
+            wake=1;
+            repeat(12) @(negedge clk); wake=0;
+        end
         wait (&dl && &l0 && gen[0]==COMMON && gen[1]==COMMON);
         @(negedge clk);
         host_delay(100,L0);
         if (width[0]!==CONNECTED || width[1]!==CONNECTED) $fatal(1,"width");
+        if (MANAGE==14) $display("PASS late Link Disable: DL stayed inactive until restart, Gen%0d x%0d",COMMON,CONNECTED);
+        if (MANAGE==15) $display("PASS hot reset before autonomous EQ, Gen%0d x%0d after restart",COMMON,CONNECTED);
         csr_addr=12'h070; #1;
         if (COMMON!=2 && csr_rdata[0][31:30]!=0) $fatal(1,"bandwidth event during initialization");
         @(negedge clk);
@@ -1549,7 +1593,8 @@ module tb_controller #(
         cycles<=cycles+1;
         if (cycles>1800000*SCALE+REDETECT+host_cycles+rate_recovery_cycles || cycles-last_progress>
             (stage==19 ? (1520000<<port[0].pclk_rate) :
-             state[1]==HOT_RESET ? (140000<<port[1].pclk_rate) :
+             // Leave room for the +50% Hot Reset timeout and the TS1 exchange.
+             state[1]==HOT_RESET ? (190000<<port[1].pclk_rate) :
             (state[0]==DET_WAIT || state[1]==DET_WAIT || state[0]==DET_QUIET || state[1]==DET_QUIET ?
              760000 : 18000)*SCALE))
             $fatal(1,"stage=%0d, states=%0d/%0d Gen=%0d/%0d FC=%0d/%0d PM=%0d/%0d TLP valid=%b/%b outstanding=%b/%b",

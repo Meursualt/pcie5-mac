@@ -23,7 +23,7 @@ module tb_dl_priority #(parameter int G=5);
         .gen(G[2:0]),.mps(3'd0),.link_width(5'd16),.pclk_rate(5'(G-1)),
         .symbol_step(rst_n),.tx_take(rst_n),.pause_req(1'b0),.block_offset(offset),
         .rx_valid(rst_n),.block_start(offset==0),.os_boundary(1'b0),.rx_error(1'b0),
-        .rx_data,.rx_k,.feature_enable(1'b1),.extended_sync(1'b0),.dl_active,
+        .rx_data,.rx_k,.link_disable(1'b0),.feature_enable(1'b1),.extended_sync(1'b0),.dl_active,
         .tx_valid(3'd0),.tx_tlp({3*T{1'b0}}),.tx_dwords(33'd0),
         .rx_tlp_valid,.rx_ready(3'b111),.aspm_reject(1'b0),.pm_valid(request),.block_tlp(request),
         .ack_only(responding),.pm_type,.bad_tlp,.bad_dllp,.framing_error,.overflow,.malformed_tlp,

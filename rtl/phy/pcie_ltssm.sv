@@ -380,7 +380,10 @@ module pcie_ltssm #(
     // upstream component waits for the first downstream DLLP (4.2.3).
     wire initial_eq=initial_speed && !retry_blocked && capped>=3 && gen!=capped;
     assign hold_dllp=ROOT_PORT ? initial_eq : initial_speed && best_gen>=3;
-    wire role_speed=ROOT_PORT && !retry_blocked && !rate_limited && (dl_active || initial_eq) &&
+    wire local_direct=ROOT_PORT && (hot_reset || link_disable);
+    // Skip autonomous speed changes on the way to Disabled or Hot Reset.
+    wire role_speed=ROOT_PORT && !local_direct && !retry_blocked && !rate_limited &&
+                    (dl_active || initial_eq) &&
                     capped!=gen && best_gen>1 && (initial_speed || directed_steps || !auto_speed_disable);
     assign preset_exchange=speed_change && proposed_gen>=3 &&
         (!eq_done[proposed_gen-3] || pending_redo);
@@ -474,7 +477,6 @@ module pcie_ltssm #(
     wire ts2_sent=finished && sent==OS_TS2;
     wire config_complete=all_trained && tx_after_rx && post_count>=15;
     wire can_try_idle=!legacy && idle_retries!=8'hff;
-    wire local_direct=ROOT_PORT && (hot_reset || link_disable);
     wire loop_from_config=state==CFG_WIDTH_START &&
         (next==LB_EIOS || next==LB_ENTRY || next==EQ0 || next==EQ1);
     // A bad Phase 2 result is reported once on the following RC_CONFIG.

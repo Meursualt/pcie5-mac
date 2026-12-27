@@ -3,7 +3,7 @@
 module pcie_flow #(
     parameter int MAX_PAYLOAD=128, RX_DEPTH=8, ND=1
 ) (
-    input  logic clk, rst_n, link_up, in_l0, feature_enable, extended_sync,
+    input  logic clk, rst_n, link_up, link_disable, in_l0, feature_enable, extended_sync,
     input  logic [4:0] pclk_rate,
     input  logic [2:0] mps,
     input  logic [ND-1:0] dllp_valid,
@@ -35,7 +35,6 @@ module pcie_flow #(
     wire set_sent=sent_set || (grant && cls==COMPLETION);
     assign dl_active=state==ACTIVE && link_up;
     assign dl_up=(state==SECOND || state==ACTIVE) && link_up;
-    // Software's feature enable is sampled only when leaving DL_Inactive.
     wire link_scaled=feature_valid && remote_features[0];
     wire [2:0] peer_scaled;
     // InitFC advertises link support. UpdateFC additionally requires
@@ -196,7 +195,8 @@ module pcie_flow #(
                 end
             end
             case (state)
-                DOWN: state<=feature_enable ? DISCOVER : FIRST;
+                // Link Disable only gates departure from DL_Inactive (3.2.1).
+                DOWN: if (!link_disable) state<=feature_enable ? DISCOVER : FIRST;
                 DISCOVER: if (finish_feature) state<=FIRST;
                 FIRST: if (&(seen | init) && set_sent) begin
                     state<=SECOND; sent_set<=0; cls<=0;

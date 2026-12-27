@@ -18,7 +18,7 @@ module tb_burst;
         .gen(3'd5),.mps(3'd0),.link_width(5'd16),.pclk_rate(5'd4),
         .symbol_step(rst_n),.tx_take(rst_n),.pause_req(1'b0),.block_offset(offset),
         .rx_valid(rst_n),.block_start(offset==0),.os_boundary(1'b0),.rx_error(1'b0),
-        .rx_data,.rx_k(64'b0),.feature_enable(1'b0),.extended_sync(1'b0),.dl_active,
+        .rx_data,.rx_k(64'b0),.link_disable(1'b0),.feature_enable(1'b0),.extended_sync(1'b0),.dl_active,
         .tx_valid(3'd0),.tx_tlp({3*T{1'b0}}),.tx_dwords(33'd0),
         .rx_tlp_valid,.rx_tlp,.rx_ready,.aspm_reject(1'b0),.pm_valid(1'b0),.block_tlp(1'b0),
         .ack_only(1'b0),.pm_type(8'd0),.bad_tlp,.bad_dllp,.framing_error,.overflow,.malformed_tlp);

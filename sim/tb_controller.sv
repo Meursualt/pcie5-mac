@@ -32,6 +32,7 @@ module tb_controller #(
     localparam logic [63:0] BASE=64'h1_90000000;
     bit clk, rst_n, wake, turn_off, csr_write, irq, restore_link;
     bit stopped;
+    bit [2:0] expected_swing[2];
     localparam int RP_ZERO=LANE_LOSS ? CONNECTED/2 : 0;
     localparam int EP_ZERO=REVERSE ? PINS-1-RP_ZERO : RP_ZERO;
     bit [RP_LANES-1:0] rp_activity;
@@ -245,6 +246,29 @@ module tb_controller #(
             pipe_sideband #(.REJECT_EVALS(FAILS)) bus(
                 .clk,.rst_n,.link_up(link[p]),.gen(gen[p]),.m2p(m2p[j*8+:8]),
                 .p2m(p2m[j*8+:8]),.polarity);
+            if (MANAGE==7) begin : output_swing
+                int elapsed;
+                bit [2:0] applied;
+                // Of the 192 ns in Base 5.0, PIPE 8.7 allows the PHY
+                // 128 ns. Observe the committed value on every lane.
+                wire [2:0] target=expected_swing[p];
+                always @(posedge clk) if (stage==25 || stage==6) begin
+                    if (state[p]==RC_LOCK && dut.drive_margin!==target)
+                        $fatal(1,"p%0d wrong TxMargin entering RcvrLock",p);
+                    if (bus.phase==2 && bus.addr==12'h408) begin
+                        if (!bus.commit || m2p[8*j+:8]!==8'(target) ||
+                            (!elapsed && state[p]!=RC_LOCK))
+                            $fatal(1,"p%0d lane%0d TxMargin commit",p,j);
+                        applied<=m2p[8*j+:3];
+                        if (j==0) $display("TxMargin p%0d Gen%0d code %0d in %0d clocks",
+                            p,gen[p],target,elapsed+1);
+                        elapsed<=0;
+                    end else if (elapsed || (state[p]==RC_LOCK && applied!=target)) begin
+                        if (elapsed+1>=(4<<pclk_rate)) $fatal(1,"TxMargin missed 64 ns");
+                        elapsed<=elapsed+1;
+                    end
+                end
+            end
             if (RETRY_EQ && LOCAL_PRESENT[j]) begin : tuning
                 int epoch;
                 bit [3:0] trial;
@@ -875,7 +899,26 @@ module tb_controller #(
             issue(1,MRD,64'h42001000,32,0); receive_data(1,32,1,pattern[1023:0]);
             $display("PASS unidirectional lane loss: DL retained, Gen%0d x%0d, data preserved",gen[0],width[0]);
         end
-        if (MANAGE==5 || MANAGE==6) begin
+        if (MANAGE==7) begin
+            stage=25; expected_swing[0]=1; expected_swing[1]=3;
+            cfg(1,12'h090,32'h180 | COMMON);
+            csr(12'h090,32'ha1);
+            repeat(6) @(negedge clk);
+            if (port[0].dut.drive_margin || port[1].dut.drive_margin) $fatal(1,"TxMargin changed in L0");
+            csr(12'h070,32);
+            wait(state[0]==RC_CONFIG); @(negedge clk);
+            // The second RcvrLock inside this same Recovery is not a
+            // new sampling point, even if the link has changed speed.
+            csr(12'h090,32'h121);
+            wait(&l0 && gen[0]==1 && gen[1]==1); @(negedge clk);
+            if (port[0].dut.drive_margin!=1) $fatal(1,"TxMargin resampled on speed change");
+            expected_swing[0]=2; expected_swing[1]=4;
+            cfg(1,12'h090,32'h201);
+            csr(12'h070,32);
+            wait(!l0[0]); wait(&l0); @(negedge clk);
+            cfg(0,12'h010,BASE[31:0] | 12);
+            $display("PASS TxMargin: deferred update, speed change and next retrain");
+        end else if (MANAGE==5 || MANAGE==6) begin
             stage=18;
             if (MANAGE==6) begin
                 csr(12'h054,32'hfee01000); csr(12'h058,1);
@@ -1005,6 +1048,11 @@ module tb_controller #(
             if (!(&dl) || !d3[1] || power[0]!=2 || power[1]!=2) $fatal(1,"L1 power");
             if (!PM_RESTART) host_delay(10,L1_IDLE);
             stage=6;
+            if (MANAGE==7) begin
+                expected_swing[0]=3;
+                csr(12'h090,32'h1a1);
+                if (state[0]!=L1_IDLE || port[0].dut.drive_margin!=2) $fatal(1,"early L1 update");
+            end
             cfg(0,12'h044,11);
             wait(state[0]==L1_IDLE && state[1]==L1_IDLE);
             repeat(75) @(negedge clk);

@@ -4,6 +4,7 @@
 
 | 版本 | 已交付功能 | 对应的模块功能测试或说明 |
 | --- | --- | --- |
+| v0.119.0 | 同一次 Recovery 内切速后保持发送电压设置，下一次从 L0 或 L1 进入时重新采样，并逐通道核对 PIPE 提交时限 | [tb_controller](sim/tb_controller.sv)、[电压设置](docs/phy.md#发送电压设置) |
 | v0.118.0 | 逐通道检查直升 Gen5 所需的连续八组 TS2，区分最后七组和八组支持声明，并单独记录最新增强控制字段 | [独立对端](sim/peer.py)、[功能测试说明](docs/peer.md#直升-gen5-的协商) |
 | v0.117.0 | 端点的热复位计时器只由对应通道新收到的匹配 TS1 对重启，避免其他通道的训练把旧请求延长 | [tb_lane_numbers](sim/tb_lane_numbers.sv)、[tb_controller](sim/tb_controller.sv) |
 | v0.116.0 | EP 在 L2 用逻辑通道 0 发出 Beacon，等主机响应并停止 Beacon 后离开 P2，验证重新枚举和双向读写 | [tb_controller](sim/tb_controller.sv)、[独立对端](sim/peer.py)、[接入说明](docs/integration.md#设备端发起唤醒) |

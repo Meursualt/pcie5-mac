@@ -510,7 +510,10 @@ module pcie_ltssm #(
         if (!rst_n || state!=POLL_COMPLIANCE) leave_test<=0;
         else if (test_exit) leave_test<=1;
         if (!rst_n || next==POLL_ACTIVE) drive_margin<=0;
-        else if (test_entry || (state!=RC_LOCK && next==RC_LOCK)) drive_margin<=tx_margin;
+        // Base 5.0 4.2.6.4.1. Keep the sampled value across internal
+        // visits to RcvrLock, including the one after changing speed.
+        else if (test_entry || (next==RC_LOCK && (state==RC_EXIT || state==L1_IDLE || state==PM_WAIT)))
+            drive_margin<=tx_margin;
         if (!rst_n || in_l0) begin
             for (int i=0;i<LANES;i++) begin
                 previous_seed[i*3+:3]<=rst_n && active[i] ? seed_index[i*3+:3] : 3'(i);

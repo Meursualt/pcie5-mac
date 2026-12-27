@@ -108,6 +108,30 @@ python -B $checker -s bitwuzla --noprogress -i -t 6 build/completer.smt2
 python -B $checker -s bitwuzla --noprogress -c -t 10 build/completer.smt2
 ```
 
+## 逐通道配置寄存器
+
+通道号从 0 开始，按最大支持宽度编排。低编号通道占用低位，最后一个寄存器中空余的位读回 0。读配置时先按整张表选择一个 DWORD，省去每条通道依次比较地址的逻辑。
+
+| 表 | 首地址 | 每条通道 | 可见条件 |
+| --- | --- | --- | --- |
+| Gen3 均衡预设和接收提示 | 12Ch | 16 位 | `MAX_GEN` 至少为 3 |
+| Gen4 均衡预设 | 180h | 8 位 | `MAX_GEN` 至少为 4 |
+| Gen5 均衡预设 | 1C0h | 8 位 | `MAX_GEN` 为 5 |
+| 裕量控制和状态 | 1E8h | 低 16 位控制，高 16 位状态 | `MAX_GEN` 至少为 4 |
+
+按 Base 5.0 表 7-58、7-69、7-78、7-81 至 7-83，[配置空间证明](../formal/config.sv)逐项比较两种端口角色、五个代际上限和五种宽度的 50 个实例。地址、通道预设、裕量状态、写入值和字节使能都可独立变化。模型在首拍复位，分别记录每条通道的低字节和高字节。数据链路有效且当前为 Gen4 或 Gen5 时才接收裕量命令。第 7 位保持 0。复位、热复位或 `dl_active` 变为 0 后，控制字恢复到 `9C38h`。
+
+基础检查、时序归纳和覆盖检查均已通过。两个覆盖场景分别在 EP 和 RP 的第 15 号通道先写低字节、再写高字节，随后从 224h 读回 `A512h`。在仓库根目录运行以下命令。
+
+```sh
+yosys -s formal/config.ys
+yosys-smtbmc -s bitwuzla -t 3 build/config.smt2
+yosys-smtbmc -s bitwuzla -i -t 3 build/config.smt2
+yosys-smtbmc -s bitwuzla -c -t 6 build/config.smt2
+```
+
+单独对 Gen5 ×16 的配置模块做 Yosys 通用综合。在相同的 `read_slang`、`proc`、`flatten`、`opt`、`memory -nomap` 和 `opt` 流程下，EP 的最长组合路径从 67 级降到 13 级，RP 从 67 级降到 15 级。通用逻辑单元分别从 378 降到 311、从 513 降到 443。这里只比较模块内的组合逻辑结构。
+
 ## 配置头的 Cache Line Size
 
 按 Base 5.0 §7.5.1.1.7，两种角色的偏移 `0Ch` 都保留软件写入的 8 位值，初始为零。它用于兼容传统软件，传输仍按 MPS、MRRS 和完成边界分段。相邻的 Latency Timer 与 BIST 保持零，Header Type 在 EP 上为 0，在 RP 上为 1。

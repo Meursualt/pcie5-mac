@@ -134,6 +134,18 @@ module pcie_config #(
         if (!rst_n || hot_reset || !msi_enable) previous_causes<=0;
         else previous_causes<=causes & ~{clear_request | clear_eq,clear_bandwidth,clear_change,clear_pme};
 
+    // Lay out the four per-lane tables in wire order. Short last
+    // register words are zero-extended by the 32-bit read.
+    wire [LANES*16-1:0] entry3;
+    wire [LANES*8-1:0] entry4, entry5;
+    wire [LANES*32-1:0] margin;
+    for (genvar i=0;i<LANES;i++) begin : lane
+        assign entry3[16*i+:16]={1'b0,trained_presets[15*i+12+:3],
+            ROOT_PORT ? 4'd4 : trained_presets[15*i+:4],ROOT_PORT ? 8'h04 : 8'h00};
+        assign entry4[8*i+:8]=ROOT_PORT ? 8'h44 : {trained_presets[15*i+4+:4],4'b0};
+        assign entry5[8*i+:8]=ROOT_PORT ? 8'h44 : {trained_presets[15*i+8+:4],4'b0};
+        assign margin[32*i+:32]={margin_status[16*i+:16],margin_control[16*i+:16]};
+    end
     always @* begin
         rdata=0;
         case (offset)
@@ -198,17 +210,12 @@ module pcie_config #(
             12'h1e0: if (MAX_GEN>=4) rdata=32'h00010027;
             12'h1e4: if (MAX_GEN>=4) rdata={15'b0,dl_active && gen>=4,16'b0};
             default: begin
-                for (int i=0;i<LANES;i++) begin
-                    if (MAX_GEN>=3 && offset==12'h12c+12'(4*(i/2)))
-                        rdata[(i%2)*16+:16]={1'b0,trained_presets[15*i+12+:3],
-                            ROOT_PORT ? 4'd4 : trained_presets[15*i+:4],ROOT_PORT ? 8'h04 : 8'h00};
-                    if (MAX_GEN>=4 && offset==12'h180+12'(4*(i/4)))
-                        rdata[(i%4)*8+:8]=ROOT_PORT ? 8'h44 : {trained_presets[15*i+4+:4],4'b0};
-                    if (MAX_GEN>=5 && offset==12'h1c0+12'(4*(i/4)))
-                        rdata[(i%4)*8+:8]=ROOT_PORT ? 8'h44 : {trained_presets[15*i+8+:4],4'b0};
-                    if (MAX_GEN>=4 && offset==12'h1e8+12'(4*i))
-                        rdata={margin_status[i*16+:16],margin_control[i*16+:16]};
-                end
+                if (MAX_GEN>=3 && offset>=12'h12c && offset<12'h14c)
+                    rdata=32'(entry3>>(8*(offset-12'h12c)));
+                if (MAX_GEN>=4 && offset[11:4]==8'h18) rdata=32'(entry4>>(32*offset[3:2]));
+                if (MAX_GEN>=5 && offset[11:4]==8'h1c) rdata=32'(entry5>>(32*offset[3:2]));
+                if (MAX_GEN>=4 && offset>=12'h1e8 && offset<12'h228)
+                    rdata=32'(margin>>(8*(offset-12'h1e8)));
             end
         endcase
     end

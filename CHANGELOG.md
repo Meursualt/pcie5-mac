@@ -4,6 +4,7 @@
 
 | 版本 | 已交付功能 | 对应的模块功能测试或说明 |
 | --- | --- | --- |
+| v0.85.0 | 用逐包对照模型证明四个并行输入的接收顺序、满队列处理与任意槽数据保持 | [queues.sv](formal/queues.sv)、[queues.ys](formal/queues.ys) |
 | v0.84.0 | 修正 v0.34.0 的过度过滤。VC0 接收合法 TC0 至 TC7 内存请求，保留 TC 和扩展 Tag，按消息码检查 TC0 约束 | [tb_traffic](sim/tb_traffic.sv)、[tb_rx_limits](sim/tb_rx_limits.sv)、[tb_tl](sim/tb_tl.sv)、[peer](sim/peer.py) |
 | v0.83.0 | 双端模型保留主机枚举与 D3hot 的完整等待时间，按每代实际 PCLK 计数，核对复位、低功耗和唤醒 | [tb_controller](sim/tb_controller.sv)、[接入说明](docs/integration.md) |
 | v0.82.0 | 跨训练状态检查连续 TS2，保留最近完成的 Retimer 检测结果，在重新协商和广播裕量命令中核对状态 | [tb_controller](sim/tb_controller.sv)、[peer](sim/peer.py) |

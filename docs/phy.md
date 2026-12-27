@@ -242,6 +242,17 @@ v0.80.0 的编号测试对 ×1、×2、×4、×8、×16 分别覆盖了 1、3、
 ./sim/run.ps1 rewidth -Parameters @{G=5}
 ```
 
+## 热复位计时
+
+依据 Base 5.0 §4.2.6.11，EP 接收同一条已分配通道上编号匹配、连续置位 Hot Reset 的两组 TS1 后，重启 2 ms 计时器。后续每一对都可重新计时。SKP 会保留上一组训练信息，计时器只采纳该通道本次收到的 TS1。其他通道收到的普通 TS1 对计时没有影响。
+
+`tb_lane_numbers` 在反接 ×2 链路上经过训练和 Recovery 后进入热复位。先持续发出复位请求超过 2 ms，再让该通道改发 SKP，另一条通道继续传输普通 TS1。在 62.5 MHz 下检查最后一对有效请求之后的 125,000 拍和返回 Detect 的时刻。双端测试另经 Gen4、降速、热复位、禁用、重新枚举和 Beacon 唤醒后验证双向传输。
+
+```powershell
+./sim/run.ps1 lane_numbers -Parameters @{N=2; ROOT=0; RESET_GAPS=1}
+./sim/run.ps1 controller -Parameters @{N=2; G=4; W=32; MANAGE=2; REVERSE=1; REMOTE_WAKE=1; RP_INVERT=1; EP_INVERT=2; WRITE_COUNT=128}
+```
+
 ## 接收静默与切速回退
 
 按 Base 5.0 表 4-16 和 §4.2.6.4–5，L0 采用 SKP 检测。任一已配置通道上的标准或 Control SKP 都重新开始计时。若连续 128 μs 未见 SKP，端口请求结束当前数据流并进入 Recovery。该超时本身无需报错。锁定丢失和解码错误有各自的触发路径，可以更早发起恢复。

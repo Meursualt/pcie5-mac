@@ -1,10 +1,11 @@
 // Drive the LTSSM from Detect through L0. All lanes detect a partner,
 // but only selected lanes receive usable TS1s during numbering.
-module tb_lane_numbers #(parameter int N=8, parameter bit ROOT=0);
+module tb_lane_numbers #(parameter int N=8, parameter bit ROOT=0, RESET_GAPS=0);
     import pcie_pkg::*;
     localparam logic [7:0] LINK=ROOT ? 8'd3 : 8'd53;
     localparam logic [N-1:0] ALL='1;
     bit clk, rst_n;
+    bit [N-1:0] reset_request, skip;
     bit [N-1:0] seen, second, unlinked, unnumbered, foreign_id;
     bit [8*N-1:0] numbers;
     bit [3:0] copies;
@@ -25,9 +26,9 @@ module tb_lane_numbers #(parameter int N=8, parameter bit ROOT=0);
     always #5 clk=!clk;
     always @(posedge clk) beat<=!tx_enable || finished ? 0 : beat+1'b1;
     for (genvar i=0;i<N;i++) begin : partner
-        assign last_ts[80*i+:80]={40'd0,8'd2,8'd32,numbers[8*i+:8],LINK+8'(foreign_id[i]),COM};
+        assign last_ts[80*i+:80]={39'd0,reset_request[i],8'd2,8'd32,numbers[8*i+:8],LINK+8'(foreign_id[i]),COM};
         assign run[4*i+:4]=polling ? 8 : seen[i] ? copies : 0;
-        assign os_kind[4*i+:4]=ts2[i] ? OS_TS2 : OS_TS1;
+        assign os_kind[4*i+:4]=skip[i] ? OS_SKP : ts2[i] ? OS_TS2 : OS_TS1;
     end
     pcie_ltssm #(.LANES(N),.MAX_GEN(1),.ROOT_PORT(ROOT),.LINK_NUMBER(3)) dut(
         .clk,.rst_n,.enable(1'b1),.target_speed(3'd1),.retrain(1'b0),.link_disable(1'b0),
@@ -163,7 +164,31 @@ module tb_lane_numbers #(parameter int N=8, parameter bit ROOT=0);
         expect_state(DET_QUIET);
     endtask
 
+    // The watcher preserves the TS1 pair across SKP. Other lanes
+    // still carry training sets, but none of them requests a reset.
+    task automatic hot_reset_gap;
+        negotiate(ALL,N>1);
+        seen=ALL; second=0; copies=8;
+        expect_state(RC_CONFIG);
+        second=ALL; expect_state(RC_IDLE);
+        second=0; copies=2; reset_request=N'(1)<<(N-1);
+        expect_state(HOT_RESET);
+        if (link_up) $fatal(1,"Endpoint LinkUp during Hot Reset");
+        // Keep renewing beyond the 2 ms timeout. Then substitute SKP
+        // only on the reset Lane, retaining its most recent TS1 and run.
+        repeat(125016) @(negedge clk);
+        if (state!=HOT_RESET) $fatal(1,"ignored fresh Hot Reset pairs");
+        skip=reset_request;
+        @(negedge clk); // watcher presents the last pair
+        repeat(125000) @(negedge clk);
+        if (state!=HOT_RESET) $fatal(1,"Hot Reset ended before 2 ms");
+        @(negedge clk);
+        if (state!=DET_QUIET) $fatal(1,"retained TS1 extended Hot Reset");
+        $display("PASS Hot Reset x%0d: 2 ms from final matching TS1 pair across SKP",N);
+    endtask
+
     initial begin
+        if (RESET_GAPS) begin hot_reset_gap(); $finish; end
         for (int pattern=1;pattern<(1<<N);pattern++) begin
             negotiate(N'(pattern),0);
             if (!ROOT) negotiate(N'(pattern),1);

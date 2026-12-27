@@ -193,7 +193,9 @@ module pcie_ltssm #(
             eq5[i]=t[53:52]==1;
             disable_link[i]=loop_ts[i] && t[41];
             reset_link[i]=loop_ts[i] && t[40];
-            hot_pair[i]=reset_link[i] && agree;
+            // A retained TS1 pair can outlive its last reception across
+            // SKP. Only a fresh TS1 on this Lane renews the 2 ms timer.
+            hot_pair[i]=new_ts1[i] && reset_link[i] && agree;
             configure[i]=ts1 && (state==RC_CONFIG ?
                 (all_eight && !agree && (!change || (gen==1 && (!high_rate || t[37:34]==0)))) :
                 (n>=2 && lane_pad[i]));
@@ -856,7 +858,7 @@ module pcie_ltssm #(
                     quiet<=quiet_next;
                 prescale<=elapsed[5:0];
                 if (elapsed[6] && !(&ticks)) ticks<=ticks+1'b1;
-                if (state==HOT_RESET && !ROOT_PORT && reset_pair && got_train) begin
+                if (state==HOT_RESET && !ROOT_PORT && reset_pair) begin
                     prescale<=0; ticks<=0;
                 end
                 // A trailing TS2 after an abort is not the first Gen2 EIOS.

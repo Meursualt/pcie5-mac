@@ -78,7 +78,10 @@ module pcie_rx_framer #(
         logic slot, in_body, end_header, advance, is_stp, is_sdp;
         logic [12:0] next_limit;
         logic [3:0] keys, bad_bytes;
-        logic [STEPS-1:0] available;
+        logic [STEPS-1:0] available, accepted_eds;
+        bit [STEPS-1:0] eds;
+        bit push_dllp, push_tlp, open_tlp;
+        logic [STEPS:0] invalid;
         logic [2:0] legacy_mode, block_mode;
         logic [12:0] byte_bias, before_slot, body_bytes, boundary;
         logic [8:0] block_bytes;
@@ -86,8 +89,8 @@ module pcie_rx_framer #(
         int t, f, pos, index, last, bad_pos;
         d=q;
         done=0; cancelled=0; numbers=0; sizes=0;
-        starts=0; ends={(NT+1){beat_bytes[P-1:0]}}; seeds=0;
-        dl_done=0; dl_pos=0; malformed=q.mode==DISCARD; ended=0; interrupted=0;
+        starts=0; ends=0; seeds=0;
+        dl_done=0; dl_pos=0; malformed=q.mode==DISCARD; interrupted=0;
         t=0; f=0; faults=0;
         legacy_mode=q.mode; block_mode=q.mode;
         byte_bias=q.count; boundary=q.mode==TOKEN ? 0 : q.count;
@@ -96,6 +99,7 @@ module pcie_rx_framer #(
         if (!legacy && block_start && q.expect_os) begin
             malformed=1; faults='1;
         end
+        invalid=(STEPS+1)'(malformed);
         // Predecode which positions are free after each possible token.
         // Each step selects bits instead of comparing the previous limit.
         for (int k=0;k<STEPS;k++) available[k]=boundary<=13'(wide ? 4*k : k);
@@ -201,16 +205,14 @@ module pcie_rx_framer #(
                         bad=|bad_bytes;
                     end
                 end
-                if (header) begin
-                    if (token==EDS_TOKEN && block_bytes==9'(pos+stride)) begin
-                        d.expect_os=1; ended=!malformed;
-                    end else begin
-                        if (length<5 || length>=1152 || token!=stp_token(length,new_number)) begin
-                            bad=1; bad_pos=pos+stride-1;
-                        end
-                        launch=1; update_number=1;
-                    end
+            end
+            eds[j]=header && token==EDS_TOKEN && block_bytes==9'(pos+stride);
+            accepted_eds[j]=eds[j] && !malformed;
+            if (header && !eds[j]) begin
+                if (length<5 || length>=1152 || token!=stp_token(length,new_number)) begin
+                    bad=1; bad_pos=pos+stride-1;
                 end
+                launch=1; update_number=1;
             end
             if (!malformed && bad) begin
                 // Report every affected Lane of this token (4.2.2.3.3).
@@ -223,32 +225,36 @@ module pcie_rx_framer #(
             end
             // Stop committing at the first fault. A TLP ending at
             // the faulty token still precedes it on the wire.
-            if (!malformed && finish_dl) begin
-                dl_done[f]=1;
-                dl_pos[P*f+:P]=P'(pos+stride)-P'(legacy);
-            end
-            if (!malformed && complete) begin
-                done[t]=1;
-                cancelled[t]=nullify;
-                ends[P*t+:P]=P'(last);
-                sizes[11*t+:11]=finished_length;
-                numbers[12*t+:12]=d.number;
-            end
+            // Each committed record owns its slot. Keep the enables
+            // two-state like procedural if, then OR the disjoint fields.
+            push_dllp=!malformed && finish_dl;
+            push_tlp=!malformed && complete;
+            open_tlp=!malformed && launch;
+            dl_done|=ND'(push_dllp)<<f;
+            dl_pos|=(push_dllp ? (ND*P)'(pos+stride-int'(legacy)) : 0) << (P*f);
+            done|=NT'(push_tlp)<<t;
+            cancelled|=NT'(push_tlp && nullify)<<t;
+            ends|=(push_tlp ? ((NT+1)*P)'(last) : 0) << (P*t);
+            sizes|=(push_tlp ? (NT*11)'(finished_length) : 0) << (11*t);
+            numbers|=(push_tlp ? (NT*12)'(d.number) : 0) << (12*t);
             // Count candidates separately from the fault mask. After the
             // first fault no later slot commits and the tail is discarded.
             f=f+int'(finish_dl);
             t=t+int'(complete);
-            if (!malformed && launch) begin
-                starts[P*t+:P]=P'(pos+(legacy ? 1 : stride));
-                seeds[12*t+:12]=new_number;
-            end
-            malformed=malformed || bad;
+            starts|=(open_tlp ? ((NT+1)*P)'(pos+(legacy ? 1 : stride)) : 0) << (P*t);
+            seeds|=(open_tlp ? ((NT+1)*12)'(new_number) : 0) << (12*t);
+            invalid[j+1]=bad;
+            malformed=|invalid;
             if (update_number) d.number=new_number;
             if (advance) begin
                 block_mode=next_item; boundary=next_limit;
                 if (next_item==TLP_BODY) d.length=length-2;
             end
         end
+        for (int i=0;i<NT;i++) if (!done[i]) ends[P*i+:P]=P'(beat_bytes);
+        ends[P*NT+:P]=P'(beat_bytes);
+        d.expect_os=q.expect_os || |eds;
+        ended=|accepted_eds;
         tail=malformed ? 0 : T'(t);
         if (legacy) begin
             d.mode=legacy_mode;

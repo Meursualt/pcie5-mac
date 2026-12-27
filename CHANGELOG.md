@@ -4,6 +4,7 @@
 
 | 版本 | 已交付功能 | 对应的模块功能测试或说明 |
 | --- | --- | --- |
+| v0.131.0 | 用独立的余额模型证明 VC0 六类额度的扣减、更新、回绕以及低功耗前的发包门槛 | [发送额度证明](formal/credits.sv)、[方法与结果](docs/data-link.md#发送额度与低功耗门槛) |
 | v0.130.0 | 共用计时器逐通道观察 L0 的 SKP 和 Recovery.RcvrCfg 的 TS1、TS2，保留变速时等待全部通道空闲的规则 | [通道静默及在线缩宽](sim/tb_rewidth.sv)、[双端故障](sim/tb_link.sv)、[边界条件](docs/phy.md#接收静默与切速回退) |
 | v0.129.0 | 逐一证明五种通道数、140 种时钟组合和两种切速握手，核对控制器 Gen1 升至 Gen2 时的降频及计时 | [全部配置](formal/pipe_matrix.py)、[外部输入模型](formal/pipe.sv)、[双端控制器](sim/tb_controller.sv) |
 | v0.128.0 | Loopback.Entry 忽略相邻训练序列的链路号与通道号变化，保持受测通道的物理扰码种子 | [环回功能](sim/tb_loopback.sv)、[入口](docs/phy.md#环回从端) |

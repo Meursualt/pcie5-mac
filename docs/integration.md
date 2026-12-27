@@ -45,6 +45,24 @@ Gen1 ×1、32 位 PIPE 的完整等待用例在 62.5 MHz 下运行。上电训�
 ./sim/run.ps1 controller -Parameters @{N=1; G=1; W=32; HOST_TIMING=1; WRITE_COUNT=128; MANAGE=2; PM_RESTART=1; POWER=1}
 ```
 
+反接的 Gen5 ×2 在 1 GHz 时钟参数下，上电后的 L0 完整等待 100,000,000 拍，进入和退出 D3hot 后分别等待 10,000,000 拍。同时检查逐代均衡、每向 32 KiB 连续写、故障恢复以及对端唤醒。
+
+## 关机和重新上电
+
+按 Base 5.0 §5.3.3.2.1，平台电源管理器发出关机请求后要设置超时，推荐限值为 1 至 10 ms。`turn_off_ack` 表示关机消息应答，`pclk_stop_ok` 允许停止 PIPE 时钟。正常情况下，平台在观察到所管理的所有链路进入 L2/L3 Ready 后，至少再等 100 ns 才能移除参考时钟和主电源。超时则可直接继续关机。计时应由平台常开电源域承担。
+
+`tb_controller` 在 `POWER=1` 时可用下列方式模拟平台操作。两种关机场景都用基本复位模拟主电源移除和恢复，检查停钟许可、端接、链路状态和配置复位，再从 Gen1 重新训练、枚举、访问 BAR 并发起 DMA。电压斜率和外部复位约束应在平台上验证。
+
+- `POWER_CYCLE=1` 等待关机应答和双端 L2/L3 Ready，按当前 PCLK 向上取整等待 100 ns，再停 PCLK，在时钟停止时拉低复位。反接 Gen5 ×2 完成了两轮逐代训练。Gen2 ×1 采用 8 位 PIPE 和固定 500 MHz PCLK，Gen1 ×1 在 62.5 MHz 下完整计时，两次上电后各等 6,250,000 拍再访问配置空间。
+- `POWER_CYCLE=2` 注入故障，让设备端一笔写入的等待时间超过正常工作的 10 μs 限制，确认 PME_Turn_Off 已到达并排在这笔写入之后。主机端确认数据链路层已经应答，但仍未收到 PME_TO_Ack。平台从发出消息起等满 1 ms 后复位。反接 Gen5 ×2 在 L0 等待 1,000,000 拍后完成了重建。
+- 默认的 `POWER_CYCLE=0` 保留主电源，仅停止 PCLK，再验证唤醒。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{N=1; G=1; W=32; HOST_TIMING=1; POWER_CYCLE=1; WRITE_COUNT=32}
+./sim/run.ps1 controller -Parameters @{N=2; G=5; REVERSE=1; SEQUENTIAL=1; POWER_CYCLE=1}
+./sim/run.ps1 controller -Parameters @{N=2; G=5; REVERSE=1; SEQUENTIAL=1; POWER_CYCLE=2; WRITE_COUNT=128; RP_INVERT=1; EP_INVERT=2; PM_RESTART=1}
+```
+
 ## 停钟与唤醒
 
 按 Base 5.0 §5.2 和 §5.3.2.1，RP 收到进入请求的当拍停止调度新 TLP。EP 收到 PM_Request_Ack、RP 收到对端 EIOS 的当拍，各自停止发起新 DLLP，发完已经开始的包。协商被 Recovery 打断时，RP 重新等待请求，EP 优先恢复原先的 L1 或 L2/L3 Ready 协商。只有实际完成双向空闲序列交换，才会在后续唤醒时恢复普通业务。

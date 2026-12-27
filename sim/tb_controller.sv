@@ -1,7 +1,7 @@
 module tb_controller #(
     parameter int N=1, RP_LANES=N, EP_LANES=N,
     parameter int CONNECTED=RP_LANES<EP_LANES ? RP_LANES : EP_LANES,
-    parameter int W=32, G=5, FLOOR=62500, MANAGE=0, PAYLOAD=128,
+    parameter int W=32, G=5, FLOOR=62500, MANAGE=0, PAYLOAD=128, POWER_CYCLE=0,
     parameter int RP_INVERT=0, EP_INVERT=0, WRITE_COUNT=0,
     parameter bit LATE_INVERT=0, CHECK_HINTS=0, REMOTE_WAKE=0, PM_RESTART=0, WINDOW_GUARD=0,
     parameter int RP_MAX=G, EP_MAX=G, BOOT_SPEED=0, RP_CPL=64,
@@ -61,7 +61,7 @@ module tb_controller #(
     wire [APP_W-1:0] rsp_data[2];
     int cycles=0, stage=0, last_progress=0, msi_seen=0;
     bit inject_idle;
-    bit one_way_loss;
+    bit one_way_loss, received_off;
     int rate_recovery_cycles, host_cycles;
     int frame_faults;
     bit [1:0] flipped;
@@ -210,7 +210,7 @@ module tb_controller #(
         bit mem_rsp_valid;
         bit [APP_W-1:0] mem_rdata;
         bit [31:0] ram[0:1023];
-        wire mem_ready=cycles%7!=1 && cycles%7!=3;
+        wire mem_ready=(p==0 || stage!=23) && cycles%7!=1 && cycles%7!=3;
         pipe_channel #(.N(PINS),.W(W),.REVERSE(REVERSE),.HANDSHAKE_ALL_RATES(ALL_RATES)) channel(
             .clk,.rst_n,.wake,.present(one_way_loss && p==0 ? HIGH_HALF : PRESENT),
             .local_rate(rate[p]),.local_power(power[p]),
@@ -325,7 +325,10 @@ module tb_controller #(
                 if (state[p]==CFG_COMPLETE && dut.phy.rates[5:1]!=rate_mask(BOOT_SPEED))
                     $fatal(1,"initial speed limit");
             end
-            if (dut.dl.tx_grant && dut.dl.send_control && !saw_control[p]) begin
+            if (!rst_n) begin
+                saw_control[p]<=0;
+                eq_entries[p]=0;
+            end else if (dut.dl.tx_grant && dut.dl.send_control && !saw_control[p]) begin
                 if (COMMON>=3 && gen[p]!=COMMON) $fatal(1,"DLLP before autonomous EQ completed");
                 if (p==1 && COMMON>=3 && !saw_control[0]) $fatal(1,"EP sent first DLLP");
                 saw_control[p]<=1;
@@ -345,6 +348,8 @@ module tb_controller #(
                     5: if ((62500<<pclk_rate)!=32000000/W) $fatal(1,"G5 clock");
                 endcase
             end
+            if (stage==23 && p==1 && dut.dl.accept[0] &&
+                dut.dl.packets[7:0]==8'h33 && dut.dl.packets[63:56]==8'h19) received_off=1;
             if (stage==22) begin
                 if (!l0[p] || !dl[p]) $fatal(1,"p%0d left L0 during writes",p);
                 if (req_valid[p] && req_ready[p] && !first_cycle[p]) first_cycle[p]=cycles;
@@ -356,7 +361,7 @@ module tb_controller #(
                     last_cycle[p]=cycles;
                 end
             end
-            if (mem_rsp_valid && mem_rsp_ready) mem_rsp_valid<=0;
+            if (!rst_n || (mem_rsp_valid && mem_rsp_ready)) mem_rsp_valid<=0;
             if (mem_valid && mem_ready) begin
                 if (stage==21 && mem_write) begin
                     if (mem_len!=PAYLOAD/4) $fatal(1,"write was split at %0d DW",mem_len);
@@ -400,10 +405,10 @@ module tb_controller #(
     end
     // Base 5.0 6.6.1 and Table 5-13. Keep both endpoints running for
     // every host wait cycle, including SKP and credit maintenance.
-    task automatic host_delay(input int ms, input logic [5:0] expected_state);
+    task automatic host_delay(input int ms, input logic [5:0] expected_state, input bit run_timer=HOST_TIMING);
         int clocks;
         logic [4:0] rate_code;
-        if (HOST_TIMING) begin
+        if (run_timer) begin
             rate_code=port[0].pclk_rate;
             clocks=(62500*ms)<<rate_code;
             host_cycles+=clocks;
@@ -497,10 +502,12 @@ module tb_controller #(
             cfg(0,12'h12c+2*i,expected);
         end
     endtask
-    initial begin
-        logic [1023:0] pattern;
-        for (int i=0;i<32;i++) pattern[32*i+:32]=32'h01020304+32'h01010101*i;
-        repeat(4) @(negedge clk); rst_n=1; wake=1;
+    task automatic start_ports;
+        stage=0;
+        repeat(4) @(negedge clk);
+        if (bar0[1] || bdf[1] || |ack || |d3 || |rsp_valid || port[1].dut.tl.msi_enable)
+            $fatal(1,"state retained across Fundamental Reset");
+        rst_n=1; wake=1;
         repeat(5) @(negedge clk); wake=0;
         if (BOOT_SPEED!=0) csr(12'h090,BOOT_SPEED);
         if (SEQUENTIAL) csr(12'h1a8,1);
@@ -518,6 +525,11 @@ module tb_controller #(
         csr(12'h018,32'h00010100); csr(12'h024,32'h90019001);
         csr(12'h028,1); csr(12'h02c,1); csr(4,6);
         enumerate_ep();
+    endtask
+    initial begin
+        logic [1023:0] pattern;
+        for (int i=0;i<32;i++) pattern[32*i+:32]=32'h01020304+32'h01010101*i;
+        start_ports();
         if (CHECK_HINTS) lane_hints();
         if (COMMON==2) cfg(0,12'h090,32'h00010000 | EP_MAX);
         if (EQ_CHANGE) begin
@@ -875,16 +887,51 @@ module tb_controller #(
             if (d3[1] || !(&l0)) $fatal(1,"wake");
             host_delay(10,L0);
             cfg(0,12'h010,BASE[31:0] | 12);
-            stage=7;
+            if (POWER_CYCLE==2) begin
+                // Hold the EP's Posted queue ahead of the Turn_Off Message.
+                stage=23;
+                issue(0,MWR,BASE+512,1,pattern);
+                wait(port[1].mem_valid && port[1].mem_write); @(negedge clk);
+            end else stage=7;
             turn_off=1; @(negedge clk); turn_off=0;
-            wait(&ack);
-            wait(state[0]==L2_IDLE && state[1]==L2_IDLE);
-            wait(&stop_ok); @(negedge clk); stopped=1;
-            #103;
-            if (!(&link) || !(&dl) || !(&ack) || bar0[1]!==BASE || |wake_req ||
-                power[0]!=3 || power[1]!=3 || !(&tx_idle[0]) || !(&tx_idle[1]))
-                $fatal(1,"P2 retention link=%b dl=%b ack=%b BAR=%h power=%d/%d wake=%b",
-                       link,dl,ack,bar0[1],power[0],power[1],wake_req);
+            // Platform power manager, Base 5.0 section 5.3.3.2.1.
+            if (POWER_CYCLE==2) begin
+                do @(posedge clk); while (!(port[0].dut.tl.send_msg && port[0].dut.tx_ready[0]));
+                @(negedge clk);
+                host_delay(1,L0,1);
+                if (|ack || |stop_ok || !port[1].mem_valid || port[0].dut.outstanding ||
+                    !received_off || port[1].dut.dl.store.posted_level!=2)
+                    $fatal(1,"expected a delivered, unacknowledged Turn_Off");
+            end else begin
+                wait(&ack);
+                wait(state[0]==L2_IDLE && state[1]==L2_IDLE);
+                if (POWER_CYCLE==1) begin
+                    @(negedge clk);
+                    repeat(((25<<port[0].pclk_rate)+3)/4) @(negedge clk); // >=100 ns
+                    if (state[0]!=L2_IDLE || state[1]!=L2_IDLE) $fatal(1,"lost L2/L3 Ready");
+                end
+                wait(&stop_ok); @(negedge clk); stopped=1;
+                #103;
+                if (!(&link) || !(&dl) || !(&ack) || bar0[1]!==BASE || |wake_req ||
+                    power[0]!=3 || power[1]!=3 || !(&tx_idle[0]) || !(&tx_idle[1]))
+                    $fatal(1,"P2 retention link=%b dl=%b ack=%b BAR=%h power=%d/%d wake=%b",
+                           link,dl,ack,bar0[1],power[0],power[1],wake_req);
+            end
+            if (POWER_CYCLE!=0) begin
+                rst_n=0; one_way_loss=0;
+                #2;
+                if (|link || |dl || |stop_ok || |port[0].term || |port[1].term)
+                    $fatal(1,"asynchronous reset at power removal");
+                stopped=0;
+                start_ports();
+                issue(0,MWR,BASE+512,32,~pattern);
+                issue(0,MRD,BASE+512,32,0); receive_data(0,32,1,~pattern);
+                issue(1,MWR,64'h42001000,32,pattern);
+                issue(1,MRD,64'h42001000,32,0); receive_data(1,32,1,pattern);
+                $display("PASS power cycle: timeout=%b, reset, re-enumeration, BAR and DMA",POWER_CYCLE==2);
+            end
+        end
+        if (POWER && POWER_CYCLE==0) begin
             for (int pin=0;pin<EP_LANES;pin++) begin
                 ep_activity=EP_LANES'(1)<<pin;
                 #2;

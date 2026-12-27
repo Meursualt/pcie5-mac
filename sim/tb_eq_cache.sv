@@ -2,7 +2,7 @@
 // final settings, including a reserved initial identifier and explicit FIR.
 module tb_eq_cache;
     import pcie_pkg::*;
-    bit clk, rst_n, ts2, preset_valid, preset_exchange, restore_eq, restart_eq;
+    bit clk, rst_n, ts2, preset_exchange, restore_eq, restart_eq;
     bit [2:0] gen=1, proposed_gen;
     bit [5:0] state=DET_QUIET;
     bit [79:0] ts;
@@ -11,18 +11,18 @@ module tb_eq_cache;
     wire [14:0] trained_presets;
     always #5 clk=!clk;
     pcie_equalizer #(.ROOT_PORT(1),.GEN3_RX_HINT(3'd2)) lane(
-        .clk,.rst_n,.active(1'b1),.state,.gen,.proposed_gen,.pclk_rate(5'd3),.preset_valid,
+        .clk,.rst_n,.active(1'b1),.state,.gen,.proposed_gen,.pclk_rate(5'd3),.preset_gen(proposed_gen),
         .tx_precode(1'b0),.select_deemphasis(1'b1),.test_preset(4'd4),.trained_presets,
         .ts,.ts2,.run(4'd8),.eval_done(1'b0),.eval_good(1'b0),.deemph,.eq,
         .request_eq(1'b0),.preset_exchange,.restore_eq,.restart_eq);
     task automatic start_rate(input logic [2:0] g, input logic [3:0] hint,
                               input logic [17:0] expected);
-        state=RC_CONFIG; proposed_gen=g; preset_valid=1; preset_exchange=1; ts2=1;
+        state=RC_CONFIG; proposed_gen=g; preset_exchange=1; ts2=1;
         ts=0;
         if (gen<3) ts[55:48]={1'b1,hint,3'b0};
         else ts[63:56]={1'b1,hint,3'b0};
         @(negedge clk);
-        state=RC_SPEED; gen=g; preset_valid=0; preset_exchange=0; ts2=0; ts=0;
+        state=RC_SPEED; gen=g; preset_exchange=0; ts2=0; ts=0;
         @(negedge clk);
         state=EQ1;
         #1;

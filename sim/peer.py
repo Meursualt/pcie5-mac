@@ -519,8 +519,13 @@ class PipeLink(Link):
         self.ts(*cfg)
         self.after_first = 0
         self.respond(cfg, cfg, 1)
-        for _ in range(required):
+        wanted = self.pre_tx
+        for i in range(required):
+            if self.vary_precode and self.goal == 5 and cfg[3]:
+                # Supersede a qualified request, then send a short contrary tail.
+                self.pre_tx = wanted ^ (i < 12 or i >= required-7)
             self.ts(*cfg)
+        self.pre_tx = wanted
         assert self.best_ts2 >= 8
 
     def enter_speed(self):
@@ -1630,6 +1635,7 @@ if __name__ == "__main__":
     parser.add_argument("--reverse", action="store_true", help="Reverse the incoming lane order at the DUT Endpoint")
     parser.add_argument("--invert", action="store_true", help="Swap the incoming pair during PIPE training")
     parser.add_argument("--direct", action="store_true", help="Negotiate Gen1 to Gen5 equalization bypass")
+    parser.add_argument("--vary-precode", action="store_true", help="Change Gen5 EQ TS2 precode requests")
     parser.add_argument("--precode", choices=("off", "tx", "rx", "both"),
                         help="Gen5 precoding, specified from the DUT's viewpoint (default both)")
     modes = parser.add_mutually_exclusive_group()
@@ -1659,8 +1665,8 @@ if __name__ == "__main__":
         parser.error("--reserved requires a Gen3+ PIPE Endpoint")
     if args.dynamic and not (pipe and gen >= 3):
         parser.error("--dynamic requires --pipe at Gen3 or higher")
-    if (args.direct or args.precode) and not (pipe and gen == 5):
-        parser.error("--direct and --precode require --pipe --gen 5")
+    if (args.direct or args.precode or args.vary_precode) and not (pipe and gen == 5):
+        parser.error("--direct, --precode and --vary-precode require --pipe --gen 5")
     mode = args.precode or ("both" if pipe and gen == 5 else "off")
     pre_tx, pre_rx = int(mode in ("tx", "both")), int(mode in ("rx", "both"))
     os.chdir(Path(__file__).resolve().parents[1])
@@ -1684,6 +1690,7 @@ if __name__ == "__main__":
             link = partner(proc, gen)
             if pipe:
                 link.dynamic, link.reverse, link.retimers = args.dynamic, args.reverse, args.retimers
+                link.vary_precode = args.vary_precode
                 link.initial = 15 if args.reserved else 4
                 link.train(root, args.invert, args.direct, pre_tx, pre_rx, lanes)
                 for goal in range(5 if args.direct else 3, gen+1):

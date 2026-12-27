@@ -94,7 +94,7 @@ module pcie_phy #(
         else if (gen>=3 && capture_data && (rx_error || recovery_req)) recover_after_idle<=1;
     end
     wire request_eq, preset_exchange, restore_eq, restart_eq;
-    wire [LANES-1:0] fresh_preset;
+    wire [LANES*3-1:0] rx_preset_gen;
     assign tx_detect_rx=state==LB_ACTIVE ? active & ~tx_elec_idle : detect_pins;
     wire modified, sos;
     wire [7:0] link_id, rates, control;
@@ -126,7 +126,7 @@ module pcie_phy #(
         pcie_equalizer #(.ROOT_PORT(ROOT_PORT),.REQUEST_PRECODE(REQUEST_PRECODE),
             .GEN3_RX_HINT(GEN3_RX_HINTS[3*i+:3]),.DYNAMIC_PRESETS(DYNAMIC_PRESETS)) tuner(
             .preset_taps(preset_taps[198*i+:198]),.local_limits(local_limits[12*i+:12]),
-            .clk,.rst_n,.state,.gen,.proposed_gen,.preset_valid(rates[7] && fresh_preset[i]),.active(active[i]),
+            .clk,.rst_n,.state,.gen,.proposed_gen,.preset_gen(rx_preset_gen[3*i+:3]),.active(active[i]),
             .select_deemphasis(gen2_deemphasis),.test_preset(test_preset[4*i+:4]),
             .setting_error(setting_error[i]),.request_eq,.preset_exchange,.restore_eq,.restart_eq,
             .trained_presets(trained_presets[15*i+:15]),

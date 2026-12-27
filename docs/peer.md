@@ -98,6 +98,14 @@ python sim/peer.py --pipe --gen 5 --root-port --invert --precode off
 
 `--precode` 从受测控制器看方向，`tx` 仅发送端开启，`rx` 仅接收端要求对端开启，`both` 两者开启，`off` 全关。Gen5 PIPE 默认 `both`。参考端独立检查 EQ TS2 的请求位、TS1 的发送状态、每块起点的前一位和实际收发字节。校验成对的 EIEOS 以及 32 GT/s 的 SDS 和 SKP 标识。接入 EP 时还读取 32 GT/s 状态和通道均衡寄存器，双方分别发出 28 和 26 个新 TLP，Non-Posted 累计通告值为 30 和 17。
 
+`--vary-precode` 在 Gen5 变速协商中先发 12 组相反的预编码请求，随后改用目标值，最后 7 组再次反转。分别在反接 ×2 EP 直升、×4 RP 逐代升速和反接 ×16 EP 逐代升速中，核对最终方向为仅接收、双向、全关。三组场景都使用动态 PHY 预设。
+
+```sh
+python sim/peer.py --pipe --gen 5 --lanes 2 --direct --reverse --vary-precode --precode rx --dynamic --reads
+python sim/peer.py --pipe --gen 5 --lanes 4 --root-port --invert --dynamic --precode both --vary-precode --page
+python sim/peer.py --pipe --gen 5 --lanes 16 --vary-precode --precode off --reverse --invert --reserved --dynamic
+```
+
 ### Retimer 检测
 
 `--retimers` 在 EP 的 PIPE 接口依次发送 1、7、7、8 组 Gen1 TS2，每段报告的 Retimer 数量分别为 0、1、2、1。最后一段达到连续 8 组之前，检查 EP 是否提前进入 Idle。升速后读取 08Ch 的两项检测能力和 090h 的结果，期望一级。Gen5 ×2 反接及反相时，还检查了直接升速、双向预编码、重发、BAR、MSI 与 DMA。

@@ -10,7 +10,7 @@ module pcie_ltssm #(
     input  logic retrain, link_disable, hot_reset, dl_active, recovery_req,
     input  logic received_dllp,
     output logic hold_dllp, preset_exchange, restore_eq, restart_eq,
-    output logic [LANES-1:0] fresh_preset,
+    output logic [LANES*3-1:0] rx_preset_gen,
     input  logic disable_bypass, auto_speed_disable, extended_sync, force_eq, select_deemphasis,
     input  logic enter_compliance, modified_compliance, compliance_sos,
     input  logic [3:0] compliance_preset,
@@ -115,7 +115,7 @@ module pcie_ltssm #(
     // allows the receivers to acquire symbol lock in different clock cycles.
     logic [LANES-1:0] poll_good, poll_cfg, offer, numbered, confirmed, complete;
     logic [LANES-1:0] lock_ok, speed_peer, speed_cfg, idle_cfg, ts_any, any_ts2, idle_ok;
-    logic [LANES-1:0] ec0,ec1,ec2,ec3, no_extend, pre_req, disable_scr;
+    logic [LANES-1:0] ec0,ec1,ec2,ec3, no_extend, eq_ts2, disable_scr;
     logic got_train, got_ts2, got_exit, got_skip, peer_disable, peer_reset, reset_pair, peer_config, saw_idle;
     logic lock_speed, lock_width;
     logic [LANES-1:0] change_ts2;
@@ -168,8 +168,7 @@ module pcie_ltssm #(
             ec2[i]=agree && ts1 && n>=2 && t[49:48]==2;
             ec3[i]=agree && ts1 && n>=2 && t[49:48]==3;
             no_extend[i]=!t[63];
-            fresh_preset[i]=speed_cfg[i] && (legacy ? t[55] : t[63]);
-            pre_req[i]=fresh_preset[i] && (legacy ? t[48] : t[56]);
+            eq_ts2[i]=speed_cfg[i] && (legacy ? t[55] : t[63]);
             redo_peer[i]=ts1 && all_eight && change && t[55];
             ec_nonzero[i]=agree && ts1 && all_eight && !change && t[49:48]!=0;
             accepts_bypass[i]=t[47:46]==1 || t[47:46]==2;
@@ -298,18 +297,31 @@ module pcie_ltssm #(
     wire all_trained= &((trained | idle_cfg) | ~active);
     // Section 4.2.6.4.4. Only a lane with eight matching speed TS2s
     // supplies the rate and Autonomous Change / De-emphasis bits.
-    logic standard_seen;
+    logic standard_seen, preset_valid;
     logic [5:0] saved_offer;
     logic [3:0] saved_lane;
     logic [21:0] preset_deadline;
     wire [LANES-1:0] speed_ready;
-    wire [LANES-1:0] presets=preset_seen | fresh_preset;
-    wire [LANES-1:0] standard=speed_cfg & ~fresh_preset;
-    wire select_offer=!standard_seen && (|standard || (!(|preset_seen) && |fresh_preset));
-    wire [3:0] source_lane=select_offer ? first(|standard ? standard : fresh_preset) : saved_lane;
+    wire [LANES-1:0] rate_match;
+    wire [LANES-1:0] presets=preset_seen | (eq_ts2 & rate_match);
+    wire target_preset=preset_valid || |rx_preset_gen;
+    wire [LANES-1:0] standard=speed_cfg & ~eq_ts2;
+    wire got_standard=|(standard & rate_match);
+    wire select_offer=!standard_seen && !(|preset_seen) && |speed_cfg;
+    wire [3:0] source_lane=select_offer ? first(|standard ? standard : eq_ts2) : saved_lane;
     wire [5:0] speed_offer=select_offer ? last_ts[80*source_lane+33+:6] : saved_offer;
     wire [2:0] agreed=max_rate(speed_offer[4:0] & tx_rates);
-    wire speed_ok=|standard || standard_seen || &(presets | ~active) ||
+    // Freeze the first qualified offer. A later run can replace the
+    // preset or precoding request only for that same negotiated rate.
+    wire [LANES-1:0] pre_next;
+    for (genvar i=0;i<LANES;i++) begin : rx_preset
+        wire [2:0] lane_rate=max_rate(last_ts[80*i+33+:5] & tx_rates);
+        assign rate_match[i]=lane_rate==agreed;
+        wire take=speed_change && eq_ts2[i] && agreed>=3 && rate_match[i];
+        assign rx_preset_gen[3*i+:3]=take ? agreed : 0;
+        assign pre_next[i]=take ? (legacy ? last_ts[80*i+48] : last_ts[80*i+56]) : pre_seen[i];
+    end
+    wire speed_ok=got_standard || standard_seen || &(presets | ~active) ||
                   (|preset_seen && ticks>=preset_deadline);
     wire speed_sent=|(speed_ready & (LANES'(1)<<source_lane));
     wire tx_after_rx=received && finished && sent==OS_TS2;
@@ -517,14 +529,17 @@ module pcie_ltssm #(
 
     always_ff @(posedge clk) begin
         if (!rst_n || state!=RC_CONFIG) begin
-            standard_seen<=0; preset_seen<=0; pre_seen<=0;
+            // Missing lanes are neutral. Require a target-rate preset
+            // before changing the previous precoding decision.
+            standard_seen<=0; preset_seen<=0; preset_valid<=0; pre_seen<='1;
         end else begin
-            if (|standard) standard_seen<=1;
+            if (got_standard) standard_seen<=1;
             if (select_offer) begin saved_lane<=source_lane; saved_offer<=speed_offer; end
-            if (!(|preset_seen) && |fresh_preset)
+            if (!(|preset_seen) && |presets)
                 preset_deadline<=ticks+22'd62500+22'(prescale!=0);
             preset_seen<=presets;
-            pre_seen<=pre_seen | pre_req;
+            preset_valid<=target_preset;
+            pre_seen<=pre_next;
         end
     end
     // Start on the same Lane that qualifies the eight-TS2 offer. A
@@ -941,9 +956,9 @@ module pcie_ltssm #(
                     speed_change<=0;
                     if (fallback) retry_blocked<=1;
                     use_initial<=!fallback && agreed>=3 &&
-                        (ROOT_PORT ? !eq_done[agreed-3] || pending_redo : |presets);
-                    if (!fallback && agreed==5 && |presets)
-                        tx_precode<=&((pre_seen | pre_req) | ~presets);
+                        (ROOT_PORT ? !eq_done[agreed-3] || pending_redo : target_preset);
+                    if (!fallback && agreed==5 && target_preset)
+                        tx_precode<=&pre_next;
                 end
             end
             if (state==RC_SPEED && next==RC_LOCK)

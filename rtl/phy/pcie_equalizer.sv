@@ -8,9 +8,9 @@ module pcie_equalizer #(
 ) (
     input  logic clk, rst_n, active,
     input  logic [5:0] state,
-    input  logic [2:0] gen, proposed_gen,
+    input  logic [2:0] gen, proposed_gen, preset_gen,
     input  logic [4:0] pclk_rate,
-    input  logic preset_valid, tx_precode, select_deemphasis,
+    input  logic tx_precode, select_deemphasis,
     input  logic [3:0] test_preset,
     input  logic [197:0] preset_taps,
     input  logic [11:0] local_limits,
@@ -153,12 +153,12 @@ module pcie_equalizer #(
                 ts[49:48]==(ROOT_PORT ? 2 : 3) && supported)
                 setting<=ts[55] ? coeff[requested] : {post,main,pre};
             if (state==RC_LOCK) initial_preset<=4;
-            if (state==RC_CONFIG && preset_valid && proposed_gen>=3 && (!ROOT_PORT || proposed_gen>3)) begin
+            if (state==RC_CONFIG && preset_gen>=3 && (!ROOT_PORT || preset_gen>3)) begin
                 // Reserved presets use P4 coefficients but keep the
                 // received identifier in TS1 (Base 5.0, section 4.2.3).
                 initial_preset<=hint[6:3];
-                trained_presets[4*(proposed_gen-3)+:4]<=hint[6:3];
-                if (gen<3 && proposed_gen==3) trained_presets[14:12]<=hint[2:0];
+                trained_presets[4*(preset_gen-3)+:4]<=hint[6:3];
+                if (gen<3 && preset_gen==3) trained_presets[14:12]<=hint[2:0];
             end
             if (state==RC_SPEED) begin
                 if (restore_eq) {preset,setting}<=saved[gen-3];

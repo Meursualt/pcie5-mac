@@ -13,7 +13,7 @@ module tb_equalizer;
     pcie_equalizer #(.ROOT_PORT(0)) dut(.*,
         .local_limits(12'd0),.preset_taps(198'd0),.active(1'b1),.gen(3'd5),
         .request_eq(1'b0),.setting_error(),.preset_exchange(1'b0),.restore_eq(1'b0),.restart_eq(1'b0),
-        .proposed_gen(3'd5),.pclk_rate(5'd4),.preset_valid(1'b0),
+        .proposed_gen(3'd5),.pclk_rate(5'd4),.preset_gen(3'd0),
         .tx_precode(1'b1),.select_deemphasis(1'b0),.test_preset(4'd4),.run(4'd2));
 
     initial begin

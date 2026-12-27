@@ -44,7 +44,7 @@ module tb_peer #(
     wire mem_np_ready=!stimulus[167+36*LANES];
     wire [W+63:0] result=rsp_valid && rsp_ready ?
         {rsp_cookie,4'd0,rsp_last,rsp_status,5'd0,rsp_len,3'd0,rsp_byte_count,1'b0,rsp_lower,rsp_data} : 0;
-    wire tx_idle, tx_step, detect, link_up, polarity;
+    wire tx_idle, tx_step, detect, link_up, in_l0, polarity;
     wire tx_start_block;
     wire [1:0] tx_header;
     wire [3:0] rate, power_down;
@@ -161,7 +161,7 @@ module tb_peer #(
             .tx_start_block(start),.tx_header(headers),
             .power_down,.rate,.pclk_rate,.pclk_change_ok({LANES{pclk_change_ok}}),
             .clock_switched,.clock_request,.pclk_change_ack(clock_ack),
-            .m2p,.p2m,.gen(trained_gen),.link_up,.dl_active,.errors,`APP_PORTS);
+            .m2p,.p2m,.gen(trained_gen),.link_up,.in_l0,.dl_active,.errors,`APP_PORTS);
         // Count actual transfers after the first received Idle.
         // Exclude SKPs, header gaps and the symbols occupied by EDS.
         int idle_sent;
@@ -172,7 +172,7 @@ module tb_peer #(
             if (!at_idle || !dut.phy.training.idle_seen) idle_sent<=0;
             else if (dut.tx_take) idle_sent<=idle_sent+4-
                 ((rate>=2 && dut.stream_paused) ? (4+LANES-1)/LANES : 0);
-            if (waiting && dut.in_l0 && idle_sent<16)
+            if (waiting && in_l0 && idle_sent<16)
                 $fatal(1,"only %0d Idle symbols after first Idle at Gen%0d",idle_sent,trained_gen);
         end
         assign parity_mismatch=|(dut.parity_error | dut.first_parity_error | dut.second_parity_error);
@@ -194,6 +194,7 @@ module tb_peer #(
         assign tx_step=1;
         assign detect=0;
         assign link_up=rst_n;
+        assign in_l0=rst_n;
         pcie_dl #(.LANES(1),.MAX_PAYLOAD(512),.CPL_DEPTH(64)) dl(
             .clk,.rst_n,.link_up(rst_n),.in_l0(rst_n),.capture_data(rst_n),
             .gen,.mps,.link_width(5'd1),.pclk_rate(5'(gen)-5'd1),.tx_k,
@@ -244,7 +245,7 @@ module tb_peer #(
         while ($fscanf(32'h80000000,"%h",stimulus)==1) begin
             #1;
             $display("%h %h %0d %0h %h",output_lanes,
-                {pclk_wake_req,parity_mismatch,mem_np_valid,turn_off_ack,pclk_stop_ok,power_down,replay_timeout,tx_start_block,tx_header,
+                {in_l0,pclk_wake_req,parity_mismatch,mem_np_valid,turn_off_ack,pclk_stop_ok,power_down,replay_timeout,tx_start_block,tx_header,
                  switch_now,rate[2:0],polarity,tx_idle,tx_step,detect,link_up,bad_tlp,
                  req_ready,irq_ready,dl_active},writes,result,csr_rdata);
             $fflush();

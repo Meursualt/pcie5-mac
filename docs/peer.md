@@ -247,6 +247,30 @@ python sim/peer.py --pipe --delay-idle --gen 4 --lanes 2 --reverse --invert --re
 python sim/peer.py --pipe --delay-idle --gen 5 --lanes 4 --root-port --invert --direct edge --precode tx --dynamic
 ```
 
+### 共同空闲与数据流起点
+
+按 Base 5.0 §4.2.2.3、§4.2.6.3.6 和 §4.2.6.4.5，进入 L0 要求所有活动通道连续 8 个符号时间同时收到 Idle。接收端先对齐通道，再逐个符号时间检查数据和 K 位。有效数据中途打断时重新计数，已经凑齐 8 个后保留资格。时间窗口可以从一拍中间开始，也可以在一拍中间结束。Gen3 及以上从收到有效 SDS 之后开始处理数据流。
+
+`--idle-guard` 在 Gen1 和 Gen2 安排 64 个符号时间的交错空闲。每条通道都收到过连续 8 个 Idle，所有通道同时空闲的时刻为零。Gen3 至 Gen5 则在 SDS 前插入四个全零数据块。参考端每拍查看控制器的 `in_l0` 输出，期间保持在训练阶段，补上真正的空闲数据后继续配置、双向重发与 DMA。修复前，Gen1 ×2 与 Gen3 ×1 均因上述输入提前进入 L0。
+
+| 目标速率和宽度 | 受测角色 | 附加条件 | 对端发出 / 控制器发出的 TLP 数 |
+| --- | --- | --- | ---: |
+| Gen1 ×2 | RP | 交错空闲 | 14 / 14 |
+| Gen2 ×4 | EP | 反接、反相 | 22 / 20 |
+| Gen3 ×1 | RP | SDS 前注入零数据 | 14 / 14 |
+| Gen4 ×8 | RP | 分通道读取 PHY 均衡表 | 23 / 15 |
+| Gen5 ×4 | EP | 反接、反相、直接升速、双向预编码 | 28 / 26 |
+
+```sh
+python sim/peer.py --pipe --gen 1 --lanes 2 --root-port --idle-guard
+python sim/peer.py --pipe --gen 2 --lanes 4 --reverse --invert --idle-guard
+python sim/peer.py --pipe --gen 3 --lanes 1 --root-port --idle-guard
+python sim/peer.py --pipe --gen 4 --lanes 8 --root-port --dynamic --idle-guard
+python sim/peer.py --pipe --gen 5 --lanes 4 --reverse --direct full --invert --idle-guard
+```
+
+[tb_skew](../sim/tb_skew.sv) 为反接的四条通道分别改变时延、停拍和 SKP 长度，在连续 7 个 Idle 时用一条通道打断，随后把第 8 个有效 Idle 移到一拍的各个符号位置。[tb_deskew_full](../sim/tb_deskew_full.sv) 在 ×2 的 8 位、×8 的 16 位和 ×16 的 32 位接口上检查连续读写、缓冲区回绕、空闲标志、K 位和通道标记冲突。
+
 ### SKP 与数据流结束重合
 
 Base 5.0 §4.2.2.3.2 规定 Gen3 至 Gen5 的数据流内发送 SKP 前，最后一个 DW 发送 EDS。若本端已为 SKP 发出 EDS，随后又收到退出请求，发送端先履行这次 SKP，然后插入带 EDS 的数据块，再发 EIEOS。同步头补偿导致的一拍暂停会保留尚未发出的 SKP。

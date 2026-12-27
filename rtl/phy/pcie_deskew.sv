@@ -13,6 +13,7 @@ module pcie_deskew #(
     input  logic [LANES*PIPE_WIDTH-1:0] data_in,
     input  logic [LANES*PIPE_WIDTH/8-1:0] data_k, keep,
     output logic valid, block_start, os_boundary, error,
+    output logic [PIPE_WIDTH/8-1:0] idle_symbols,
     output logic [LANES*PIPE_WIDTH-1:0] data_out,
     output logic [LANES*PIPE_WIDTH/8-1:0] k_out
 );
@@ -68,6 +69,13 @@ module pcie_deskew #(
         end
     end
 
+    // Each column is a single Symbol Time after lane alignment.
+    for (genvar j=0;j<B;j++) begin : symbol_time
+        wire [LANES-1:0] idle;
+        for (genvar i=0;i<LANES;i++)
+            assign idle[i]=!codes[B*i+j] && lanes[PIPE_WIDTH*i+8*j+:8]==0;
+        assign idle_symbols[j]=&(idle | ~active);
+    end
     pcie_lane_map #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.RX(1)) unstripe(
         .link_width,.lane_base,.reversed,.data_in(lanes),.k_in(codes),.data_out,.k_out);
 endmodule

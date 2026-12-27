@@ -215,6 +215,16 @@ v0.72.0 将下一帧的开头放进上一帧末拍的剩余位置，并使用 v0
 ./sim/run.ps1 controller -Parameters @{N=16; G=5; W=32; PAYLOAD=4096; WRITE_COUNT=256; REVERSE=1; WINDOW_GUARD=1; REMOTE_WAKE=1; RP_PRECODE=0; EP_PRECODE=1}
 ```
 
+### 逐代均衡和共同空闲
+
+v0.140.0 的 Gen5 ×16 双端控制器采用反接和两组不同的接收极性，延迟到 TS2 显示反相。Gen1、Gen2 的 PCLK 为 250 MHz，Gen3、Gen4 为 500 MHz，Gen5 为 1 GHz。每次变速都执行 PIPE 握手，检查 16 条通道的 Gen3 预设提示、逐代均衡、共同空闲和最终进入 L0。
+
+双方各发出 512 笔 128 B 写入。RP → EP 使用 1,461 拍，EP → RP 使用 1,426 拍。以仿真的 1 GHz 节拍折算为 44.86 和 45.96 GB/s。随后 EP 同时发出两笔 4 KiB 读，核对全部 64 份分段返回，检查 MSI、接收器裕量和 L2 的唤醒引脚。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{N=16; W=32; G=5; REVERSE=1; EP_INVERT=33264; RP_INVERT=41065; LATE_INVERT=1; SEQUENTIAL=1; CHECK_HINTS=1; F1=250000; F2=250000; F3=500000; F4=500000; ALL_RATES=1; STRESS=1; WRITE_COUNT=512; POWER=1}
+```
+
 ### 两端最大宽度不同
 
 按 Base 5.0 §4.2.6.1.2，只有部分通道检测到对端时，需要等待 12 ms，再次检测并确认接通的通道集合。测试从 Detect 的等待状态数到发起第二次检测，包含比较后切换状态的 1 拍。使用 Gen1 实际 PCLK 计算等待时间。32 位模式的时钟下限设为 125 MHz 时，实际选 250 MHz。

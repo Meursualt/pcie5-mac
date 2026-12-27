@@ -42,7 +42,7 @@ module tb_lane_numbers #(parameter int N=8, parameter bit ROOT=0, RESET_GAPS=0);
         .detect_done(detect),.detected(ALL),.rx_elec_idle(~ALL),.rx_valid(ALL),
         .os_valid(polling ? ALL : seen),.disable_pair({N{1'b0}}),.inverted(~ALL),.ts2,.os_kind,.os_tail({4*N{1'b0}}),
         .link_pad(polling ? ALL : unlinked),.lane_pad(polling ? ALL : unnumbered),
-        .run,.idles({N{4'd8}}),.last_ts,.finished,.stop_stream,.stream_paused(stop_stream),.packet_start(1'b1),
+        .run,.idles(4'd8),.last_ts,.finished,.stop_stream,.stream_paused(stop_stream),.packet_start(1'b1),
         .sent(request),.eq_accepted(ALL),.setting_error(~ALL),.state,.detect,.tx_enable,.rx_termination,
         .request,.link_up,.active,.link_width,.lane_base,.lane_id,.link_id,.pad_link,.pad_lane,.reversed);
 

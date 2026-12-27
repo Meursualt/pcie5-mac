@@ -13,7 +13,8 @@ module tb_skew;
     wire [3:0] parity, parity_error, lane_error;
     wire [22:0] lfsr[4];
     wire valid, block_start, os_boundary, rx_error;
-    int wc, markers;
+    int wc, markers, consecutive;
+    wire [3:0] idles;
     always #5 clk=!clk;
     for (genvar i=0;i<4;i++) begin : lane
         pcie_lane_codec tx(.clear_parity(1'b0),.clk,.rst_n,.idle(1'b0),.step(step[i]),.gen,.seed_index(3'(3-i)),
@@ -27,7 +28,7 @@ module tb_skew;
         .rx_valid(4'hf),.rx_data_valid(step),.rx_start_block(start),.rx_elec_idle(4'd0),
         .rx_header(header),.rx_status(12'd0),.rx_data(scrambled),.rx_k(keys),
         .active(4'hf),.link_width(5'd4),.lane_base(4'd0),.reversed(1'b1),.clear_runs(1'b0),
-        .capture_data(rst_n),.framing_error(1'b0),.parity_error,.lane_error,.stream_valid(valid),.block_start,
+        .capture_data(rst_n),.framing_error(1'b0),.idles,.parity_error,.lane_error,.stream_valid(valid),.block_start,
         .os_boundary,.rx_error,.stream_data(decoded),.stream_k(decoded_k));
 
     bit [7:0] symbol[4][256];
@@ -38,6 +39,13 @@ module tb_skew;
         flag[lane_no][length[lane_no]]=kind;
         length[lane_no]++;
     endtask
+    // In the first block one lane breaks each seven-Idle run.
+    // Move the eighth common Idle across the four positions of a word.
+    function automatic bit [7:0] stream_byte(input int n, t, lane_no);
+        if (n==0) return 8'((t==7 && lane_no==0) || (t==15 && lane_no==3));
+        if (n==1 && t>=int'(gen)%4 && t<int'(gen)%4+8) return 0;
+        return 8'(64*n+4*t+lane_no);
+    endfunction
     task automatic build_lane(input int i);
         length[i]=0; pos[i]=0;
         if (gen<3) repeat(2) begin
@@ -48,7 +56,7 @@ module tb_skew;
             append_symbol(i,SDS,HDR_OS); repeat(15) append_symbol(i,gen==5 ? 8'h87 : 8'h55);
         end
         for (int n=0;n<6;n++) begin
-            for (int j=0;j<16;j++) append_symbol(i,64*n+4*j+3-i,gen>=3 && j==0 ? HDR_DATA : 0);
+            for (int j=0;j<16;j++) append_symbol(i,stream_byte(n,j,3-i),gen>=3 && j==0 ? HDR_DATA : 0);
             if (n==5) break;
             if (gen<3) repeat(2) begin
                 append_symbol(i,COM,1);
@@ -83,6 +91,8 @@ module tb_skew;
         end
     endtask
     always @(posedge clk) if (rst_n) begin
+        if (idles!==4'(consecutive))
+            $fatal(1,"Gen%0d Idle count %0d expected %0d after %0d words",gen,idles,consecutive,wc);
         if (rx_error || |lane_error || |parity_error) $fatal(1,"Gen%0d error at beat %0d",gen,wc);
         if (os_boundary) begin
             if (valid || wc!=4*(markers+1)) $fatal(1,"marker passed earlier data");
@@ -90,21 +100,23 @@ module tb_skew;
         end
         if (valid) begin
             for (int j=0;j<16;j++)
-                if (decoded[8*j+:8]!==8'(16*wc+j) || decoded_k[j])
+                if (decoded[8*j+:8]!==stream_byte(wc/4,4*(wc%4)+j/4,j%4) || decoded_k[j])
                     $fatal(1,"Gen%0d beat%0d byte%0d received %h",gen,wc,j,decoded[8*j+:8]);
             if (block_start!==(gen>=3 && wc%4==0)) $fatal(1,"block position");
+            for (int j=0;j<4;j++) if (consecutive<8)
+                consecutive=decoded[32*j+:32]==0 ? consecutive+1 : 0;
             wc++;
         end
     end
     initial begin
         for (int g=1;g<=5;g++) begin
-            gen=g; rst_n=0; wc=0; markers=0;
+            gen=g; rst_n=0; wc=0; markers=0; consecutive=0;
             for (int i=0;i<4;i++) build_lane(i);
             repeat(2) @(negedge clk); rst_n=1;
             for (int cycle=0;cycle<80;cycle++) begin drive(cycle); @(negedge clk); end
-            if (wc!=24 || markers!=(g>=3 ? 5 : 0)) $fatal(1,"Gen%0d got %0d beats %0d markers",g,wc,markers);
+            if (consecutive!=8 || wc!=24 || markers!=(g>=3 ? 5 : 0)) $fatal(1,"Gen%0d got %0d beats %0d markers",g,wc,markers);
         end
-        $display("PASS Gen1-5 x4 reversed deskew, independent elastic SKP lengths and PIPE clock gaps");
+        $display("PASS Gen1-5 x4 reversed deskew, common Idle across all byte offsets, independent elastic SKP lengths and PIPE clock gaps");
         $finish;
     end
 endmodule

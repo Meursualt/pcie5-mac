@@ -22,7 +22,7 @@ module proof_training (
     wire [3:0] run;
     wire [79:0] last;
     wire ts2, link_pad, lane_pad, disable_pair;
-    pcie_ts_watch dut(.*,.state(CFG_COMPLETE),.data_k(4'd0),.data(32'd0),.idles());
+    pcie_ts_watch dut(.*,.state(CFG_COMPLETE));
 
     // Only a non-PAD Link/Lane number can qualify. At Gen1 a port
     // advertising Retimer detection must also match both presence bits.

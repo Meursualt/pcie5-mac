@@ -573,6 +573,8 @@ class PipeLink(Link):
                 flag = int(self.disable == "mixed" and i == 4)
                 PipeLink.ts(self, self.TS2, number, 0, 0, retimers=flag, disable=disable)
         self.delay_idle(confirm)
+        if self.idle_guard and self.target == 1:
+            self.disjoint_idle(confirm)
         self.until(lambda: self.idles >= 8)
         for _ in range(4):
             self.tick()
@@ -580,6 +582,17 @@ class PipeLink(Link):
         assert self.counts[poll2] >= 16 and self.counts[confirm] >= 16 and self.skips >= 3
         print(f"PIPE Gen1 trained: {self.counts[poll]} TS1, {self.counts[poll2]} TS2 in Polling, "
               f"Link {self.number} x{self.lanes}, {self.skips} SKP, polarity={int(self.corrected)}")
+
+    def disjoint_idle(self, cfg):
+        for _ in range(8):
+            self.ts(*cfg)
+        assert self.idles >= 8, "expected DUT Idle"
+        # Every lane sees eight consecutive Idles, at different times.
+        for i in range(16):
+            stripe = bytes(int((lane == 0) == (i // 2 % 2)) for lane in range(self.lanes))
+            self.data_word(stripe*4)
+            assert not self.flags & (1 << 26), "L0 without eight common Idle times"
+        print(f"PIPE Gen{self.speed} x{self.lanes}: held Idle across 64 disjoint symbol times")
 
     def exchange_ts2(self, cfg, required):
         # Count full received sets after the last symbol of our first TS2.
@@ -665,6 +678,8 @@ class PipeLink(Link):
         else:
             raise TimeoutError(f"no Gen2 lock: {self.counts}")
         self.exchange_ts2(cfg, 16)
+        if self.idle_guard:
+            self.disjoint_idle(cfg)
         for _ in range(16):
             self.tick()
         self.recovery = False
@@ -1692,6 +1707,15 @@ class BlockLink(PipeLink):
         self.exchange_ts2(cfg, 16)
         if self.test_idle_retry:
             self.idle_retry(lock, cfg)
+        if self.idle_guard and self.speed == self.target:
+            # Data Blocks without SDS are outside the Data Stream.
+            for _ in range(8):
+                self.ts(*cfg)
+            assert self.sds_seen, "expected DUT Recovery.Idle"
+            for _ in range(16):
+                self.data_word(bytes(self.size))
+                assert not self.flags & (1 << 26), "L0 before SDS"
+            print(f"PIPE Gen{goal}: ignored four zero Data Blocks before SDS")
         if self.speed >= 4:
             self.block([codec.skip(control=True) for codec in self.encoders])
         self.block([codec.sds() for codec in self.encoders])
@@ -2002,6 +2026,7 @@ if __name__ == "__main__":
     parser.add_argument("--pipe", action="store_true", help="Connect a PIPE peer to the full RTL")
     parser.add_argument("--lanes", type=int, default=1, choices=(1, 2, 4, 8, 16))
     parser.add_argument("--reverse", action="store_true", help="Reverse the incoming lane order at the DUT Endpoint")
+    parser.add_argument("--idle-guard", action="store_true", help="Offer disjoint Gen1/2 Idle or zero Data Blocks before SDS")
     parser.add_argument("--idle-timeout", action="store_true", help="Wait 2 ms for Gen3 Recovery.Idle retry")
     parser.add_argument("--delay-idle", action="store_true", help="Keep sending TS2 during DUT Idle")
     parser.add_argument("--poll-variation", action="store_true",
@@ -2044,6 +2069,8 @@ if __name__ == "__main__":
         parser.error("--reverse requires a multi-lane PIPE Endpoint")
     lanes, reverse = args.lanes, int(args.reverse)
     gen, root, pipe = args.gen or (1 if args.pipe else 5), int(args.root_port), int(args.pipe)
+    if args.idle_guard and (not pipe or (gen < 3 and lanes == 1)):
+        parser.error("--idle-guard needs a multi-lane Gen1/2 link or Gen3+ with --pipe")
     if args.idle_timeout and (not pipe or gen != 3 or args.delay_idle):
         parser.error("--idle-timeout requires --pipe --gen 3 and replaces --delay-idle")
     if args.margin and not (pipe and gen >= 4):
@@ -2094,6 +2121,7 @@ if __name__ == "__main__":
                 link.vary_precode, link.reject = args.vary_precode, args.reject
                 link.phase1_only, link.disable = args.phase1_only, args.disable
                 link.wait_idle, link.test_idle_retry = args.delay_idle, args.idle_timeout
+                link.idle_guard = args.idle_guard
                 link.poll_variation = args.poll_variation
                 link.initial = 15 if args.reserved else 4
                 link.train(root, args.invert, args.direct, pre_tx, pre_rx, lanes)

@@ -21,7 +21,7 @@ module proof_polling (
     wire [79:0] last;
     wire ts2, link_pad, lane_pad;
     pcie_ts_watch dut(.*,.ts(decoded),.state(check_kind==3 ? POLL_CONFIG : POLL_ACTIVE),
-        .legacy(1'b1),.check_retimers(1'b0),.data_k(4'd0),.data(32'd0),.idles(),.disable_pair());
+        .legacy(1'b1),.check_retimers(1'b0),.disable_pair());
 
     // Modes 0 and 1 distinguish normal TS1 from the compliance request.
     // TS2 is eligible in both Polling states (modes 2 and 3).

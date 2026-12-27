@@ -28,7 +28,8 @@ module pcie_ltssm #(
     input  logic pipe_ready, detect_done,
     input  logic [LANES-1:0] detected, rx_elec_idle, rx_valid,
     input  logic [LANES-1:0] os_valid, inverted, ts2, link_pad, lane_pad, disable_pair,
-    input  logic [LANES*4-1:0] os_kind, os_tail, run, idles,
+    input  logic [LANES*4-1:0] os_kind, os_tail, run,
+    input  logic [3:0] idles,
     input  logic [LANES*80-1:0] last_ts,
     input  logic finished, stream_paused, packet_start,
     input  logic [3:0] sent,
@@ -82,7 +83,7 @@ module pcie_ltssm #(
     endfunction
 
     logic [5:0] next, exit_to, idle_target;
-    logic [LANES-1:0] present, exits, trained, got_idle, preset_seen, pre_seen;
+    logic [LANES-1:0] present, exits, trained, preset_seen, pre_seen;
     logic [2:0] best_gen, fastest_seen, stable_gen, change_to, rate_cap;
     logic changed_rate;
     logic speed_change, failed, need_eq, wait_gen1, received, idle_seen, retry_blocked;
@@ -114,9 +115,9 @@ module pcie_ltssm #(
     // A run is qualified per lane before any cross-lane reduction. This
     // allows the receivers to acquire symbol lock in different clock cycles.
     logic [LANES-1:0] poll_good, poll_cfg, offer, numbered, confirmed, complete;
-    logic [LANES-1:0] lock_ok, speed_peer, speed_cfg, idle_cfg, ts_any, any_ts2, idle_ok;
+    logic [LANES-1:0] lock_ok, speed_peer, speed_cfg, idle_cfg, ts_any, any_ts2;
     logic [LANES-1:0] ec0,ec1,ec2,ec3, no_extend, eq_ts2, disable_scr;
-    logic got_train, got_ts2, got_exit, peer_disable, peer_reset, reset_pair, peer_config, saw_idle;
+    logic got_train, got_ts2, got_exit, peer_disable, peer_reset, reset_pair, peer_config;
     logic [LANES-1:0] skip, activity_seen;
     logic lock_speed, lock_width;
     logic [LANES-1:0] change_ts2;
@@ -161,7 +162,7 @@ module pcie_ltssm #(
         logic [79:0] t;
         logic [3:0] n, os, tail;
         logic addr, both_pad, agree, ts1, change, all_eight;
-        logic [LANES-1:0] eios, received_ts2, eieos, idle;
+        logic [LANES-1:0] eios, received_ts2, eieos;
         logic [LANES-1:0] extend, speed, width_ok, disable_link, reset_link, hot_pair, configure;
         logic [LANES-1:0] one_retimer, two_retimers, eq3, eq4, eq5, supported[0:4];
         logic [LANES-1:0] observed, negotiated, request_eq;
@@ -198,7 +199,6 @@ module pcie_ltssm #(
             redo_peer[i]=ts1 && all_eight && change && t[55];
             ec_nonzero[i]=agree && ts1 && all_eight && !change && t[49:48]!=0;
             disable_scr[i]=agree && any_ts2[i] && disable_pair[i];
-            idle_ok[i]=idles[4*i+:4]>=8;
             peer_request[i]=present[i] && both_pad && all_eight && ts1 && t[44] && !t[42];
             seen_ts1[i]=active[i] && ts1 && n!=0;
             loop_ts[i]=active[i] && ts1 && n>=2;
@@ -223,7 +223,6 @@ module pcie_ltssm #(
             configure[i]=ts1 && (state==RC_CONFIG ?
                 (all_eight && !agree && (!change || (gen==1 && (!high_rate || t[37:34]==0)))) :
                 (n>=2 && lane_pad[i]));
-            idle[i]=idles[4*i+:4]!=0;
             eios[i]=os==OS_EIOS || tail==OS_EIOS;
             training[i]=os==OS_TS1 || os==OS_TS2;
             received_ts2[i]=os==OS_TS2 && !inverted[i];
@@ -246,7 +245,6 @@ module pcie_ltssm #(
         peer_reset=|reset_link;
         reset_pair=|hot_pair;
         peer_config=|(active & configure);
-        saw_idle=|(active & idle);
         got_eios=|(observed & eios);
         got_train=|(observed & training);
         got_ts2=|(observed & received_ts2);
@@ -372,11 +370,10 @@ module pcie_ltssm #(
                   (|preset_seen && ticks>=preset_deadline);
     wire speed_sent=|(speed_ready & (LANES'(1)<<source_lane));
     wire tx_after_rx=received && finished && sent==OS_TS2;
-    wire all_idle= &((got_idle | idle_ok) | ~active);
     // The first block to end after the partner's Idle may be partial.
     // Wait through the next full Idle block. An EDS uses its last DW.
     wire sent_enough_idle=legacy ? post_count>=11'(16-B) : post_count!=0 && !stream_paused;
-    wire idle_complete=!idle_after_timeout && all_idle && idle_seen && sent_idle &&
+    wire idle_complete=!idle_after_timeout && idles[3] && idle_seen && sent_idle &&
                        sent_enough_idle && preamble==0;
     wire eq_ready= &(eq_accepted | ~active) && (gen==3 || &(no_extend | ~active));
     // Autonomous EQ precedes feature exchange and FC initialization. The
@@ -905,12 +902,12 @@ module pcie_ltssm #(
         if (!rst_n) begin
             state<=DET_QUIET;
             prescale<=0; ticks<=0; quiet<=0; count<=0; post_count<=0;
-            received<=0; idle_seen<=0; trained<=0; got_idle<=0;
+            received<=0; idle_seen<=0; trained<=0;
         end else begin
             state<=next;
             if (state!=next) begin
                 prescale<=0; ticks<=0; quiet<=0; count<=0; post_count<=0;
-                received<=0; trained<=0; got_idle<=0;
+                received<=0; trained<=0;
                 idle_seen<=((next==RC_WAIT || next==PM_EIOS) && (idle_seen || got_eios)) ||
                            ((next==RC_EIOS || next==PM_EXIT) && got_eios);
             end else begin
@@ -926,8 +923,7 @@ module pcie_ltssm #(
                 if (sent==request && (sent_ts || (finished && sent==OS_EIOS)) && !(&count))
                     count<=count+1'b1;
                 if (at_idle) begin
-                    got_idle<=got_idle | idle_ok;
-                    if (saw_idle) idle_seen<=1;
+                    if (idles!=0) idle_seen<=1;
                     if (idle_seen && sent_idle && post_count<32)
                         post_count<=legacy ? post_count+11'(B) : 11'd1;
                 end else begin

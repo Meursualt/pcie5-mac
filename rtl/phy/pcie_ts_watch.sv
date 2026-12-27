@@ -8,9 +8,8 @@ module pcie_ts_watch #(
     input  logic os_valid, inverted, pad_link, pad_lane,
     input  logic [3:0] os_kind,
     input  logic [79:0] ts,
-    input  logic [PIPE_WIDTH/8-1:0] keep, data_k,
-    input  logic [PIPE_WIDTH-1:0] data,
-    output logic [3:0] run, idles,
+    input  logic [PIPE_WIDTH/8-1:0] keep,
+    output logic [3:0] run,
     output logic ts2, link_pad, lane_pad, disable_pair,
     output logic [79:0] last
 );
@@ -35,34 +34,21 @@ module pcie_ts_watch #(
                    last[55:48]==ts[55:48] &&
                    (legacy || last[79:56]==ts[79:56]);
     wire same = same_ts && control_ok && ~|((last[39:32]^ts[39:32]) & rate_fields);
-    logic [3:0] idle_d;
-    always @* begin
-        idle_d=idles;
-        for (int i=0;i<PIPE_WIDTH/8;i++)
-            if (keep[i]) begin
-                if ((legacy && data_k[i]) || data[8*i+:8]!=0) idle_d=0;
-                else if (idle_d<8) idle_d=idle_d+1'b1;
-            end
-    end
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            run<=0; idles<=0; ts2<=0; link_pad<=0; lane_pad<=0; last<=0;
+            run<=0; ts2<=0; link_pad<=0; lane_pad<=0; last<=0;
             disable_pair<=0;
         end else if (clear) begin
-            run<=0; idles<=0;
+            run<=0;
         end else begin
-            idles<=idle_d;
             if (os_valid && training && !inverted) begin
                 ts2<=os_kind==OS_TS2; link_pad<=pad_link; lane_pad<=pad_lane; last<=ts;
                 // Disable Scrambling needs two TS2s. Retimer presence and
                 // rate identifiers qualify a separate eight-TS2 run.
                 disable_pair<=run!=0 && same_ts && ts2 && last[43] && ts[43];
                 run<=same ? (run==8 ? run : run+1'b1) : 1;
-                idles<=0;
-            end else if (os_valid && os_kind!=OS_SKP && os_kind!=OS_CTL && os_kind!=OS_EIEOS) begin
+            end else if (|keep || (os_valid && os_kind!=OS_SKP && os_kind!=OS_CTL && os_kind!=OS_EIEOS))
                 run<=0;
-                if (os_kind!=OS_SDS) idles<=0;
-            end else if (|keep) run<=0;
         end
     end
 endmodule

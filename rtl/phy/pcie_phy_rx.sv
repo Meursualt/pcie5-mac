@@ -19,7 +19,8 @@ module pcie_phy_rx #(
     input  logic [3:0] lane_base,
     input  logic reversed, clear_runs, capture_data, framing_error,
     output logic [LANES-1:0] os_valid, inverted, ts2, link_pad, lane_pad, parity_error, disable_pair,
-    output logic [LANES*4-1:0] os_kind, os_tail, run, idles,
+    output logic [LANES*4-1:0] os_kind, os_tail, run,
+    output logic [3:0] idles,
     output logic [LANES*80-1:0] last_ts,
     output logic [LANES*15-1:0] margin,
     output logic [LANES-1:0] margin_valid,
@@ -110,8 +111,7 @@ module pcie_phy_rx #(
         pcie_ts_watch #(.PIPE_WIDTH(PIPE_WIDTH)) watch(
             .clk,.rst_n,.clear(clear_runs || idle || decode_error || break_run),.legacy,.state,
             .os_valid(os_valid[i]), .inverted(inverted[i]), .pad_link(pl), .pad_lane(pn),
-            .os_kind(os_kind[4*i+:4]), .ts, .keep(keep[B*i+:B]), .data_k(keys),
-            .data(data[i*PIPE_WIDTH+:PIPE_WIDTH]), .run(run[4*i+:4]), .idles(idles[4*i+:4]),
+            .os_kind(os_kind[4*i+:4]), .ts, .keep(keep[B*i+:B]), .run(run[4*i+:4]),
             .check_retimers(DETECT_RETIMERS && gen==1), .disable_pair(disable_pair[i]),
             .ts2(ts2[i]), .link_pad(link_pad[i]), .lane_pad(lane_pad[i]), .last(last_ts[80*i+:80]));
         // The first data following TS2 or SDS defines symbol time zero
@@ -132,10 +132,24 @@ module pcie_phy_rx #(
                           rx_header[2*i+:2]==HDR_OS;
         assign aligned[B*i+:B]=ordered[i] ? '1 : data_stream[i] ? keep[B*i+:B] : 0;
     end
+    // Base 5.0 4.2.6.3.6 and 4.2.6.4.5. Qualify eight common Idle
+    // Symbol Times. Only deskewed Data Stream symbols can contribute.
+    wire [B-1:0] idle_symbols;
+    logic [3:0] idle_next;
+    always @* begin
+        idle_next=idles;
+        for (int j=0;j<B;j++)
+            if (!idle_next[3]) idle_next=idle_symbols[j] ? idle_next+1'b1 : 0;
+    end
+    always_ff @(posedge clk)
+        if (!rst_n || !capture_data || clear_runs || rx_error || framing_error ||
+            |(active & ~data_stream)) idles<=0;
+        else if (stream_valid) idles<=idle_next;
+
     pcie_deskew #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH)) deskew(
         .clk,.rst_n,.clear(!capture_data || discard),.active, .start_block(rx_start_block & {LANES{!legacy}}),
         .link_width,.lane_base,.reversed,.data_in(data),.data_k(legacy ? rx_k : {LANES*B{1'b0}}),
-        .keep(aligned),.ordered,.os_boundary,
+        .keep(aligned),.ordered,.os_boundary,.idle_symbols,
         .valid(stream_valid),.block_start,.error(deskew_error),
         .data_out(stream_data),.k_out(stream_k));
     assign block_align_control={LANES{!legacy && state!=LB_ACTIVE && !(|(data_stream & active))}};

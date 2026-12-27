@@ -33,6 +33,8 @@ module pcie_tl #(
     input  logic [2:0] tx_ready,
     output logic [TLP_W*3-1:0] tx_tlp,
     output logic [32:0] tx_dwords,
+    output logic [pcie_tlp_pkg::POST_CFG_W-1:0] posted_cfg,
+    input  logic [pcie_tlp_pkg::POST_CFG_W-1:0] rx_posted_cfg,
     input  logic [2:0] rx_tlp_valid,
     output logic [2:0] rx_ready,
     input  logic [3*TLP_W-1:0] rx_tlp,
@@ -109,6 +111,8 @@ module pcie_tl #(
     wire [2:0] remote_errors;
     wire [15:0] pme_id;
     wire pme, legacy_irq, completer_busy, rq_can_take;
+    assign posted_cfg=ROOT_PORT ? {mps,bus_master,memory_enable,mem_window,pref_window,
+                                  pref_upper_base,pref_upper_limit} : '0;
     wire stop_app=turn_off_seen || (ROOT_PORT && turn_off);
     assign req_ready=rq_can_take && !stop_app;
     wire [11:0] cfg_addr;

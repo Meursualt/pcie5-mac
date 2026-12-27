@@ -11,6 +11,7 @@ module pcie_completer #(
     input  logic [31:0] io_base, io_limit, mem_window, pref_window, pref_upper_base, pref_upper_limit,
     input  logic [63:0] bar0,
     input  logic [2:0] mps,
+    input  logic [pcie_tlp_pkg::POST_CFG_W-1:0] rx_posted_cfg,
     input  logic [1:0] rx_valid,
     output logic [1:0] rx_ready,
     input  logic [2*TLP_W-1:0] rx_tlp,
@@ -63,13 +64,19 @@ module pcie_completer #(
     wire [63:0] pa=address_of(p[127:0]), na=address_of(np[127:0]);
     wire [12:0] p_end={1'b0,pa[11:0]}+{plen,2'b0};
     wire [12:0] np_end={1'b0,na[11:0]}+{nlen,2'b0};
+    posted_cfg_t saved;
+    assign saved=rx_posted_cfg;
     wire [1:0] mem_hit;
     for (genvar i=0;i<2;i++) begin : decode
         wire [63:0] a=i==0 ? pa : na;
         if (ROOT_PORT) begin
             // A request back to the same downstream window is unsupported.
-            assign mem_hit[i]=bus_master && !(memory_enable &&
-                mem_downstream(a,mem_window,pref_window,pref_upper_base,pref_upper_limit));
+            if (i==0)
+                assign mem_hit[i]=saved.master && !(saved.memory_enable &&
+                    mem_downstream(a,saved.mem_window,saved.pref_window,saved.pref_upper_base,saved.pref_upper_limit));
+            else
+                assign mem_hit[i]=bus_master && !(memory_enable &&
+                    mem_downstream(a,mem_window,pref_window,pref_upper_base,pref_upper_limit));
         end else begin
             // For sub-page BARs also check the exclusive end of the request.
             wire [12:0] page_end=i==0 ? p_end : np_end;
@@ -93,7 +100,7 @@ module pcie_completer #(
     wire [12:0] requested_bytes=read_request ? byte_count(nlen,nf,nl) : atomic ? operand : 13'd4;
     wire [6:0] first_address=read_request ? {na[6:2],first_offset(nf)} : 0;
     wire [3:0] pf=p[59:56], pl=p[63:60];
-    wire bad_p=malformed_packet(p[31:0],rx_len[10:0],mps) ||
+    wire bad_p=malformed_packet(p[31:0],rx_len[10:0],ROOT_PORT ? saved.mps : mps) ||
         (store && (!legal_be(plen,pa[2],pf,pl) || p_end>4096));
     wire bad_np=malformed_packet(np[31:0],rx_len[21:11],mps) ||
         ((cfg || np[4:0]==5 || ioreq) && (nlen!=1 || nl!=0 || np[14:12]!=0 || np[21:20]!=0)) ||

@@ -30,7 +30,9 @@ module tb_rx_limits;
         .pause_req(1'b0),.block_offset(offset),.data(rx_data),.data_k(rx_k));
 
     // Loop local InitFC back during initialization, then take packets from peer.
-    pcie_dl #(.LANES(1)) dl(
+    wire [pcie_tlp_pkg::POST_CFG_W-1:0] posted_cfg, rx_posted_cfg;
+    pcie_dl #(.POST_CFG_W(pcie_tlp_pkg::POST_CFG_W),.LANES(1)) dl(
+        .posted_cfg,.rx_posted_cfg,
         .clk,.rst_n,.link_up(rst_n),.in_l0(rst_n),.capture_data(rst_n),
         .gen(legacy ? 3'd1 : 3'd5),.mps(3'd0),.link_width(5'd1),
         .pclk_rate(legacy ? 5'd0 : 5'd4),.symbol_step(rst_n),.tx_take(rst_n),
@@ -42,6 +44,7 @@ module tb_rx_limits;
         .rx_tlp_valid,.rx_tlp,.rx_dwords,.rx_ready,.aspm_reject(1'b0),.pm_valid(1'b0),.pm_type(8'd0),
         .block_tlp(1'b0),.ack_only(1'b0),.recovery_req,.bad_tlp,.malformed_tlp);
     pcie_tl #(.ROOT_PORT(1),.LANES(1)) tl(
+        .posted_cfg,.rx_posted_cfg,
         .clk,.rst_n,.aspm_reject(1'b0),.tick_us(1'b0),.link_up(rst_n),.dl_active,.dl_up,.outstanding(1'b0),
         .state(pcie_pkg::L0),.gen(legacy ? 3'd1 : 3'd5),.link_width(5'd1),
         .tx_precode(1'b0),.feature_valid(1'b0),.eq_status(12'hfff),.retimers(2'b0),

@@ -2,12 +2,14 @@
 // Posted packets must retire. Newer Posted traffic can pass a blocked NP
 // without making the older NP wait for the newer Posted traffic.
 module pcie_rx_queues #(
-    parameter int TLP_W=1184, NT=1, DEPTH=8, CPL_DEPTH=32
+    parameter int TLP_W=1184, NT=1, DEPTH=8, CPL_DEPTH=32, POST_CFG_W=1
 ) (
     input  logic clk, rst_n, link_up,
     input  logic [NT-1:0] accept,
     input  logic [NT*TLP_W-1:0] packets,
     input  logic [NT*11-1:0] sizes,
+    input  logic [POST_CFG_W-1:0] posted_cfg,
+    output logic [POST_CFG_W-1:0] rx_posted_cfg,
     output logic [2:0] valid,
     input  logic [2:0] ready,
     output logic [3*TLP_W-1:0] data,
@@ -40,15 +42,20 @@ module pcie_rx_queues #(
         localparam int A=$clog2(N);
         logic [A:0] count;
         logic [A-1:0] read_ptr, write_ptr;
-        logic [TLP_W+10:0] mem[0:N-1];
+        localparam int WORD=TLP_W+11+(c==POSTED ? POST_CFG_W : 0);
+        logic [WORD-1:0] mem[0:N-1];
         logic [PA:0] prior[0:N-1];
-        if (c==POSTED) assign posted_level=count;
+        // Only Posted slots carry the routing policy in their high bits.
+        if (c==POSTED) begin
+            assign posted_level=count;
+            assign rx_posted_cfg=mem[read_ptr][WORD-1:TLP_W+11];
+        end
         wire [NT-1:0] offered;
         wire [A:0] space=(A+1)'(N)-count+pop[c];
         wire [A:0] added=(A+1)'($countones(pushes[c]));
         assign full[c]=|(offered & ~pushes[c]);
         assign valid[c]=link_up && count!=0 && (c==POSTED || prior[read_ptr]==0);
-        assign {dwords[c*11+:11],data[c*TLP_W+:TLP_W]}=mem[read_ptr];
+        assign {dwords[c*11+:11],data[c*TLP_W+:TLP_W]}=mem[read_ptr][TLP_W+10:0];
         assign returned[9*c+:9]=data_credits(data[c*TLP_W+:32]);
         wire [A-1:0] dest[0:NT-1];
         for (genvar i=0;i<NT;i++) begin : position
@@ -71,7 +78,7 @@ module pcie_rx_queues #(
                         if (prior[j]!=0) prior[j]<=prior[j]-1'b1;
                 for (int i=0;i<NT;i++) begin
                     if (pushes[c][i]) begin
-                        mem[dest[i]]<={sizes[11*i+:11],packets[TLP_W*i+:TLP_W]};
+                        mem[dest[i]]<=WORD'({posted_cfg,sizes[11*i+:11],packets[TLP_W*i+:TLP_W]});
                         if (c!=POSTED)
                             prior[dest[i]]<=posted_level-pop[POSTED]+
                                 (PA+1)'($countones(pushes[POSTED] & NT'((1<<i)-1)));

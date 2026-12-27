@@ -1,6 +1,6 @@
 module pcie_dl #(
     parameter int LANES=4, PIPE_WIDTH=32, MAX_PAYLOAD=128,
-    parameter int RETRY_DEPTH=16, RX_DEPTH=8, CPL_DEPTH=32,
+    parameter int RETRY_DEPTH=16, RX_DEPTH=8, CPL_DEPTH=32, POST_CFG_W=1,
     localparam int TLP_W=8*(MAX_PAYLOAD+20), BYTES=LANES*PIPE_WIDTH/8
 ) (
     input  logic clk, rst_n, link_up, in_l0, capture_data,
@@ -21,6 +21,8 @@ module pcie_dl #(
     input  logic [3*TLP_W-1:0] tx_tlp,
     input  logic [32:0] tx_dwords,
     output logic [2:0] tx_ready,
+    input  logic [POST_CFG_W-1:0] posted_cfg,
+    output logic [POST_CFG_W-1:0] rx_posted_cfg,
     output logic [2:0] rx_tlp_valid,
     output logic [3*TLP_W-1:0] rx_tlp,
     output logic [32:0] rx_dwords,
@@ -132,8 +134,10 @@ module pcie_dl #(
     pcie_sequence_rx #(.NT(NT)) seq_check(
         .clk,.rst_n,.link_up(dl_up),.receiver_error((rx_error && receiving) || interrupted_tlp),.ack_grant,
         .valid(tv),.corrupt(bad),.seq(numbers),.accept,.ack_valid,.bad_tlp,.duplicate,.ack_dllp);
-    pcie_rx_queues #(.TLP_W(TLP_W),.NT(NT),.DEPTH(RX_DEPTH),.CPL_DEPTH(CPL_DEPTH)) store(
-        .clk,.rst_n,.link_up(dl_up),.accept,.packets,.sizes,.valid(rx_tlp_valid),
+    pcie_rx_queues #(.TLP_W(TLP_W),.NT(NT),.DEPTH(RX_DEPTH),.CPL_DEPTH(CPL_DEPTH),
+        .POST_CFG_W(POST_CFG_W)) store(
+        .clk,.rst_n,.link_up(dl_up),.accept,.packets,.sizes,.posted_cfg,.rx_posted_cfg,
+        .valid(rx_tlp_valid),
         .ready(rx_ready),.data(rx_tlp),.dwords(rx_dwords),.returned,.overflow,.malformed_tlp);
     pcie_flow #(.MAX_PAYLOAD(MAX_PAYLOAD),.RX_DEPTH(RX_DEPTH),.ND(ND)) flow(
         .clk,.rst_n,.link_up,.in_l0,.feature_enable,.extended_sync,.pclk_rate,.mps,

@@ -59,7 +59,7 @@
 | §7.5.1–3 | Type 0/1 配置头、Cache Line Size 字节使能、EP 的 BAR0、RP 的总线号与转发窗口、链路控制与状态 | [config](../rtl/tl/pcie_config.sv) | [config](../sim/tb_config.sv)、[tl](../sim/tb_tl.sv)、[controller](../sim/tb_controller.sv)、[主机枚举](peer.md#外部主机枚举双端控制器) |
 | §2.2.5、§2.2.9、§2.3.1.1 | 字节使能、跨 4 KiB 页、内存读分段、128 B 边界、剩余字节数和中途 CA | [completer](../rtl/tl/pcie_completer.sv) | [形式验证](../formal/completer.sv)、[Yosys 脚本](../formal/completer.ys) |
 | §2.2.5、§2.2.9、§2.3.1.1 | 全零字节使能、无副作用读写与完成包字段 | [completer](../rtl/tl/pcie_completer.sv) | [windows](../sim/tb_windows.sv)、[独立对端](../sim/peer.py) |
-| §7.5.1.3、§6.12.1.1 | 32 位和 64 位窗口、命令位与单端口回指策略 | [tlp_pkg](../rtl/tl/pcie_tlp_pkg.sv)、[completer](../rtl/tl/pcie_completer.sv) | [windows](../sim/tb_windows.sv)、[controller](../sim/tb_controller.sv) |
+| §7.5.1.3、§6.12.1.1 | 32 位和 64 位窗口、命令位、单端口回指策略与[逐包配置](transaction.md#接收时的配置) | [tlp_pkg](../rtl/tl/pcie_tlp_pkg.sv)、[completer](../rtl/tl/pcie_completer.sv) | [windows](../sim/tb_windows.sv)、[controller](../sim/tb_controller.sv) |
 | §4.2.6.3.6、§4.2.6.4.5、§7.5.3.7–8 | 训练期间再次请求重训练、L0 首拍的状态与中断、断链取消和独立清除 | [config](../rtl/tl/pcie_config.sv) | [config](../sim/tb_config.sv)、[controller](../sim/tb_controller.sv) |
 | §7.7.3.4、§7.7.5.9、§7.7.6.9、§7.7.7.3–5 | 四组通道表的读回次序、尾部补零、控制字分字节写入与断链复位 | [config](../rtl/tl/pcie_config.sv) | [五十组配置证明](../formal/config.sv)、[脚本](../formal/config.ys)、[方法与结果](transaction.md#逐通道配置寄存器) |
 | §7.7.3、§7.7.5–6 | 逐通道预设、均衡请求、两级 Retimer 奇偶错误、带宽事件 | [config](../rtl/tl/pcie_config.sv)、[phy](../rtl/phy/pcie_phy.sv) | [lane_status](../sim/tb_lane_status.sv)、[eq_cache](../sim/tb_eq_cache.sv)、[controller](../sim/tb_controller.sv) |

@@ -20,6 +20,7 @@ module tb_controller #(
     localparam int RM=12'h1e8+4*(CONNECTED-1);
     localparam int EP_PIN=REVERSE ? EP_LANES-CONNECTED : CONNECTED-1;
     localparam int D=PINS*W, B=D/8;
+    localparam int POLICY_DW=PAYLOAD>128 ? 64 : 1;
     localparam int APP_W=8*PAYLOAD, MPS_CODE=$clog2(PAYLOAD/128);
     localparam int BAD_LANE=CONNECTED>=4 ? 2 : CONNECTED-1;
     localparam logic [47:0] HINTS=48'o0123456012345601;
@@ -80,7 +81,7 @@ module tb_controller #(
     wire [31:0] csr_rdata[2];
     wire [63:0] bar0[2];
     wire [APP_W-1:0] rsp_data[2];
-    int cycles=0, stage=0, last_progress=0, msi_seen=0;
+    int window_writes=0, cycles=0, stage=0, last_progress=0, msi_seen=0;
     bit [D-1:0] inject_idle;
     bit one_way_loss, received_off;
     int rate_recovery_cycles, host_cycles;
@@ -239,7 +240,7 @@ module tb_controller #(
         bit mem_rsp_valid;
         bit [APP_W-1:0] mem_rdata;
         bit [31:0] ram[0:1023];
-        wire mem_p_ready=(p==0 || stage!=23) && cycles%7!=1 && cycles%7!=3;
+        wire mem_p_ready=(p==0 ? stage!=33 : stage!=23) && cycles%7!=1 && cycles%7!=3;
         wire mem_np_ready=stage!=24 && cycles%5!=2;
         pipe_channel #(.N(PINS),.W(W),.REVERSE(REVERSE),.HANDSHAKE_ALL_RATES(ALL_RATES)) channel(
             .clk,.rst_n,.wake,.present(one_way_loss && p==0 ? HIGH_HALF : PRESENT),
@@ -456,6 +457,12 @@ module tb_controller #(
             end
             if (!rst_n || (mem_rsp_valid && mem_rsp_ready)) mem_rsp_valid<=0;
             if (mem_p_valid && mem_p_ready) begin
+                if (stage==34) begin
+                    if (p!=0 || mem_p_len!=POLICY_DW || mem_p_addr!==64'h42001800 ||
+                        mem_p_data[31:0]!==32'hfeed0000+window_writes)
+                        $fatal(1,"changed RP write on reconfiguration");
+                    window_writes++;
+                end
                 if (stage==21) begin
                     if (mem_p_len!=PAYLOAD/4) $fatal(1,"write was split at %0d DW",mem_p_len);
                     full_writes[p]++;
@@ -495,7 +502,7 @@ module tb_controller #(
             else if (stage==17 && p==1 && errors[p]==1 &&
                      (COMMON<3 ? dut.dl.interrupted_tlp : dut.rx_error && dut.dl.receiving)) interruptions++;
             else if (rst_n && stage==13 && p==1 && dut.framing_error && errors[p]==1) frame_faults++;
-            else if (stage==20 && p==0 && errors[p]==4'ha && dut.tl.unsupported[0]) blocked_writes++;
+            else if ((stage==20 || stage==34) && p==0 && errors[p]==4'ha && dut.tl.unsupported[0]) blocked_writes++;
             else if (rst_n && (|errors[p])) $fatal(1,
                 "port%0d stage%0d cycle%0d errors=%b state=%0d bad_tlp/dllp/replay/protocol/flow/overflow/frame/rx=%b",
                 p,stage,cycles,errors[p],state[p],{dut.bad_tlp,dut.bad_dllp,dut.replay_timeout,
@@ -770,7 +777,42 @@ module tb_controller #(
             csr(4,2); rejected_read(64'h42001000);
             csr(4,6);
             issue(1,MRD,64'h42001000,32,0); receive_data(1,32,1,~pattern);
-            $display("PASS Root Port: own-window rejection, blocked DMA and preserved host RAM");
+            // The RP host changes its own configuration while the application
+            // stalls. Each write keeps the policy in effect upon arrival.
+            if (PAYLOAD>128) begin
+                csr(12'h068,32'h2830);
+                cfg(1,12'h068,32'h2830);
+            end
+            stage=33;
+            for (int i=0;i<2;i++) issue(1,MWR,64'h42001800,POLICY_DW,32'hfeed0000+i);
+            wait(port[0].dut.dl.store.posted_level==2 && !port[1].dut.outstanding);
+            @(negedge clk);
+            csr(4,2);
+            if (!port[0].mem_p_valid) $fatal(1,"BME changed the blocked write");
+            issue(1,MWR,64'h42001800,1,32'hbad00002);
+            wait(port[0].dut.dl.store.posted_level==3);
+            @(negedge clk); csr(4,6);
+            csr(12'h020,32'h42004200);
+            issue(1,MWR,64'h42001800,1,32'hbad00003);
+            wait(port[0].dut.dl.store.posted_level==4);
+            @(negedge clk); csr(12'h020,32'h0000fff0);
+            issue(1,MWR,64'h42001800,POLICY_DW,32'hfeed0002);
+            wait(port[0].dut.dl.store.posted_level==5);
+            @(negedge clk);
+            if (PAYLOAD>128) csr(12'h068,32'h2810);
+            csr(12'h044,3);
+            if (!port[0].mem_p_valid) $fatal(1,"D3hot changed the blocked write");
+            stage=34;
+            wait(port[0].dut.dl.store.posted_level==0);
+            @(negedge clk);
+            if (window_writes!=3 || blocked_writes!=3) $fatal(1,"RP accepted or blocked the wrong writes");
+            stage=3;
+            csr(12'h044,0);
+            if (PAYLOAD>128) cfg(1,12'h068,32'h2810);
+            csr_addr=12'h068; @(negedge clk);
+            csr(12'h068,{16'ha,csr_rdata[0][15:0]});
+            issue(1,MRD,64'h42001800,1,0); receive_data(1,1,1,32'hfeed0002);
+            $display("PASS Root Port: %0d DW writes across BME, window, MPS and D3hot changes",POLICY_DW);
         end
         if (!HOST_ENUM) begin
             cfg(1,12'h054,32'hfee00000); cfg(1,12'h05c,32'ha55a); cfg(1,12'h050,32'h10000);

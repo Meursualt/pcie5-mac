@@ -123,6 +123,7 @@ module pcie_controller #(
     wire enter_sleep, enter_l2, block_tlp, ack_only;
     wire [7:0] pm_type;
     wire [2:0] tx_valid, tx_ready, rx_tlp_valid, rx_ready;
+    wire [pcie_tlp_pkg::POST_CFG_W-1:0] posted_cfg, rx_posted_cfg;
     wire [TLP_W*3-1:0] tx_tlp, rx_tlp;
     wire [32:0] tx_dwords, rx_dwords;
     wire bad_tlp, bad_dllp, replay_timeout, replay_rollover, protocol_error;
@@ -198,7 +199,8 @@ module pcie_controller #(
         end
     end
     pcie_dl #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.MAX_PAYLOAD(MAX_PAYLOAD),
-        .RETRY_DEPTH(RETRY_DEPTH),.RX_DEPTH(RX_DEPTH),.CPL_DEPTH(CPL_DEPTH)) dl(
+        .RETRY_DEPTH(RETRY_DEPTH),.RX_DEPTH(RX_DEPTH),.CPL_DEPTH(CPL_DEPTH),
+        .POST_CFG_W(pcie_tlp_pkg::POST_CFG_W)) dl(
         .*,.in_l0(in_l0 && !hold_dllp && !enter_sleep),.pclk_rate(timer_pclk),.feature_enable(1'b1),
         .tx_data(data_in),.tx_k(k_in),
         .rx_valid(data_valid),.rx_data(data_out),.rx_k(k_out),.scaled(),.pm_ready());

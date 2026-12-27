@@ -4,6 +4,13 @@ package pcie_tlp_pkg;
     localparam logic [2:0] MRD=0, MWR=1, CFG_RD=2, CFG_WR=3, IO_RD=4, IO_WR=5;
     localparam logic [2:0] SC=0, UR=1, CRS=2, CA=4, TIMEOUT=7;
     localparam logic [7:0] CPL=8'h0a, CPLD=8'h4a;
+    // Snapshot the RP's routing policy when a Posted packet arrives.
+    typedef struct packed {
+        logic [2:0] mps;
+        logic master, memory_enable;
+        logic [31:0] mem_window, pref_window, pref_upper_base, pref_upper_limit;
+    } posted_cfg_t;
+    localparam int POST_CFG_W=$bits(posted_cfg_t);
     function automatic logic [15:0] swap16(input logic [15:0] x);
         return {x[7:0],x[15:8]};
     endfunction

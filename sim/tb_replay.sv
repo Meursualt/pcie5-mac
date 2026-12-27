@@ -12,7 +12,7 @@ module tb_replay;
     wire [10:0] dwords;
     wire [11:0] seq;
     wire [31:0] lcrc;
-    pcie_replay #(.DEPTH(4), .ND(8)) tx(.*);
+    pcie_replay #(.DEPTH(4), .ND(8)) tx(.*,.new_end(sent_tlp && grant));
     bit [2:0] rv, rc;
     bit [35:0] numbers;
     bit receiver_error, ack_grant;

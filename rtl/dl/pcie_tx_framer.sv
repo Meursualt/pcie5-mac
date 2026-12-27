@@ -11,7 +11,7 @@ module pcie_tx_framer #(
     input  logic [10:0] dwords,
     input  logic [11:0] seq,
     input  logic [31:0] lcrc,
-    output logic ready, sent_tlp, busy,
+    output logic ready, sent_tlp, new_end, busy,
     input  logic step, pause_req,
     input  logic [3:0] block_offset,
     output logic paused,
@@ -42,8 +42,9 @@ module pcie_tx_framer #(
     wire emit_eds=link_up && !legacy && pause_req && !busy &&
                   (in_eds || (block_left>=4 && block_left<=9'(beat_bytes)+9'd3));
     assign ready=step && available;
-    assign sent_tlp=step && link_up && ((busy && remaining<=A'(beat_bytes) && !sending_dllp) ||
-                                        (start && last && !is_dllp));
+    // A beat can contain an old tail and the head of a longer TLP.
+    assign new_end=step && start && last && !is_dllp;
+    assign sent_tlp=new_end || (step && link_up && busy && remaining<=A'(beat_bytes) && !sending_dllp);
     // A pause prevents a new start. Only the old tail can delay it.
     assign paused=link_up && step && pause_req &&
                   (legacy ? remaining<=A'(beat_bytes) : (emit_eds && block_left==9'(beat_bytes)));

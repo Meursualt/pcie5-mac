@@ -4,7 +4,7 @@ module proof_replay (
     input logic clk, rst_n, link_up, in_l0, extended_sync, symbol_step,
     input logic [7:0] dllp_valid,
     input logic [255:0] dllp,
-    input logic new_valid, grant, sent_tlp,
+    input logic new_valid, grant, sent_tlp, new_end,
     input logic [1183:0] new_tlp,
     input logic [10:0] new_len,
     input logic [1:0] watch_slot
@@ -20,9 +20,9 @@ module proof_replay (
     // Count backwards from the last issue. The number of packets newer
     // than an Ack/Nak may shrink within a beat, but must never grow.
     logic started=0, invalid, expected_error, nak;
-    logic retry_again;
+    logic retry_again, restart_due;
     logic [11:0] todo;
-    logic [11:0] issued, level, left;
+    logic [11:0] issued, level, left, finished;
     always_comb begin
         logic [11:0] newer;
         left=level; invalid=0; nak=0;
@@ -55,12 +55,21 @@ module proof_replay (
     wire admit=sending && !replaying && !request && level<4;
     always_ff @(posedge clk) begin
         started<=1;
+        // An advancing ACK that leaves an already complete prefix
+        // restarts the timer even if a later TLP is still streaming.
+        restart_due<=rst_n && link_up && !replaying && !nak && left<level &&
+                     finished>level-left;
         if (!rst_n || !link_up) begin
-            issued<=0; level<=0; expected_error<=0; watched<=watch_slot;
+            issued<=0; level<=0; finished<=0; expected_error<=0; watched<=watch_slot;
             todo<=0; retry_again<=0;
         end else begin
             issued<=issued+12'(issue);
             level<=left+12'(issue);
+            // Count fully transmitted originals independently. A new
+            // start means that every earlier TLP has reached its tail.
+            if (issue) finished<=left+12'(new_end);
+            else if (sent_tlp) finished<=left;
+            else finished<=finished>level-left ? finished-(level-left) : 0;
             expected_error<=invalid;
             retry_again<=replaying && request;
             if (replaying) todo<=remaining-12'(grant && valid);
@@ -71,6 +80,14 @@ module proof_replay (
     always_comb if (!started) assume(!rst_n);
     always_comb if (started) begin
         assert(level<=4);
+        assert(finished<=level && level-finished<=1);
+        if (level!=0) assert(dut.unfinished==(finished!=level));
+        if (finished==0) assert(!dut.timer_on && dut.timer==0);
+        assert(dut.timer<90000 && (dut.timer_on || dut.timer==0));
+        if (restart_due) assert(dut.timer_on && dut.timer==0);
+        cover(rst_n && link_up && !replaying && !nak && level>=2 && left==1 &&
+              finished==level-1 && !sent_tlp);
+        cover(rst_n && link_up && restart_due && dut.unfinished);
         assert(outstanding==(level!=0));
         assert(protocol_error==expected_error);
         assert(dut.next_seq==issued && dut.acked==head-12'd1);

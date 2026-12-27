@@ -203,13 +203,35 @@ Yosys 已通过基础情形和深度 2 的时序归纳，结论适用于该模�
 
 重放模块按 16 个槽、每拍 8 个接收位置、每槽 1184 位进行通用综合。v0.77.0 将最长组合路径由 57 步缩到 28 步，代价是中间单元由 282 个增加到 321 个。Gen5 ×16、32 位 PIPE 主机端整体为 66,272 个中间单元，最长组合路径仍为 133 步。双端 Gen5 ×16 另用 256 B 载荷每向传输 4,096 笔，随后注入坏包和丢失确认，核对超时、重放和去重。
 
+## 长包和确认重叠时的重放计时
+
+一个 TLP 在送出首符号时占用重试槽，直到末符号才完成首次传输。上一包的 ACK 可能就在这段时间到达。按照 Base 5.0 §3.6.2，若该 ACK 之后只剩还在发送的新包，计时器应等到新包末符号再启动。若仍有已经发完的未确认包，则由推进确认号的 ACK 重新起算。
+
+v0.155.0 在重发缓存增加一位，记录最新一次首发是否尚未结束。发送定界器另给出 `new_end`，区分本拍结束的是旧包还是本拍开始的新包。此前 Gen1 ×1 下，上一笔 ACK 与 4 KiB 写入的首拍重合时，按新包末符号到重传 STP 的间隔只需 22,885 个符号时间，低于 24,000 的下限。
+
+[重放计时测试](../sim/tb_replay_timing.sv)将重发缓存连到实际发送定界器，在上升沿采样线上 END 和重传 STP 所在的符号。每通道 32 位，8b/10b 编码。ACK 在接收译码接口给出，按该拍最后一个符号计时。×8 和 ×16 在旧包末尾的同一拍接入新包，核对旧包结束时新包仍有尾部待发。每种配置覆盖包中、包尾与包后确认，×1 还覆盖首拍确认。
+
+| 宽度 | 普通模式实测，符号时间 | Extended Synch 实测，符号时间 |
+| --- | ---: | ---: |
+| ×1 | 27,001 | 90,001 |
+| ×8 | 27,001 | 90,001 |
+| ×16 | 27,001 或 27,003 | 90,003 |
+
+```powershell
+foreach ($lanes in 1,8,16) {
+    ./sim/run.ps1 replay_timing -Parameters @{N=$lanes}
+}
+```
+
+普通模式的规范窗口为 24,000 到 31,000，扩展模式为 80,000 到 100,000。实测值包含末符号在本拍内的位置和下一个可发送的拍。独立对端另从 [PIPE 上的原始符号](peer.md)检查整个控制器的计时。
+
 ## 发送重放的形式验证
 
 运行 [README 中的证明命令](../README.md) 检查 Base 5.0 §3.6.2.1–2 的重放行为。v0.79.0 将输入从每拍 2 个 DLLP 扩展到 8 个。模型使用 4 个重试槽。首拍置复位，后续复位、断链、确认和发送许可均可自由变化。复位时任取一个槽，跟踪其 1184 位数据、11 位长度和 32 位 LCRC，直到它退出未确认区间。所有槽都必须满足相同的保持条件。
 
 对照模型从最新发出的序号反向计算剩余条数，检查同拍多个累计 ACK 和 NAK、越界确认、序号回绕、满缓存禁止接纳、剩余空间可用时的发送许可、重放次序以及重放期间再次收到请求。等待发送许可时保持位置，若收到推进的确认则跳过已确认的包。计时器到期和重训练指示是本组性质的输入条件。线上时限另由独立对端测量。
 
-Yosys 将首次发送时的 LCRC 替换为独立的任意 32 位值。这样重放模块必须保存第一次接纳时的值，任何重算或意外改变都可能违反断言。基于 Bitwuzla 的 `yosys-smtbmc` 已通过前三个时刻的基础检查和时序归纳，两步都需要成功。LCRC 算法和实际重传间隔另有[独立 PIPE 对端测试](peer.md)。
+Yosys 将首次发送时的 LCRC 替换为独立的任意 32 位值。这样重放模块必须保存第一次接纳时的值，任何重算或意外改变都可能违反断言。基于 Bitwuzla 的 `yosys-smtbmc` 已通过前四个时刻的基础检查和时序归纳。模型还按首次传输已经结束的包数独立记账，检查只有未发完包时计时器关闭，推进 ACK 后仍有已发完包时从零开始计时。两条覆盖条件分别到达确认后只剩一个未发完包、重启计时器时另有新包在传输的场景。LCRC 算法和实际重传间隔另有[独立 PIPE 对端测试](peer.md)。
 
 在 Windows 上已验证以下流程。安装 PowerShell 7、Python 3 和包含 `read_slang`、Bitwuzla 的 OSS CAD Suite，将程序加入 PATH。若工具路径包含中文，直接以 Python 启动工具包内的脚本。
 
@@ -220,8 +242,9 @@ yosys -s formal/flow.ys
 python -B $checker -s bitwuzla --noprogress -t 2 build/flow.smt2
 python -B $checker -s bitwuzla --noprogress -i -t 2 build/flow.smt2
 yosys -s formal/replay.ys
-python -B $checker -s bitwuzla --noprogress -t 3 build/replay.smt2
-python -B $checker -s bitwuzla --noprogress -i -t 3 build/replay.smt2
+python -B $checker -s bitwuzla --noprogress -t 4 build/replay.smt2
+python -B $checker -s bitwuzla --noprogress -i -t 4 build/replay.smt2
+python -B $checker -s bitwuzla --noprogress -c -t 8 build/replay.smt2
 yosys -s formal/queues.ys
 python -B $checker -s bitwuzla --noprogress -t 3 build/queues.smt2
 python -B $checker -s bitwuzla --noprogress -i -t 3 build/queues.smt2

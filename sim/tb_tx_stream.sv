@@ -13,7 +13,7 @@ module tb_tx_stream #(parameter int W=32, PAYLOAD=128);
     wire [B*8-1:0] data;
     wire [B-1:0] data_k;
     bit [3:0] block_offset;
-    wire sent_tlp, busy, ready, paused;
+    wire sent_tlp, new_end, busy, ready, paused;
     bit [9:0] stream[$];  // last TLP byte, K, data
     int count, overlaps, retired, endings;
 
@@ -98,6 +98,8 @@ module tb_tx_stream #(parameter int W=32, PAYLOAD=128);
                     $fatal(1,"x%0d legacy %0d beat %0d byte %0d",n,legacy,beats,j);
                 if (symbol[9]) begin done=1; retired++; sent--; end
             end
+            if (new_end!==(accepted && !is_dllp && occupied<=span))
+                $fatal(1,"x%0d new TLP end at beat %0d",n,beats);
             if (sent_tlp!==done) $fatal(1,"x%0d retirement beat %0d",n,beats);
             if (paused && !legacy) endings++;
             clk=1; #1; clk=0;

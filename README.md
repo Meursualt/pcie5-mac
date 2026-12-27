@@ -107,8 +107,9 @@ yosys-smtbmc -s bitwuzla -t 4 build/credits.smt2
 yosys-smtbmc -s bitwuzla -i -t 4 build/credits.smt2
 yosys-smtbmc -s bitwuzla -c -t 14 build/credits.smt2
 yosys -s formal/replay.ys
-yosys-smtbmc -s bitwuzla -t 3 build/replay.smt2
-yosys-smtbmc -s bitwuzla -i -t 3 build/replay.smt2
+yosys-smtbmc -s bitwuzla -t 4 build/replay.smt2
+yosys-smtbmc -s bitwuzla -i -t 4 build/replay.smt2
+yosys-smtbmc -s bitwuzla -c -t 8 build/replay.smt2
 yosys -s formal/queues.ys
 yosys-smtbmc -s bitwuzla -t 3 build/queues.smt2
 yosys-smtbmc -s bitwuzla -i -t 3 build/queues.smt2

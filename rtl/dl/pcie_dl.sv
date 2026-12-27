@@ -48,7 +48,7 @@ module pcie_dl #(
     wire [ND-1:0] dv;
     assign received_dllp=|dv;
     wire [32*ND-1:0] dllps;
-    wire receiving, interrupted_tlp, ack_valid, duplicate, fc_valid, pending_tlp, new_ready, sent_tlp, ready;
+    wire receiving, interrupted_tlp, ack_valid, duplicate, fc_valid, pending_tlp, new_ready, sent_tlp, new_end, ready;
     wire [31:0] ack_dllp, fc_dllp, lcrc;
     wire [2:0] credit_ok;
     wire [26:0] costs, returned;
@@ -157,13 +157,13 @@ module pcie_dl #(
         .clk,.rst_n,.link_up(dl_up),.in_l0,.extended_sync,.symbol_step,
         .dllp_valid(dv),.dllp(dllps),.new_valid(|eligible),
         .new_tlp(tx_tlp[selected*TLP_W+:TLP_W]),.new_len(tx_dwords[selected*11+:11]),
-        .new_ready,.grant(tx_grant && !send_control),.sent_tlp,.valid(pending_tlp),
+        .new_ready,.grant(tx_grant && !send_control),.sent_tlp,.new_end,.valid(pending_tlp),
         .packet,.dwords(length),.seq,.lcrc,.replaying,.outstanding,.protocol_error,
         .timeout(replay_timeout),.retrain(replay_rollover));
     pcie_tx_framer #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.MAX_PAYLOAD(MAX_PAYLOAD)) frame(
         .clk,.rst_n,.link_up,.legacy,.link_width,
         .busy,.valid(offer && (send_control || pending_tlp)),.is_dllp(send_control),
         .packet(send_control ? TLP_W'(control) : packet),.dwords(length),.seq,.lcrc,
-        .ready,.sent_tlp,.step(tx_take),.pause_req,.block_offset,.paused(stream_paused),
+        .ready,.sent_tlp,.new_end,.step(tx_take),.pause_req,.block_offset,.paused(stream_paused),
         .data(tx_data),.data_k(tx_k));
 endmodule

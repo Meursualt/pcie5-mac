@@ -465,6 +465,28 @@ module tb_controller #(
         issue(0,wr ? CFG_WR : CFG_RD,addr,1,data);
         receive_data(0,!wr,1,wr ? 0 : data);
     endtask
+    // Base 5.0 section 4.2.13.3. Acknowledge each command before
+    // changing the type or payload. No Command separates the steps.
+    task automatic margin_pair(input logic [15:0] rp, ep, rp_status, ep_status);
+        localparam int EM=12'h1e8+4*(REVERSE ? EP_LANES-1 : 0);
+        localparam int RM=12'h1e8+4*(CONNECTED-1);
+        csr(RM,rp);
+        cfg(1,EM,ep);
+        repeat(44) @(negedge clk);
+        cfg(0,EM,{ep_status,ep});
+        if (RETIMER_TEST) while (csr_rdata[0]!=={rp_status,rp}) @(negedge clk);
+        else if (csr_rdata[0]!=={rp_status,rp}) $fatal(1,"RP margin %h got %h",rp,csr_rdata[0]);
+    endtask
+    task automatic margin_idle;
+        margin_pair(16'h9c38,16'h9c38,16'h9c38,16'h9c38);
+    endtask
+    task automatic finish_margin;
+        margin_idle();
+        margin_pair(16'h0f10,16'h0f10,RETIMER_TEST ? 16'h0f14 : 16'h0f11,16'h0f16);
+        margin_idle();
+        margin_pair(16'h5510,16'h5510,RETIMER_TEST ? 16'h5514 : 16'h5511,16'h5516);
+        margin_idle();
+    endtask
     task automatic rejected_read(input logic [63:0] addr);
         issue(1,MRD,addr,32,0);
         wait(rsp_valid[1]); @(negedge clk);
@@ -605,37 +627,20 @@ module tb_controller #(
         @(negedge clk); irq=0; wait(msi_seen==1); @(negedge clk);
         stage=4;
         if (COMMON>=4) begin
-            localparam int EM=12'h1e8+4*(REVERSE ? EP_LANES-1 : 0);
-            localparam int RM=12'h1e8+4*(CONNECTED-1);
             logic [15:0] speed;
             // Base 5.0 section 4.2.13.3. Use active physical lanes and
             // suspend autonomous speed changes during measurement.
             csr_addr=12'h090; #1; speed=csr_rdata[0][15:0]; @(negedge clk);
             csr(12'h090,speed|32); cfg(1,12'h090,EP_MAX|32);
-            cfg(1,EM,32'h880e); // Report Capabilities, Receiver 6
-            cfg(0,EM,32'h170e880e);
-            csr(RM,16'h0521);
-            cfg(1,EM,32'h061e);
-            repeat(44) @(negedge clk);
-            cfg(0,EM,32'h801e061e);
-            if (csr_rdata[0]!==32'h80210521) $fatal(1,"RP voltage start");
-            csr(RM,16'h8421);
-            cfg(1,EM,32'h081e);
-            repeat(44) @(negedge clk);
-            cfg(0,EM,32'h801e081e);
-            if (csr_rdata[0]!==32'h80218421) $fatal(1,"RP voltage reversal");
-            csr(RM,16'h5510);
-            cfg(1,EM,32'h5510);
-            repeat(44) @(negedge clk);
-            cfg(0,EM,32'h55165510);
-            if (RETIMER_TEST) while (csr_rdata[0]!==32'h55145510) @(negedge clk);
-            else if (csr_rdata[0]!==32'h55115510) $fatal(1,"RP clear");
-            csr(RM,16'h0f10);
-            cfg(1,EM,32'h0f10);
-            repeat(44) @(negedge clk);
-            cfg(0,EM,32'h0f160f10);
-            if (RETIMER_TEST) while (csr_rdata[0]!==32'h0f140f10) @(negedge clk);
-            else if (csr_rdata[0]!==32'h0f110f10) $fatal(1,"RP margin stop");
+            margin_idle();
+            margin_pair(16'h8809,16'h880e,16'h1709,16'h170e);
+            margin_idle();
+            margin_pair(16'h0521,16'h061e,16'h8021,16'h801e);
+            margin_idle();
+            margin_pair(16'h0621,16'h081e,16'h8021,16'h801e);
+            finish_margin();
+            margin_pair(16'h8421,16'h481e,16'h8021,16'h801e);
+            finish_margin();
             cfg(1,12'h090,EP_MAX); csr(12'h090,speed);
         end
         if (PAYLOAD>128) begin

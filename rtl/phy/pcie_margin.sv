@@ -58,11 +58,16 @@ module pcie_margin #(
     wire changed=!have_step || last_step!={timing,offset};
     wire enabled=in_l0 && gen>=4;
     wire local_cmd=enabled && addressed;
-    wire new_step=local_cmd && step && changed;
+    wire new_step=local_cmd && step && changed && !ended;
     wire terminate=have_step && (gen!=start_gen || !(in_l0 || in_recovery));
-    wire expired=tick_us && elapsed==99998;
-    wire [5:0] count=execution==ACTIVE ? errors : execution==EXCEEDED ? snapshot : 0;
+    wire setting=have_step && execution==SETUP;
+    wire expired=setting && tick_us && elapsed==99998 && !new_step;
     wire settled=phase==IDLE || phase==RUN;
+    // A terminal over-limit result requires the PHY's final counts.
+    wire [1:0] result=phase==STOP && execution==EXCEEDED ? ACTIVE : execution;
+    wire [5:0] count=result==ACTIVE ? errors : result==EXCEEDED ? snapshot : 0;
+    wire turn=last_step[8:7]!={timing,offset[7]};
+    wire [8:0] request=new_step ? {timing,offset} : last_step;
 
     always_ff @(posedge clk) begin
         if (!rst_n || !dl_active) begin
@@ -84,43 +89,46 @@ module pcie_margin #(
             if (enabled && remote) begin
                 if (rx_valid) status<={rx_cmd[14:7],1'b0,rx_cmd[6:0]};
             end else if (enabled && no_cmd) status<=16'h9c38;
+            // Keep a retained result visible during same-speed Recovery.
+            else if (step && addressed && !changed) status<={result,count,response};
             else if (local_cmd) begin
                 if (kind==1 && arg>=8'h88 && arg<=8'h90) status<={info,response};
                 if (kind==2 && arg[7:6]==3) begin
                     limit<=arg[5:0]; status<={arg,response};
                 end
                 if ((normal && phase==IDLE) || (clear && cleared)) status<={arg,response};
-                if (step && !ended) status<={changed ? 8'h40 : {execution,count},response};
+                if (new_step) status<={8'h40,response};
             end
-            if (settled && !clearing) begin
-                if (local_cmd && normal) begin
-                    have_step<=0;
-                    if (phase==RUN) begin phy_control<=0; phase<=STOP; end
-                end else if (local_cmd && clear && !cleared) begin
-                    phy_control[2]<=1; clearing<=1;
-                end else if (phase==RUN && new_step &&
-                          (too_far || last_step[8:7]!={timing,offset[7]})) begin
-                    phy_control<=0; phase<=STOP;
-                end else if (new_step && !ended) begin
-                    last_step<={timing,offset}; have_step<=1; start_gen<=gen;
-                    if (too_far) execution<=NAK;
-                    else begin
-                        phy_control<={offset,2'b11,timing,1'b1};
-                        phase<=START; execution<=SETUP; elapsed<=0;
-                    end
-                end else if (phase==RUN && errors>limit) begin
-                    snapshot<=errors; execution<=EXCEEDED;
-                    phy_control<=0; phase<=STOP;
-                end
+            // The 100 ms budget includes any outstanding Stop. Keep the
+            // requested offset even if software reads another report.
+            if (setting && tick_us) elapsed<=elapsed+1'b1;
+            if (new_step) begin
+                last_step<={timing,offset}; have_step<=1; start_gen<=gen;
+                execution<=too_far ? NAK : SETUP; elapsed<=0;
+            end
+            if (local_cmd && normal) have_step<=0;
+            if (phase==STOP && margin_idle) begin
+                phase<=IDLE;
+                if (execution==EXCEEDED) snapshot<=errors;
+            end
+            if ((local_cmd && normal) || expired ||
+                (new_step && (too_far || (turn && phase==RUN) || phase==START))) begin
+                if (expired) execution<=NAK;
+                phy_control<=0;
+                if (phase==START || phase==RUN) phase<=STOP;
             end else if (phase==START) begin
-                if (tick_us) elapsed<=elapsed+1'b1;
-                if (phy_status[1] || expired) begin
+                if (phy_status[1]) begin
                     phase<=STOP; phy_control<=0; execution<=NAK;
                 end else if (phy_status[0]) begin phase<=RUN; execution<=ACTIVE; end
-            // A delayed Start response is not the Stop acknowledgement.
-            end else if (phase==STOP && margin_idle) begin
-                phase<=IDLE;
-                if (execution==EXCEEDED && errors>snapshot) snapshot<=errors;
+            end else if (settled && !clearing) begin
+                if (new_step || setting) begin
+                    phy_control<={request[7:0],2'b11,request[8],1'b1};
+                    phase<=START;
+                end else if (local_cmd && clear && !cleared) begin
+                    phy_control[2]<=1; clearing<=1;
+                end else if (phase==RUN && errors>limit) begin
+                    execution<=EXCEEDED; phy_control<=0; phase<=STOP;
+                end
             end
         end
     end

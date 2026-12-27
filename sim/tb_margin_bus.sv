@@ -16,7 +16,8 @@ module tb_margin_bus;
     pcie_margin #(.ROOT_PORT(1)) lane(.clk,.rst_n,.tick_us(1'b0),.dl_active(rst_n),
         .in_l0,.in_recovery(1'b0),.retimer(1'b0),.gen,.control,.status,
         .rx_valid(1'b0),.rx_cmd(15'd0),.phy_control,.phy_status,.samples,.errors,.clear_done,.margin_idle);
-    pcie_pipe_bus bus(.clk,.rst_n,.phy_status(1'b0),.p2m,.m2p,.polarity(1'b0),
+    pcie_pipe_bus bus(.clk,.rst_n,.phy_status(1'b0),.gen,.pclk_rate(5'd4),.rate_ready(1'b1),
+        .p2m,.m2p,.polarity(1'b0),
         .align_blocks(1'b0),.eval_req(1'b0),.eval_phase(1'b0),.deemph(18'd1),
         .peer_limits(12'd0),.tx_margin,.margin_control(phy_control),.margin_status(phy_status),
         .samples,.errors,.clear_done,.margin_idle,.elastic_reset(1'b0));
@@ -76,7 +77,25 @@ module tb_margin_bus;
         outgoing(24'h100100); outgoing(24'h200000); drive(8'h50); report(0,1);
         repeat(2) @(negedge clk);
         if (!margin_idle || status!==16'h0f11) $fatal(1,"normal settings");
-        $display("PASS integrated margin: cancelled launch, late Start vs Stop, ordered clear and sample updates");
+        // PIPE 5.1 Table 8-5. The count can continue advancing while
+        // the PHY moves back to the default sampling position.
+        control=16'h9c38; @(negedge clk);
+        control=16'h0519;
+        outgoing(24'h100185); outgoing(24'h20000f); drive(8'h50); report(0,1);
+        report(2,4); repeat(2) @(negedge clk);
+        if (status!==16'h8419 || !phy_control[0]) $fatal(1,"limit must be exceeded");
+        report(2,5);
+        outgoing(24'h100100); outgoing(24'h200000); drive(8'h50);
+        if (status!==16'h8519 || margin_idle) $fatal(1,"premature final status %h",status);
+        drive(8'h10); drive(1); drive(127);
+        drive(8'h10); drive(2); drive(63);
+        if (status!==16'h8519 || samples || errors!=5) $fatal(1,"uncommitted final counts");
+        report(0,1); repeat(2) @(negedge clk);
+        if (status!==16'h3f19 || samples!=127 || !margin_idle) $fatal(1,"final counts %h",status);
+        control=16'h9c38; @(negedge clk);
+        control=16'h8f09; @(negedge clk);
+        if (status!==16'h7f09) $fatal(1,"saturated sample count %h",status);
+        $display("PASS integrated margin: cancelled launch, late Start vs Stop, ordered clear, final error and sample counts");
         $finish;
     end
     initial #4000 $fatal(1,"timeout control=%h status=%h PHY=%h",control,status,phy_control);

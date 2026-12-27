@@ -2,7 +2,7 @@
 // The alternative x1 test starts at the post-descrambler boundary.
 module tb_peer #(
     parameter bit ROOT_PORT=0, PIPE=0, PRECODE=0, REVERSE=0, DYNAMIC=0,
-    parameter int LANES=1
+    parameter int LANES=1, TAGS=8
 );
     timeunit 1ps;
     timeprecision 1ps;
@@ -12,7 +12,7 @@ module tb_peer #(
     bit [3:0] offset;
     // Data and K flags share the command word with an application
     // request. This keeps the packet clock entirely controlled by the peer.
-    bit [165+36*LANES:0] stimulus;
+    bit [166+36*LANES:0] stimulus;
     wire [36*LANES-1:0] output_lanes;
     bit [2:0] gen;
     wire [32*LANES-1:0] tx_data;
@@ -39,8 +39,9 @@ module tb_peer #(
     bit mem_rsp_valid;
     bit [31:0] ram[0:1023];
     int writes;
-    wire [95:0] result=rsp_valid ? {rsp_cookie,4'd0,rsp_last,rsp_status,5'd0,rsp_len,
-        3'd0,rsp_byte_count,1'b0,rsp_lower,rsp_data[31:0]} : 0;
+    wire rsp_ready=!stimulus[166+36*LANES];
+    wire [W+63:0] result=rsp_valid && rsp_ready ?
+        {rsp_cookie,4'd0,rsp_last,rsp_status,5'd0,rsp_len,3'd0,rsp_byte_count,1'b0,rsp_lower,rsp_data} : 0;
     wire tx_idle, tx_step, detect, link_up, polarity;
     wire tx_start_block;
     wire [1:0] tx_header;
@@ -59,7 +60,7 @@ module tb_peer #(
         .req_addr(stimulus[111:48]),.req_target(stimulus[159:144]),.req_cookie(stimulus[63:48]),.req_len, \
         .req_first_be(4'hf),.req_last_be(req_len==1 ? 4'h0 : 4'hf),.req_data(W'(stimulus[143:112])), \
         .rsp_cookie,.rsp_byte_count,.rsp_lower, \
-        .rsp_ready(1'b1),.rsp_valid,.rsp_status,.rsp_last,.rsp_len,.rsp_data, \
+        .rsp_ready,.rsp_valid,.rsp_status,.rsp_last,.rsp_len,.rsp_data, \
         .mem_valid,.mem_ready(1'b1),.mem_addr,.mem_len,.mem_write,.mem_first_be,.mem_last_be, \
         .mem_wdata,.mem_rsp_valid,.mem_rsp_ready,.mem_rdata,.mem_abort(1'b0), \
         .irq_valid(stimulus[32]),.irq_ready,.turn_off(stimulus[165+36*LANES]),.turn_off_ack
@@ -140,7 +141,7 @@ module tb_peer #(
                     $fatal(1,"P6 or evaluation missing on lane %0d, taps=%h",J,bus.taps);
             end
         end
-        pcie_controller #(.LANES(LANES),.MAX_PAYLOAD(512),.ROOT_PORT(ROOT_PORT),
+        pcie_controller #(.LANES(LANES),.MAX_PAYLOAD(512),.ROOT_PORT(ROOT_PORT),.TAGS(TAGS),
             .DYNAMIC_PRESETS(DYNAMIC),.MIN_FOM(8'd160),.REQUEST_PRECODE(PRECODE),.ROOT_ID(16'h0008)) dut(
             .clk,.rst_n,.enable(1'b1),.wake(stimulus[164+36*LANES]),.pclk_stop_ok,
             .phy_status({LANES{phy_status}}),.rx_status({LANES{rx_status}}),
@@ -210,17 +211,13 @@ module tb_peer #(
                 end else mem_rdata[32*i+:32]<=ram[mem_addr[11:2]+i];
             end
         end
-        if (rsp_valid && !ROOT_PORT) begin
-            if (!rsp_last || rsp_status!=0 || rsp_len!=4 ||
-                rsp_data[127:0]!==128'h0f0e0d0c0b0a09080706050403020100) $fatal(1,"DMA response");
-        end
     end
     initial begin
         if (!$value$plusargs("gen=%d",gen)) gen=5;
         repeat(4) @(negedge clk); rst_n=1;
         while ($fscanf(32'h80000000,"%h",stimulus)==1) begin
             #1;
-            $display("%h %h %0d %h",output_lanes,
+            $display("%h %h %0d %0h",output_lanes,
                 {turn_off_ack,pclk_stop_ok,power_down,replay_timeout,tx_start_block,tx_header,
                  switch_now,rate[2:0],polarity,tx_idle,tx_step,detect,link_up,bad_tlp,
                  req_ready,irq_ready,dl_active},writes,result);

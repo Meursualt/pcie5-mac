@@ -260,12 +260,12 @@ class Link:
                 return self.receive()
         raise TimeoutError("application request stalled")
 
-    def result(self, address, data, words, count=4, lower=0, status=CplStatus.SC):
+    def result(self, address, data, words, count=4, lower=0, status=CplStatus.SC, last=True):
         self.until(lambda: self.results)
         actual = self.results.popleft()
-        expected = ((address & 0xffff) << 80 | (8 | int(status)) << 72 |
-                    words << 56 | count << 40 | lower << 32 | data)
-        assert actual == expected, f"application result {actual:024x}, expected {expected:024x}"
+        header = ((address & 0xffff) << 48 | last << 43 | int(status) << 40 |
+                  words << 24 | count << 8 | lower)
+        assert actual == (header << 4096 | data), f"response for {address:#x}, header {actual >> 4096:016x}"
 
 
 class Gen1Codec:
@@ -318,6 +318,7 @@ class PipeLink(Link):
         self.intervals = []
         self.adjacent = 0
         self.offering = False
+        self.hold_read = self.stall = 0
         self.ack_times = None
 
     def observe(self, ts):
@@ -357,7 +358,11 @@ class PipeLink(Link):
         packed = sum(value << (36*i) for i, value in enumerate(payload))
         if self.offering:
             word |= 1 << 33 | command(1, self.remote_base+4*self.offer, 0xd7000000+self.offer)
-        raw = self.exchange(word | packed << 164)
+        raw = self.exchange(word | packed << 164 | self.hold_read | self.stall)
+        if self.hold_read and self.flags & 4:
+            self.freed = len(self.results)
+            assert not self.stall and self.freed >= 2, "accepted a read before two response slots were free"
+            self.hold_read = 0
         if self.offering and self.flags & 4:
             self.offer += 1
             self.offering = self.offer < self.BURST
@@ -768,6 +773,55 @@ class PipeLink(Link):
             assert c.fmt_type == T.CPL_DATA and c.status == CplStatus.SC and c.byte_count == 128
             assert c.data == b"".join((0x9a000000+n).to_bytes(4, "little") for n in range(i, i+32))
         self.until(lambda: self.limits == self.expected)
+
+    def reads(self):
+        # Reserve two Completion slots per request, using the maximum
+        # 32 ordinary Tags. Hold the application while both halves arrive.
+        self.memory_window()
+        base = 0x80000000 if self.root else 0x42000000
+        size = 128 if self.root else 64
+        issuer, responder = (ROOT, EP) if self.root else (EP, ROOT)
+        requests, expected = [], []
+        for i in range(32):
+            address = base + i*256
+            req = self.trigger(2, command(0, address, words=size//2))
+            assert req.fmt_type == T.MEM_READ and req.address == address and req.tc == 0
+            assert req.requester_id == issuer and req.get_be_byte_count() == 2*size
+            requests.append(req)
+            self.release(req)
+        assert {r.tag for r in requests} == set(range(32))
+
+        def fragment(req, half):
+            addr = req.address + half*size
+            data = bytes((req.address//256*17 + half*91 + j*29) & 255 for j in range(size))
+            c = Tlp.create_completion_data_for_tlp(req, responder)
+            c.set_data(data)
+            c.lower_address, c.byte_count = addr & 127, size*(2-half)
+            self.request(c)
+            expected.append((req.address, int.from_bytes(data, "little"), size//4,
+                             c.byte_count, c.lower_address, CplStatus.SC, bool(half)))
+
+        # Keep the 33rd MRd asserted, even as Tags become free.
+        self.stall = 1 << (166+36*self.lanes)
+        self.hold_read = 1 << 33 | command(0, base+8192, words=size//2)
+        for i in reversed(range(32)):
+            fragment(requests[i], 0)
+        for i in range(32):
+            fragment(requests[(i*13+7) % 32], 1)
+        assert self.hold_read and not self.results and not self.tlps
+        self.stall = 0
+        self.until(lambda: not self.hold_read)
+        extra = self.receive()
+        assert extra.fmt_type == T.MEM_READ and extra.address == base+8192 and extra.tag < 32
+        assert extra.requester_id == issuer and extra.get_be_byte_count() == 2*size
+        self.release(extra)
+        fragment(extra, 0)
+        fragment(extra, 1)
+        for response in expected:
+            self.result(*response)
+        self.until(lambda: self.limits == self.expected)
+        print(f"PIPE reads: 32 live Tags, 64 held responses, reused Tag {extra.tag} after {self.freed} deliveries, "
+              f"66 fragments of {size} B verified")
 
     def page(self):
         # Seed one aligned page. A write into the first fragment during
@@ -1488,7 +1542,7 @@ def endpoint(link):
     cpl.set_data(bytes(range(16)))
     cpl.lower_address, cpl.byte_count = 0x40, 16
     link.request(cpl)
-    link.result(dma.address, 0x03020100, 4, 16, 0x40)
+    link.result(dma.address, int.from_bytes(bytes(range(16)), "little"), 4, 16, 0x40)
 
 
 def root_port(link):
@@ -1580,6 +1634,7 @@ if __name__ == "__main__":
                         help="Gen5 precoding, specified from the DUT's viewpoint (default both)")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--retimers", action="store_true", help="Qualify Retimer presence at the Endpoint")
+    modes.add_argument("--reads", action="store_true", help="32 outstanding reads with stalled response delivery")
     modes.add_argument("--page", action="store_true", help="Full-page read, in-flight NAK and masked write")
     modes.add_argument("--timing", choices=("normal", "extended"),
                         help="Measure ACK and replay delay at the PIPE boundary")
@@ -1589,8 +1644,9 @@ if __name__ == "__main__":
     parser.add_argument("--reserved", action="store_true",
                         help="Send a reserved initial preset and a rejected adjustment to the Endpoint")
     args = parser.parse_args()
-    if (args.traffic or args.page or args.timing or args.power) and not args.pipe:
-        parser.error("--traffic, --page, --timing and --power require --pipe")
+    if (args.traffic or args.page or args.timing or args.power or args.reads) and not args.pipe:
+        parser.error("--traffic, --page, --timing, --power and --reads require --pipe")
+    tags = 32 if args.reads else 8
     if (args.invert or args.lanes > 1) and not args.pipe:
         parser.error("--invert and multiple lanes require --pipe")
     if args.reverse and (args.root_port or not args.pipe or args.lanes == 1):
@@ -1611,12 +1667,12 @@ if __name__ == "__main__":
     if os.name == "nt":
         subprocess.run(["pwsh", "-NoProfile", "-Command",
                         f"./sim/run.ps1 peer -CompileOnly -Parameters @{{ROOT_PORT={root}; PIPE={pipe}; "
-                        f"PRECODE={pre_rx}; LANES={lanes}; REVERSE={reverse}; DYNAMIC={int(args.dynamic)}}}"], check=True)
+                        f"PRECODE={pre_rx}; LANES={lanes}; TAGS={tags}; REVERSE={reverse}; DYNAMIC={int(args.dynamic)}}}"], check=True)
     else:
         Path("build").mkdir(exist_ok=True)
         subprocess.run(["iverilog", "-g2012", "-s", "tb_peer", f"-Ptb_peer.ROOT_PORT={root}",
                         f"-Ptb_peer.PIPE={pipe}", f"-Ptb_peer.PRECODE={pre_rx}",
-                        f"-Ptb_peer.DYNAMIC={int(args.dynamic)}",
+                        f"-Ptb_peer.DYNAMIC={int(args.dynamic)}", f"-Ptb_peer.TAGS={tags}",
                         f"-Ptb_peer.LANES={lanes}", f"-Ptb_peer.REVERSE={reverse}", "-o", "build/tb_peer.vvp",
                         "-f", "rtl/files.f", "sim/pipe_sideband.sv", "sim/tb_peer.sv"], check=True)
     with subprocess.Popen(["vvp", "-i", "build/tb_peer.vvp", f"+gen={gen}"], text=True,
@@ -1639,7 +1695,9 @@ if __name__ == "__main__":
                 link.cross_skip()
             if pipe and gen == 2:
                 link.speed_change()
-            if args.page:
+            if args.reads:
+                link.reads()
+            elif args.page:
                 link.page()
             elif args.traffic:
                 link.traffic()
@@ -1660,7 +1718,8 @@ if __name__ == "__main__":
             watchdog.cancel()
             if proc.poll() is None:
                 proc.kill()
-    summary = ("page read replay, byte enables and split Completions" if args.page else
+    summary = ("32 Tags, response backpressure, split Completions and Tag reuse" if args.reads else
+               "page read replay, byte enables and split Completions" if args.page else
                "continuous writes, readback and ACK latency" if args.traffic else
                "D3hot, L1, D0, PME_Turn_Off/Ack and L2/L3 Ready" if args.power else
                "both replay directions, configuration, DMA")

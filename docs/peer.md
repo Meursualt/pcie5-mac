@@ -170,6 +170,19 @@ python sim/peer.py --pipe --gen 5 --lanes 16 --root-port --invert --precode both
 | RP Gen5 ×16 逐代均衡，动态预设和双向预编码 | 扩展 | 17 / 182 | 91407 | 80000 至 100000 |
 | EP Gen5 ×16 逐代均衡，反接、反相、保留预设与双向预编码 | 普通 | 9 / 182 | 27427 | 24000 至 31000 |
 
+### 32 笔在途读和返回背压
+
+`--reads` 将请求端设为 32 个 Tag。先收齐 32 个内存读，确认所有普通 Tag 各使用一次。RP 各请求读取 256 B，按 128 B 分片，EP 各读取 128 B，按 64 B 分片。对端先按请求倒序返回各笔前一半，再按照另一种排列返回后一半。应用端暂缓取数，使 64 份结果占满队列。第 33 笔请求始终保持有效，检查空间不足时仍然等待。
+
+应用恢复取数后，对端完成第 33 笔请求。每份结果都核对应用编号、状态、载荷长度、剩余字节数、低地址、末包标记和完整载荷。Gen2 ×2 RP、Gen3 ×4 RP 和反接的 Gen5 ×8 EP 都在第二份结果交付时接纳了新读，复用 Tag 0。每次仿真共核对 66 份结果。另在 Gen1 ×1 RP、Gen4 ×4 EP、Gen5 ×2 EP 和 Gen5 ×16 RP 上验证了并发读、满队列等待与重用。依据为 Base 5.0 §2.2.6、§2.2.9、§2.3.1.1 和 §2.3.2。
+
+```sh
+python sim/peer.py --pipe --gen 2 --lanes 2 --root-port --reads
+python sim/peer.py --pipe --gen 3 --lanes 4 --root-port --dynamic --invert --reads
+python sim/peer.py --pipe --gen 5 --lanes 8 --reverse --direct --reserved --precode rx --reads
+python sim/peer.py --pipe --gen 5 --lanes 16 --root-port --direct --precode rx --dynamic --reads
+```
+
 ### 连续写入时的累计确认
 
 `--traffic` 在 PIPE 两端同时发起 96 笔单 DW 写入。参考端检查控制器发出的请求者 ID、地址、长度、字节使能和数据，每收到至少 4 笔就发送累计 ACK，收尾时确认剩下的包。反向流量按控制器通告的额度发送，待额度归还后再用三笔 128 B 读请求核对写入结果。

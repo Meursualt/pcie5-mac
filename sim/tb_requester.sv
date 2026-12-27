@@ -68,6 +68,46 @@ module tb_requester #(parameter bit ROOT=1);
         rsp_ready=1;
         @(negedge clk); rsp_ready=0;
     endtask
+    task automatic refill;
+        int w;
+        w=ROOT ? 32 : 16;
+        // The queue contains 64 results. Hold a two-slot read through
+        // the first pop. It must transfer on the second, before slot 3.
+        req_valid=1; req_op=MRD; req_addr=32'h80003000; req_cookie=31;
+        req_len=2*w; req_first_be=15; req_last_be=15;
+        for (int i=0;i<2;i++) begin
+            rsp_ready=1; #1;
+            if (req_error || req_ready!==i[0] || tx_valid!==(i ? 2 : 0))
+                $fatal(1,"read capacity on release %0d",i);
+            if (ROOT) pop(i ? 21 : 29,w,i ? 0 : 100,0,SC);
+            else pop(23,w,i,0,SC);
+        end
+        req_valid=0;
+        complete(0,SC,w,8*w,0,501,0);
+        complete(0,SC,w,4*w,ROOT ? 0 : 64,502,0);
+        if (ROOT) begin
+            // A local UR may replace the consumed head even when the
+            // read and write pointers identify the same physical slot.
+            dl_up=0; dl_active=0;
+            req_valid=1; req_op=CFG_RD; req_len=1; req_last_be=0;
+            req_target=16'h0200; req_addr=0; req_cookie=32; #1;
+            if (req_ready) $fatal(1,"down-link response overflow");
+            rsp_ready=1; #1;
+            if (!req_ready || req_error || |tx_valid) $fatal(1,"local UR blocked");
+            pop(29,32,101,0,SC);
+            req_valid=0; dl_up=1; dl_active=1;
+            pop(21,32,1,0,SC);
+            for (int i=2;i<32;i++) begin
+                pop(29,32,100+i,i==31,SC);
+                pop(21,32,i,i==31,SC);
+            end
+        end else for (int i=2;i<64;i++) pop(23,16,i,i==63,SC);
+        pop(31,w,501,0,SC); pop(31,w,502,1,SC);
+        if (ROOT) pop(32,0,0,1,UR);
+        if (rsp_valid || transactions_pending) $fatal(1,"refill leak");
+        $display("PASS %0d B RCB: 64 responses and same-cycle slot reuse",4*w);
+    endtask
+
     task automatic modified_count;
         // A PCI-X bridge returns only 2 enabled bytes before a 128 B
         // boundary. The application still needs the total remaining 128.
@@ -103,8 +143,7 @@ module tb_requester #(parameter bit ROOT=1);
             req_valid=0;
             for (int i=0;i<64;i++)
                 complete(0,SC,16,4096-i*64,(i%2)*64,i,0);
-            for (int i=0;i<64;i++) pop(23,16,i,i==63,SC);
-            if (transactions_pending) $fatal(1,"endpoint tag leak");
+            refill();
             $display("PASS endpoint requester: host splits at 64 B, mixed boundaries and full reservation");
             $finish;
         end
@@ -182,10 +221,7 @@ module tb_requester #(parameter bit ROOT=1);
         if (req_ready || |tx_valid) $fatal(1,"completion storage overcommitted");
         req_valid=0;
         issue(MWR,32'h80002100,1,15,30,0);
-        for (int i=0;i<32;i++) begin
-            pop(29,32,100+i,i==31,SC);
-            pop(21,32,i,i==31,SC);
-        end
+        refill();
         issue(MRD,32'h80001000,1,0,22,0);
         complete(0,SC,1,1,0,0,0);
         pop(22,1,0,1,SC);

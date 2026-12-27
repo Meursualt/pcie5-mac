@@ -74,7 +74,10 @@ module pcie_requester #(
     wire [10:0] limit_dw=11'd32<<(posted ? mps : mrrs);
     wire [SLOT_W-1:0] need=req_op==MRD ?
         SLOT_W'((req_addr[RCB_BITS-1:2]+req_len+RCB_DW-1)/RCB_DW) : 1;
-    wire has_space=(Q+2)'(reserved)+(Q+2)'(queued)+(Q+2)'(need)<=(Q+2)'(CPL_DEPTH);
+    // A response accepted on this edge frees one slot for a new request.
+    wire pop=rsp_valid && rsp_ready;
+    wire [Q+1:0] capacity=(Q+2)'(CPL_DEPTH)+(Q+2)'(pop);
+    wire has_space=(Q+2)'(reserved)+(Q+2)'(queued)+(Q+2)'(need)<=capacity;
     wire have_retry=|(retry & ~expired);
     logic invalid;
     always @* begin
@@ -112,7 +115,7 @@ module pcie_requester #(
     assign tx_tlp[TLP_W+:TLP_W]=have_retry ? TLP_W'(cfg_packet[retry_id]) : outbound;
     assign tx_len[10:0]=length;
     assign tx_len[21:11]=have_retry ? (op[retry_id]==CFG_WR ? 11'd4 : 11'd3) : length;
-    assign req_ready=disconnected ? (invalid || posted || (busy==0 && queued<(Q+1)'(CPL_DEPTH))) :
+    assign req_ready=disconnected ? (invalid || posted || (busy==0 && (Q+2)'(queued)<capacity)) :
         dl_active && (invalid || (posted ? tx_ready[0] : (np_room && tx_ready[1])));
     assign req_error=req_valid && req_ready && (invalid || (disconnected && posted));
     assign transactions_pending=|busy;
@@ -161,7 +164,6 @@ module pcie_requester #(
     wire enqueue=push || local_ur;
     wire retire=push && (expire || final_part);
     wire [SLOT_W-1:0] freed=retire ? slots[finish_id] : SLOT_W'(push);
-    wire pop=rsp_valid && rsp_ready;
     assign rsp_valid=queued!=0 && (dl_up || ROOT_PORT);
     assign {rsp_cookie,rsp_status,rsp_len,rsp_byte_count,rsp_lower,rsp_last,rsp_poisoned,
             rsp_data}=responses[rp];

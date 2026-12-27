@@ -60,21 +60,25 @@ module pcie_ltssm #(
     if (MAX_GEN<1 || MAX_GEN>5 || (MAX_GEN>=3 && ROOT_PORT && LINK_NUMBER>31))
         initial $fatal(1,"Invalid port capability");
 
-    function automatic logic [LANES-1:0] widest(input logic [LANES-1:0] lanes);
-        logic [LANES-1:0] mask, best;
-        best='0;
-        for (int w=1;w<=LANES;w=w*2)
-            for (int i=LANES-w;i>=0;i--) begin
-                mask=({LANES{1'b1}}>>(LANES-w))<<i;
-                if ((mask & lanes)==mask) best=mask;
-            end
+    // Find all runs of length 1, 2, 4, 8 and 16. The least start
+    // position wins ties. Every selected run must include an anchor.
+    function automatic logic [LANES-1:0] widest(
+        input logic [LANES-1:0] lanes, anchors, input logic [4:0] max_number);
+        logic [LANES-1:0] fits, includes, starts, bit0, best;
+        fits=lanes; includes=anchors; best=0;
+        for (int w=1;w<=LANES;w*=2) begin
+            starts=fits & includes;
+            bit0=starts & -starts;
+            if (|starts && max_number>=5'(w-1)) best=(bit0<<w)-bit0;
+            fits=fits & (fits>>w);
+            includes=includes | (includes>>w);
+        end
         return best;
     endfunction
     function automatic logic [3:0] first(input logic [LANES-1:0] lanes);
-        logic [3:0] base;
-        base=0;
-        for (int i=LANES-1;i>=0;i--) if (lanes[i]) base=i[3:0];
-        return base;
+        logic [15:0] bit0;
+        bit0=16'(lanes) & -16'(lanes);
+        return {|bit0[15:8],|(bit0 & 16'hf0f0),|(bit0 & 16'hcccc),|(bit0 & 16'haaaa)};
     endfunction
 
     logic [5:0] next, exit_to, idle_target;
@@ -149,7 +153,7 @@ module pcie_ltssm #(
             poll_cfg[i]=all_eight && both_pad && ts2[i];
             offer[i]=n>=2 && ts1 && !link_pad[i] && lane_pad[i] &&
                      (!ROOT_PORT || addr) && present[i];
-            numbered[i]=n>=2 && ts1 && addr && !lane_pad[i] && present[i];
+            numbered[i]=n>=2 && ts1 && addr && !lane_pad[i] && t[23:21]==0 && present[i];
             confirmed[i]=agree && n>=2 && (ROOT_PORT ? ts1 : ts2[i]);
             complete[i]=agree && all_eight && ts2[i];
             speed_peer[i]=all_eight && ts1 && change;
@@ -224,10 +228,56 @@ module pcie_ltssm #(
         for (int j=0;j<5;j++) shared_rates[j]=j<MAX_GEN && &(~active | supported[j]);
     end
 
-    wire [LANES-1:0] group=widest(state==CFG_LANE_ACCEPT ?
-        (numbered & active) : (ROOT_PORT ? offer : numbered));
+    // Linkwidth.Accept echoes only offers for the chosen Link. Keep
+    // the echo stable while the watcher collects the numbered TS1 pair.
+    wire [7:0] selected_link=state==CFG_WIDTH_START ? last_ts[80*first(offer)+8+:8] : link_id;
+    logic [LANES-1:0] echoed;
+    wire [LANES-1:0] matching, changed_number, pair_ts1, pair_ts2, zero_lane;
+    wire [LANES-1:0] lane_bit[0:4];
+    for (genvar i=0;i<LANES;i++) begin : received_number
+        wire [7:0] number=last_ts[80*i+16+:8];
+        wire pair=present[i] && run[4*i+:4]>=2;
+        assign pair_ts1[i]=pair && !ts2[i];
+        assign pair_ts2[i]=pair && ts2[i];
+        assign matching[i]=offer[i] && last_ts[80*i+8+:8]==selected_link;
+        assign zero_lane[i]=number==0;
+        for (genvar j=0;j<5;j++) assign lane_bit[j][i]=number[j];
+        logic [5:0] previous;
+        wire [5:0] current=lane_pad[i] || !ts_any[i] ? 6'd32 : {1'b0,number[4:0]};
+        always_ff @(posedge clk)
+            if (state!=CFG_LANE_WAIT && next==CFG_LANE_WAIT) previous<=current;
+        assign changed_number[i]=pair_ts1[i] && previous!=current;
+    end
+    always_ff @(posedge clk) begin
+        if (state==CFG_WIDTH_START) echoed<=matching;
+        else if (state==CFG_WIDTH_ACCEPT) echoed<=echoed | matching;
+    end
+
+    // Sections 4.2.6.3.2 and 4.2.6.3.3. A silent receiver must not
+    // split initial downstream numbering. Once lane numbers arrive,
+    // use a continuous group including received 0 or the largest number.
+    logic [LANES-1:0] group;
+    always @* begin : choose_group
+        logic [LANES-1:0] eligible, high, ones;
+        logic [4:0] largest;
+        eligible=numbered & (state==CFG_LANE_ACCEPT ? active : echoed);
+        high=eligible;
+        for (int j=4;j>=0;j--) begin
+            ones=high & lane_bit[j];
+            largest[j]=|ones;
+            if (|ones) high=ones;
+        end
+        group=ROOT_PORT && state==CFG_WIDTH_ACCEPT ?
+              widest(offer | (present & ~pair_ts1),offer,31) :
+              widest(eligible,zero_lane | high,largest);
+    end
     wire [3:0] base=first(group);
     wire [4:0] width=$countones(group);
+    wire [3:0] last_lane=base+4'(width)-1'b1;
+    wire descending=last_ts[80*base+16+:5]>last_ts[80*last_lane+16+:5];
+    wire all_pad= &((link_pad & lane_pad & pair_ts1) | ~present);
+    wire changed=|changed_number && |(pair_ts1 & ~link_pad);
+    wire numbers_ready=changed || (ROOT_PORT ? &(confirmed | ~active) : |pair_ts2);
     wire [2:0] common=max_rate(shared_rates);
     wire [2:0] capped=best_gen<target_speed ? best_gen : target_speed;
     wire [2:0] step_up=gen<3 ? 3 : gen+1'b1;
@@ -240,7 +290,11 @@ module pcie_ltssm #(
     wire [2:0] advertise=ROOT_PORT && apply_cap ? rate_cap : MAX_GEN[2:0];
     wire [4:0] tx_rates=rate_mask(advertise);
     wire [LANES-1:0] needed=state==POLL_CONFIG || state==POLL_ACTIVE ? present : active;
-    wire rx_first=state==POLL_ACTIVE ? |(ts_any & present) : |(any_ts2 & needed);
+    // Start the skew allowance at the first usable proposal. A peer
+    // may spend much longer than this sending Link/PAD before numbering.
+    wire sizing=state==CFG_WIDTH_ACCEPT || state==CFG_LANE_ACCEPT;
+    wire rx_first=state==POLL_ACTIVE ? |(ts_any & present) : sizing ? |group : |(any_ts2 & needed);
+    wire settled=post_count>=(legacy ? 2 : 34);
     wire all_trained= &((trained | idle_cfg) | ~active);
     // Section 4.2.6.4.4. Only a lane with eight matching speed TS2s
     // supplies the rate and Autonomous Change / De-emphasis bits.
@@ -521,17 +575,20 @@ module pcie_ltssm #(
                 else if (exit_timeout) next=DET_QUIET;
             end
             CFG_WIDTH_ACCEPT: begin
-                if (sent_ts && |group && (group==present || ticks>=64)) next=CFG_LANE_WAIT;
+                if (all_pad) next=DET_QUIET;
+                else if (sent_ts && |group && ((ROOT_PORT ? offer : group)==present || settled))
+                    next=CFG_LANE_WAIT;
                 else if (ticks>=125000) next=DET_QUIET;
             end
             CFG_LANE_WAIT: begin
-                if (sent_ts && (ROOT_PORT ? |(numbered & active) : |(confirmed & active)))
-                    next=CFG_LANE_ACCEPT;
+                if (all_pad) next=DET_QUIET;
+                else if (sent_ts && numbers_ready) next=CFG_LANE_ACCEPT;
                 else if (ticks>=125000) next=DET_QUIET;
             end
             CFG_LANE_ACCEPT: begin
-                if (sent_ts && &(confirmed | ~active)) next=CFG_COMPLETE;
-                else if (sent_ts && ticks>=64 && |group && group!=active) next=CFG_LANE_WAIT;
+                if (all_pad) next=DET_QUIET;
+                else if (sent_ts && &(confirmed | ~active)) next=CFG_COMPLETE;
+                else if (sent_ts && settled && |group && group!=active) next=CFG_LANE_WAIT;
                 else if (ticks>=125000) next=DET_QUIET;
             end
             CFG_COMPLETE: begin
@@ -682,7 +739,7 @@ module pcie_ltssm #(
                 pad_lane='1;
                 if (ROOT_PORT) pad_link='0;
                 else if (state==CFG_WIDTH_START) pad_link='1;
-                else pad_link=~offer;
+                else pad_link=~(echoed | matching);
             end
             CFG_LANE_WAIT,CFG_LANE_ACCEPT: tx_enable=present;
             CFG_COMPLETE,RC_CONFIG: request=OS_TS2;
@@ -759,8 +816,10 @@ module pcie_ltssm #(
                     if (idle_seen && sent_idle && post_count<32)
                         post_count<=post_count+(legacy ? 11'(B) : 11'd16);
                 end else begin
-                    if (rx_first) received<=1;
-                    if (state==RC_CONFIG && finished && sent==OS_EIEOS) post_count<=0;
+                    if (sizing) received<=rx_first;
+                    else if (rx_first) received<=1;
+                    if (sizing && !rx_first) post_count<=0;
+                    else if (state==RC_CONFIG && finished && sent==OS_EIEOS) post_count<=0;
                     else if (received && sent_ts && !(&post_count)) post_count<=post_count+1'b1;
                     if ((state==RC_EIOS || state==PM_EXIT || state==PM_EIOS) && got_eios) idle_seen<=1;
                     trained<=trained | idle_cfg;
@@ -811,7 +870,7 @@ module pcie_ltssm #(
             end
             if (next==POLL_ACTIVE && state!=POLL_ACTIVE) begin exits<=0; rx_polarity<=0; end
             if (state==CFG_WIDTH_START && next==CFG_WIDTH_ACCEPT && !ROOT_PORT)
-                link_id<=last_ts[80*first(offer)+8+:8];
+                link_id<=selected_link;
             if (loop_from_config) begin
                 active<=|loop_enhanced ? (LANES'(1)<<test_lane) : loop_request;
                 link_id<=LINK_NUMBER;
@@ -819,7 +878,7 @@ module pcie_ltssm #(
             end
             if (state!=CFG_LANE_WAIT && next==CFG_LANE_WAIT) begin
                 active<=group;
-                reversed<=!ROOT_PORT && width>1 && last_ts[80*base+16+:8]==8'(width)-1'b1;
+                reversed<=!ROOT_PORT && width>1 && descending;
             end
             if (state==CFG_COMPLETE && next==CFG_IDLE) begin
                 link_up<=1;

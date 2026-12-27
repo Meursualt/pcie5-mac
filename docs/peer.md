@@ -185,7 +185,10 @@ v0.72.0 起，参考端在每拍内记录上一帧的结束位置。后继帧从
 ```sh
 python sim/peer.py --pipe --gen 1 --lanes 4 --root-port --traffic
 python sim/peer.py --pipe --gen 5 --lanes 4 --reverse --dynamic --invert --traffic --precode rx
+python sim/peer.py --pipe --gen 2 --lanes 16 --reverse --invert --traffic
 ```
+
+Gen2 ×16 的 EP 在反接并反相的情况下完成每向 96 笔连续写入与读回，观察到 23 个累计 ACK 和 33 个 UpdateFC-P，最长 ACK 等待为 36 个符号时间，表列上限为 99。
 
 ### 在完成包传输中重发整页读的开头
 
@@ -197,11 +200,17 @@ python sim/peer.py --pipe --gen 5 --lanes 4 --reverse --dynamic --invert --traff
 | --- | ---: | ---: |
 | EP Gen1 ×1 | 2 | 492 / 559 |
 | RP Gen2 ×8，反相 | 2 | 65 / 137 |
+| EP Gen3 ×2，反接、反相、保留预设 | 2 | 246 / 385 |
+| RP Gen4 ×1，动态预设 | 2 | 500 / 655 |
+| RP Gen5 ×8，反相、动态预设、双向预编码 | 2 | 65 / 182 |
 | EP Gen5 ×16，反接、直升、动态预设、仅发送预编码 | 2 | 66 / 182 |
 
 ```sh
 python sim/peer.py --pipe --gen 1 --lanes 1 --page
 python sim/peer.py --pipe --gen 2 --lanes 8 --root-port --invert --page
+python sim/peer.py --pipe --gen 3 --lanes 2 --reverse --reserved --invert --page
+python sim/peer.py --pipe --gen 4 --lanes 1 --root-port --dynamic --page
+python sim/peer.py --pipe --gen 5 --lanes 8 --root-port --dynamic --invert --precode both --page
 python sim/peer.py --pipe --gen 5 --lanes 16 --reverse --direct --precode tx --dynamic --page
 ```
 

@@ -178,7 +178,10 @@ Link Status 的带宽通知按 Base 5.0 §4.2.6 和 §7.5.3.8 区分。第 30 �
 
 ```powershell
 ./sim/run.ps1 controller -Parameters @{N=2; G=1; REVERSE=1; LANE_LOSS=1; RP_INVERT=1; EP_INVERT=2; POWER=1; REMOTE_WAKE=1; TRACE=1}
+./sim/run.ps1 controller -Parameters @{N=4; G=1; REVERSE=1; LANE_LOSS=1; RP_INVERT=5; EP_INVERT=10; POWER=1; REMOTE_WAKE=1; WRITE_COUNT=96; TRACE=1}
 ```
+
+反接 ×4 用例中，RP 的物理通道 0、1 单向失效，另两条的训练序列相差一拍。RP 在第 1,506,017 个 PCLK 回到 Gen1 ×2 的 L0。两端保留数据链路，继续双向访问并完成电源管理流程。
 
 在 Gen5 ×2 上断开同一方向的一条通道后，RP 先在 1 GHz 的时钟参数下等待 24 ms，再退回 Gen1。在 62.5 MHz 下重试接收锁定，随后重新编号为 ×1。在第 25,509,155 个 PCLK，RP 已进入 Gen1 ×1 的 L0。请求软件重训练后，第 25,510,255 个 PCLK 回到 Gen5 ×1 的 L0。故障前的写入仍能读回，恢复后双向传输和电源切换通过。仿真保留了两次等待的完整计数。按 Base 5.0 §4.2.6.3–4 检查 Recovery、Configuration 和重新协商。
 

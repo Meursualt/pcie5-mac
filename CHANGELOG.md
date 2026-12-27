@@ -4,6 +4,7 @@
 
 | 版本 | 已交付功能 | 对应的模块功能测试或说明 |
 | --- | --- | --- |
+| v0.80.0 | 通道分配区分静默、旧 TS2 和有效编号，处理反接、重新编号及撤回，按收到首个方案的时间容纳迟到通道 | [tb_lane_numbers](sim/tb_lane_numbers.sv)、[tb_rewidth](sim/tb_rewidth.sv)、[tb_controller](sim/tb_controller.sv)、[peer](sim/peer.py) |
 | v0.79.0 | 将重放时序归纳扩展到每拍 8 份输入，验证任意 LCRC 下的缓存内容保持 | [形式验证](formal/replay.sv)、[模型生成](formal/replay.ys)、[执行步骤](docs/data-link.md) |
 | v0.78.0 | 分开处理接收停顿和有序集边界，区分未完成 TLP 被打断与普通帧错误 | [stream_rules](sim/tb_stream_rules.sv)、[数据链路层](docs/data-link.md) |
 | v0.77.0 | 并行合并 ACK 和 NAK，检测同拍的越界、倒退与跨序号回绕 | [replay](sim/tb_replay.sv)、[数据链路层](docs/data-link.md) |

@@ -2,8 +2,8 @@ module tb_replay;
     import pcie_dl_pkg::*;
     bit clk, rst_n, link_up, in_l0, extended_sync, symbol_step;
     always #5 clk=!clk;
-    bit [1:0] dllp_valid;
-    bit [63:0] dllp;
+    bit [7:0] dllp_valid;
+    bit [255:0] dllp;
     bit new_valid, grant, sent_tlp;
     bit [1183:0] new_tlp;
     bit [10:0] new_len;
@@ -12,7 +12,7 @@ module tb_replay;
     wire [10:0] dwords;
     wire [11:0] seq;
     wire [31:0] lcrc;
-    pcie_replay #(.DEPTH(4), .ND(2)) tx(.*);
+    pcie_replay #(.DEPTH(4), .ND(8)) tx(.*);
     bit [2:0] rv, rc;
     bit [35:0] numbers;
     bit receiver_error, ack_grant;
@@ -69,14 +69,28 @@ module tb_replay;
             launch(n,0,1); respond(0,n);
         end
         launch(4095,0,1); launch(0,0,1); launch(1,0,1);
-        dllp={ack_packet(0,12'hfff),ack_packet(1,12'hffe)};
-        dllp_valid=3;
+        // Eight receive slots, slot zero first. Cross both halves of
+        // the reduction with masked, repeated and unrelated DLLPs.
+        dllp={ack_packet(0,4095),ack_packet(1,1),ack_packet(0,4095),32'h80,
+              ack_packet(0,4095),ack_packet(1,0),ack_packet(0,4094),ack_packet(1,4094)};
+        dllp_valid=8'b10111011;
+        @(negedge clk);
+        if (replaying || protocol_error) $fatal(1,"new ACK did not supersede NAK");
+        dllp={ack_packet(0,4095),32'h80,ack_packet(0,4095),32'h90,
+              ack_packet(1,4095),32'h20,ack_packet(0,4095),32'h80};
+        dllp_valid='1;
         @(negedge clk);
         dllp_valid=0;
-        if (replaying || protocol_error) $fatal(1,"new ACK did not supersede NAK");
-        respond(1,12'hfff);
+        if (!replaying || protocol_error) $fatal(1,"duplicate ACK cancelled NAK");
         launch(0,1,1); launch(1,1,1);
-        respond(0,1);
+        // Report a backwards and a future response. Neither suppresses
+        // the legitimate cumulative ACK later in the same beat.
+        dllp={ack_packet(0,1),32'h80,ack_packet(1,4095),ack_packet(0,0),
+              32'h20,ack_packet(1,2),32'h90,ack_packet(0,0)};
+        dllp_valid='1;
+        @(negedge clk);
+        dllp_valid=0;
+        if (!protocol_error || replaying || outstanding) $fatal(1,"invalid response polluted the window");
 
         launch(2,0,0);
         respond(1,1);
@@ -143,7 +157,7 @@ module tb_replay;
         link_up=0;
         @(negedge clk);
         if (outstanding || ack_valid || seq!=0) $fatal(1,"link loss");
-        $display("PASS sequence and replay: 4096 wrap, ACK/NAK, replay timer, rollover and retrain");
+        $display("PASS sequence and replay: 4096 wrap, eight DLLPs, ACK/NAK, replay timer, rollover and retrain");
         $finish;
     end
     initial #800000 $fatal(1,"replay timeout");

@@ -28,9 +28,10 @@ module pcie_replay #(
     logic [16:0] timer;
     logic timer_on, nak, invalid, wait_first, first_started, deferred;
     wire [11:0] used=next_seq-acked-1'b1;
-    wire [11:0] live=next_seq-ack_d-1'b1;
+    wire [11:0] delta;
+    wire [11:0] live=used-delta;
     wire [11:0] offset=cursor-ack_d-1'b1;
-    wire progress=ack_d!=acked;
+    wire progress=|delta;
     wire [16:0] limit=extended_sync ? 17'd90000 : 17'd27000;
     wire tick=symbol_step && in_l0 && timer_on;
     wire expired=tick && timer>=limit-17'(PIPE_WIDTH/8) && !progress;
@@ -53,26 +54,40 @@ module pcie_replay #(
     assign {lcrc,dwords,packet}=replaying ? saved : {new_crc,new_len,new_tlp};
     pcie_lcrc #(.TLP_W(TLP_W)) crc(.packet(new_tlp),.dwords(new_len),.seq(next_seq),.lcrc(new_crc));
 
-    // Process all DLLPs in wire order; a later cumulative ACK can supersede
-    // a NAK. A duplicate ACK is legal, but does not restart the timer.
-    always @* begin : acknowledgments
-        logic [31:0] p;
-        logic [11:0] number, advance, available;
-        ack_d=acked; nak=0; invalid=0;
-        for (int i=0;i<ND;i++) begin
-            p=dllp[32*i+:32];
-            number={p[19:16],p[31:24]};
-            advance=number-ack_d;
-            available=next_seq-ack_d-1'b1;
-            if (dllp_valid[i] && (p[7:0]==ACK || p[7:0]==NAK)) begin
-                if (advance>available) invalid=1;
-                else begin
-                    ack_d=number;
-                    if (advance!=0 || p[7:0]==NAK) nak=p[7:0]==NAK;
-                end
-            end
-        end
+    // Use the original ACK as the common origin for this beat. A
+    // later backwards step is an error, even across a sequence wrap.
+    // Only the largest advance releases slots. A repeated ACK at the
+    // same distance preserves a NAK.
+    typedef struct packed {
+        logic [11:0] low, high;
+        logic nak, invalid;
+    } ack_range;
+    function automatic ack_range merge(input ack_range a, b);
+        ack_range v;
+        v.low=a.low<b.low ? a.low : b.low;
+        v.high=a.high>b.high ? a.high : b.high;
+        v.nak=(a.nak && a.high>=b.high) || (b.nak && b.high>=a.high);
+        v.invalid=a.invalid || b.invalid || a.high>b.low;
+        return v;
+    endfunction
+    localparam int N=1<<$clog2(ND);
+    wire ack_range batch[1:2*N-1];
+    for (genvar i=0;i<N;i++) begin : classify
+        if (i<ND) begin
+            wire [31:0] p=dllp[32*i+:32];
+            wire control=dllp_valid[i] && (p[7:0]==ACK || p[7:0]==NAK);
+            wire [11:0] advance={p[19:16],p[31:24]}-acked;
+            wire keep=control && advance<=used;
+            assign batch[N+i]={keep ? advance : 12'hfff,keep ? advance : 12'd0,
+                               keep && p[7:0]==NAK,control && !keep};
+        end else assign batch[N+i]={12'hfff,14'b0};
     end
+    for (genvar i=1;i<N;i++) assign batch[i]=merge(batch[2*i],batch[2*i+1]);
+    wire ack_range result=batch[1];
+    assign delta=result.high;
+    assign ack_d=acked+delta;
+    assign nak=result.nak;
+    assign invalid=result.invalid;
     always_ff @(posedge clk)
         if (fresh) ram[next_seq[A-1:0]]<={new_crc,new_len,new_tlp};
     always_ff @(posedge clk) begin

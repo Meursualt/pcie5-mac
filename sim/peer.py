@@ -371,6 +371,8 @@ class PipeLink(Link):
         if self.offering and self.flags & 4:
             self.offer += 1
             self.offering -= 1
+        if self.waking and self.wake_start is None and self.flags & (1 << 26):
+            self.wake_start = self.time-3
         if self.power_check:
             assert not self.flags & (1 << 24), "unexpected parity mismatch during PCI-PM"
             assert self.flags & 0x11 == 0x11, "Link or DL dropped during PCI-PM"
@@ -736,6 +738,8 @@ class PipeLink(Link):
                     self.intervals.append((self.frame_start, end))
                     if len(self.tlps) > packets:
                         self.tlp_start, self.tlp_end = self.frame_start, end
+                    elif self.waking and self.dllps[-1].type in self.limits:
+                        self.wake_updates.setdefault(self.dllps[-1].type, self.frame_start)
                     elif self.dllps[-1].type == D.ACK:
                         self.ack_seq, self.ack_start = self.dllps[-1].seq, self.frame_start
                         if self.ack_times is not None:
@@ -1139,6 +1143,7 @@ class PipeLink(Link):
     def resume(self):
         # Wake a Root Port locally or let the peer leave electrical idle.
         self.recovery = self.waking = True
+        self.wake_start, self.wake_updates = None, {}
         self.sending_cfg = False
         self.sent = self.best_ts2 = self.after_first = self.exits = 0
         lock = self.TS1, self.number, 0, 0
@@ -1172,6 +1177,15 @@ class PipeLink(Link):
             self.tick()
         assert self.flags & 0x11 == 0x11 and self.after_first >= 16
         assert 1 + ((self.flags >> 9) & 7) == self.speed
+        # Count on the PIPE pins from the first L0 beat to the first
+        # symbol of each verified VC0 UpdateFC (Base 5.0, 5.3.2.2).
+        assert self.wake_start is not None
+        limit = 250 << (self.speed-1)
+        while len(self.wake_updates) < len(self.limits) and self.time-self.wake_start <= limit+8:
+            self.tick()
+        delays = [self.wake_updates[k]-self.wake_start for k in (D.UPDATE_FC_P, D.UPDATE_FC_NP)]
+        assert all(0 <= d <= limit for d in delays), delays
+        print(f"PIPE L1 exit: UpdateFC P/NP after {delays[0]}/{delays[1]} symbol times, 1 us = {limit}")
         self.recovery = self.waking = False
 
     def power_exchange(self):

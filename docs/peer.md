@@ -461,6 +461,28 @@ python sim/peer.py --pipe --gen 5 --root-port --direct --margin --precode tx
 python sim/peer.py --pipe --gen 5 --lanes 16 --root-port --direct --margin --dynamic --precode both --invert
 ```
 
+### 从 L1 返回后的额度更新时间
+
+`--power` 以受测端第一次置位 `in_l0` 的 PIPE 拍为起点。在数据流中找到 UpdateFC-P 和 UpdateFC-NP 的第一个符号，完成 DLLP 长度和 CRC 检查后记录各自第一次出现的时间。两端都使用每通道 32 位的原生时钟。此测量包含块编码每 16 个块的一拍补偿。
+
+| 角色 | 速率与通道 | P / NP 符号时间 | P / NP 纳秒 |
+| --- | --- | ---: | ---: |
+| EP | Gen1 ×1 | 0 / 8 | 0 / 32 |
+| EP | Gen2 ×2 | 0 / 4 | 0 / 8 |
+| EP | Gen3 ×4 | 0 / 4 | 0 / 4 |
+| EP | Gen4 ×8 | 4 / 8 | 2 / 4 |
+| EP | Gen5 ×16 | 0 / 4 | 0 / 1 |
+| RP | Gen1 ×2 | 0 / 4 | 0 / 16 |
+| RP | Gen3 ×1 | 0 / 8 | 0 / 8 |
+| RP | Gen5 ×8 | 0 / 4 | 0 / 1 |
+
+§5.3.2.2 的 1 μs 建议针对 EP 一侧。RP 的三组是同一调度器在另一种角色下的测量。表中 0 表示与 L0 指示同一拍开始。
+
+```sh
+python sim/peer.py --pipe --gen 5 --lanes 16 --power --dynamic --invert --precode rx --reverse
+python sim/peer.py --pipe --gen 5 --lanes 8 --power --root-port --direct edge --invert --precode tx
+```
+
 ### 独立对端发起休眠和唤醒
 
 `--power` 单独执行 PCI-PM 流程。先写 PMCSR 请求 D3hot。受测端为 EP 时，参考端扣住配置写完成包的 ACK 约 2.5 μs，检查 EP 仍保持工作，再用 NAK 要求重发。受测端为 RP 时，参考端在收到三次 PM_Request_Ack 后继续保持逻辑空闲，逐个符号时间检查 RP 是否持续确认，随后才发 EIOS。

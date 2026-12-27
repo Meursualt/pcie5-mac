@@ -232,6 +232,25 @@ module tb_controller #(
             assign channel_data=training_data ^ idle_mask;
             assign channel_keys=tx_k[R];
         end
+        if (p==1 && POWER) begin : wake_updates
+            bit [1:0] missing;
+            int elapsed;
+            always @(posedge clk) begin
+                if (!rst_n || !dl[p]) missing<=0;
+                else if (state[p]==L1_IDLE) begin
+                    missing<=3;
+                    elapsed<=0;
+                end else if (l0[p] && |missing) begin
+                    if (elapsed>4000) $fatal(1,"late UpdateFC after L1, missing %b",missing);
+                    elapsed<=elapsed+(64>>pclk_rate);
+                    if (dut.dl.fc_grant && dut.dl.fc_dllp[7:5]==3'b100) begin
+                        missing[dut.dl.fc_dllp[4]]<=0;
+                        if (missing==(2'b01<<dut.dl.fc_dllp[4]))
+                            $display("PASS L1 exit: both UpdateFCs started by %0d ps",elapsed*250);
+                    end
+                end
+            end
+        end
         wire mem_p_valid, mem_np_valid, mem_np_write, mem_np_io, mem_rsp_ready;
         wire [10:0] mem_p_len, mem_np_len;
         wire [3:0] mem_p_first_be, mem_p_last_be, mem_np_first_be, mem_np_last_be;

@@ -109,6 +109,12 @@ Gen4 的 ×2 主机反接 ×4 设备时，设备端在 L0 及 L1 只接通高两
 ./sim/run.ps1 controller -Parameters @{RP_LANES=2; EP_LANES=4; G=4; W=16; REVERSE=1; REMOTE_WAKE=1; RP_INVERT=1; EP_INVERT=4; WRITE_COUNT=64; MANAGE=1; ALL_RATES=1}
 ```
 
+在反接 Gen5 ×16 上还验证了 8 位 PIPE 和固定 4 GHz PCLK 设置。每次切速都执行切频握手。双向各写 512 笔 128 B，两笔并发整页读共核对 64 份返回。三次退出 L1 时，EP 的两类 UpdateFC 都在最初两拍内交给发送定界器，第二份距首拍 250 ps。此处计时点为控制器内部发送握手，32 位 PIPE 输出端的独立测量见[外部对端](peer.md#从-l1-返回后的额度更新时间)。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{G=5; N=16; W=8; FLOOR=4000000; REVERSE=1; EP_INVERT=21845; RP_INVERT=42330; PM_RESTART=1; POWER=1; POSTED_BYPASS=1; WRITE_COUNT=512; ALL_RATES=1; SEQUENTIAL=1; CHECK_HINTS=1; STRESS=1}
+```
+
 ## PHY 要求
 
 训练以全摆幅系数和 FOM 评价为基础。根据 PHY 的参数选择[固定表或动态预设](phy.md)和 `MIN_FOM`。Gen4、Gen5 的接收裕量测量采用独立误差采样器，左右、上下各支持 32 步，范围分别为 20% UI 和 50 mV。PHY 经 PIPE 5.1 §8.29 的消息上报采样数与错误数。接入不同 PHY 时，应按供应商的实参调整 `pcie_margin` 的步数、范围并据实设置能力位。裕量寄存器使用物理通道编号。

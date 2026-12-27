@@ -77,7 +77,7 @@ module pcie_phy #(
     wire [2:0] target_gen, proposed_gen;
     wire [3:0] target_power, lane_base, request, sent;
     wire detect, detect_done, pipe_ready, tx_step, finished, stream_step;
-    wire [LANES-1:0] detected, tx_enable, os_valid, inverted, ts2;
+    wire [LANES-1:0] detected, tx_enable, os_valid, inverted, ts2, disable_pair;
     wire [LANES-1:0] link_pad, lane_pad, pad_link, pad_lane, eq_accepted;
     wire [LANES*4-1:0] os_kind, os_tail, run, idles;
     wire [LANES*80-1:0] last_ts;
@@ -149,7 +149,7 @@ module pcie_phy #(
     pcie_phy_tx #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH)) transmit(
         .*, .step(tx_step), .idle(tx_elec_idle), .n_fts(N_FTS), .precode(tx_precode),
         .margin(tx_margin_cmd), .stream_data(striped), .stream_k(striped_k), .stream_last(tx_last));
-    pcie_phy_rx #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH)) receive_path(
+    pcie_phy_rx #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.DETECT_RETIMERS(MAX_GEN>=4)) receive_path(
         .*, .precode(REQUEST_PRECODE && gen==5 && state!=POLL_COMPLIANCE),
         .lane_error(local_error),
         .check_pattern(state==POLL_COMPLIANCE && modified),.margin(rx_margin_cmd),

@@ -1,5 +1,6 @@
 module pcie_phy_rx #(
-    parameter int LANES=4, PIPE_WIDTH=32
+    parameter int LANES=4, PIPE_WIDTH=32,
+    parameter bit DETECT_RETIMERS=1
 ) (
     input  logic clk, rst_n,
     input  logic [5:0] state,
@@ -17,7 +18,7 @@ module pcie_phy_rx #(
     input  logic [4:0] link_width,
     input  logic [3:0] lane_base,
     input  logic reversed, clear_runs, capture_data, framing_error,
-    output logic [LANES-1:0] os_valid, inverted, ts2, link_pad, lane_pad, parity_error,
+    output logic [LANES-1:0] os_valid, inverted, ts2, link_pad, lane_pad, parity_error, disable_pair,
     output logic [LANES*4-1:0] os_kind, os_tail, run, idles,
     output logic [LANES*80-1:0] last_ts,
     output logic [LANES*15-1:0] margin,
@@ -111,6 +112,7 @@ module pcie_phy_rx #(
             .os_valid(os_valid[i]), .inverted(inverted[i]), .pad_link(pl), .pad_lane(pn),
             .os_kind(os_kind[4*i+:4]), .ts, .keep(keep[B*i+:B]), .data_k(keys),
             .data(data[i*PIPE_WIDTH+:PIPE_WIDTH]), .run(run[4*i+:4]), .idles(idles[4*i+:4]),
+            .check_retimers(DETECT_RETIMERS && gen==1), .disable_pair(disable_pair[i]),
             .ts2(ts2[i]), .link_pad(link_pad[i]), .lane_pad(lane_pad[i]), .last(last_ts[80*i+:80]));
         // The first data following TS2 or SDS defines symbol time zero
         // independently on each physical lane, before removing lane skew.

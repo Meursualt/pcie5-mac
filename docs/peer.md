@@ -120,6 +120,24 @@ python sim/peer.py --pipe --gen 5 --lanes 1 --dynamic --invert
 
 逐级升速时，参考端从开始发出 EC=00 的 TS1 计数，到收到首个 EC=00 应答为止。第一组在 Gen3、Gen4、Gen5 分别发送了 11、11、12 组。第三组分别为 5、5、6 组。线上计数包含收发延迟。控制器内部的 8 组和 2 组判据由[回环功能测试](phy.md#端点结束均衡的条件)单独检查。
 
+### 关闭加扰
+
+`--disable-scramble` 让参考端改变 Configuration.Complete 期间 TS2 的第 5 号符号位 3。参考端直接按预期结果选择是否加扰，并从 PIPE 数据判断 Idle、DLLP 和 TLP。
+
+| 参数值 | 发送的请求 | Gen1 和 Gen2 的预期结果 |
+| --- | --- | --- |
+| `single`、`alternate` | 仅一次，或隔一组发送一次 | 继续加扰 |
+| `partial`、`foreign` | 最后一条通道缺少请求，或请求的链路号有误 | 继续加扰 |
+| `pair`、`held` | 较早发送连续两组，或一直发送 | 关闭加扰 |
+| `mixed` | 连续两组，期间 Retimer 标志改变 | 关闭加扰，端点的 Link Status 2 报告 0 级 Retimer |
+
+```sh
+python sim/peer.py --pipe --disable-scramble alternate
+python sim/peer.py --pipe --root-port --disable-scramble mixed
+python sim/peer.py --pipe --gen 2 --lanes 2 --invert --disable-scramble pair --reads --rcb-128
+python sim/peer.py --pipe --gen 5 --lanes 2 --reverse --invert --direct --disable-scramble pair
+```
+
 ### Retimer 检测
 
 `--retimers` 在 EP 的 PIPE 接口依次发送 1、7、7、8 组 Gen1 TS2，每段报告的 Retimer 数量分别为 0、1、2、1。最后一段达到连续 8 组之前，检查 EP 是否提前进入 Idle。升速后读取 08Ch 的两项检测能力和 090h 的结果，期望一级。Gen5 ×2 反接及反相时，还检查了直接升速、双向预编码、重发、BAR、MSI 与 DMA。

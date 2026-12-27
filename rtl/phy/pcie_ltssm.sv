@@ -27,7 +27,7 @@ module pcie_ltssm #(
     input  logic [2:0] gen,
     input  logic pipe_ready, detect_done,
     input  logic [LANES-1:0] detected, rx_elec_idle, rx_valid,
-    input  logic [LANES-1:0] os_valid, inverted, ts2, link_pad, lane_pad,
+    input  logic [LANES-1:0] os_valid, inverted, ts2, link_pad, lane_pad, disable_pair,
     input  logic [LANES*4-1:0] os_kind, os_tail, run, idles,
     input  logic [LANES*80-1:0] last_ts,
     input  logic finished, stream_paused, packet_start,
@@ -90,7 +90,7 @@ module pcie_ltssm #(
     logic pending_redo, limit_rates, use_initial, directed_steps;
     logic [LANES-1:0] redo_peer, ec_nonzero;
     logic idle_sds;
-    logic [LANES-1:0] accepts_bypass;
+    logic [LANES-1:0] accepts_bypass, disable_seen;
     logic [1:0] preamble;
     logic [10:0] count, post_count;
     logic [4:0] ts2_after_ts1;
@@ -174,7 +174,7 @@ module pcie_ltssm #(
             redo_peer[i]=ts1 && all_eight && change && t[55];
             ec_nonzero[i]=agree && ts1 && all_eight && !change && t[49:48]!=0;
             accepts_bypass[i]=t[47:46]==1 || t[47:46]==2;
-            disable_scr[i]=n>=2 && ts2[i] && t[43];
+            disable_scr[i]=agree && any_ts2[i] && disable_pair[i];
             idle_ok[i]=idles[4*i+:4]>=8;
             peer_request[i]=present[i] && both_pad && all_eight && ts1 && t[44] && !t[42];
             seen_ts1[i]=active[i] && ts1 && n!=0;
@@ -794,8 +794,12 @@ module pcie_ltssm #(
     // Link Status 2 holds the last completed Gen1 negotiation across
     // Detect and Hot Reset. Each lane contributes its first qualified run.
     always_ff @(posedge clk) begin
-        if (state!=CFG_COMPLETE) reported_retimers<=0;
-        else reported_retimers<=reported_retimers | retimer_flags;
+        if (state!=CFG_COMPLETE) begin
+            reported_retimers<=0; disable_seen<=0;
+        end else begin
+            reported_retimers<=reported_retimers | retimer_flags;
+            disable_seen<=disable_seen | disable_scr;
+        end
         if (!rst_n) retimers<=0;
         else if (MAX_GEN>=4 && gen==1 && state==CFG_COMPLETE && next==CFG_IDLE)
             retimers<=reported_retimers | retimer_flags;
@@ -925,7 +929,8 @@ module pcie_ltssm #(
             if (state==CFG_COMPLETE && next==CFG_IDLE) begin
                 link_up<=1;
                 best_gen<=common;
-                disable_scramble<=legacy && &(disable_scr | ~active);
+                // A qualifying pair can precede the last TS2 by many sets.
+                disable_scramble<=legacy && &(disable_seen | disable_scr | ~active);
                 if (!link_up)
                     for (int i=0;i<LANES;i++) seed_index[3*i+:3]<=lane_id[8*i+:3];
             end

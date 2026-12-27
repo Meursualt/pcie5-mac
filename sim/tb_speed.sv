@@ -90,7 +90,7 @@ module tb_speed #(
         .enter_sleep(1'b0),.enter_l2(1'b0),.wake_link(1'b0),.pclk_rate,.gen,
         .pipe_ready(1'b1),.detect_done(detect),.detected(2'b11),.rx_elec_idle(2'b00),
         .rx_valid(2'b11),.os_valid(state==pcie_pkg::RC_WAIT ? 2'b11 : visible),.inverted(2'b00),
-        .ts2({2{secondary}}),.link_pad({2{polling}}),.lane_pad({2{pad}}),
+        .disable_pair(2'b0),.ts2({2{secondary}}),.link_pad({2{polling}}),.lane_pad({2{pad}}),
         .os_tail(8'b0),.os_kind({2{state==pcie_pkg::RC_WAIT ? pcie_pkg::OS_EIOS :
                   secondary ? pcie_pkg::OS_TS2 : pcie_pkg::OS_TS1}}),
         .run(runs),.idles(8'h88),.last_ts,.finished,.stream_paused(1'b1),

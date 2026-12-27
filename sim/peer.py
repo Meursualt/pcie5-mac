@@ -424,7 +424,7 @@ class PipeLink(Link):
                 self.partial_ts.clear()
         else:
             self.last = None
-            decoded = self.rx.transform(words)
+            decoded = words if self.plain else self.rx.transform(words)
             self.idles = self.idles+4 if not self.buf and not any(decoded) else 0
             self.accept_beat(decoded)
 
@@ -441,7 +441,10 @@ class PipeLink(Link):
                 symbols ^= 0xffff0000 if i == 4 else 0xffffffff
             first = symbols | ((keys >> i) & 15) << 32
             numbered = i == 0 and block[2] == 0
-            self.wire(0, [first | (j << 16 if numbered else 0) for j in range(self.lanes)])
+            words = [first | (j << 16 if numbered else 0) for j in range(self.lanes)]
+            if self.disable == "partial" and i == 4 and block[7] == self.TS2:
+                words[-1] &= ~(8 << 8)
+            self.wire(0, words)
         self.tx.reset(15)
         self.sent += 4
 
@@ -452,7 +455,7 @@ class PipeLink(Link):
             value |= 0x40
         return value
 
-    def ts(self, identifier, link, lane, change, retimers=0):
+    def ts(self, identifier, link, lane, change, retimers=0, disable=False):
         self.skip()
         keys = 1 | (link == self.PAD) << 1 | (lane == self.PAD) << 2
         rates = self.rates(identifier, change)
@@ -462,7 +465,7 @@ class PipeLink(Link):
         if change and self.goal == 5 and identifier == self.TS2:
             preset = 0x80 | self.initial << 3 | self.pre_tx
         ctrl = (0x40 if self.direct and not self.recovery else 0) | retimers << 4
-        block = bytes([0xbc, link, lane, 32, rates, ctrl, preset] + [identifier]*9)
+        block = bytes([0xbc, link, lane, 32, rates, ctrl | disable << 3, preset] + [identifier]*9)
         self.ordered(block, keys)
 
     def respond(self, outbound, expected, count=2):
@@ -476,6 +479,7 @@ class PipeLink(Link):
         self.lanes, self.size = lanes, 4*lanes
         self.root, self.invert, self.corrected = root, invert, False
         self.direct, self.pre_tx, self.pre_rx = direct, pre_tx, pre_rx
+        self.plain = self.disable in ("pair", "held", "mixed")
         for _ in range(8):
             self.wire(self.IDLE)
         poll = self.TS1, self.PAD, self.PAD, 0
@@ -508,8 +512,14 @@ class PipeLink(Link):
             else:
                 self.respond(confirm, confirm, 1)
         if not self.retimers:
-            for _ in range(16):
-                self.ts(*confirm)
+            # A short request may finish well before the eighth matching set.
+            for i in range(16):
+                disable = (self.disable == "held" or self.disable == "alternate" and i % 2 == 1
+                           or self.disable == "single" and i == 4
+                           or self.disable in ("pair", "partial", "foreign", "mixed") and i in (4, 5))
+                number = self.number ^ (self.disable == "foreign" and disable)
+                flag = int(self.disable == "mixed" and i == 4)
+                PipeLink.ts(self, self.TS2, number, 0, 0, retimers=flag, disable=disable)
         self.until(lambda: self.idles >= 8)
         for _ in range(4):
             self.tick()
@@ -671,7 +681,7 @@ class PipeLink(Link):
                     value |= (keys >> (lane+self.lanes*i) & 1) << (32+i)
             striped.append(value)
         if self.speed < 3:
-            self.wire(command, self.tx.transform(striped))
+            self.wire(command, striped if self.plain else self.tx.transform(striped))
             self.sent += 1
         else:
             encoded = [codec.word(value) for codec, value in zip(self.encoders, striped)]
@@ -1684,10 +1694,10 @@ def check_ur(c, read, target, offset, count):
 
 def endpoint(link):
     assert link.cfg(0, first=True) == 0x00051234
-    if isinstance(link, PipeLink) and link.retimers:
+    if isinstance(link, PipeLink) and (link.retimers or link.disable == "mixed"):
         assert link.cfg(0x8c) >> 23 & 3 == 3
-        assert link.cfg(0x90) >> 22 & 3 == 1
-        print("PIPE Retimer: 1/7/7/8 TS2 runs, one Retimer in Link Status 2")
+        assert link.cfg(0x90) >> 22 & 3 == int(link.retimers)
+        print(f"PIPE Retimer: {int(link.retimers)} qualified in Link Status 2")
     if isinstance(link, BlockLink):
         completed = 3 if link.phase1_only else 15
         lower = 0 if link.direct else completed
@@ -1885,6 +1895,9 @@ if __name__ == "__main__":
     parser.add_argument("--rcb-128", action="store_true",
                         help="Set the Endpoint's Link Control RCB to 128 bytes for --reads")
     parser.add_argument("--dynamic", action="store_true", help="Exercise per-lane PHY preset discovery")
+    parser.add_argument("--disable-scramble", dest="disable",
+                        choices=("single", "pair", "held", "partial", "foreign", "mixed", "alternate"),
+                        help="Vary the Disable Scrambling bit during Configuration.Complete")
     parser.add_argument("--phase1-only", action="store_true",
                         help="End Endpoint equalization after Phase 1 using EC=00")
     parser.add_argument("--reject", action="store_true", help="Reject the P7 request on logical lane zero")
@@ -1904,6 +1917,10 @@ if __name__ == "__main__":
     gen, root, pipe = args.gen or (1 if args.pipe else 5), int(args.root_port), int(args.pipe)
     if args.margin and not (pipe and gen >= 4):
         parser.error("--margin requires --pipe and Gen4 or Gen5")
+    if args.disable and (not pipe or args.retimers):
+        parser.error("--disable-scramble needs a PIPE peer without --retimers")
+    if args.disable == "partial" and lanes == 1:
+        parser.error("Partial Disable Scrambling requires multiple lanes")
     if args.retimers and (root or not pipe):
         parser.error("--retimers requires a PIPE Endpoint")
     if args.phase1_only and (root or not pipe or gen < 3 or args.reject or args.reserved):
@@ -1941,7 +1958,7 @@ if __name__ == "__main__":
             if pipe:
                 link.dynamic, link.reverse, link.retimers = args.dynamic, args.reverse, args.retimers
                 link.vary_precode, link.reject = args.vary_precode, args.reject
-                link.phase1_only = args.phase1_only
+                link.phase1_only, link.disable = args.phase1_only, args.disable
                 link.initial = 15 if args.reserved else 4
                 link.train(root, args.invert, args.direct, pre_tx, pre_rx, lanes)
                 for goal in range(5 if args.direct else 3, gen+1):

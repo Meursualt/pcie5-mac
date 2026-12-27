@@ -38,7 +38,7 @@ module tb_lane_numbers #(parameter int N=8, parameter bit ROOT=0);
         .tx_margin(3'd0),.loop_end({N{1'b0}}),.enter_sleep(1'b0),.enter_l2(1'b0),
         .wake_link(1'b0),.pclk_rate(5'd0),.gen(3'd1),.pipe_ready(1'b1),
         .detect_done(detect),.detected(ALL),.rx_elec_idle(~ALL),.rx_valid(ALL),
-        .os_valid(polling ? ALL : seen),.inverted(~ALL),.ts2,.os_kind,.os_tail({4*N{1'b0}}),
+        .os_valid(polling ? ALL : seen),.disable_pair({N{1'b0}}),.inverted(~ALL),.ts2,.os_kind,.os_tail({4*N{1'b0}}),
         .link_pad(polling ? ALL : unlinked),.lane_pad(polling ? ALL : unnumbered),
         .run,.idles({N{4'd8}}),.last_ts,.finished,.stream_paused(1'b1),.packet_start(1'b1),
         .sent(request),.eq_accepted(ALL),.setting_error(~ALL),.state,.detect,.tx_enable,.rx_termination,

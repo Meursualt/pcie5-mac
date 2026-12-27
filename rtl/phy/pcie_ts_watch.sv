@@ -3,7 +3,7 @@
 module pcie_ts_watch #(
     parameter int PIPE_WIDTH=32
 ) (
-    input  logic clk, rst_n, clear, legacy,
+    input  logic clk, rst_n, clear, legacy, check_retimers,
     input  logic [5:0] state,
     input  logic os_valid, inverted, pad_link, pad_lane,
     input  logic [3:0] os_kind,
@@ -11,7 +11,7 @@ module pcie_ts_watch #(
     input  logic [PIPE_WIDTH/8-1:0] keep, data_k,
     input  logic [PIPE_WIDTH-1:0] data,
     output logic [3:0] run, idles,
-    output logic ts2, link_pad, lane_pad,
+    output logic ts2, link_pad, lane_pad, disable_pair,
     output logic [79:0] last
 );
     import pcie_pkg::*;
@@ -24,11 +24,12 @@ module pcie_ts_watch #(
     wire [7:0] rate_fields=configuring || state==RC_CONFIG ? 8'hfe :
                             state==RC_LOCK ? 8'h80 : 8'h00;
     wire [7:0] ctrl_fields=state==POLL_ACTIVE ? 8'h14 :
-                           configuring && legacy ? 8'hff : 8'h07;
-    wire same = ts2==(os_kind==OS_TS2) && pad_link==link_pad && pad_lane==lane_pad &&
-                last[23:8]==ts[23:8] && ~|((last[39:32]^ts[39:32]) & rate_fields) &&
-                ~|((last[47:40]^ts[47:40]) & ctrl_fields) &&
-                last[55:48]==ts[55:48] && (legacy || last[79:56]==ts[79:56]);
+                           configuring ? (check_retimers ? 8'h30 : 8'h00) : 8'h07;
+    wire same_ts = ts2==(os_kind==OS_TS2) && pad_link==link_pad && pad_lane==lane_pad &&
+                   last[23:8]==ts[23:8] && last[55:48]==ts[55:48] &&
+                   (legacy || last[79:56]==ts[79:56]);
+    wire same = same_ts && ~|((last[39:32]^ts[39:32]) & rate_fields) &&
+                ~|((last[47:40]^ts[47:40]) & ctrl_fields);
     logic [3:0] idle_d;
     always @* begin
         idle_d=idles;
@@ -41,12 +42,16 @@ module pcie_ts_watch #(
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             run<=0; idles<=0; ts2<=0; link_pad<=0; lane_pad<=0; last<=0;
+            disable_pair<=0;
         end else if (clear) begin
             run<=0; idles<=0;
         end else begin
             idles<=idle_d;
             if (os_valid && training && !inverted) begin
                 ts2<=os_kind==OS_TS2; link_pad<=pad_link; lane_pad<=pad_lane; last<=ts;
+                // Disable Scrambling needs two TS2s. Retimer presence and
+                // rate identifiers qualify a separate eight-TS2 run.
+                disable_pair<=run!=0 && same_ts && ts2 && last[43] && ts[43];
                 run<=same ? (run==8 ? run : run+1'b1) : 1;
                 idles<=0;
             end else if (os_valid && os_kind!=OS_SKP && os_kind!=OS_CTL && os_kind!=OS_EIEOS) begin

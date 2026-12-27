@@ -23,7 +23,7 @@
 2. 按物理通道编号连接 `tx_*`、`rx_*`、`m2p`、`p2m`。低位切片属于通道 0。较低字节在链路上先发送。每条消息总线宽 8 位。切频由外部时钟电路配合 `clock_request` 与 `clock_switched` 完成，详情见[物理层](phy.md)。
 3. 等待 `dl_active`、`in_l0` 和实际协商的 `gen`、`link_width` 满足系统要求。刚从 Detect 建链时会先到 Gen1。应用使用同一 PCLK 下的 [请求、应答和访存通道](transaction.md)。`errors[3:0]` 从高到低依次表示不支持的请求、致命、非致命和可纠正错误事件，软件可读 Device Status。
 4. RP 经本地 CSR 设置总线号、转发窗口、命令寄存器，再经配置事务读设备标识、探测并设置 BAR、使能内存访问和总线主控。示例见 [tb_controller](../sim/tb_controller.sv)。
-5. RP 自身的 MSI 送到主机的中断接收器。每个 `root_msi_write` 为高的 PCLK 上升沿，接收器采样 `root_msi_address` 和 `root_msi_data`，连续两拍代表两笔写。设备发往主机的 MSI 则由 `mem_*` 接口接收。详见[中断与状态](transaction.md)。
+5. RP 自身的 MSI 送到主机的中断接收器。每个 `root_msi_write` 为高的 PCLK 上升沿，接收器采样 `root_msi_address` 和 `root_msi_data`，连续两拍代表两笔写。设备发往主机的 MSI 则由 `mem_p_*` 接口接收。详见[中断与状态](transaction.md)。
 6. 使用 PMCSR 进入 D3hot 时，EP 发送配置写完成，等待信用和确认后请求 L1。RP 以 PM_Request_Ack 响应。L1 保留链路层状态。新请求或 `wake` 触发唤醒。RP 用 `turn_off` 发起关机并等待 `turn_off_ack`，两端完成 L2/L3 Ready 握手后才由平台处理主电源与时钟。
 
 ## 主机软件的等待时间
@@ -138,6 +138,16 @@ Gen4 的 ×2 主机反接 ×4 设备时，设备端在 L0 及 L1 只接通高两
 ```powershell
 ./sim/run.ps1 controller -Parameters @{N=1; G=1; W=32; PAYLOAD=4096; RP_CPL=32; POWER=0}
 ./sim/run.ps1 controller -Parameters @{N=4; G=5; W=32; PAYLOAD=4096; RP_CPL=32; REVERSE=1; WINDOW_GUARD=1; PM_RESTART=1}
+```
+
+### 后到写入先完成
+
+`POSTED_BYPASS=1` 时，RP 和 EP 各发起一次读。两端的应用都暂时停收读，随后双方各发一笔通知写。两端都收到写后才恢复读服务，依次核对地址、写入值及读回的原始数据。Gen1 ×1、反接 Gen5 ×4 和反接 Gen5 ×16 已走通这一流程。
+
+Gen5 ×16 使用每通道 16 位 PIPE、2 GHz 时钟参数和 512 B 载荷，两个方向同时各写入 262144 B。RP 到 EP 用了 9140 拍，EP 到 RP 用了 9134 拍，按仿真周期折算分别为 57.36 和 57.40 GB/s。用例同时核对单向预编码、地址窗口、整页访问、损坏包恢复和关机后重新上电。下列参数可用于本页的 Verilator 双端仿真命令。
+
+```sh
+-GN=16 -GG=5 -GW=16 -GREVERSE=1 -GRP_INVERT=21845 -GEP_INVERT=43690 -GPOWER_CYCLE=1 -GPOSTED_BYPASS=1 -GWRITE_COUNT=512 -GPAYLOAD=512 -GSTRESS=1 -GFAULT=1 -GWINDOW_GUARD=1 -GEP_PRECODE=0
 ```
 
 ### 双向持续写入

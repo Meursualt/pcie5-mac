@@ -1,22 +1,28 @@
 module tb_completer;
     import pcie_tlp_pkg::*;
-    bit clk, rst_n, dl_up, cpl_ready, mem_ready, mem_rsp_valid, mem_abort;
+    bit clk, rst_n, dl_up, cpl_ready, mem_np_ready, mem_rsp_valid, mem_abort;
     bit [1:0] rx_valid;
     bit [2367:0] rx_tlp;
     bit [21:0] rx_len;
     bit [1023:0] mem_rdata;
     wire [1:0] rx_ready;
-    wire cpl_valid, cfg_write, mem_valid, mem_write, mem_io, mem_rsp_ready;
+    wire cpl_valid, cfg_write, mem_np_valid, mem_np_write, mem_np_io, mem_rsp_ready;
     wire [1:0] unsupported, poison;
     wire malformed, aborted, message_valid, completer_busy;
     wire [1183:0] cpl;
-    wire [10:0] cpl_len, mem_len;
+    wire [10:0] cpl_len, mem_np_len;
     wire [11:0] cfg_addr;
-    wire [3:0] cfg_be, mem_first_be, mem_last_be;
+    wire [3:0] cfg_be, mem_np_first_be, mem_np_last_be;
     wire [31:0] cfg_wdata;
     wire [15:0] cfg_target;
-    wire [63:0] mem_addr;
-    wire [1023:0] mem_wdata;
+    wire [63:0] mem_np_addr;
+    wire [31:0] mem_np_wdata;
+    bit mem_p_ready;
+    wire mem_p_valid;
+    wire [63:0] mem_p_addr;
+    wire [10:0] mem_p_len;
+    wire [3:0] mem_p_first_be, mem_p_last_be;
+    wire [1023:0] mem_p_data;
     wire [159:0] message;
     localparam logic [63:0] BAR=64'h1_00000000;
     bit memory_enable=1;
@@ -54,9 +60,9 @@ module tb_completer;
     endtask
     task automatic serve(input int address, words, bes, value, input bit ca);
         #1;
-        if (!mem_valid || mem_write || mem_addr!=BAR+address || mem_len!=words ||
-            {mem_last_be,mem_first_be}!==bes[7:0]) $fatal(1,"%m read portion");
-        mem_ready=1; @(negedge clk); mem_ready=0;
+        if (!mem_np_valid || mem_np_write || mem_np_addr!=BAR+address || mem_np_len!=words ||
+            {mem_np_last_be,mem_np_first_be}!==bes[7:0]) $fatal(1,"%m read portion");
+        mem_np_ready=1; @(negedge clk); mem_np_ready=0;
         if (!mem_rsp_ready) $fatal(1,"%m read response");
         mem_rdata=value; mem_abort=ca; mem_rsp_valid=1;
         #1;
@@ -85,7 +91,7 @@ module tb_completer;
         request(h,3,0,4);
         check_cpl(UR,0,4,0);
         request(hdr(MRD,BAR+8,1,0),4,0,0);
-        if (mem_valid) $fatal(1,"zero-byte read caused a side effect");
+        if (mem_np_valid) $fatal(1,"zero-byte read caused a side effect");
         check_cpl(SC,1,1,8);
 
         h=hdr(MRD,BAR+124,34,8'h1c); h[15:11]=5'b11011;
@@ -93,11 +99,11 @@ module tb_completer;
         serve(124,1,12,11,0);
         if (cpl[127:96]!=11) $fatal(1,"first fragment");
         rx_tlp[127:0]=hdr(MWR,BAR+16,1,15);
-        rx_tlp[159:128]=32'h12345678; rx_len[10:0]=5; rx_valid=1; mem_ready=1;
+        rx_tlp[159:128]=32'h12345678; rx_len[10:0]=5; rx_valid=1; mem_p_ready=1;
         #1;
-        if (!mem_valid || !mem_write || !rx_ready[0] || mem_addr!=BAR+16 ||
-            mem_wdata[31:0]!=32'h12345678) $fatal(1,"blocked posted write");
-        @(negedge clk); rx_valid=0; mem_ready=0;
+        if (!mem_p_valid || mem_np_valid || !rx_ready[0] || mem_p_addr!=BAR+16 ||
+            mem_p_data[31:0]!=32'h12345678) $fatal(1,"blocked posted write");
+        @(negedge clk); rx_valid=0; mem_p_ready=0;
         check_cpl(SC,1,131,126);
         serve(128,32,255,22,0);
         check_cpl(SC,32,129,0);
@@ -107,23 +113,32 @@ module tb_completer;
         request(h,4,0,0);
         serve(32,1,6,0,1);
         check_cpl(CA,0,2,33);
-        request(hdr(MRD,BAR+16,1,15),4,0,0);
-        rx_valid=1; mem_ready=1;
-        #1;
-        if (!rx_ready[0] || !mem_write) $fatal(1,"posted arbitration");
-        @(negedge clk);
-        if (rx_ready[0] || mem_write || !mem_valid) $fatal(1,"read starved");
-        @(negedge clk);
-        if (!rx_ready[0] || !mem_write || !mem_rsp_ready) $fatal(1,"posted path stalled");
-        mem_rsp_valid=1;
-        @(negedge clk);
-        rx_valid=0; mem_ready=0; mem_rsp_valid=0;
-        check_cpl(SC,1,4,16);
+        // The application waits for the later doorbell before accepting
+        // the read. Keep both valid, then allow only Posted writes.
+        request(hdr(MRD,BAR+64,1,15),4,0,0);
+        repeat(4) @(negedge clk);
+        rx_tlp[127:0]=hdr(MWR,BAR+96,1,15);
+        rx_tlp[159:128]=32'hc0de1234; rx_valid=1;
+        for (int i=0;i<6;i++) begin
+            mem_p_ready=i>=2;
+            mem_np_ready=i==5;
+            #1;
+            if (!mem_np_valid || mem_np_write || mem_np_addr!=BAR+64 || mem_np_len!=1 ||
+                !mem_p_valid || mem_p_addr!=BAR+96 || mem_p_data[31:0]!=32'hc0de1234 ||
+                {mem_p_last_be,mem_p_first_be}!=8'h0f || mem_p_len!=1 || rx_ready[0]!=mem_p_ready)
+                $fatal(1,"Posted write and Non-Posted read coupled at cycle %0d",i);
+            @(negedge clk);
+        end
+        if (!rx_ready[0] || !mem_p_valid || !mem_rsp_ready || mem_np_valid) $fatal(1,"read return stalled");
+        mem_rsp_valid=1; mem_rdata=1024'hdeadbeef;
+        @(negedge clk); rx_valid=0; mem_p_ready=0; mem_np_ready=0; mem_rsp_valid=0;
+        if (cpl[127:96]!=32'hdeadbeef) $fatal(1,"read response data");
+        check_cpl(SC,1,4,64);
         h=hdr(MRD,BAR+4096,2,255); h[14:12]=7;
         request(h,4,0,4);
         check_cpl(UR,0,8,0);
         request(hdr(MRD,BAR+4092,2,255),4,0,8);
-        if (cpl_valid || mem_valid) $fatal(1,"malformed TLP processed");
+        if (cpl_valid || mem_np_valid) $fatal(1,"malformed TLP processed");
         h=hdr(MRD,BAR+36,3,8'h3e); h[0]=1;
         request(h,4,0,4);
         check_cpl(UR,0,9,37,1);
@@ -135,7 +150,7 @@ module tb_completer;
         check_cpl(UR,0,16,0);
         h=hdr(MRD,BAR+8,8,0); h[7:0]=8'h6e;
         request(h,12,0,8);
-        if (mem_valid || cpl_valid) $fatal(1,"CAS alignment");
+        if (mem_np_valid || cpl_valid) $fatal(1,"CAS alignment");
         h=hdr(MRD,BAR+24,1,8'h37); h[8]=1; h[10]=1; h[14:12]=3; h[21:20]=3;
         request(h,4,0,0);
         serve(24,1,15,44,0);
@@ -152,13 +167,13 @@ module tb_completer;
         request(hdr(MRD,BAR+508,1,15),4,0,0);
         serve(508,1,15,78,0); check_cpl(SC,1,4,124);
         request(hdr(MRD,BAR+508,2,255),4,0,4);
-        if (mem_valid) $fatal(1,"partial read beyond BAR");
+        if (mem_np_valid) $fatal(1,"partial read beyond BAR");
         check_cpl(UR,0,8,124);
         rx_tlp[127:0]=hdr(MWR,BAR+508,2,255); rx_len[10:0]=6; rx_valid=1;
         #1;
-        if (mem_valid || !unsupported[0] || !rx_ready[0] || malformed) $fatal(1,"write beyond BAR");
+        if (mem_p_valid || !unsupported[0] || !rx_ready[0] || malformed) $fatal(1,"write beyond BAR");
         @(negedge clk); rx_valid=0;
-        $display("PASS completer: config, poison, TC echo, 10-bit Tag, RCB split, posted bypass, UR and CA");
+        $display("PASS completer: config, poison, TC echo, 10-bit Tag, RCB split, parallel writes with stalled reads, UR and CA");
         $finish;
     end
     initial #10000 $fatal(1,"completion timeout");

@@ -8,7 +8,7 @@ module tb_controller #(
     parameter int F1=0, F2=0, F3=0, F4=0,
     parameter bit ALL_RATES=0, EQ_REPAIR=0, SEQUENTIAL=0, FAULT=0, WIRE_ERRORS=0,
     parameter bit REVERSE=0, TRACE=0, POWER=1, HOST_TIMING=0, STRESS=0, EQ_CHANGE=0,
-    parameter bit RP_PRECODE=!EQ_CHANGE, EP_PRECODE=!EQ_CHANGE, RETRY_EQ=0, LANE_LOSS=0
+    parameter bit POSTED_BYPASS=0, RP_PRECODE=!EQ_CHANGE, EP_PRECODE=!EQ_CHANGE, RETRY_EQ=0, LANE_LOSS=0
 );
     import pcie_pkg::*;
     import pcie_tlp_pkg::*;
@@ -71,7 +71,7 @@ module tb_controller #(
     int first_cycle[2], last_cycle[2], delivered[2];
     int interruptions;
     int root_vectors;
-    bit [1:0] saw_control;
+    bit [1:0] saw_control, doorbell;
     int eq_entries[2];
     function automatic logic [63:0] write_target(input int sender, index);
         return (sender==0 ? BASE : 64'h42001000)+64'((index*PAYLOAD)%4096);
@@ -202,15 +202,16 @@ module tb_controller #(
             assign channel_data=training_data ^ idle_mask;
             assign channel_keys=tx_k[R];
         end
-        wire mem_valid, mem_write, mem_rsp_ready;
-        wire [10:0] mem_len;
-        wire [3:0] mem_first_be, mem_last_be;
-        wire [63:0] mem_addr;
-        wire [APP_W-1:0] mem_wdata;
+        wire mem_p_valid, mem_np_valid, mem_np_write, mem_np_io, mem_rsp_ready;
+        wire [10:0] mem_p_len, mem_np_len;
+        wire [3:0] mem_p_first_be, mem_p_last_be, mem_np_first_be, mem_np_last_be;
+        wire [63:0] mem_p_addr, mem_np_addr;
+        wire [APP_W-1:0] mem_p_data;
         bit mem_rsp_valid;
         bit [APP_W-1:0] mem_rdata;
         bit [31:0] ram[0:1023];
-        wire mem_ready=(p==0 || stage!=23) && cycles%7!=1 && cycles%7!=3;
+        wire mem_p_ready=(p==0 || stage!=23) && cycles%7!=1 && cycles%7!=3;
+        wire mem_np_ready=stage!=24 && cycles%5!=2;
         pipe_channel #(.N(PINS),.W(W),.REVERSE(REVERSE),.HANDSHAKE_ALL_RATES(ALL_RATES)) channel(
             .clk,.rst_n,.wake,.present(one_way_loss && p==0 ? HIGH_HALF : PRESENT),
             .local_rate(rate[p]),.local_power(power[p]),
@@ -272,8 +273,9 @@ module tb_controller #(
             .rsp_ready(rsp_ready[p]),.rsp_cookie(rsp_cookie[p]),.rsp_status(rsp_status[p]),
             .rsp_len(rsp_len[p]),.rsp_last(rsp_last[p]),.rsp_data(rsp_data[p]),
             .rsp_byte_count(rsp_bytes[p]),.rsp_lower(rsp_lower[p]),
-            .mem_valid,.mem_write,.mem_ready,.mem_addr,.mem_len,.mem_first_be,.mem_last_be,
-            .mem_wdata,.mem_rsp_valid,.mem_abort(1'b0),.mem_rsp_ready,.mem_rdata,
+            .mem_p_valid,.mem_p_ready,.mem_p_addr,.mem_p_len,.mem_p_first_be,.mem_p_last_be,.mem_p_data,
+            .mem_np_valid,.mem_np_write,.mem_np_io,.mem_np_ready,.mem_np_addr,.mem_np_len,
+            .mem_np_first_be,.mem_np_last_be,.mem_rsp_valid,.mem_abort(1'b0),.mem_rsp_ready,.mem_rdata,
             .irq_valid(irq && p==1),.irq_ready(irq_ready[p]),.root_irq(root_irq[p]),.turn_off(turn_off && p==0),
             .root_msi_write,.root_msi_address,.root_msi_data,
             .turn_off_ack(ack[p]),.bdf(bdf[p]),.bar0(bar0[p]),.errors(errors[p]));
@@ -353,31 +355,39 @@ module tb_controller #(
             if (stage==22) begin
                 if (!l0[p] || !dl[p]) $fatal(1,"p%0d left L0 during writes",p);
                 if (req_valid[p] && req_ready[p] && !first_cycle[p]) first_cycle[p]=cycles;
-                if (mem_valid && mem_ready) begin
-                    if (!mem_write || mem_len!=PAYLOAD/4 || delivered[p]>=WRITE_COUNT ||
-                        mem_addr!==write_target(R,delivered[p]) || mem_wdata!==write_data(R,delivered[p]))
+                if (mem_p_valid && mem_p_ready) begin
+                    if (mem_p_len!=PAYLOAD/4 || delivered[p]>=WRITE_COUNT ||
+                        mem_p_addr!==write_target(R,delivered[p]) || mem_p_data!==write_data(R,delivered[p]))
                         $fatal(1,"p%0d write %0d order, address, length or data",p,delivered[p]);
                     delivered[p]++;
                     last_cycle[p]=cycles;
                 end
             end
             if (!rst_n || (mem_rsp_valid && mem_rsp_ready)) mem_rsp_valid<=0;
-            if (mem_valid && mem_ready) begin
-                if (stage==21 && mem_write) begin
-                    if (mem_len!=PAYLOAD/4) $fatal(1,"write was split at %0d DW",mem_len);
+            if (mem_p_valid && mem_p_ready) begin
+                if (stage==21) begin
+                    if (mem_p_len!=PAYLOAD/4) $fatal(1,"write was split at %0d DW",mem_p_len);
                     full_writes[p]++;
                 end
-                if (p==1 && (stage==14 || stage==15 || stage==17) && mem_write) accepted_writes++;
-                if (mem_first_be!=15 || mem_last_be!=(mem_len==1 ? 0 : 15)) $fatal(1,"byte enables");
-                if (p==0 && mem_addr==64'hfee00000 && mem_write) begin
-                    if (mem_wdata[31:0]!==32'ha55a || mem_len!=1) $fatal(1,"bad MSI");
-                    msi_seen++;
-                end else begin
-                    for (int i=0;i<mem_len;i++)
-                        if (mem_write) ram[mem_addr[11:2]+i]<=mem_wdata[i*32+:32];
-                        else mem_rdata[i*32+:32]<=ram[mem_addr[11:2]+i];
-                    if (!mem_write) mem_rsp_valid<=1;
+                if (stage==24) begin
+                    if (!mem_np_valid || doorbell[p] || mem_p_len!=1 || mem_np_len!=1 ||
+                        mem_np_addr!==(p==0 ? 64'h42001000 : BASE+124) ||
+                        mem_p_addr!==(p==0 ? 64'h42001300 : BASE+768) || mem_p_data[31:0]!==32'h12340000+R)
+                        $fatal(1,"p%0d write failed to pass stalled read",p);
+                    doorbell[p]<=1;
                 end
+                if (p==1 && (stage==14 || stage==15 || stage==17)) accepted_writes++;
+                if (mem_p_first_be!=15 || mem_p_last_be!=(mem_p_len==1 ? 0 : 15)) $fatal(1,"write enables");
+                if (p==0 && mem_p_addr==64'hfee00000) begin
+                    if (mem_p_data[31:0]!==32'ha55a || mem_p_len!=1) $fatal(1,"bad MSI");
+                    msi_seen++;
+                end else for (int i=0;i<mem_p_len;i++) ram[mem_p_addr[11:2]+i]<=mem_p_data[i*32+:32];
+            end
+            if (mem_np_valid && mem_np_ready) begin
+                if (mem_np_write || mem_np_io || mem_np_first_be!=15 || mem_np_last_be!=(mem_np_len==1 ? 0 : 15))
+                    $fatal(1,"read operation or enables");
+                for (int i=0;i<mem_np_len;i++) mem_rdata[i*32+:32]<=ram[mem_np_addr[11:2]+i];
+                mem_rsp_valid<=1;
             end
             if (stage==14 || stage==15 || stage==17) begin
                 if ((!l0[p] && stage!=17) || !dl[p]) $fatal(1,"unexpected link loss on wire error");
@@ -430,7 +440,8 @@ module tb_controller #(
     task automatic issue(input int p, op, input logic [63:0] addr,
                          input int size, input logic [APP_W-1:0] data);
         req_op[p]=op; req_addr[p]=addr; req_data[p]=data; req_len[p]=size;
-        cookie[p]++; req_valid[p]=1;
+        if (op!=MWR) cookie[p]++;
+        req_valid[p]=1;
         do @(posedge clk); while (!req_ready[p]);
         if (req_error[p]) $fatal(1,"rejected op%0d address %h",op,addr);
         @(negedge clk); req_valid[p]=0; last_progress=cycles;
@@ -558,6 +569,23 @@ module tb_controller #(
         stage=3;
         issue(1,MWR,64'h42001000,32,~pattern);
         issue(1,MRD,64'h42001000,32,0); receive_data(1,32,1,~pattern);
+        if (POSTED_BYPASS) begin
+            stage=24;
+            fork
+                issue(0,MRD,BASE+124,1,0);
+                issue(1,MRD,64'h42001000,1,0);
+            join
+            wait(port[0].mem_np_valid && port[1].mem_np_valid);
+            repeat(5) @(negedge clk);
+            fork
+                issue(0,MWR,BASE+768,1,32'h12340000);
+                issue(1,MWR,64'h42001300,1,32'h12340001);
+            join
+            wait(&doorbell); @(negedge clk); stage=3;
+            receive_data(0,1,1,pattern[31:0]);
+            receive_data(1,1,1,~pattern[31:0]);
+            $display("PASS both directions: Posted writes released stalled Non-Posted reads");
+        end
         if (WINDOW_GUARD) begin
             stage=20;
             // Both addresses index the same modeled RAM word. A reflected
@@ -647,7 +675,7 @@ module tb_controller #(
             // A cumulative ACK can precede the remote memory commit.
             do @(negedge clk); while (port[0].dut.outstanding || port[1].dut.outstanding ||
                 port[0].dut.rx_tlp_valid[0] || port[1].dut.rx_tlp_valid[0] ||
-                port[0].mem_valid || port[1].mem_valid);
+                port[0].mem_p_valid || port[1].mem_p_valid);
             $display("PASS posted traffic: Gen%0d x%0d W%0d PCLK %0d kHz, %0d bytes each, RP->EP %0d periods, EP->RP %0d periods",
                      gen[0],width[0],W,62500<<port[0].pclk_rate,PAYLOAD*WRITE_COUNT,
                      last_cycle[1]-first_cycle[0],last_cycle[0]-first_cycle[1]);
@@ -891,7 +919,7 @@ module tb_controller #(
                 // Hold the EP's Posted queue ahead of the Turn_Off Message.
                 stage=23;
                 issue(0,MWR,BASE+512,1,pattern);
-                wait(port[1].mem_valid && port[1].mem_write); @(negedge clk);
+                wait(port[1].mem_p_valid); @(negedge clk);
             end else stage=7;
             turn_off=1; @(negedge clk); turn_off=0;
             // Platform power manager, Base 5.0 section 5.3.3.2.1.
@@ -899,7 +927,7 @@ module tb_controller #(
                 do @(posedge clk); while (!(port[0].dut.tl.send_msg && port[0].dut.tx_ready[0]));
                 @(negedge clk);
                 host_delay(1,L0,1);
-                if (|ack || |stop_ok || !port[1].mem_valid || port[0].dut.outstanding ||
+                if (|ack || |stop_ok || !port[1].mem_p_valid || port[0].dut.outstanding ||
                     !received_off || port[1].dut.dl.store.posted_level!=2)
                     $fatal(1,"expected a delivered, unacknowledged Turn_Off");
             end else begin

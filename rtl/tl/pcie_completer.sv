@@ -25,12 +25,19 @@ module pcie_completer #(
     output logic [31:0] cfg_wdata,
     output logic [15:0] cfg_target,
     input  logic [31:0] cfg_rdata,
-    output logic mem_valid, mem_write, mem_io,
-    input  logic mem_ready,
-    output logic [63:0] mem_addr,
-    output logic [10:0] mem_len,
-    output logic [3:0] mem_first_be, mem_last_be,
-    output logic [W-1:0] mem_wdata,
+    // Posted writes must pass a stalled Non-Posted target (Base 5.0 Table 2-40).
+    output logic mem_p_valid,
+    input  logic mem_p_ready,
+    output logic [63:0] mem_p_addr,
+    output logic [10:0] mem_p_len,
+    output logic [3:0] mem_p_first_be, mem_p_last_be,
+    output logic [W-1:0] mem_p_data,
+    output logic mem_np_valid, mem_np_write, mem_np_io,
+    input  logic mem_np_ready,
+    output logic [63:0] mem_np_addr,
+    output logic [10:0] mem_np_len,
+    output logic [3:0] mem_np_first_be, mem_np_last_be,
+    output logic [31:0] mem_np_wdata,
     input  logic mem_rsp_valid, mem_abort,
     output logic mem_rsp_ready,
     input  logic [W-1:0] mem_rdata,
@@ -50,7 +57,7 @@ module pcie_completer #(
     logic [3:0] first_be, last_be;
     logic [63:0] original;
     logic [31:0] io_data;
-    logic io, io_write, locked;
+    logic io, io_write;
     wire [TLP_W-1:0] p=rx_tlp[0+:TLP_W], np=rx_tlp[TLP_W+:TLP_W];
     wire [10:0] plen=length_dw(p[31:0]), nlen=length_dw(np[31:0]);
     wire [63:0] pa=address_of(p[127:0]), na=address_of(np[127:0]);
@@ -100,10 +107,9 @@ module pcie_completer #(
     wire bad_data=p[6] && p[22];
     wire bad_np_data=np[6] && np[22];
     wire post_request=rx_valid[0] && hit_p && !bad_p && !bad_data && pf!=0;
-    wire choose_np=state==ISSUE && (locked || !post_request);
     wire take_np=rx_valid[1] && rx_ready[1];
     wire take_p=rx_valid[0] && rx_ready[0];
-    assign rx_ready[0]=dl_up && (!post_request || (!choose_np && mem_ready));
+    assign rx_ready[0]=dl_up && (!post_request || mem_p_ready);
     assign rx_ready[1]=dl_up && state==IDLE;
     assign message_valid=take_p && msg && !bad_p;
     assign message=p[159:0];
@@ -124,23 +130,27 @@ module pcie_completer #(
     wire [10:0] portion=left<boundary ? left : boundary;
     wire [3:0] end_be=portion==left ? last_be : 4'hf;
     wire [12:0] consumed={portion,2'b0}-13'(lower[1:0]);
-    assign mem_valid=dl_up && (post_request || state==ISSUE);
-    assign mem_write=choose_np ? io_write : 1'b1;
-    assign mem_io=choose_np && io;
-    assign mem_addr=choose_np ? address : pa;
-    assign mem_len=choose_np ? portion : plen;
-    assign mem_first_be=choose_np ? (portion==1 && first_be==15 && end_be!=0 ? end_be : first_be) : pf;
-    assign mem_last_be=choose_np ? (portion==1 ? 4'h0 : end_be) : pl;
-    assign mem_wdata=choose_np ? W'(io_data) : p[5] ? p[128+:W] : p[96+:W];
+    assign mem_p_valid=dl_up && post_request;
+    assign mem_p_addr=pa;
+    assign mem_p_len=plen;
+    assign mem_p_first_be=pf;
+    assign mem_p_last_be=pl;
+    assign mem_p_data=p[5] ? p[128+:W] : p[96+:W];
+    assign mem_np_valid=dl_up && state==ISSUE;
+    assign mem_np_write=io_write;
+    assign mem_np_io=io;
+    assign mem_np_addr=address;
+    assign mem_np_len=portion;
+    assign mem_np_first_be=portion==1 && first_be==15 && end_be!=0 ? end_be : first_be;
+    assign mem_np_last_be=portion==1 ? 4'h0 : end_be;
+    assign mem_np_wdata=io_data;
     assign mem_rsp_ready=dl_up && state==WAIT_DATA;
     assign cpl_valid=dl_up && state==RETURN;
     assign completer_busy=state!=IDLE;
 
     always_ff @(posedge clk) begin
-        if (!rst_n || !dl_up) begin
-            state<=IDLE;
-            locked<=0;
-        end else case (state)
+        if (!rst_n || !dl_up) state<=IDLE;
+        else case (state)
             IDLE: if (take_np && !bad_np) begin
                 original<=np[63:0];
                 address<=na; left<=nlen; first_be<=nf; last_be<=nl;
@@ -161,12 +171,7 @@ module pcie_completer #(
                     state<=RETURN;
                 end else state<=ISSUE;
             end
-            ISSUE: begin
-                if (choose_np) begin
-                    locked<=!mem_ready;
-                    if (mem_ready) state<=WAIT_DATA;
-                end else if (take_p) locked<=1;
-            end
+            ISSUE: if (mem_np_ready) state<=WAIT_DATA;
             WAIT_DATA: if (mem_rsp_valid) begin
                 completed<=mem_abort || io_write ? 0 : portion;
                 cpl_len<=mem_abort || io_write ? 3 : 3+portion;

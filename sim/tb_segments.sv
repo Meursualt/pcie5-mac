@@ -4,16 +4,16 @@ module tb_segments;
     import pcie_tlp_pkg::*;
     localparam int T=8*(4096+20);
     localparam logic [63:0] BASE=64'h1_90000000;
-    bit clk, rst_n, request, cpl_ready, mem_ready, mem_rsp_valid, mem_abort;
+    bit clk, rst_n, request, cpl_ready, mem_np_ready, mem_rsp_valid, mem_abort;
     bit [2:0] mps;
     bit [127:0] hdr;
     bit [32767:0] mem_rdata;
     wire [1:0] rx_ready;
-    wire cpl_valid, mem_valid, mem_write, mem_rsp_ready, malformed;
+    wire cpl_valid, mem_np_valid, mem_np_write, mem_rsp_ready, malformed;
     wire [T-1:0] cpl;
-    wire [10:0] mem_len, cpl_len;
-    wire [63:0] mem_addr;
-    wire [3:0] mem_first_be, mem_last_be;
+    wire [10:0] mem_np_len, cpl_len;
+    wire [63:0] mem_np_addr;
+    wire [3:0] mem_np_first_be, mem_np_last_be;
     always #5 clk=!clk;
     pcie_completer #(.MAX_PAYLOAD(4096)) dut(
         .clk,.rst_n,.dl_up(rst_n),.bdf(16'h210),.memory_enable(1'b1),.bus_master(1'b0),
@@ -21,7 +21,7 @@ module tb_segments;
         .mem_window(32'd0),.pref_window(32'd0),.pref_upper_base(32'd0),.pref_upper_limit(32'd0),
         .mps,.rx_valid({request,1'b0}),.rx_ready,.rx_tlp({T'(hdr),T'(0)}),
         .rx_len({11'd4,11'd0}),.cfg_rdata(32'd0),.cpl_valid,.cpl_ready,.cpl,.cpl_len,.malformed,
-        .mem_valid,.mem_write,.mem_ready,.mem_addr,.mem_len,.mem_first_be,.mem_last_be,
+        .mem_p_ready(1'b1),.mem_np_valid,.mem_np_write,.mem_np_ready,.mem_np_addr,.mem_np_len,.mem_np_first_be,.mem_np_last_be,
         .mem_rsp_valid,.mem_rsp_ready,.mem_abort,.mem_rdata);
     task automatic read(input int start, words, max_bytes, input bit partial, input int fail_at=-1);
         int a, left, count, remaining, n, lower;
@@ -39,12 +39,12 @@ module tb_segments;
             l=n==1 ? 0 : (partial && n==left ? 3 : 15);
             lower=a%128+(count==0 && partial ? 3 : 0);
             repeat(2) begin
-                if (!mem_valid || mem_write || mem_addr!==BASE+a || mem_len!==n ||
-                    {mem_last_be,mem_first_be}!=={l,f})
-                    $fatal(1,"MPS=%0d at %0d expected %0d DW, got %0d",max_bytes,a,n,mem_len);
+                if (!mem_np_valid || mem_np_write || mem_np_addr!==BASE+a || mem_np_len!==n ||
+                    {mem_np_last_be,mem_np_first_be}!=={l,f})
+                    $fatal(1,"MPS=%0d at %0d expected %0d DW, got %0d",max_bytes,a,n,mem_np_len);
                 @(negedge clk);
             end
-            mem_ready=1; @(negedge clk); mem_ready=0;
+            mem_np_ready=1; @(negedge clk); mem_np_ready=0;
             if (!mem_rsp_ready) $fatal(1,"missing response");
             for (int i=0;i<n;i++) mem_rdata[32*i+:32]=32'h81700000+a+4*i;
             mem_abort=count==fail_at; mem_rsp_valid=1;
@@ -64,7 +64,7 @@ module tb_segments;
             if (left && a%128) $fatal(1,"split off RCB");
             mem_abort=0; cpl_ready=1; @(negedge clk); cpl_ready=0;
         end
-        if (!rx_ready[1] || cpl_valid || mem_valid || (start==0 && words==1024 && count!=4096/max_bytes))
+        if (!rx_ready[1] || cpl_valid || mem_np_valid || (start==0 && words==1024 && count!=4096/max_bytes))
             $fatal(1,"completion count %0d",count);
     endtask
     initial begin

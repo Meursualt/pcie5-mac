@@ -32,7 +32,7 @@ module tb_pme;
         .csr_write,.csr_addr,.csr_be(4'hf),.csr_wdata,.csr_rdata,.req_valid,.req_op(pcie_tlp_pkg::CFG_RD),
         .req_addr(64'h044),.req_target(16'h0100),.req_cookie(16'd0),.req_len(11'd1),
         .req_first_be(4'hf),.req_last_be(4'h0),.req_data(1024'd0),.req_ready,.req_error,
-        .rsp_ready(1'b1),.rsp_valid,.rsp_status,.rsp_data,.mem_ready(1'b1),.mem_rsp_valid(1'b0),
+        .rsp_ready(1'b1),.rsp_valid,.rsp_status,.rsp_data,.mem_p_ready(1'b1),.mem_np_ready(1'b1),.mem_rsp_valid(1'b0),
         .mem_abort(1'b0),.mem_rdata(1024'd0),.irq_valid(1'b0),.turn_off(1'b0),.errors,.root_irq);
     always @(posedge clk) if (rst_n && (overflow || malformed || |errors))
         $fatal(1,"unexpected DL or TL error");

@@ -44,14 +44,26 @@ foreach ($role in 'ep','rp') {
 
 - EP 使用一个 64 位、可预取、默认 4 KiB 的 BAR0。RP 用本地 `csr_*` 访问 Type 1 配置空间，`csr_addr` 为字节偏移，读为组合逻辑，按 `csr_be` 同步写。先设置总线号和转发窗口，再发下游请求。
 - 对小于一页的 BAR，检查请求的首尾地址。越过 BAR 但仍位于同一页的访问按 UR 处理，应用端不会收到局部写入。跨 4 KiB 页的请求按 Malformed TLP 处理。
-- 应用接收 `mem_*` 请求，`mem_addr` 是完整地址。内存写在握手时生效。读或 I/O 写的应答走 `mem_rsp_*`，一次只等待一份应答，`mem_abort` 表示中止。应用等待应答时仍应接收独立的内存写。
 - 完成端接收读请求时锁存 Device Control 的 MPS。第一段最多取 MPS 减去地址在自然 128 B 边界内的偏移量。后续每段最多取 MPS，最后一段按剩余长度返回。例子中 MPS 设为 512 B，地址偏移 124 B，读取 1024 B，会依次向应用请求 388、512、124 B。起始地址对齐、MPS 为 4096 B 时，可用一个完成包返回整页。每个分段分别处理字节使能和剩余字节数。
-- EP 的 `irq_valid/irq_ready` 触发单向量 MSI。RP 在 `mem_*` 接收这笔内存写。`system_error` 对应 Root Control 中允许上报的错误。
+- EP 的 `irq_valid/irq_ready` 触发单向量 MSI。RP 在 `mem_p_*` 接收这笔内存写。`system_error` 对应 Root Control 中允许上报的错误。
 - RP 发出 `turn_off` 后，两端在相应关机消息生效时停止接受新请求及 MSI。应用可在关机确认前结束已接受的读应答。
 - PCI Express EP 收到 MRdLk 时，以 CplLk 与 UR 状态结束请求，保留剩余字节数和首字节地址。当前实现未通告 AtomicOp 执行能力。合法原子请求返回 UR，字节数按单个操作数计算，错位请求按 Malformed TLP 处理。依据为 Base 5.0 §2.2.7、§2.2.9、§2.3.1.1 和 §6.5。
 - 按 §2.3.1 的 10 μs 限制，EP 应用需及时接受 Posted 写，或由系统约束发送时机，保证正常工作时每个请求在规定时间内获接收并释放相应额度。
 
 `tb_segments` 核对全部六档 MPS，覆盖首地址偏移 124 B、首尾部分字节、仅余一个 DW、4 KiB 长度与字节数的特殊编码、应用和链路两侧等待，以及在第二段发生中止时结束请求。
+
+### 让写入通过暂停的读请求
+
+从 v0.90.0 起，原先共用的 `mem_valid` 和 `mem_ready` 拆分成两组独立握手。应用可在同一拍接收两路。每一路只在自己的 `valid` 和 `ready` 同时置位时接收一次。地址均为完整字节地址，长度单位为 DW。
+
+| 通道 | 应用接收的字段 | 接收后 |
+| --- | --- | --- |
+| `mem_p_valid` 和 `mem_p_ready` | 普通内存写，含 MSI。字段为 `mem_p_addr`、`mem_p_len`、`mem_p_first_be`、`mem_p_last_be`、`mem_p_data` | 按字节使能提交写入，无返回包 |
+| `mem_np_valid` 和 `mem_np_ready` | 内存读或 RP 接收的 I/O 读写。字段为 `mem_np_addr`、`mem_np_len`、`mem_np_first_be`、`mem_np_last_be`。`mem_np_io` 表示 I/O，`mem_np_write` 标识 I/O 写，写值在 `mem_np_wdata[31:0]` | 每次握手对应一份应答。拉高 `mem_rsp_valid`，保持至 `mem_rsp_ready`。读值放在 `mem_rdata`，用 `mem_abort` 表示中止 |
+
+应用应在等待回应读或 I/O 时继续处理写入。单端口存储器需公平仲裁，避免等待某笔读请求时又堵住释放这笔读的通知写。接收队列按 Base 5.0 §2.4 表 2-40 保留先前写入对后续请求的顺序约束。后到的写入可通过受阻的读和 I/O 请求，适用于同一 TC。
+
+`tb_completer` 在两路同时有效时，依次暂停两路、单独接收写、同拍接收读写、等待读结果时继续写。`tb_windows` 检查 I/O 读写被暂停时的通路。`tb_controller` 设为 `POSTED_BYPASS=1` 时，两端各自等到对端的通知写才允许接收先前的读请求。`sim/peer.py --pipe --page` 另用独立参考端核对被暂停的读请求最终返回的内容。
 
 ## 主机端口双向地址判断
 

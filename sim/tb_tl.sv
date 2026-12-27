@@ -39,7 +39,7 @@ module tl_events #(parameter bit ROOT=0)(input logic clk,output logic done);
         .rx_tlp,.rx_dwords,.csr_write,.csr_addr,.csr_be(4'hf),.csr_wdata,.csr_rdata,
         .req_valid,.req_op(operation),.req_addr(address),.req_target(16'h0100),
         .req_cookie(16'd0),.req_len(11'd1),.req_first_be(4'hf),.req_last_be(4'h0),
-        .req_data(1024'hfeedface),.req_ready,.req_error,.rsp_ready(1'b1),.mem_ready(1'b1),
+        .req_data(1024'hfeedface),.req_ready,.req_error,.rsp_ready(1'b1),.mem_p_ready(1'b1),.mem_np_ready(1'b1),
         .rsp_valid,.rsp_data,.rsp_status,.rsp_poisoned,.errors,
         .root_msi_write,.root_msi_address,.root_msi_data,
         .mem_rsp_valid,.mem_rdata(1024'd0),.mem_abort,.irq_valid,

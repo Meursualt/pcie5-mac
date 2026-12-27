@@ -33,6 +33,7 @@
 | §2.6.1.2、§3.6.3.1、§5.3.2.1 | 连续归还额度期间的累计确认时限、UpdateFC 和 PM 请求间隔 | [dl](../rtl/dl/pcie_dl.sv)、[flow](../rtl/dl/pcie_flow.sv) | [dl_priority](../sim/tb_dl_priority.sv)、[独立对端](peer.md) |
 | §3.6.2.1–2 | 任意槽内容保持、发送许可、重放进度和累计确认 | [replay](../rtl/dl/pcie_replay.sv) | [形式验证](../formal/replay.sv)、[Yosys 脚本](../formal/replay.ys) |
 | §4.2.1.2、§4.2.2.3 | 多通道定界、跨拍包头、作废包尾和定界错误的通道 | [rx_framer](../rtl/dl/pcie_rx_framer.sv) | [token_edges](../sim/tb_token_edges.sv)、[framer_cut](../sim/tb_framer_cut.sv) |
+| §2.4 表 2-40 A3/A4 | 读、I/O 读写被暂停时，后到的同 TC 内存写仍可独立到达 | [completer](../rtl/tl/pcie_completer.sv)、[rx_queues](../rtl/dl/pcie_rx_queues.sv) | [completer](../sim/tb_completer.sv)、[windows](../sim/tb_windows.sv)、[controller](../sim/tb_controller.sv)、[独立对端](peer.md) |
 | §2.4–6、§3.4.2 | 三类接收队列、Posted 顺序、额度耗尽及回绕、同拍溢出 | [rx_queues](../rtl/dl/pcie_rx_queues.sv)、[flow](../rtl/dl/pcie_flow.sv) | [traffic](../sim/tb_traffic.sv)、[burst](../sim/tb_burst.sv)、[max_packet](../sim/tb_max_packet.sv)、[fc_window](../sim/tb_fc_window.sv) |
 | §2.4–6 | 同拍四包的入队与释放、先前 Posted 依赖、队满与内容保持 | [rx_queues](../rtl/dl/pcie_rx_queues.sv) | [形式验证](../formal/queues.sv)、[Yosys 脚本](../formal/queues.ys) |
 | §2.2.7–9、§2.3.2、§2.5 | 默认 VC0 上的全部八种 TC、TC0 限制、分片及错误完成回显 | [rx_queues](../rtl/dl/pcie_rx_queues.sv)、[messages](../rtl/tl/pcie_messages.sv)、[tlp_pkg](../rtl/tl/pcie_tlp_pkg.sv) | [traffic](../sim/tb_traffic.sv)、[rx_limits](../sim/tb_rx_limits.sv)、[tl](../sim/tb_tl.sv)、[独立对端](peer.md) |

@@ -12,7 +12,7 @@ module tb_peer #(
     bit [3:0] offset;
     // Data and K flags share the command word with an application
     // request. This keeps the packet clock entirely controlled by the peer.
-    bit [166+36*LANES:0] stimulus;
+    bit [167+36*LANES:0] stimulus;
     wire [36*LANES-1:0] output_lanes;
     bit [2:0] gen;
     wire [32*LANES-1:0] tx_data;
@@ -25,21 +25,22 @@ module tb_peer #(
     wire recovery_req, bad_tlp, bad_dllp, protocol_error, fc_error, overflow, malformed_tlp;
     wire replay_timeout, framing_error, replay_rollover;
     wire [3:0] errors;
-    wire mem_valid, mem_write, mem_rsp_ready, req_ready, req_error, irq_ready, rsp_valid, rsp_last;
-    wire [63:0] mem_addr;
-    wire [10:0] mem_len, rsp_len;
+    wire mem_p_valid, mem_np_valid, mem_rsp_ready, req_ready, req_error, irq_ready, rsp_valid, rsp_last;
+    wire [63:0] mem_p_addr, mem_np_addr;
+    wire [10:0] mem_p_len, mem_np_len, rsp_len;
     wire [10:0] req_len=11'(stimulus[47:42])+1'b1;
     wire [12:0] rsp_byte_count;
     wire [6:0] rsp_lower;
     wire [15:0] rsp_cookie;
-    wire [3:0] mem_first_be, mem_last_be;
-    wire [W-1:0] mem_wdata, rsp_data;
+    wire [3:0] mem_p_first_be, mem_p_last_be;
+    wire [W-1:0] mem_p_data, rsp_data;
     wire [2:0] rsp_status;
     bit [W-1:0] mem_rdata;
     bit mem_rsp_valid;
     bit [31:0] ram[0:1023];
     int writes;
     wire rsp_ready=!stimulus[166+36*LANES];
+    wire mem_np_ready=!stimulus[167+36*LANES];
     wire [W+63:0] result=rsp_valid && rsp_ready ?
         {rsp_cookie,4'd0,rsp_last,rsp_status,5'd0,rsp_len,3'd0,rsp_byte_count,1'b0,rsp_lower,rsp_data} : 0;
     wire tx_idle, tx_step, detect, link_up, polarity;
@@ -61,8 +62,9 @@ module tb_peer #(
         .req_first_be(4'hf),.req_last_be(req_len==1 ? 4'h0 : 4'hf),.req_data(W'(stimulus[143:112])), \
         .rsp_cookie,.rsp_byte_count,.rsp_lower, \
         .rsp_ready,.rsp_valid,.rsp_status,.rsp_last,.rsp_len,.rsp_data, \
-        .mem_valid,.mem_ready(1'b1),.mem_addr,.mem_len,.mem_write,.mem_first_be,.mem_last_be, \
-        .mem_wdata,.mem_rsp_valid,.mem_rsp_ready,.mem_rdata,.mem_abort(1'b0), \
+        .mem_p_valid,.mem_p_ready(1'b1),.mem_p_addr,.mem_p_len,.mem_p_data,.mem_p_first_be,.mem_p_last_be, \
+        .mem_np_valid,.mem_np_ready,.mem_np_addr,.mem_np_len, \
+        .mem_rsp_valid,.mem_rsp_ready,.mem_rdata,.mem_abort(1'b0), \
         .irq_valid(stimulus[32]),.irq_ready,.turn_off(stimulus[165+36*LANES]),.turn_off_ack
 
     if (PIPE) begin : physical
@@ -199,17 +201,18 @@ module tb_peer #(
         if (recovery_req || req_error || errors!=={3'b0,bad_tlp || replay_timeout})
             $fatal(1,"unexpected error %b",errors);
         if (mem_rsp_ready) mem_rsp_valid<=0;
-        if (mem_valid) begin
-            if (mem_write) writes++;
-            else mem_rsp_valid<=1;
-            for (int i=0;i<mem_len;i++) begin
+        if (mem_p_valid) begin
+            writes++;
+            for (int i=0;i<mem_p_len;i++) begin
                 logic [3:0] be;
-                be=i==0 ? mem_first_be : i==mem_len-1 ? mem_last_be : 4'hf;
-                if (mem_write) begin
-                    for (int j=0;j<4;j++) if (be[j])
-                        ram[mem_addr[11:2]+i][8*j+:8]<=mem_wdata[32*i+8*j+:8];
-                end else mem_rdata[32*i+:32]<=ram[mem_addr[11:2]+i];
+                be=i==0 ? mem_p_first_be : i==mem_p_len-1 ? mem_p_last_be : 4'hf;
+                for (int j=0;j<4;j++) if (be[j])
+                    ram[mem_p_addr[11:2]+i][8*j+:8]<=mem_p_data[32*i+8*j+:8];
             end
+        end
+        if (mem_np_valid && mem_np_ready) begin
+            mem_rsp_valid<=1;
+            for (int i=0;i<mem_np_len;i++) mem_rdata[32*i+:32]<=ram[mem_np_addr[11:2]+i];
         end
     end
     initial begin
@@ -218,7 +221,7 @@ module tb_peer #(
         while ($fscanf(32'h80000000,"%h",stimulus)==1) begin
             #1;
             $display("%h %h %0d %0h",output_lanes,
-                {turn_off_ack,pclk_stop_ok,power_down,replay_timeout,tx_start_block,tx_header,
+                {mem_np_valid,turn_off_ack,pclk_stop_ok,power_down,replay_timeout,tx_start_block,tx_header,
                  switch_now,rate[2:0],polarity,tx_idle,tx_step,detect,link_up,bad_tlp,
                  req_ready,irq_ready,dl_active},writes,result);
             $fflush();

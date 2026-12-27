@@ -16,9 +16,9 @@ module tb_rx_limits;
     wire [2:0] rx_tlp_valid, rx_ready, tx_valid;
     wire [3*T-1:0] rx_tlp, tx_tlp;
     wire [32:0] rx_dwords;
-    wire dl_up, dl_active, ready, sent_tlp, bad_tlp, recovery_req, mem_valid, mem_write, malformed_tlp;
-    wire [1023:0] mem_wdata;
-    wire [10:0] mem_len;
+    wire dl_up, dl_active, ready, sent_tlp, bad_tlp, recovery_req, mem_p_valid, mem_np_valid, malformed_tlp;
+    wire [1023:0] mem_p_data;
+    wire [10:0] mem_p_len;
     bit read_rsp;
     int accepted, naks, bad, malformed, writes, reads, unexpected;
     always #5 clk=!clk;
@@ -52,11 +52,12 @@ module tb_rx_limits;
         .rx_tlp,.rx_dwords,.csr_write,.csr_addr,.csr_be(4'hf),.csr_wdata(32'd6),.csr_rdata,
         .req_valid(1'b0),.req_op(3'b0),.req_addr(64'd0),.req_target(16'd0),.req_cookie(16'd0),
         .req_len(11'd1),.req_first_be(4'hf),.req_last_be(4'h0),.req_data(1024'd0),
-        .rsp_ready(1'b1),.mem_ready(1'b1),.mem_valid,.mem_write,.mem_wdata,.mem_len,
+        .rsp_ready(1'b1),.mem_p_ready(1'b1),.mem_p_valid,.mem_p_data,.mem_p_len,
+        .mem_np_ready(1'b1),.mem_np_valid,
         .mem_rsp_valid(read_rsp),.mem_rdata(1024'h55aa00ff),.mem_abort(1'b0),.irq_valid(1'b0),
         .turn_off(1'b0),.errors);
 
-    always @(posedge clk) read_rsp<=rst_n && mem_valid && !mem_write;
+    always @(posedge clk) read_rsp<=rst_n && mem_np_valid;
     always @(posedge clk) if (rst_n && external_tx) begin
         if (recovery_req || dl.overflow || dl.bad_dllp || dl.protocol_error || dl.fc_error)
             $fatal(1,"recovery/overflow/dllp/protocol/fc %b",{recovery_req,dl.overflow,dl.bad_dllp,dl.protocol_error,dl.fc_error});
@@ -76,8 +77,8 @@ module tb_rx_limits;
                 $fatal(1,"TC, Tag or payload changed %h",tx_tlp[2*T+:128]);
             reads++;
         end
-        if (mem_valid && mem_write) begin
-            if (mem_len!=32 || mem_wdata!=={32{32'h55aa00ff}})
+        if (mem_p_valid) begin
+            if (mem_p_len!=32 || mem_p_data!=={32{32'h55aa00ff}})
                 $fatal(1,"invalid payload escaped validation");
             writes++;
         end

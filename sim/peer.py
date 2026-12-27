@@ -902,7 +902,18 @@ class PipeLink(Link):
         # Disabled edge bytes do not have specified values.
         read.tag, read.tc = 0x355, 3
         read.set_addr_be(base+125, 3970)
+        # Table 2-40 A3. Keep the first read fragment waiting at the
+        # application until a later write with the same TC is visible.
+        self.stall = 1 << (167+36*self.lanes)
         self.request(read)
+        self.until(lambda: self.flags & (1 << 23))
+        write.tc = read.tc
+        image[136:140] = b"\x6c\x8b\x57\xff"
+        write.set_addr_be_data(base+136, image[136:140])
+        self.request(write)
+        self.until(lambda: self.writes == 10 and self.limits == self.expected)
+        assert self.flags & (1 << 23) and not self.tlps
+        self.stall = 0
         at, parts = 124, []
         while at < 4096:
             c = self.receive()
@@ -918,7 +929,7 @@ class PipeLink(Link):
             assert c.tc == tc and c.tag == read.tag and c.data == image[at:at+32]
         self.until(lambda: self.limits == self.expected)
         print(f"PIPE page: TC0..7, 4096 bytes, {len(original)} replayed Completions, "
-              f"concurrent masked write ACK {latency}/{limit}, second read sizes {parts}")
+              f"concurrent masked write ACK {latency}/{limit}, write bypassed stalled read, sizes {parts}")
 
     def ack_limit(self, mps):
         # Tables 3-7 through 3-9, at the two MPS settings used by the peer.

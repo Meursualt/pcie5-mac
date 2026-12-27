@@ -28,7 +28,7 @@ module loss_scenario #(parameter bit ROOT=0) (input logic clk, output logic done
         .req_valid,.req_op(op),.req_addr(64'h81000004),.req_target(16'h100),
         .req_cookie(cookie),.req_len(11'd1),.req_first_be(4'hf),.req_last_be(4'd0),
         .req_data(1024'd0),.req_ready(ready),.req_error(rejected),.transactions_pending(busy),
-        .rsp_valid,.rsp_ready,.rsp_cookie,.rsp_status,.rsp_last,.mem_ready(1'b1),
+        .rsp_valid,.rsp_ready,.rsp_cookie,.rsp_status,.rsp_last,.mem_p_ready(1'b1),.mem_np_ready(1'b1),
         .mem_rsp_valid(1'b0),.mem_abort(1'b0),.mem_rdata(1024'd0),.irq_valid(1'b0),
         .root_irq(irq),.turn_off,.turn_off_ack(ack),.bar0,.bdf);
     task automatic program_dw(input logic [11:0] off, input logic [31:0] val);

@@ -842,8 +842,17 @@ class PipeLink(Link):
         # Keep the 33rd MRd asserted, even as Tags become free.
         self.stall = 1 << (166+36*self.lanes)
         self.hold_read = 1 << 33 | command(0, base+8192, words=size//2)
+        # Two validly framed late responses carry a live Tag. Before the
+        # first half only Byte Count differs. Before the second only Lower
+        # Address differs. Neither should occupy the reserved result slots.
+        stale = Tlp.create_completion_data_for_tlp(requests[-1], responder)
+        stale.set_data(bytes([0xbd])*size)
+        stale.lower_address, stale.byte_count = 0, size
+        self.request(stale)
         for i in reversed(range(32)):
             fragment(requests[i], 0)
+        stale.lower_address = (size+4) & 127
+        self.request(stale)
         for i in range(32):
             fragment(requests[(i*13+7) % 32], 1)
         assert self.hold_read and not self.results and not self.tlps
@@ -859,7 +868,7 @@ class PipeLink(Link):
             self.result(*response)
         self.until(lambda: self.limits == self.expected)
         print(f"PIPE reads: 32 live Tags, 64 held responses, reused Tag {extra.tag} after {self.freed} deliveries, "
-              f"66 fragments of {size} B verified")
+              f"66 fragments of {size} B verified, 2 stale responses discarded")
 
     def page(self):
         # Seed one aligned page. A write into the first fragment during

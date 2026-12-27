@@ -97,6 +97,7 @@ for role in ep rp
 do
   yosys-smtbmc -s bitwuzla -t 3 build/requester_$role.smt2
   yosys-smtbmc -s bitwuzla -i -t 3 build/requester_$role.smt2
+  yosys-smtbmc -s bitwuzla -c -t 6 build/requester_$role.smt2
 done
 ```
 

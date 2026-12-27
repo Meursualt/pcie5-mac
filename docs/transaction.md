@@ -20,6 +20,7 @@
 - 配置读遇到 UR、CA 或链路断开时，RP 在本地把 `rsp_data[31:0]` 设为全 1，供软件探测设备。应答保留失败状态和 `rsp_len=0`。线上错误完成包的长度字段按规范忽略。
 - 匹配完成包时核对 Tag、请求者 ID、TC、RO、No Snoop、剩余字节数和低位地址。接收端忽略完成包的 IDO。发送端未启用 IDO，生成完成包时该位清零。
 - 按 Base 5.0 §2.3.1.1，PCI-X 桥返回的首个内存读完成包允许设置 BCM。接收端核对该包覆盖的字节数，向应用返回的 `rsp_byte_count` 仍是含当前包的剩余总字节数。后续包再次设置 BCM 按格式错误处理。控制器自身生成的完成包将 BCM 清零。
+- 内存读完成包的请求者和 Tag 匹配，只有 Byte Count、Lower Address 或这两个字段不符时，按 Base 5.0 §2.3.2 脚注 28 的建议作为 Unexpected Completion 丢弃。保留原请求、剩余字节数和缓冲预留。若 TC、长度、分段或 BCM 同时违规，仍按 Malformed TLP 处理。检查分段边界使用原请求的下一字节地址。
 - 配置请求收到 CRS 后，原请求在线上结束。重发被阻塞时，提前收到的同 Tag 完成包按 Unexpected Completion 处理。新请求握手后重新开放匹配。参考 Base 5.0 §2.3.2。
 
 ### 请求端返回空间的形式验证
@@ -27,6 +28,8 @@
 [验证模块](../formal/requester.sv)分别连接 EP 和 RP，使用 32 个 Tag、64 个返回槽、128 B 最大载荷。首个时钟要求复位，并约束 DL_Active 只会在 DL_Up 时出现。其余时间，链路、复位、输入请求、收到的完成包和应用接收许可均可变化。请求负载与应用编号固定为零，只验证控制和容量。
 
 参考模型根据请求首尾字节所在的读完成边界独立计算最坏分段数。按 Tag 顺序累加，每个位置的差值必须正好是对应请求仍占用的预留槽，末尾累计数必须等于 RTL 的总预留量。检查已排队和仍预留的总量始终不超过 64，退休、超时、断链收尾和同拍释放时的计数和环形队列指针保持一致。该证明覆盖所列参数下任意长度的输入序列。包内容、地址路由和实际时限另由模块功能测试及[独立对端](peer.md)检查。
+
+每个活动 Tag 的剩余有效字节跨度为 1 至 4096，加上首个 DW 的起始偏移后向上取整，应等于剩余 DW 数。对于最多 128 B、无摘要、成功的最后一份普通读完成包，模型独立解释线上的字节数和低地址。只有位置匹配才释放 Tag。错误包和意外包均不会进入应用队列、引发 CRS 重试或释放请求。覆盖搜索在第 3 步找到已接收部分数据后收到错位尾包的场景。
 
 从 v0.92.0 起，空闲 Tag、等待重试的配置请求和已超时的请求都并行选择最低编号。验证模块用顺序扫描作参考，在每个时刻核对三种选择，包括空集合。`tb_requester` 先占满所有 Tag，倒序释放偶数编号并重新分配，然后让所有请求同时超时。RP 还按逆序收到配置重试通知，检查每项重发的原始包头、数据和长度。
 
@@ -44,6 +47,7 @@ $checker = Join-Path (Split-Path -Parent (Get-Command yosys-smtbmc).Source) 'yos
 foreach ($role in 'ep','rp') {
     python -B $checker -s bitwuzla --noprogress -t 3 "build/requester_$role.smt2"
     python -B $checker -s bitwuzla --noprogress -i -t 3 "build/requester_$role.smt2"
+    python -B $checker -s bitwuzla --noprogress -c -t 6 "build/requester_$role.smt2"
 }
 ```
 

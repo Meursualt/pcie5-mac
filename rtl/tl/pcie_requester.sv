@@ -140,8 +140,10 @@ module pcie_requester #(
     wire is_cfg=op[id]==CFG_RD || op[id]==CFG_WR;
     wire read_mem=op[id]==MRD;
     wire final_part=status!=SC || !read_mem || words[id]==count;
-    wire [6:0] next_lo={lo[6:2],2'b0}+7'(count*4);
-    wire [12:0] covered={count,2'b0}-13'(lo[1:0]);
+    // Derive the split boundary from the request. A misplaced
+    // Completion must not turn a legal split into a length fault.
+    wire [6:0] next_lo={lower[id][6:2],2'b0}+7'(count*4);
+    wire [12:0] covered={count,2'b0}-13'(lower[id][1:0]);
     // CRS retires the wire request. Its replacement becomes outstanding
     // when the retry is issued, even though it uses the same local tag.
     wire matched=tag<10'(TAGS) && busy[id] && !retry[id] && swap16(cpl[79:64])==source[id];
@@ -152,15 +154,21 @@ module pcie_requester #(
     wire bcm=cpl[52];
     wire invalid_bcm=bcm && (!read_mem || !has_data || partial[id]);
     wire [12:0] expected_bytes=bcm && !final_part ? covered : bytes_left[id];
-    wire wrong_data=lo!=lower[id] || invalid_bcm || remaining!=expected_bytes ||
-        (has_data && (count>words[id] || (!final_part && (next_lo[RCB_BITS-1:0]!=0 || slots[id]<=1))));
+    wire misplaced=lo!=lower[id] || remaining!=expected_bytes;
+    wire bad_split=has_data && (count>words[id] ||
+                   (!final_part && (next_lo[RCB_BITS-1:0]!=0 || slots[id]<=1)));
     wire malformed=cpl[7:0]!=(has_data ? CPLD : CPL) || cpl[14:12]!=0 || cpl[21:20]!=0 || bad_len ||
-                   wrong_data || (status==CRS && !is_cfg);
+                   invalid_bcm || bad_split || (status==CRS && !is_cfg) || (!read_mem && misplaced);
     // One queue write port. A timeout takes a bounded turn even when
     // unrelated tags have a continuous stream of successful Completions.
     wire expire=|expired;
     assign cpl_ready=dl_up && !expire;
-    wire good=cpl_valid && cpl_ready && matched && !bad_packet && !malformed;
+    wire take=cpl_valid && cpl_ready;
+    // Section 2.3.2, note 28. A Memory Read Completion with only
+    // Byte Count / Lower Address mismatches can be a late fragment.
+    assign malformed_cpl=take && (bad_packet || (matched && malformed));
+    assign unexpected_cpl=take && !malformed_cpl && (!matched || misplaced);
+    wire good=take && matched && !bad_packet && !malformed && !misplaced;
     wire retry_cfg=good && status==CRS;
     wire [A-1:0] finish_id=expire ? timeout_id : id;
     wire push=expire || (good && !retry_cfg);
@@ -170,8 +178,6 @@ module pcie_requester #(
     assign rsp_valid=queued!=0 && (dl_up || ROOT_PORT);
     assign {rsp_cookie,rsp_status,rsp_len,rsp_byte_count,rsp_lower,rsp_last,rsp_poisoned,
             rsp_data}=responses[rp];
-    assign unexpected_cpl=cpl_valid && cpl_ready && !bad_packet && !matched;
-    assign malformed_cpl=cpl_valid && cpl_ready && (bad_packet || (matched && malformed));
     assign cpl_timeout=expire && !cancel;
     // Root software probes absent functions by reading an all-ones ID.
     // This value is local. A UR/CA Completion carries no data on the Link.

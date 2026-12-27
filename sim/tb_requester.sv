@@ -113,11 +113,20 @@ module tb_requester #(parameter bit ROOT=1, parameter int TAGS=4);
         // boundary. The application still needs the total remaining 128.
         issue(MRD,32'h8000007c,33,8'h3c,41,0);
         issue(MRD,32'h80000140,1,8'h05,42,0);
-        complete(0,SC,1,1,126,90,1,0,1);
+        // Isolated location mismatches are Unexpected. A simultaneous
+        // wrong TC, wrong split size or a second BCM is Malformed.
+        complete(0,SC,1,1,126,90,2,0,1);
+        complete(0,SC,1,128,122,90,2);
+        complete(0,SC,1,129,122,90,2);
+        complete(0,SC,1,129,122,90,1,0,0,1);
+        complete(0,SC,2,129,122,90,1);
+        if (rsp_valid || !transactions_pending) $fatal(1,"misplaced first fragment");
         complete(0,SC,1,2,126,91,0,0,1);
         if (rsp_byte_count!=128 || rsp_lower!=126) $fatal(1,"modified first count");
         complete(1,SC,1,3,64,92,0,0,1);
         complete(0,SC,32,126,0,93,1,0,1);
+        complete(0,SC,32,126,4,93,2);
+        complete(0,SC,32,127,0,93,2);
         complete(0,SC,32,126,0,94,0);
         pop(41,1,91,0,SC);
         if (rsp_byte_count!=3) $fatal(1,"interleaved BCM");
@@ -253,14 +262,14 @@ module tb_requester #(parameter bit ROOT=1, parameter int TAGS=4);
         dl_up=1; dl_active=1; @(negedge clk);
         issue(MRD,32'h80000014,1,15,28,0);
         complete(0,SC,1,4,20,1,1,3);
-        complete(0,CA,0,4,0,0,1);
+        complete(0,CA,0,4,0,0,2);
         complete(0,SC,1,4,20,2,0,4);
         pop(28,1,2,1,SC);
 
         issue(MRD,32'h80001000,1024,8'hff,21,0);
         issue(MRD,32'h80002000,1024,8'hff,29,0);
         complete(7,SC,1,4,0,0,2);
-        complete(0,SC,32,4095,0,0,1);
+        complete(0,SC,32,4095,0,0,2);
         for (int i=0;i<32;i++) begin
             complete(1,SC,32,4096-i*128,0,100+i,0);
             complete(0,SC,32,4096-i*128,0,i,0);

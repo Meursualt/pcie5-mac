@@ -40,6 +40,15 @@ module proof_requester #(
     wire [7:0] occupancy={1'b0,dut.queued}+{1'b0,dut.reserved};
     wire consume=rsp_ready && rsp_valid;
     wire issue=req_valid && req_ready && !req_error && req_op!=MWR && dl_up;
+    // Any ordinary, successful last read fragment up to 128 bytes.
+    // Check both position fields directly in wire order.
+    wire [A-1:0] id=cpl[80+:A];
+    wire [10:0] length={1'b0,cpl[17:16],cpl[31:24]};
+    wire final_read=cpl_valid && dut.cpl_ready && dut.matched && dut.op[id]==MRD &&
+        cpl[7:0]==CPLD && cpl[14:12]==0 && cpl[21:20]==0 && !cpl[23] && cpl[55:52]==0 &&
+        mps<=5 && length!=0 && length<=32 && length==dut.words[id] && cpl_len==length+3;
+    wire [11:0] raw_count={cpl[51:48],cpl[63:56]};
+    wire wrong_position=cpl[94:88]!=dut.lower[id] || {raw_count==0,raw_count}!=dut.bytes_left[id];
     logic started=0;
     always_ff @(posedge clk) started<=1;
     // prefix[i] tracks reservations for Tags below i. Prove conservation
@@ -59,9 +68,15 @@ module proof_requester #(
     end
     for (genvar i=0;i<TAGS;i++) begin : reservation
         wire [7:0] cost=dut.busy[i] ? 8'(dut.slots[i]) : 0;
+        // Round the remaining byte span up to a DW, including bytes
+        // skipped at the first address. This also rules out count wrap.
+        wire [13:0] span=14'(dut.bytes_left[i])+14'(dut.lower[i][1:0])+3;
         always_comb if (started) begin
             assert({1'b0,prefix[i+1]}=={1'b0,prefix[i]}+cost);
-            assert(!dut.busy[i] || cost!=0);
+            if (dut.busy[i]) begin
+                assert(cost!=0 && dut.bytes_left[i]>=1 && dut.bytes_left[i]<=4096);
+                assert(dut.words[i]<=1024 && span[13:2]==dut.words[i]);
+            end
         end
     end
     always_comb begin
@@ -77,6 +92,14 @@ module proof_requester #(
             assert(!dut.enqueue || consume || dut.queued<64);
             assert(!(dut.local_ur && dut.push));
             assert(dut.allocate==issue);
+            assert(!(dut.unexpected_cpl && dut.malformed_cpl));
+            if (dut.unexpected_cpl || dut.malformed_cpl)
+                assert(!dut.enqueue && !dut.retry_cfg && !dut.retire);
+            if (final_read) begin
+                assert(!dut.malformed_cpl && dut.unexpected_cpl==wrong_position);
+                assert(dut.retire==!wrong_position);
+                cover(wrong_position && dut.partial[id]);
+            end
             if (issue) begin
                 assert(tx_valid[1] && tx_ready[1] && !dut.busy[dut.free_id]);
                 assert(dut.need==(req_op==MRD ? blocks : 1));

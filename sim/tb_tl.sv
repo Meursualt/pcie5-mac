@@ -142,6 +142,14 @@ module tl_events #(parameter bit ROOT=0)(input logic clk,output logic done);
             operation=i ? MRD : CFG_RD; req_valid=1; address=0; #1;
             if (!req_ready || req_error) $fatal(1,"request rejected");
             sent=tx_tlp[T+:128]; @(negedge clk); req_valid=0;
+            if (i) begin
+                // A late Memory Read response matches the Tag but not
+                // the position. It must neither signal fatal nor retire.
+                rx_tlp[2*T+:128]={32'hdeadbeef,completion_header(sent[63:0],16'h0100,SC,1,4,4)};
+                rx_dwords[32:22]=4;
+                accept_rx(4,0);
+                if (rsp_valid || system_error || !dut.transactions_pending) $fatal(1,"late read retired");
+            end
             rx_tlp[2*T+:128]={32'h13572468,completion_header(sent[63:0],16'h0100,i ? SC : CA,i,4,0)};
             rx_tlp[2*T+22]=i; rx_dwords[32:22]=i+3;
             accept_rx(4,0);

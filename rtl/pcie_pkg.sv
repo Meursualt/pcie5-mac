@@ -27,11 +27,9 @@ package pcie_pkg;
         return (5'b00001 << gen)-1'b1;
     endfunction
     function automatic logic [2:0] max_rate(input logic [4:0] supported);
-        if (supported[4]) return 5;
-        if (supported[3]) return 4;
-        if (supported[2]) return 3;
-        if (supported[1]) return 2;
-        return 1;
+        max_rate=1;
+        for (int i=1;i<5;i++)
+            if (supported[i]) max_rate=3'(i+1);
     endfunction
     localparam logic [127:0] FTS_PATTERN=128'h8e8b8d80_7f88ec6e_25c9c6cc_c74e4755;
     function automatic logic [127:0] exit_pattern(input logic [2:0] gen);

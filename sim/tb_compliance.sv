@@ -44,6 +44,18 @@ module tb_compliance #(parameter int G=5, DELAY=0, F1=62500, parameter bit UPSTR
         @(negedge clk); poll_config=0; start=1;
         @(negedge clk); start=0;
         if (test_gen!=1) $fatal(1,"reset passive sequence");
+        // The last lane supplies the only request. Drop the live TS1
+        // before entry so the selector must use the retained offer.
+        for (int i=0;i<32;i++) begin
+            peer_request=8'h80; in_poll=1;
+            last_ts[7*80+33+:5]=5'(i);
+            speed=i>=16 ? 5 : i>=8 ? 4 : i>=4 ? 3 : i>=2 ? 2 : 1;
+            @(negedge clk); peer_request=0; last_ts=0;
+            in_poll=0; start=1;
+            @(negedge clk); start=0;
+            if (!modified || passive || forced || test_gen!==speed[2:0])
+                $fatal(1,"retained rate %0h selected Gen%0d",i,test_gen);
+        end
         select_done=1;
     end
 
@@ -134,7 +146,7 @@ module tb_compliance #(parameter int G=5, DELAY=0, F1=62500, parameter bit UPSTR
         if (gen!=1 || exits!=8 || drive_margin!=0 || quarters<=4000000 || quarters>8000000)
             $fatal(1,"exit G%0d EIOS=%0d quarter ns=%0d",gen,exits,quarters);
         wait(select_done);
-        $display("PASS compliance: 54 settings, forced Gen%0d, clock delay %0d, eight EIOS, return",G,DELAY);
+        $display("PASS compliance: 54 settings, 32 TS1 rate masks, forced Gen%0d, clock delay %0d, eight EIOS, return",G,DELAY);
         $finish;
     end
 endmodule

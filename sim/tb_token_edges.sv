@@ -54,7 +54,7 @@ module tb_token_edges;
         else if (cancel) repeat(4) emit(8'hc0);
     endtask
 
-    task automatic consume(input int wrong, wanted, input bit expect_eds=0);
+    task automatic consume(input int wrong, wanted, input bit expect_eds=0, input logic [15:0] mask=1);
         int count, events;
         valid=1; count=0; events=0;
         for (int pos=0;pos<last;pos+=span) begin
@@ -63,7 +63,7 @@ module tb_token_edges;
             clock_beat();
             if (framing_error) begin
                 events++;
-                if (wrong<0 || framing_lane!==(16'h1<<(wrong%link_width)))
+                if (wrong<0 || framing_lane!==(mask<<(wrong%link_width)))
                     $fatal(1,"width=%d position=%d lanes=%h",link_width,wrong,framing_lane);
             end
             if (|bad || |dv || bad_dllp) $fatal(1,"unexpected integrity event");
@@ -117,6 +117,18 @@ module tb_token_edges;
                 consume(k,0);
             end
             if (width>=4) begin
+                // All erroneous bytes following one IDL or EDB start
+                // belong to the same framing violation.
+                for (int lane=0;lane<width;lane+=4) for (int m=1;m<8;m++) begin
+                    prepare(0); last=span-width+lane;
+                    emit(0);
+                    for (int k=0;k<3;k++) emit(m[k] ? 8'h31 : 0);
+                    consume(last-4,0,0,16'(m<<1));
+                    prepare(0); last=span-width+lane;
+                    frame(1,12);
+                    for (int k=0;k<3;k++) if (m[k]) bytes[last-3+k]=8'h31;
+                    consume(last-4,0,0,16'(m<<1));
+                end
                 for (int k=1;k<=3;k++) begin
                     prepare(1); frame(1,12+k);
                     while (last%width) emit(PAD,1);

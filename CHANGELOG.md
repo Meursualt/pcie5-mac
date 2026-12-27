@@ -4,6 +4,7 @@
 
 | 版本 | 已交付功能 | 对应的模块功能测试或说明 |
 | --- | --- | --- |
+| v0.95.0 | 同一个 IDL 或 EDB 中记录全部出错通道，核对反接后的配置读回、逐位清除和独立的奇偶校验记录 | [tb_token_edges](sim/tb_token_edges.sv)、[tb_controller](sim/tb_controller.sv) |
 | v0.94.0 | 提前计算各位置的定界条件，优化包头定位，检查密集收包与首错前的交付顺序 | [tb_framer_cut](sim/tb_framer_cut.sv)、[数据链路层](docs/data-link.md) |
 | v0.93.0 | 并行解码同拍电源管理 DLLP，保持最早请求的目标状态，独立记录确认和 ASPM 请求 | [tb_dl_priority](sim/tb_dl_priority.sv)、[数据链路层](docs/data-link.md) |
 | v0.92.0 | 并行选取空闲、重试和超时的 Tag，覆盖五种容量、交错复用和满表同时到期 | [tb_requester](sim/tb_requester.sv)、[形式验证](formal/requester.sv)、[独立对端](docs/peer.md) |

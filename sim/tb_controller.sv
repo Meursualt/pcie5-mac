@@ -60,7 +60,7 @@ module tb_controller #(
     wire [63:0] bar0[2];
     wire [APP_W-1:0] rsp_data[2];
     int cycles=0, stage=0, last_progress=0, msi_seen=0;
-    bit inject_idle;
+    bit [D-1:0] inject_idle;
     bit one_way_loss, received_off;
     int rate_recovery_cycles, host_cycles;
     int frame_faults;
@@ -166,7 +166,7 @@ module tb_controller #(
                                W'(response>>(8*offset[1:0])) : 0;
             assign training_data=eq_data ^ (control ? D'(flags)<<POS : D'(edit)<<(PIN*W));
         end else assign training_data=eq_data;
-        wire [D-1:0] idle_mask=p==1 && inject_idle ? D'(1)<<(BAD_LANE*W) : 0;
+        wire [D-1:0] idle_mask=p==1 ? inject_idle : 0;
         if (WIRE_ERRORS && COMMON>=3 && p==1 && CONNECTED<=4) begin : bad_sync
             // The first header may arrive before the skew buffer has
             // released STP. Target the second header within the 128 B write.
@@ -696,15 +696,32 @@ module tb_controller #(
             for (int i=0;i<32;i++) receive_data(1,32,i==31,(~pattern)+i,4096-i*128);
         end
         if (FAULT) begin
-            stage=13;
-            wait(!port[0].dut.outstanding && !port[1].dut.outstanding);
-            repeat(32) @(negedge clk);
-            while (!port[0].dut.tx_take || |port[0].dut.data_in) @(negedge clk);
-            inject_idle=1; @(negedge clk); inject_idle=0;
-            wait(!l0[1]); wait(&l0); repeat(4) @(negedge clk);
-            if (frame_faults!=1 || !(&dl)) $fatal(1,"framing error recovery");
-            cfg(0,12'h128,1<<(REVERSE ? EP_LANES-1-BAD_LANE : BAD_LANE));
+            int pins, expected, first_pin;
+            stage=13; expected=0; first_pin=REVERSE ? EP_LANES-1-BAD_LANE : BAD_LANE;
+            for (int pass=0;pass<(CONNECTED>=4 ? 2 : 1);pass++) begin
+                wait(!port[0].dut.outstanding && !port[1].dut.outstanding);
+                repeat(32) @(negedge clk);
+                while (!port[0].dut.tx_take || |port[0].dut.data_in) @(negedge clk);
+                pins=pass==0 ? 1<<BAD_LANE : 10<<(CONNECTED-4);
+                for (int i=0;i<CONNECTED;i++) if (pins[i]) begin
+                    inject_idle[i*W]=1;
+                    expected[REVERSE ? EP_LANES-1-i : i]=1;
+                end
+                @(negedge clk); inject_idle=0;
+                wait(!l0[1]); wait(&l0); repeat(4) @(negedge clk);
+                if (frame_faults!=pass+1 || !(&dl)) $fatal(1,"framing error recovery");
+                cfg(0,12'h128,expected);
+            end
+            cfg(1,12'h128,1<<first_pin);
+            cfg(0,12'h128,expected & ~(1<<first_pin));
+            $display("PASS framing diagnostics: EP pins %h, independent RW1C",expected);
             cfg(1,12'h128,'1); cfg(0,12'h128,0);
+            // Recovery.Idle sends Control SKP before SDS at Gen4+.
+            // One flipped wire bit affects two parity inputs with precoding.
+            if (COMMON>=4) for (int i=0;i<3;i++) begin
+                cfg(0,12'h170+4*i,COMMON==5 && EP_PRECODE ? 0 : expected);
+                cfg(1,12'h170+4*i,'1); cfg(0,12'h170+4*i,0);
+            end
             issue(0,MWR,BASE+64,4,pattern); issue(0,MRD,BASE+64,4,0);
             receive_data(0,4,1,pattern[127:0]);
         end

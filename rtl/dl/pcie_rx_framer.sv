@@ -77,7 +77,7 @@ module pcie_rx_framer #(
         logic [2:0] next_item, header_due;
         logic slot, in_body, end_header, advance, is_stp, is_sdp;
         logic [12:0] next_limit;
-        logic [3:0] keys;
+        logic [3:0] keys, bad_bytes;
         logic [STEPS-1:0] available;
         logic [2:0] legacy_mode, block_mode;
         logic [12:0] byte_bias, before_slot, body_bytes, boundary;
@@ -134,7 +134,7 @@ module pcie_rx_framer #(
             update_number=0; new_number={token[19:16],token[31:24]};
             finished_length=legacy ? 11'((body_bytes-6)>>2) : d.length;
             launch=0; complete=0; nullify=0; finish_dl=0; header=0; bad=0; broken_tlp=0;
-            last=pos; bad_pos=pos;
+            last=pos; bad_pos=pos; bad_bytes=0;
             if (slot) begin
                 if (legacy) begin
                     case (legacy_mode)
@@ -186,9 +186,8 @@ module pcie_rx_framer #(
                     complete=block_mode==TLP_BODY && 13'(pos)==boundary;
                     nullify=complete && ch==8'hc0;
                     if (nullify) begin
-                        for (int k=3;k>=1;k--) if (wide && group[8*k+:8]!=8'hc0) begin
-                            bad=1; bad_pos=pos+k;
-                        end
+                        for (int k=1;k<4;k++) bad_bytes[k]=wide && group[8*k+:8]!=8'hc0;
+                        bad=|bad_bytes;
                     end else if (link_width==2 && pos[0]) begin
                         if (ch!=0) bad=1;
                     end else if (is_stp) header=wide;
@@ -197,8 +196,9 @@ module pcie_rx_framer #(
                             bad=1; bad_pos=pos+1;
                         end
                     end else if (ch!=0) bad=1;
-                    else for (int k=3;k>=1;k--) if (group[8*k+:8]!=0) begin
-                        bad=1; bad_pos=pos+k;
+                    else begin
+                        for (int k=1;k<4;k++) bad_bytes[k]=group[8*k+:8]!=0;
+                        bad=|bad_bytes;
                     end
                 end
                 if (header) begin
@@ -213,7 +213,8 @@ module pcie_rx_framer #(
                 end
             end
             if (!malformed && bad) begin
-                faults[bad_pos & (int'(link_width)-1)]=1;
+                // Report every affected Lane of this token (4.2.2.3.3).
+                faults=LANES'(|bad_bytes ? bad_bytes : 4'd1) << (bad_pos & (int'(link_width)-1));
                 interrupted=broken_tlp;
             end
             if (legacy && slot && |keys) begin

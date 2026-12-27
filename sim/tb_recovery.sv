@@ -1,6 +1,6 @@
 // A training partner that can withdraw a speed, withhold idle, or
 // acknowledge a directed Hot Reset. Uses the real LTSSM timeout counters.
-module tb_recovery #(parameter bit TIMING=0, TAIL=0, POWER=0, HISTORY=0, parameter int RETRY=0);
+module tb_recovery #(parameter bit TIMING=0, TAIL=0, POWER=0, HISTORY=0, IDLE_EXIT=0, parameter int RETRY=0);
     import pcie_pkg::*;
     bit clk, rst_n, retrain, dl_active, hot_reset, idle_ok=1, pause_grant, acknowledge;
     bit disable_bypass=1, force_eq;
@@ -240,6 +240,29 @@ module tb_recovery #(parameter bit TIMING=0, TAIL=0, POWER=0, HISTORY=0, paramet
         $display("PASS speed retry %0d after %0d Gen1 clocks, final Gen%0d",RETRY,clocks,gen);
     endtask
     initial begin
+        if (IDLE_EXIT) begin
+            restart();
+            target_speed=3; dl_active=1; pause_grant=1;
+            wait(in_l0 && gen==3); @(negedge clk);
+            idle_ok=0; train_again();
+            wait(state==RC_IDLE); @(negedge clk);
+            repeat (500000) @(negedge clk);
+            if (state!=RC_IDLE) $fatal(1,"short Recovery.Idle interval");
+            @(negedge clk);
+            repeat (7) begin
+                if (!stop_stream || !link_up || request!=OS_DATA || state!=DIRECT_EXIT)
+                    $fatal(1,"retry left Idle before EDS");
+                @(negedge clk);
+            end
+            while (!finished) @(negedge clk);
+            pause_grant=1; @(negedge clk); pause_grant=0;
+            if (state!=RC_LOCK || !dut.force_exit || dut.idle_retries!=1)
+                $fatal(1,"lost EIEOS or retry count");
+            idle_ok=1; wait(in_l0);
+            if (!link_up || gen!=3) $fatal(1,"failed to restore Gen3");
+            $display("PASS Gen3 Recovery.Idle: 2 ms, EDS wait, EIEOS request, return to L0");
+            $finish;
+        end
         if (RETRY!=0) begin speed_retry(); $finish; end
         if (HISTORY) begin
             restart();

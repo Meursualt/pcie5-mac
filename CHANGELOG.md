@@ -4,6 +4,7 @@
 
 | 版本 | 已交付功能 | 对应的模块功能测试或说明 |
 | --- | --- | --- |
+| v0.136.0 | 保留已安排的 SKP，Idle 等待超时后用 EDS 结束数据流，再用 EIEOS 重启训练 | [调度冲突](docs/peer.md#skp-与数据流结束重合)、[超时重试](docs/peer.md#空闲超时后的数据流结束) |
 | v0.135.0 | 等待对端 Idle 期间保持时钟补偿，区分周期 Control SKP 和起始序列，等待完整空闲块后进入 L0 | [独立对端记录](docs/peer.md#等待对端空闲时的时钟补偿)、[链路训练](rtl/phy/pcie_ltssm.sv) |
 | v0.134.0 | 等待升速的请求在当前训练结束，保留软件一次命令按计划经过多个均衡档位的能力 | [状态机](rtl/phy/pcie_ltssm.sv)、[双端逐通道核对](docs/integration.md#双端重训练) |
 | v0.133.0 | 普通升速失败后按实际失败速率限制重试，跨换频等待 200 ms，支持对端重新通告与均衡豁免 | [变速计时](rtl/phy/pcie_ltssm.sv)、[训练对端](sim/tb_recovery.sv)、[各场景记录](docs/integration.md#升速失败后的等待) |

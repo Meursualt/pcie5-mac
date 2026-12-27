@@ -572,12 +572,13 @@ module pcie_ltssm #(
         else if (sent==OS_SDS) idle_sds<=1;
         if (!rst_n || next==DET_QUIET || (next==L0 && !legacy) || (in_l0 && packet_start))
             idle_retries<=0;
-        else if (at_idle && next==RC_LOCK)
+        else if ((at_idle || state==DIRECT_EXIT) && next==RC_LOCK)
             idle_retries<=legacy ? 8'hff : idle_retries+1'b1;
         if (!rst_n) idle_after_timeout<=0;
         else if (!at_idle) idle_after_timeout<=(next==RC_IDLE || next==CFG_IDLE) && !config_complete;
         if (!rst_n) exit_to<=DET_QUIET;
-        else if (state==RC_IDLE && next==DIRECT_EXIT) exit_to<=idle_target;
+        else if (at_idle && next==DIRECT_EXIT)
+            exit_to<=state==RC_IDLE && idle_target!=RC_IDLE ? idle_target : RC_LOCK;
         if (!rst_n || state!=HOT_RESET) hot_confirmed<=0;
         else if (reset_pair) hot_confirmed<=1;
         if (!rst_n || state!=RC_CONFIG) begin saw_ts1<=0; ts2_after_ts1<=0; end
@@ -688,7 +689,10 @@ module pcie_ltssm #(
                 if (state==RC_IDLE && idle_target!=RC_IDLE)
                     next=!legacy && (idle_sds || sent==OS_SDS) ? DIRECT_EXIT : idle_target;
                 else if (idle_complete) next=L0;
-                else if (ticks>=125000) next=idle_retries==8'hff ? DET_QUIET : RC_LOCK;
+                // A timeout after SDS must end the data stream with
+                // EDS before restarting training with EIEOS.
+                else if (ticks>=125000) next=idle_retries==8'hff ? DET_QUIET :
+                                              legacy ? RC_LOCK : DIRECT_EXIT;
             end
             DIRECT_EXIT: if (stream_paused) next=exit_to;
             L0: begin

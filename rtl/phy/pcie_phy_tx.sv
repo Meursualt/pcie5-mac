@@ -48,7 +48,9 @@ module pcie_phy_tx #(
     wire periodic=!legacy || state==CFG_WIDTH_START || state==RC_LOCK || state==RC_CONFIG;
     wire need_exit=second_exit || (gen>1 && training && (force_exit || since_exit[16] ||
                    (periodic && ts_count>=32 && !reset_interval)));
-    wire skip_due=|pending_skips && !stop_stream;
+    // Once EDS has committed a block to a SKP, a coincident stop must
+    // let the SKP pass before asking for the final EDS of the stream.
+    wire skip_due=|pending_skips && (!stop_stream || (!legacy && grant_skip));
     wire first=offset==0;
     wire [12:0] interval=legacy ? 13'd1280 : 13'd5952; // 372 blocks
     wire schedule=step && symbols==interval-13'(B);

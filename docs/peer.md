@@ -247,6 +247,27 @@ python sim/peer.py --pipe --delay-idle --gen 4 --lanes 2 --reverse --invert --re
 python sim/peer.py --pipe --delay-idle --gen 5 --lanes 4 --root-port --invert --direct edge --precode tx --dynamic
 ```
 
+### SKP 与数据流结束重合
+
+Base 5.0 §4.2.2.3.2 规定 Gen3 至 Gen5 的数据流内发送 SKP 前，最后一个 DW 发送 EDS。若本端已为 SKP 发出 EDS，随后又收到退出请求，发送端先履行这次 SKP，然后插入带 EDS 的数据块，再发 EIEOS。同步头补偿导致的一拍暂停会保留尚未发出的 SKP。
+
+[tb_skip_schedule](../sim/tb_skip_schedule.sv) 的 `STOP=1` 模式在 Gen3、Gen4、Gen5 各尝试退出时遇到第一组或第二组 SKP，分别插入或省略一拍暂停。检查首个 EDS、SKP 类型、中间数据块、最终 EDS、每条通道上的整组 EIEOS 以及下一组 TS1。Gen5 验证连续两组 EIEOS。×1 的 8 位、×2 的 16 位、×16 的 32 位组合各 12 例，合计 36 例。8 位 ×1 每次将四拍拼成最后一个 DW。
+
+```powershell
+./sim/run.ps1 skip_schedule -Parameters @{STOP=1; N=1; W=8}
+./sim/run.ps1 skip_schedule -Parameters @{STOP=1; N=16; W=32}
+```
+
+### 空闲超时后的数据流结束
+
+按 Base 5.0 §4.2.6.3.6、§4.2.6.4.5，Gen3 以上在 Idle 超时后需要重新锁定时，先等待发送端发完 EDS，再用 EIEOS 重新对齐。该次重试仍计入状态机的重试次数。
+
+`tb_recovery IDLE_EXIT=1` 在 250 MHz 等待 500,000 拍，检查 2 ms 边界。随后额外延迟发送端的暂停许可，核对请求保持、EIEOS 指令、重试次数和 Gen3 恢复。独立对端在 Gen3 ×1 上让 RP 等待，实测经过 2,000,020 ns 和 331 组 SKP，观察到 EDS、EIEOS 以及重新训练后的 SDS。恢复后双向各交换 14 个 TLP，包含两端重发、配置访问和 DMA。
+
+```sh
+python sim/peer.py --pipe --gen 3 --lanes 1 --root-port --idle-timeout
+```
+
 ### 连续帧和作废包
 
 ×8 和 ×16 会继续执行一组连续传输。先单独发送 EDB 和取反后的 LCRC，等待 256 个符号时间，核对没有 ACK、NAK 或内存写入。再只改变一个 LCRC 位，确认控制器返回上一正确序号的 NAK 并报告 Bad TLP。

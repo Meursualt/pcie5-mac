@@ -1407,6 +1407,7 @@ class BlockLink(PipeLink):
             self.control_seen = False
             assert all(block == codec.sds() for codec, block in zip(self.decoders, blocks))
             self.stream = self.sds_seen = True
+            self.sds_at = self.time
         elif raw[0] == self.decoder.skp:
             control = self.speed >= 4 and (bool(self.stream_skips % 2) if self.stream else raw[12] == 0x78)
             for i, (codec, block) in enumerate(zip(self.decoders, blocks)):
@@ -1617,6 +1618,33 @@ class BlockLink(PipeLink):
         return (phases | self.enhanced << 6 | self.pre_tx << 8 | self.pre_rx << 9 |
                 (self.enhanced == 2) << 10)
 
+    def idle_retry(self, lock, cfg):
+        # At Gen3 each Symbol time in the native 32-bit PHY is 1 ns.
+        # Do not send SDS until the DUT has timed out of Recovery.Idle.
+        eios, exits = self.eios, self.exits
+        self.idle_marks = []
+        for _ in range(126_000):
+            self.ts(*cfg)
+            assert self.flags & 0x10 and not self.intervals
+            if self.sds_seen and not self.stream:
+                break
+        else:
+            raise TimeoutError("no EIEOS after delayed SDS")
+        elapsed = self.time-self.sds_at
+        marks = self.idle_marks
+        self.idle_marks = None
+        # Observe complete blocks, allowing the last outbound TS2 to finish.
+        assert self.eios == eios and self.exits == exits+1, (eios, self.eios, exits, self.exits)
+        assert 1_999_936 <= elapsed <= 2_000_128, elapsed
+        assert 330 <= len(marks) <= 331, len(marks)
+        assert all(b-a in (6044, 6048) for a, b in zip(marks, marks[1:]))
+        self.sds_seen = self.sending_cfg = False
+        self.stream_skips = self.best_ts2 = 0
+        self.exit_sequence()
+        self.respond(lock, lock, 8)
+        self.exchange_ts2(cfg, 16)
+        print(f"PIPE Gen3 Idle retry: {elapsed} ns, {len(marks)} SKPs, EDS and EIEOS")
+
     def high_speed(self, goal):
         self.goal = goal
         self.enter_speed()
@@ -1662,6 +1690,8 @@ class BlockLink(PipeLink):
             assert first_zero is not None and first_zero >= required
             print(f"PIPE Gen{self.speed}: first EC=00 response after {first_zero} partner TS1s")
         self.exchange_ts2(cfg, 16)
+        if self.test_idle_retry:
+            self.idle_retry(lock, cfg)
         if self.speed >= 4:
             self.block([codec.skip(control=True) for codec in self.encoders])
         self.block([codec.sds() for codec in self.encoders])
@@ -1972,6 +2002,7 @@ if __name__ == "__main__":
     parser.add_argument("--pipe", action="store_true", help="Connect a PIPE peer to the full RTL")
     parser.add_argument("--lanes", type=int, default=1, choices=(1, 2, 4, 8, 16))
     parser.add_argument("--reverse", action="store_true", help="Reverse the incoming lane order at the DUT Endpoint")
+    parser.add_argument("--idle-timeout", action="store_true", help="Wait 2 ms for Gen3 Recovery.Idle retry")
     parser.add_argument("--delay-idle", action="store_true", help="Keep sending TS2 during DUT Idle")
     parser.add_argument("--poll-variation", action="store_true",
                         help="Vary Loopback and Compliance Receive during Gen1 Polling")
@@ -2013,6 +2044,8 @@ if __name__ == "__main__":
         parser.error("--reverse requires a multi-lane PIPE Endpoint")
     lanes, reverse = args.lanes, int(args.reverse)
     gen, root, pipe = args.gen or (1 if args.pipe else 5), int(args.root_port), int(args.pipe)
+    if args.idle_timeout and (not pipe or gen != 3 or args.delay_idle):
+        parser.error("--idle-timeout requires --pipe --gen 3 and replaces --delay-idle")
     if args.margin and not (pipe and gen >= 4):
         parser.error("--margin requires --pipe and Gen4 or Gen5")
     if args.disable and (not pipe or args.retimers):
@@ -2050,7 +2083,8 @@ if __name__ == "__main__":
                         "-f", "rtl/files.f", "sim/pipe_sideband.sv", "sim/tb_peer.sv"], check=True)
     with subprocess.Popen(["vvp", "-i", "build/tb_peer.vvp", f"+gen={gen}"], text=True,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
-        watchdog = Timer((240 if args.margin or args.delay_idle else 60)*lanes, proc.kill)
+        timeout = 2700 if args.idle_timeout else 240 if args.margin or args.delay_idle else 60
+        watchdog = Timer(timeout*lanes, proc.kill)
         watchdog.start()
         try:
             partner = Link if not pipe else PipeLink if gen < 3 else BlockLink
@@ -2059,7 +2093,7 @@ if __name__ == "__main__":
                 link.dynamic, link.reverse, link.retimers = args.dynamic, args.reverse, args.retimers
                 link.vary_precode, link.reject = args.vary_precode, args.reject
                 link.phase1_only, link.disable = args.phase1_only, args.disable
-                link.wait_idle = args.delay_idle
+                link.wait_idle, link.test_idle_retry = args.delay_idle, args.idle_timeout
                 link.poll_variation = args.poll_variation
                 link.initial = 15 if args.reserved else 4
                 link.train(root, args.invert, args.direct, pre_tx, pre_rx, lanes)

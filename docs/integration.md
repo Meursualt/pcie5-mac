@@ -134,6 +134,22 @@
 ./sim/run.ps1 controller -Parameters @{N=16; G=5; W=32; PAYLOAD=4096; WRITE_COUNT=64; POWER=0; REVERSE=1}
 ```
 
+v0.72.0 将下一帧的开头放进上一帧末拍的剩余位置，并使用 v0.71.0 的累计确认和额度调度。以下三组 Gen5 ×16 改为每向发送 1 MiB，按同一计时方法记录。每拍最多接纳一个新包，短包流量还受接纳速度限制。表中为仿真值，时钟取 1 GHz。RP → EP 使用 4 DW 地址包头，EP → RP 使用 3 DW 地址包头。
+
+| 载荷 B | 每向笔数 | PCLK 周期 | 每向 GB/s |
+| ---: | ---: | ---: | ---: |
+| 128 | 8192 | 23307 / 22733 | 44.99 / 46.13 |
+| 512 | 2048 | 19078 / 19077 | 54.96 / 54.97 |
+| 4096 | 256 | 17223 / 17222 | 60.88 / 60.89 |
+
+128 B 组合覆盖两次 12 位序号回绕和两个方向不同的反相信号。512 B 组合在连续写入后额外检查坏包、NAK、丢失确认、重放和去重。4096 B 组合还检查地址窗口保护、单向预编码和对端唤醒。用 Verilator 执行时，将本页的双端仿真命令换成对应的参数，并对大包加上 `--replication-limit 131072`。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{N=16; G=5; W=32; PAYLOAD=128; WRITE_COUNT=8192; REVERSE=1; RP_INVERT=43690; EP_INVERT=21845; PM_RESTART=1}
+./sim/run.ps1 controller -Parameters @{N=16; G=5; W=32; PAYLOAD=512; WRITE_COUNT=2048; REVERSE=1; POWER=0; WIRE_ERRORS=1; CHECK_HINTS=1; RETRY_EQ=1; MANAGE=3}
+./sim/run.ps1 controller -Parameters @{N=16; G=5; W=32; PAYLOAD=4096; WRITE_COUNT=256; REVERSE=1; WINDOW_GUARD=1; REMOTE_WAKE=1; RP_PRECODE=0; EP_PRECODE=1}
+```
+
 ### 带宽设置与通知
 
 RP 通过偏移 090h 的 Target Link Speed 指定代际上限。Polling 与初始通道编号交换通告全部硬件能力。从 Configuration.Complete 起锁存速率限制，在同一次 Recovery 的连续训练序列中保持速率掩码。偏移 070h 的第 5 位写 1 可要求重训练，第 27 位反映待开始或正在执行的训练。

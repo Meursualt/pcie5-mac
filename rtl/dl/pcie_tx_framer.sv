@@ -11,7 +11,7 @@ module pcie_tx_framer #(
     input  logic [10:0] dwords,
     input  logic [11:0] seq,
     input  logic [31:0] lcrc,
-    output logic ready, sent_tlp,
+    output logic ready, sent_tlp, busy,
     input  logic step, pause_req,
     input  logic [3:0] block_offset,
     output logic paused,
@@ -28,17 +28,22 @@ module pcie_tx_framer #(
     logic [FRAME-1:0] frame, shifter;
     logic [A-1:0] remaining;
     logic sending_dllp, in_eds;
-    wire busy=remaining!=0;
-    wire start=link_up && !busy && valid && !pause_req;
+    // A new frame can follow the tail of the previous one. Both
+    // encodings use multiples of four bytes. At x1/x2/x4 every new
+    // frame starts on lane 0, at x8/x16 it may start on lane 4*N.
+    assign busy=remaining!=0;
+    wire available=remaining<A'(beat_bytes) && !pause_req && link_up;
+    wire start=available && valid;
     wire sending=link_up && (busy || start);
     wire [A-1:0] length=is_dllp ? 8 : A'((dwords+2)*4);
-    wire [A-1:0] left=busy ? remaining : length;
-    wire [FRAME-1:0] image=busy ? shifter : frame;
+    wire [A-1:0] left=remaining+(start ? length : 0);
     wire last=left<=A'(beat_bytes);
+    wire [8*BYTES-1:0] head=frame[8*BYTES-1:0] << {remaining[6:0],3'b0};
     wire emit_eds=link_up && !legacy && pause_req && !busy &&
                   (in_eds || (block_left>=4 && block_left<=9'(beat_bytes)+9'd3));
-    assign ready=link_up && step && !busy && !pause_req;
-    assign sent_tlp=step && sending && last && !(busy ? sending_dllp : is_dllp);
+    assign ready=step && available;
+    assign sent_tlp=step && link_up && ((busy && remaining<=A'(beat_bytes) && !sending_dllp) ||
+                                        (start && last && !is_dllp));
     assign paused=link_up && step && pause_req &&
                   (legacy ? (!busy || last) : (emit_eds && block_left==9'(beat_bytes)));
 
@@ -63,8 +68,8 @@ module pcie_tx_framer #(
         for (int j=0;j<BYTES;j++) begin
             if (j<beat_bytes) begin
                 if (sending && j<left) begin
-                    data[8*j+:8]=image[8*j+:8];
-                    data_k[j]=legacy && ((start && j==0) || A'(j+1)==left);
+                    data[8*j+:8]=j<remaining ? shifter[8*j+:8] : head[8*j+:8];
+                    data_k[j]=legacy && (A'(j)==remaining || A'(j+1)==remaining || A'(j+1)==left);
                 end else if (legacy && sending && link_width>=8 &&
                              (j & ~(int'(link_width)-1))<left) begin
                     data[8*j+:8]=PAD;
@@ -81,9 +86,10 @@ module pcie_tx_framer #(
             in_eds<=emit_eds && !paused;
             if (sending) remaining<=last ? 0 : left-A'(beat_bytes);
         end
+    wire [6:0] consumed=beat_bytes-(start ? remaining[6:0] : 0);
     always_ff @(posedge clk)
         if (step && sending && !last) begin
-            shifter<=image>>(beat_bytes*8);
+            shifter<=(start ? frame : shifter)>>{consumed,3'b0};
             if (start) sending_dllp<=is_dllp;
         end
 endmodule

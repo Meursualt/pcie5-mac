@@ -179,6 +179,13 @@ python sim/peer.py --pipe --gen 5 --lanes 16 --reverse --dynamic --traffic --pre
 | RP Gen3 ×2 | 59 | 76 | 37 / 224 |
 | EP Gen5 ×16 | 30 | 55 | 28 / 144 |
 
+v0.72.0 起，参考端在每拍内记录上一帧的结束位置。后继帧从非零通道开始时，须紧贴上一帧。经过逻辑空闲后，首字节应回到通道 0。Gen1 ×4 RP 和反接的 Gen5 ×4 EP 分别观察到 51 和 57 次同拍衔接，最长 ACK 等待为 35 / 73 和 50 / 169 个符号时间。
+
+```sh
+python sim/peer.py --pipe --gen 1 --lanes 4 --root-port --traffic
+python sim/peer.py --pipe --gen 5 --lanes 4 --reverse --dynamic --invert --traffic --precode rx
+```
+
 ### 独立对端发起休眠和唤醒
 
 `--power` 单独执行 PCI-PM 流程。先写 PMCSR 请求 D3hot。受测端为 EP 时，参考端扣住配置写完成包的 ACK 约 2.5 μs，检查 EP 仍保持工作，再用 NAK 要求重发。受测端为 RP 时，参考端在收到三次 PM_Request_Ack 后继续保持逻辑空闲，逐个符号时间检查 RP 是否持续确认，随后才发 EIOS。

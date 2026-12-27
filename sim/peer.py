@@ -316,6 +316,7 @@ class PipeLink(Link):
         self.pm_expected = None
         self.time = 0
         self.intervals = []
+        self.adjacent = 0
         self.offering = False
         self.ack_times = None
 
@@ -592,6 +593,7 @@ class PipeLink(Link):
                 for i in range(4):
                     keys |= (word >> (32+i) & 1) << (lane+self.lanes*i)
         previous = 0
+        end_offset = -1
         pad = 0xff7f7f7f7
         for i in range(0, self.size, 4):
             value = int.from_bytes(data[i:i+4], "little") | (keys >> i & 15) << 32
@@ -603,6 +605,10 @@ class PipeLink(Link):
                 self.ended = True
             else:
                 if not self.buf and value:
+                    # A nonzero lane is legal only immediately after the previous frame.
+                    assert i % self.lanes == 0 or end_offset == i, "start after idle outside lane 0"
+                    if end_offset == i:
+                        self.adjacent += 1
                     self.frame_start = self.time-3+i//self.lanes
                 packets, controls = len(self.tlps), len(self.dllps)
                 if self.pm_expected and self.pm_count and self.idle_limit and not self.buf and not value:
@@ -622,6 +628,7 @@ class PipeLink(Link):
                     elif self.root and self.pm_count:
                         raise AssertionError("non-PM DLLP during PM_Request_Ack sequence")
                 if len(self.tlps) > packets or len(self.dllps) > controls:
+                    end_offset = i+4
                     end = self.time-3+(i+3)//self.lanes
                     self.intervals.append((self.frame_start, end))
                     if len(self.tlps) > packets:
@@ -687,7 +694,7 @@ class PipeLink(Link):
             self.cfg(0x14, BASE >> 32)
             self.cfg(4, 6)
         self.until(lambda: self.limits == self.expected)
-        first, initial = self.seq, self.dut_seq
+        first, initial, before = self.seq, self.dut_seq, self.adjacent
         self.ack_times = []
         self.intervals.clear()
         ends = []
@@ -738,7 +745,8 @@ class PipeLink(Link):
         assert oldest == self.BURST
         count = sum(d.type == D.UPDATE_FC_P for d in self.dllps[updates:])
         print(f"PIPE traffic: {self.BURST} writes each, {len(self.ack_times)} cumulative ACKs, "
-              f"{count} UpdateFC-P, longest ACK {maximum}/{limit} symbol times")
+              f"{count} UpdateFC-P, {self.adjacent-before} adjacent frames, "
+              f"longest ACK {maximum}/{limit} symbol times")
         self.ack_times = None
         for i in range(0, self.BURST, 32):
             read = Tlp()

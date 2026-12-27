@@ -75,7 +75,11 @@ module pcie_dl #(
     wire choose_pm=!choose_ack && !choose_fc && pm_valid && dl_active;
     wire send_control=choose_ack || choose_fc || choose_pm;
     wire [31:0] control=choose_ack ? ack_dllp : choose_fc ? fc_dllp : {24'b0,pm_type};
-    wire tx_grant=ready && in_l0;
+    wire replaying, busy;
+    // A replay pass starts at a fresh beat so the end of a preceding
+    // TLP cannot start its retry timer.
+    wire offer=in_l0 && (!replaying || !busy);
+    wire tx_grant=ready && offer;
     wire ack_grant=tx_grant && choose_ack;
     wire fc_grant=tx_grant && choose_fc;
     assign pm_ready=tx_grant && choose_pm;
@@ -140,11 +144,11 @@ module pcie_dl #(
         .dllp_valid(dv),.dllp(dllps),.new_valid(|eligible),
         .new_tlp(tx_tlp[selected*TLP_W+:TLP_W]),.new_len(tx_dwords[selected*11+:11]),
         .new_ready,.grant(tx_grant && !send_control),.sent_tlp,.valid(pending_tlp),
-        .packet,.dwords(length),.seq,.lcrc,.replaying(),.outstanding,.protocol_error,
+        .packet,.dwords(length),.seq,.lcrc,.replaying,.outstanding,.protocol_error,
         .timeout(replay_timeout),.retrain(replay_rollover));
     pcie_tx_framer #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.MAX_PAYLOAD(MAX_PAYLOAD)) frame(
         .clk,.rst_n,.link_up,.legacy,.link_width,
-        .valid(in_l0 && (send_control || pending_tlp)),.is_dllp(send_control),
+        .busy,.valid(offer && (send_control || pending_tlp)),.is_dllp(send_control),
         .packet(send_control ? TLP_W'(control) : packet),.dwords(length),.seq,.lcrc,
         .ready,.sent_tlp,.step(tx_take),.pause_req,.block_offset,.paused(stream_paused),
         .data(tx_data),.data_k(tx_k));

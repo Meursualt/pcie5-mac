@@ -24,7 +24,7 @@ module frame_scenario #(parameter int N=1, W=8) (input logic clk, output logic d
     wire [N-1:0] framing_lane;
     wire [4:0] lanes=N;
     pcie_tx_framer #(.LANES(N),.PIPE_WIDTH(W)) tx(.*, .link_up(!clear), .link_width(lanes),
-        .block_offset(offset));
+        .block_offset(offset),.busy());
     pcie_rx_framer #(.LANES(N),.PIPE_WIDTH(W)) rx(.clk,.rst_n,.clear,.legacy,.link_width(lanes),
         .valid(step),.block_start(offset==0),.os_boundary,.data(raw?injected:data),
         .data_k(raw?injected_k:data_k),.tlp_valid(tv),.bad_tlp(bad),.tlp(payload),
@@ -64,7 +64,7 @@ module frame_scenario #(parameter int N=1, W=8) (input logic clk, output logic d
         while (sent_bytes<size) begin
             step=1;
             #1;
-            if ((sent_bytes==0)!==ready) $fatal(1,"%m packet handshake");
+            if ((sent_bytes==0 || size-sent_bytes<S)!==ready) $fatal(1,"%m packet handshake");
             if (sent_tlp!==(!dl && sent_bytes+S>=size)) $fatal(1,"%m wrong retirement");
             for (int j=0;j<S;j++) begin
                 if (sent_bytes+j<size && sent_bytes+j<20)

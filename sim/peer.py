@@ -1062,8 +1062,13 @@ class PipeLink(Link):
             self.tx_stream = False
             self.block([b"\x66"*16]*self.lanes)
         else:
+            # A Gen1 Root Port only receives one EIOS. Replace one IDL
+            # with a different K symbol, retaining the other two.
+            value = self.EIOS
+            if self.root and self.speed == 1:
+                value = 0x7c7c1cbc if l2 else 0x7cbc7cbc
             for _ in range(2 if self.speed == 2 else 1):
-                self.wire(15 << 34 | self.EIOS)
+                self.wire(15 << 34 | value)
         power = 3 if l2 else 2
         for _ in range(512):
             self.wire(self.IDLE)

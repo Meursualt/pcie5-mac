@@ -360,6 +360,8 @@ python sim/peer.py --pipe --gen 5 --lanes 16 --root-port --direct --margin --dyn
 
 `--power` 单独执行 PCI-PM 流程。先写 PMCSR 请求 D3hot。受测端为 EP 时，参考端扣住配置写完成包的 ACK 约 2.5 μs，检查 EP 仍保持工作，再用 NAK 要求重发。受测端为 RP 时，参考端在收到三次 PM_Request_Ack 后继续保持逻辑空闲，逐个符号时间检查 RP 是否持续确认，随后才发 EIOS。
 
+Gen1 的 RP 场景故意损坏单组 EIOS 中的一个控制符号。L1 前的第二个 IDL 改为 COM，L2 前的第一个 IDL 改为 SKP。Gen1 ×2 加上 `--invert --poll-variation` 后，两段各观察到 9 个 PM_Request_Ack。Gen1 ×4 的两段各观察到 8 个 PM_Request_Ack，最大空闲均为 2 个符号时间。两种宽度均进入 P1 和 P2，最终收到 Beacon 并恢复 P0。
+
 参考端检查 L1 对应 PIPE P1。唤醒后重新交换 TS1、TS2，核对原速率、D0 写入和配置访问。随后交换 PME_Turn_Off 与 PME_TO_Ack，按路由和消息码逐字节核对消息头，检查进入 L2/L3 Ready 所需的 P2 和停钟许可。至此逐拍监控 LinkUp 和 DL_Active。依据为 Base 5.0 §2.2.8.2、§5.3.2 与 §5.3.3.2.1。
 
 随后检查 Beacon。EP 场景发出本地唤醒请求，看到通道 0 的 TxElecIdle 拉低后撤销请求，额外等 64 拍再响应。RP 场景从接收侧模拟 Beacon。两种角色都检查 P2 的异步唤醒请求、停钟许可撤销和回到 P0 前的发送电气空闲。完整重新枚举场景见[设备端发起唤醒](integration.md#设备端发起唤醒)。

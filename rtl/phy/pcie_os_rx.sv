@@ -19,8 +19,9 @@ module pcie_os_rx #(
 );
     import pcie_pkg::*;
     localparam int B=PIPE_WIDTH/8;
-    localparam logic [2:0] STREAM=0, COLLECT=1, SKIP_RUN=2, SKIP_END=3, WAIT_HDR=4, IDL_TAIL=5;
+    localparam logic [2:0] STREAM=0, COLLECT=1, SKIP_RUN=2, SKIP_END=3, WAIT_HDR=4, IDL_TAIL=5, EXTRA_IDL=6;
     logic [2:0] mode, mode_d;
+    logic [1:0] idl_needed, idl_needed_d;
     logic [4:0] count, count_d;
     logic [127:0] history;
     logic [15:0] history_k;
@@ -44,13 +45,21 @@ module pcie_os_rx #(
         logic [127:0] collected;
         logic [15:0] collected_k;
         logic k, first, second, complement, idl1, idl2, idl3, full;
-        mode_d=mode; count_d=count;
+        logic [1:0] pending;
+        mode_d=mode; count_d=count; idl_needed_d=idl_needed; pending=0;
         keep=0; event_d=0; kind_d=OS_BAD; ts_d=0;
         inverted_d=0; pad_link_d=0; pad_lane_d=0;
         margin_d=0; margin_ok=0; tail_d=OS_DATA;
         id=0; first=0; second=0; complement=0; idl1=0; idl2=0; idl3=0;
         sym=0; recent=0; keys=0; short_kind=OS_DATA; k=0; full=0;
+        // A 16-symbol set ending here began in an earlier word.
+        // Align it from the registered count before scanning this word.
         collected=latest; collected_k=window_k[B+:16];
+        for (int i=1;i<B;i++)
+            if (legacy && count==5'(16-i)) begin
+                collected=window[8*i+:128];
+                collected_k=window_k[i+:16];
+            end
         if (!legacy) begin
             // All block boundaries and all legal SKP tails are aligned
             // to a PIPE word. Advance the entire word in one decision.
@@ -92,10 +101,29 @@ module pcie_os_rx #(
             endcase
         end else for (int i=0;i<B;i++) begin
             sym=raw[8*i+:8]; k=data_k[i]; short_kind=OS_DATA;
-            // Compare the incoming symbol with the pre-increment count.
-            // A COM always starts a fresh set, including after an error.
-            if (k && sym==COM) begin
-                if (mode_d==COLLECT) short_kind=OS_BAD;
+            recent=control_bytes[8*i+:32];
+            keys=window_k[13+i+:4];
+            idl1=keys[1] && recent[15:8]==IDL;
+            idl2=keys[2] && recent[23:16]==IDL;
+            idl3=k && sym==IDL;
+            // An IDL may have decoded as COM. Keep the older EIOS
+            // candidate alive while parsing the possible new set.
+            pending=idl_needed_d;
+            idl_needed_d=0;
+            if (pending!=0 && !idl3) begin
+                if (event_d) tail_d=OS_BAD;
+                else begin event_d=1; kind_d=OS_BAD; end
+            end
+            if (pending==1 && idl3) begin
+                short_kind=OS_EIOS;
+                // COM COM IDL IDL may also end in a third IDL.
+                mode_d=mode_d==COLLECT && count_d==2 ? EXTRA_IDL : STREAM;
+            end else if (k && sym==COM && mode_d!=IDL_TAIL) begin
+                if (mode_d==COLLECT) begin
+                    if (count_d==1) idl_needed_d=2;
+                    else if (count_d==2 && idl2) idl_needed_d=1;
+                    else short_kind=OS_BAD;
+                end
                 mode_d=COLLECT; count_d=1;
             end else case (mode_d)
                 STREAM: keep[i]=step && !idle;
@@ -104,28 +132,28 @@ module pcie_os_rx #(
                     else count_d=count_d+1'b1;
                 end else begin
                     mode_d=STREAM;
-                    keep[i]=step && !idle;
+                    if (count_d==2 && idl3) idl_needed_d=1;
+                    else keep[i]=step && !idle;
                 end
                 IDL_TAIL: mode_d=STREAM;
+                EXTRA_IDL: begin
+                    mode_d=STREAM;
+                    keep[i]=step && !idle && !idl3;
+                end
                 COLLECT: begin
-                    recent=control_bytes[8*i+:32];
-                    keys=window_k[13+i+:4];
-                    idl1=keys[1] && recent[15:8]==IDL;
-                    idl2=keys[2] && recent[23:16]==IDL;
-                    idl3=k && sym==IDL;
-                    if (count_d==1 && k && sym==SKP) begin
-                        mode_d=SKIP_RUN; short_kind=OS_SKP;
-                    end else if (count_d==2 && idl2 && idl3) begin
-                        mode_d=IDL_TAIL; short_kind=OS_EIOS;
-                    end else if (count_d==3 && idl3 && (idl1 || idl2)) begin
-                        mode_d=STREAM; short_kind=OS_EIOS;
-                    end else if (count_d==3 && keys==4'hf && recent[31:8]=={3{FTS}}) begin
-                        mode_d=STREAM; short_kind=OS_FTS;
-                    end else if (count_d==15) begin
-                        full=1; mode_d=STREAM;
-                        collected=window[8*(i+1)+:128];
-                        collected_k=window_k[i+1+:16];
-                    end
+                    if (pending==2 && idl3) idl_needed_d=1;
+                    case (count_d)
+                        1: if (k && sym==SKP) begin mode_d=SKIP_RUN; short_kind=OS_SKP; end
+                        2: if (idl2 && idl3) begin mode_d=IDL_TAIL; short_kind=OS_EIOS; end
+                        3: begin
+                            if (idl3 && (idl1 || idl2)) begin mode_d=STREAM; short_kind=OS_EIOS; end
+                            else if (keys==4'hf && recent[31:8]=={3{FTS}}) begin
+                                mode_d=STREAM; short_kind=OS_FTS;
+                            end
+                        end
+                        15: begin full=1; mode_d=STREAM; end
+                        default: ;
+                    endcase
                     count_d=count_d+1'b1;
                 end
                 default: ;
@@ -168,7 +196,7 @@ module pcie_os_rx #(
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            mode<=WAIT_HDR; count<=0; history<=0; history_k<=0;
+            mode<=WAIT_HDR; count<=0; idl_needed<=0; history<=0; history_k<=0;
             os_valid<=0; os_kind<=OS_BAD; ts<=0; os_tail<=OS_DATA;
             pad_link<=0; pad_lane<=0; inverted<=0; margin<=0; margin_valid<=0;
         end else begin
@@ -178,9 +206,9 @@ module pcie_os_rx #(
             margin_valid<=0;
             if (idle) begin
                 mode<=legacy ? STREAM : WAIT_HDR;
-                count<=0;
+                count<=0; idl_needed<=0;
             end else if (step) begin
-                mode<=mode_d; count<=count_d;
+                mode<=mode_d; count<=count_d; idl_needed<=idl_needed_d;
                 history<=latest; history_k<=window_k[B+:16];
                 if (event_d) begin
                     os_valid<=1; os_kind<=kind_d; os_tail<=tail_d; ts<=ts_d;

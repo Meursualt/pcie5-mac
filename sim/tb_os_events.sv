@@ -119,6 +119,27 @@ module os_event_lane #(parameter int W=32) (output bit done);
         scenarios++;
     endtask
 
+    // One lost IDL can itself decode as a K symbol. The next complete
+    // EIOS must also survive a replacement COM in the final position.
+    task automatic damaged_entry(input int lead, bad, input logic [7:0] substitute, input bit skip);
+        int hits;
+        reset_lane();
+        repeat(lead) put(0);
+        put(COM,1);
+        for (int i=0;i<3;i++) put(i==bad ? substitute : IDL,1);
+        if (skip) begin put(COM,1); put(SKP,1); end
+        put(COM,1); repeat(3) put(IDL,1);
+        send_symbols(lead,1);
+        hits=0;
+        for (int i=0;i<count;i++) begin
+            if (observed[i]==OS_EIOS) hits++;
+            else if (observed[i]!=OS_SKP) $fatal(1,"W%0d stray event %0d with K%h at %0d",W,observed[i],substitute,bad);
+        end
+        if (hits!=2 || observed[count-1]!=OS_EIOS || (skip && observed[count-2]!=OS_SKP))
+            $fatal(1,"W%0d EIOS order with K%h at %0d",W,substitute,bad);
+        scenarios++;
+    endtask
+
     task automatic long_skips;
         reset_lane(); step=1; data_k='1;
         for (int n=0;n<40;n+=B) begin
@@ -162,6 +183,13 @@ module os_event_lane #(parameter int W=32) (output bit done);
         for (int g=1;g<=2;g++) begin
             gen=g;
             long_skips();
+            for (int pos=0;pos<B;pos++)
+                for (int bad=0;bad<3;bad++) for (int skip=0;skip<2;skip++) begin
+                    damaged_entry(pos,bad,COM,skip[0]);
+                    damaged_entry(pos,bad,SKP,skip[0]);
+                    damaged_entry(pos,bad,FTS,skip[0]);
+                    damaged_entry(pos,bad,STP,skip[0]);
+                end
             for (int pos=0;pos<B;pos++)
                 for (int keys=0;keys<8;keys++) idle_entry(pos,keys);
             for (int pos=0;pos<B;pos++)

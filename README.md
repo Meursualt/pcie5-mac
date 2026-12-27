@@ -80,6 +80,9 @@ yosys-smtbmc -s bitwuzla -c -t 80 build/pipe.smt2
 yosys -s formal/legacy.ys
 yosys-smtbmc -s bitwuzla -t 3 build/legacy.smt2
 yosys-smtbmc -s bitwuzla -i -t 3 build/legacy.smt2
+yosys -s formal/idle_entry.ys
+yosys-smtbmc -s bitwuzla -t 16 build/idle_entry.smt2
+yosys-smtbmc -s bitwuzla -c -t 16 build/idle_entry.smt2
 yosys -s formal/loop_exit.ys
 yosys-smtbmc -s bitwuzla -t 3 build/loop_exit.smt2
 yosys-smtbmc -s bitwuzla -i -t 3 build/loop_exit.smt2

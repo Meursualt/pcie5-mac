@@ -250,10 +250,12 @@ module tb_recovery #(parameter bit TIMING=0, TAIL=0, POWER=0, HISTORY=0);
         pause_grant=1; @(negedge clk); pause_grant=0;
         if (state!=HOT_RESET || link_up || !control[0]) $fatal(1,"hot reset entry");
         acknowledge=1;
+        repeat(4) @(negedge clk); acknowledge=0;
         repeat(12) @(negedge clk);
-        if (state!=HOT_RESET) $fatal(1,"reset released while directed");
+        if (state!=HOT_RESET || link_up) $fatal(1,"reset released while directed");
         hot_reset=0;
-        wait(state==DET_QUIET);
+        for (int i=0;i<4 && state==HOT_RESET;i++) @(negedge clk);
+        if (state!=DET_QUIET) $fatal(1,"lost earlier Hot Reset confirmation");
         $display("PASS recovery: bounded idle retry, new speed mask, late directed EDS and Hot Reset");
         $finish;
     end

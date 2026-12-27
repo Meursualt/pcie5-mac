@@ -14,7 +14,8 @@ module tb_controller #(
     import pcie_tlp_pkg::*;
     localparam int FASTEST=RP_MAX<EP_MAX ? RP_MAX : EP_MAX;
     localparam int COMMON=BOOT_SPEED!=0 && BOOT_SPEED<FASTEST ? BOOT_SPEED : FASTEST;
-    localparam bit RETIMER_TEST=MANAGE==2 && FASTEST>=4;
+    localparam bit RESET_TEST=MANAGE==2 || MANAGE==10;
+    localparam bit RETIMER_TEST=RESET_TEST && FASTEST>=4;
     localparam int PINS=RP_LANES>EP_LANES ? RP_LANES : EP_LANES;
     localparam int RM=12'h1e8+4*(CONNECTED-1);
     localparam int EP_PIN=REVERSE ? EP_LANES-CONNECTED : CONNECTED-1;
@@ -28,7 +29,7 @@ module tb_controller #(
     localparam int MIN1=(F1>0 ? F1 : FLOOR)/62500;
     localparam int SCALE=W==32 && MIN1==2 ? 4 : MIN1>32/W ? MIN1 : 32/W;
     // Hot Reset and Link Disable each repeat the 12 ms partial Detect.
-    localparam int REDETECT=MANAGE==2 && CONNECTED<PINS ? 2*750000*SCALE : 0;
+    localparam int REDETECT=RESET_TEST && CONNECTED<PINS ? 2*750000*SCALE : 0;
     localparam logic [63:0] BASE=64'h1_90000000;
     bit clk, rst_n, wake, turn_off, csr_write, irq, restore_link;
     bit stopped;
@@ -1008,7 +1009,7 @@ module tb_controller #(
                 @(negedge clk); csr(RM,16'h9c38);
             end
             issue(0,MRD,BASE+128,32,0); receive_data(0,32,1,pattern);
-            if (COMMON>1) begin
+            if (COMMON>1 && MANAGE!=10) begin
                 stage=9;
                 csr(12'h090,MANAGE==4 ? 33 : 1);
                 if (MANAGE==4) begin
@@ -1019,16 +1020,22 @@ module tb_controller #(
                 wait(&l0 && gen[0]==1 && gen[1]==1); @(negedge clk);
                 cfg(0,12'h010,BASE[31:0] | 12);
             end
-            if (MANAGE==2) begin
+            if (RESET_TEST) begin
                 stage=10;
                 csr(12'h03c,32'h00400000);
-                wait(state[0]==HOT_RESET && state[1]==HOT_RESET);
+                wait(state[0]==HOT_RESET); @(negedge clk);
+                if (link[0] || dl[0]) $fatal(1,"RP kept LinkUp in Hot Reset");
+                if (MANAGE==10 && gen[0]!=COMMON) $fatal(1,"reset at wrong speed");
+                wait(state[1]==HOT_RESET); @(negedge clk);
+                if (link[1] || dl[1]) $fatal(1,"EP kept LinkUp after receiving Hot Reset");
+                rate_recovery_cycles+=125001<<port[1].pclk_rate;
                 repeat(80) @(negedge clk);
                 if (|link || |dl || bar0[1] || bdf[1]) $fatal(1,"hot reset state");
                 csr(12'h03c,0);
                 wait(state[1]==DET_QUIET);
                 wake=1; repeat(6) @(negedge clk); wake=0;
-                wait(&dl && &l0); @(negedge clk);
+                wait(&dl && &l0 && (MANAGE!=10 || (gen[0]==COMMON && gen[1]==COMMON)));
+                @(negedge clk);
                 host_delay(100,L0);
                 enumerate_ep();
                 issue(0,MWR,BASE+128,32,~pattern);
@@ -1042,7 +1049,8 @@ module tb_controller #(
                 csr(12'h070,0);
                 wait(state[0]==DET_QUIET); wake=1;
                 repeat(12) @(negedge clk); wake=0;
-                wait(&dl && &l0); @(negedge clk);
+                wait(&dl && &l0 && (MANAGE!=10 || (gen[0]==COMMON && gen[1]==COMMON)));
+                @(negedge clk);
                 enumerate_ep();
                 issue(0,MWR,BASE+128,32,pattern);
                 issue(0,MRD,BASE+128,32,0); receive_data(0,32,1,pattern);
@@ -1213,8 +1221,9 @@ module tb_controller #(
         cycles<=cycles+1;
         if (cycles>1800000*SCALE+REDETECT+host_cycles+rate_recovery_cycles || cycles-last_progress>
             (stage==19 ? (1520000<<port[0].pclk_rate) :
+             state[1]==HOT_RESET ? (140000<<port[1].pclk_rate) :
             (state[0]==DET_WAIT || state[1]==DET_WAIT || state[0]==DET_QUIET || state[1]==DET_QUIET ?
-             760000 : stage==10 ? 140000 : 18000)*SCALE))
+             760000 : 18000)*SCALE))
             $fatal(1,"stage=%0d, states=%0d/%0d Gen=%0d/%0d FC=%0d/%0d PM=%0d/%0d TLP valid=%b/%b outstanding=%b/%b",
                 stage,state[0],state[1],gen[0],gen[1],port[0].dut.dl.flow.state,port[1].dut.dl.flow.state,
                 port[0].dut.pm.phase,port[1].dut.pm.phase,port[0].dut.tx_valid,port[1].dut.tx_valid,

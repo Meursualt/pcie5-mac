@@ -140,6 +140,12 @@ Gen4 的 ×2 主机反接 ×4 设备时，设备端在 L0 及 L1 只接通高两
 ./sim/run.ps1 controller -Parameters @{N=1; G=5; MANAGE=2; POWER=0}
 ```
 
+`MANAGE=10` 保持协商速率发起热复位，恢复到原速率以后重新枚举和读写，再执行 Link Disable 与恢复。Gen5 ×2 反接、两端分别反转一对差分线的场景中，RP 和 EP 相隔 10 拍进入 Hot Reset，各自当拍清除 LinkUp 和 DL_Active。EP 等到最后一对有效 TS1 后的 2 ms 窗口结束再返回 Detect。两次重新建链都回到 Gen5 ×2，完成 BAR 读写。这里的数字 PHY 共用仿真节拍，分别依两端 PCLK 编码换算本地计时。测试主机使用短复位指令检验状态转移，平台软件应遵守 §7.5.1 与 §6.6 规定的复位持续时间及首次访问等待时间。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{G=5; N=2; MANAGE=10; REVERSE=1; RP_INVERT=1; EP_INVERT=2; POWER=0}
+```
+
 `tb_recovery` 验证对端一直不给 Idle 时的重试上限、恢复时对端更新速率能力，以及已经发送 SDS 时才收到本地复位指令的 EDS 处理。
 
 两端实例可以独立设置最高速率和通道数。双端模型的 `RP_MAX` 与 `EP_MAX` 分别控制速率，`RP_LANES` 与 `EP_LANES` 控制物理通道数，`CONNECTED` 表示实际接线数。下列不同能力组合均完成枚举、双向数据与休眠唤醒。

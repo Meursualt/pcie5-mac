@@ -4,7 +4,7 @@ module tb_lane_numbers #(parameter int N=8, parameter bit ROOT=0, RESET_GAPS=0);
     import pcie_pkg::*;
     localparam logic [7:0] LINK=ROOT ? 8'd3 : 8'd53;
     localparam logic [N-1:0] ALL='1;
-    bit clk, rst_n;
+    bit clk, rst_n, directed_reset;
     bit [N-1:0] reset_request, skip;
     bit [N-1:0] seen, second, unlinked, unnumbered, foreign_id;
     bit [8*N-1:0] numbers;
@@ -32,7 +32,7 @@ module tb_lane_numbers #(parameter int N=8, parameter bit ROOT=0, RESET_GAPS=0);
     end
     pcie_ltssm #(.LANES(N),.MAX_GEN(1),.ROOT_PORT(ROOT),.LINK_NUMBER(3)) dut(
         .clk,.rst_n,.enable(1'b1),.target_speed(3'd1),.retrain(1'b0),.link_disable(1'b0),
-        .hot_reset(1'b0),.dl_active(link_up),.recovery_req(1'b0),.received_dllp(1'b0),
+        .hot_reset(directed_reset),.dl_active(link_up),.recovery_req(1'b0),.received_dllp(1'b0),
         .disable_bypass(1'b1),.auto_speed_disable(1'b0),.extended_sync(1'b0),
         .force_eq(1'b0),.select_deemphasis(1'b0),.enter_compliance(1'b0),
         .modified_compliance(1'b0),.compliance_sos(1'b0),.compliance_preset(4'd0),
@@ -187,8 +187,43 @@ module tb_lane_numbers #(parameter int N=8, parameter bit ROOT=0, RESET_GAPS=0);
         $display("PASS Hot Reset x%0d: 2 ms from final matching TS1 pair across SKP",N);
     endtask
 
+    task automatic initiate_reset(input bit respond);
+        negotiate(ALL,0);
+        directed_reset=1; seen=ALL; second=0; copies=8;
+        expect_state(RC_CONFIG);
+        second=ALL; expect_state(HOT_RESET);
+        if (link_up) $fatal(1,"RP LinkUp during Hot Reset");
+        // Release the local directive early. Bad replies must still wait
+        // for confirmation, including a pair with the wrong Lane number.
+        if (respond) directed_reset=0;
+        second=0; copies=1; reset_request=N'(1)<<(N-1);
+        repeat(8) @(negedge clk);
+        if (state!=HOT_RESET || link_up) $fatal(1,"single TS1 accepted");
+        copies=2; foreign_id=reset_request;
+        repeat(12) @(negedge clk);
+        if (state!=HOT_RESET || link_up) $fatal(1,"foreign Link accepted");
+        if (respond) begin
+            foreign_id=0; numbers[8*N-1-:8]=8'(N);
+            repeat(8) @(negedge clk);
+            if (state!=HOT_RESET || link_up) $fatal(1,"foreign Lane accepted");
+            numbers[8*N-1-:8]=8'(N-1);
+        end else begin
+            repeat(125000-20) @(negedge clk);
+            if (state!=HOT_RESET || link_up) $fatal(1,"short RP Hot Reset wait");
+        end
+        expect_state(DET_QUIET,respond ? 8 : 1);
+        if (link_up) $fatal(1,"RP Detect with LinkUp");
+        directed_reset=0; reset_request=0;
+    endtask
+
     initial begin
-        if (RESET_GAPS) begin hot_reset_gap(); $finish; end
+        if (RESET_GAPS) begin
+            if (ROOT) begin
+                initiate_reset(1); initiate_reset(0);
+                $display("PASS RP Hot Reset x%0d: one TS1, foreign Link/Lane, matching response, 2 ms timeout",N);
+            end else hot_reset_gap();
+            $finish;
+        end
         for (int pattern=1;pattern<(1<<N);pattern++) begin
             negotiate(N'(pattern),0);
             if (!ROOT) negotiate(N'(pattern),1);

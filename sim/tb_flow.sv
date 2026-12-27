@@ -1,6 +1,7 @@
 module tb_flow;
     import pcie_dl_pkg::*;
-    bit clk, rst_n, link_up, in_l0, grant, feature_enable=1;
+    bit clk, rst_n, link_up, in_l0, grant, feature_enable=1, extended_sync;
+    bit [4:0] pclk_rate;
     bit [2:0] consume, released, dllp_valid;
     bit [95:0] dllp;
     bit [26:0] costs, returned;
@@ -10,7 +11,7 @@ module tb_flow;
     wire [31:0] packet;
     always #5 clk=!clk;
     pcie_flow #(.ND(3)) dut(.*, .received_tlp(1'b0),.mps(3'd0),
-        .extended_sync(1'b0),.pclk_rate(5'd0));
+        .extended_sync,.pclk_rate);
     task automatic advance(input logic [7:0] kind);
         if (!valid || packet[7:0]!==kind) $fatal(1,"expected %h, received %h",kind,packet);
         grant=1;
@@ -24,6 +25,12 @@ module tb_flow;
         dllp_valid=0;
         #1;
     endtask
+    task automatic discover;
+        link_up=0; dllp_valid=0; feature_enable=1;
+        @(negedge clk); link_up=1;
+        @(negedge clk);
+        if (packet!==32'h01000002 || feature_valid || dl_up) $fatal(1,"feature restart");
+    endtask
     initial begin
         repeat(2) @(negedge clk);
         rst_n=1; link_up=1; in_l0=1;
@@ -36,8 +43,10 @@ module tb_flow;
         // HdrScale=10, DataScale=11 gives 4 headers and 16 payload units.
         // NP uses 16 headers and 4 data credits. Cpl advertises infinity.
         dllp={32'h00104060,32'h0160c050,32'h01708040}; dllp_valid=7;
-        advance(8'h40); dllp_valid=0;
-        advance(8'h50); advance(8'h60);
+        advance(8'h40);
+        // The partner repeats a complete set while local InitFC1 is still sending.
+        advance(8'h50); dllp_valid=0;
+        advance(8'h60);
         if (!dl_up || dl_active || |credit_ok) $fatal(1,"FC_INIT2 status");
         dllp[31:0]=32'h017080c0; dllp_valid=1;
         advance(8'hc0); dllp_valid=0;
@@ -91,7 +100,58 @@ module tb_flow;
         @(negedge clk);
         consume=0;
         if (scaled || credit_ok[0]) $fatal(1,"unnegotiated scale bits increased credits");
-        $display("PASS VC0 flow: discovery, scale 1/4/16, six pools, infinite Cpl, timed updates");
+        // A valid InitFC1 or MRInit ends discovery at that slot.
+        // A later Feature ACK must have no effect on the negotiated mode.
+        for (int mr=0;mr<2;mr++) begin
+            discover();
+            dllp_valid=7;
+            dllp={32'h01008002,32'h01004040,mr ? 32'h00000001 : 32'h01004040};
+            advance(FEATURE); dllp_valid=0;
+            if (feature_valid || scaled || packet!==32'h40000240)
+                $fatal(1,"late feature after %s changed mode",mr ? "MRInit" : "InitFC1");
+            dllp_valid=3; dllp={32'b0,32'h00000060,32'h01004050};
+            advance(8'h40); dllp_valid=0;
+            advance(8'h50); advance(8'h60);
+            if (!dl_up) $fatal(1,"lost first InitFC1");
+        end
+
+        // A stray InitFC2 before the feature ACK cannot supply PH.
+        // Keep the first Feature vector, even with another ACK in the beat.
+        discover();
+        dllp_valid=7; dllp={32'h00008002,32'h01008002,32'h011040c0};
+        advance(FEATURE);
+        if (remote_features!==1 || !scaled) $fatal(1,"first ACK");
+        dllp_valid=3; dllp={32'b0,32'h00104060,32'h01504050};
+        advance(8'h40); dllp_valid=0;
+        advance(8'h50); advance(8'h60);
+        if (dl_up) $fatal(1,"FC2 accepted during discovery");
+
+        // Slot 0 completes FI1. Slot 2 is the peer's first InitFC2.
+        // Its fields must be ignored, while its presence completes FI2.
+        dllp_valid=5; dllp={32'h023080c0,32'h01008002,32'h01504040};
+        advance(8'h40); dllp_valid=0;
+        advance(8'hc0); advance(8'hd0); advance(8'he0);
+        if (!dl_active || !credit_ok[0]) $fatal(1,"FI2 behind last InitFC1");
+        consume=1;
+        @(negedge clk); consume=0;
+        if (credit_ok[0]) $fatal(1,"ignored InitFC2 changed PH/PD");
+        // At 4 GHz the extended 120 us deadline is 480000 clocks.
+        // No update before the deadline. A simultaneous return is due again.
+        extended_sync=1; pclk_rate=6;
+        repeat(479998) @(negedge clk);
+        if (valid) $fatal(1,"early extended refresh");
+        @(negedge clk);
+        released=1; returned=1;
+        advance(8'h80); released=0;
+        advance(8'h90);
+        if (packet!==32'h41504280) $fatal(1,"return during refresh");
+        advance(8'h80);
+        in_l0=0; repeat(3) @(negedge clk);
+        if (valid || !dl_active) $fatal(1,"recovery");
+        in_l0=1; #1;
+        advance(8'h90); advance(8'h80);
+        if (valid) $fatal(1,"redundant return");
+        $display("PASS VC0: ordered discovery, adjacent FI1/FI2, finite and infinite pools, 30/120 us and Recovery");
         $finish;
     end
 endmodule

@@ -44,33 +44,51 @@ module pcie_flow #(
     wire negotiate=feature_valid ? remote_features[0] :
                    state==DISCOVER && feature_rx && features[0];
 
-    always @* begin : incoming
-        logic [31:0] p;
-        logic [1:0] kind, c;
-        init=0; update=0; feature_rx=0; finish_feature=0; fc_error=0;
-        features=0; saw_second=received_tlp;
-        for (int i=0;i<3;i++) advert[i]=0;
-        for (int j=0;j<ND;j++) begin
-            p=dllp[32*j+:32];
-            kind=p[7:6]; c=p[5:4];
-            if (dllp_valid[j]) begin
-                if (p[7:0]==FEATURE) begin
-                    if (!feature_rx) features={p[14:8],p[23:16],p[31:24]};
-                    feature_rx=1;
-                    if (p[15]) finish_feature=1;
-                end
-                if (p[7:0]==1 || kind==FC1 && c!=3 && p[3:0]==0) finish_feature=1;
-                if (p[3:0]==0 && kind!=0 && c!=3) begin
-                    if (kind==FC2 || kind==UPDATE) saw_second=1;
-                    if (!dl_up && kind!=UPDATE) begin
-                        init[c]=1;
-                        advert[c]=p;
-                    end else if (dl_up && kind==UPDATE) begin
-                        if (scaled && (hs[c]!=p[15:14] || ds[c]!=p[21:20])) fc_error=1;
-                        else begin update[c]=1; advert[c]=p; end
-                    end
-                end
-            end
+    wire [ND-1:0] feature, leave_feature, subsequent, is_fc2, is_update;
+    wire [ND-1:0] initial_fc[0:2], update_fc[0:2], mismatch[0:2];
+    wire [2:0] scale_fault;
+    // At each slot only earlier DLLPs can have ended discovery or
+    // completed FI1. Keep the limits in the slot that completes FI1.
+    for (genvar j=0;j<ND;j++) begin : slot
+        localparam logic [ND-1:0] EARLIER=ND'((1<<j)-1);
+        wire [31:0] p=dllp[32*j+:32];
+        wire fc=dllp_valid[j] && p[3:0]==0 && p[5:4]!=3;
+        wire is_fc1=fc && p[7:6]==FC1;
+        assign is_fc2[j]=fc && p[7:6]==FC2;
+        assign is_update[j]=fc && p[7:6]==UPDATE;
+        wire found=dllp_valid[j] && p[7:0]==FEATURE;
+        assign leave_feature[j]=is_fc1 || (dllp_valid[j] && p[7:0]==1) || (found && p[15]);
+        assign feature[j]=found && !(|(leave_feature & EARLIER));
+        wire first=state==FIRST || state==DISCOVER && |leave_feature[j:0];
+        wire [2:0] prior;
+        for (genvar c=0;c<3;c++) begin : by_class
+            assign initial_fc[c][j]=first && (is_fc1 || is_fc2[j]) && p[5:4]==2'(c);
+            assign prior[c]=seen[c] || |(initial_fc[c] & EARLIER);
+            assign mismatch[c][j]=scaled && (hs[c]!=p[15:14] || ds[c]!=p[21:20]);
+            assign update_fc[c][j]=dl_up && is_update[j] && p[5:4]==2'(c);
+        end
+        assign subsequent[j]=state==SECOND || first && &prior;
+    end
+    assign finish_feature=|leave_feature;
+    assign feature_rx=|feature;
+    assign fc_error=|scale_fault;
+    assign saw_second=(state==SECOND && received_tlp) || |(subsequent & (is_fc2 | is_update));
+    always @* begin
+        features=0;
+        for (int j=ND-1;j>=0;j--)
+            if (feature[j]) features={dllp[32*j+8+:7],dllp[32*j+16+:8],dllp[32*j+24+:8]};
+    end
+    for (genvar c=0;c<3;c++) begin : received
+        wire [ND-1:0] good=update_fc[c] & ~mismatch[c];
+        wire [ND-1:0] capture=initial_fc[c] & ~subsequent;
+        wire [ND-1:0] save=capture | good;
+        assign init[c]=|capture;
+        assign update[c]=|good;
+        assign scale_fault[c]=|(update_fc[c] & mismatch[c]);
+        always @* begin
+            advert[c]=0;
+            for (int j=0;j<ND;j++)
+                if (save[j]) advert[c]=dllp[32*j+:32];
         end
     end
 
@@ -122,7 +140,6 @@ module pcie_flow #(
         wire [15:0] d_max=(d_limit-d_used-required) & ((d_half<<1)-1'b1);
         assign max_ok[i]=(inf_h || h_delta<=h_half) && (inf_d || d_max<=d_half);
         assign credit_ok[i]=dl_active && (inf_h || h_delta<=h_half) && (inf_d || d_delta<=d_half);
-        wire record=init[i] && (state==FIRST || state==DISCOVER);
         wire [1:0] received_hs=negotiate ? p[15:14] : 2'b0;
         wire [1:0] received_ds=negotiate ? p[21:20] : 2'b0;
         always_ff @(posedge clk) begin
@@ -130,7 +147,7 @@ module pcie_flow #(
                 hs[i]<=0; ds[i]<=0; inf_h<=0; inf_d<=0;
                 h_limit<=0; d_limit<=0; h_used<=0; d_used<=0;
             end else begin
-                if (record) begin
+                if (init[i]) begin
                     hs[i]<=received_hs; ds[i]<=received_ds;
                     inf_h<=h==0; inf_d<=d==0;
                     h_limit<=12'(h)<<scale_shift(received_hs);
@@ -156,6 +173,7 @@ module pcie_flow #(
             state<=DOWN; cls<=0; seen<=0; fi2<=0; sent_set<=0;
             feature_valid<=0; remote_features<=0; due<=0; timer<=0;
         end else begin
+            if (saw_second) fi2<=1;
             if (state==DISCOVER || state==FIRST) seen<=seen | init;
             if (state==DISCOVER && feature_rx && !feature_valid) begin
                 feature_valid<=1;
@@ -173,11 +191,8 @@ module pcie_flow #(
                 FIRST: if (&(seen | init) && set_sent) begin
                     state<=SECOND; sent_set<=0; cls<=0;
                 end
-                SECOND: begin
-                    if (saw_second) fi2<=1;
-                    if ((fi2 || saw_second) && set_sent) begin
-                        state<=ACTIVE; cls<=0;
-                    end
+                SECOND: if ((fi2 || saw_second) && set_sent) begin
+                    state<=ACTIVE; cls<=0;
                 end
                 ACTIVE: begin
                     if (in_l0) timer<=refresh ? 0 : timer+1'b1;

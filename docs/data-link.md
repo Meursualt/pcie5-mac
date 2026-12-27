@@ -11,6 +11,16 @@
 - 本设计使用单根端口、无根端口间对等转发的配置。按表 2-44，对外通告无限 Completion 额度。事务层在释放新的读请求或其他需要返回的请求前，必须为所有可能返回的完成包预留足够的存储。单独使用此模块时，集成方需履行这个条件。
 - 发送端缓存每个未确认 TLP 的完整内容、长度和 LCRC。收到累计 ACK 或 NAK 后释放已确认部分。重发使用原序号和 LCRC，沿用第一次传输已分配的额度。重传定时选择 27000 个符号时间，Extended Synch 时为 90000 个。重试计数回绕时要求 Recovery，并在恢复后继续。
 
+## 同拍接收多份流控包
+
+按 Base 5.0 §3.3、§3.4.1、§3.6.2.2，接收逻辑按线上位置处理同一拍的所有 DLLP。遇到 InitFC1 或 MRInit 后结束特性交换，此后到达的 Feature ACK 保留原有协商结果。收齐 P、NP、Cpl 三组初值时记录最后一组额度。从下一个位置起，InitFC2 只确认对端进度，沿用之前的初值。即使两阶段的接收都已完成，本端也要按次序发完自己的初始化组才开始发送 TLP。
+
+`tb_flow` 检查相邻的状态切换、带空位的输入、重复通告和不同缩放。4 GHz 下检查 Extended Synch 的首次周期更新恰在 480,000 拍到期。与更新同拍新释放的额度留到下一次通告。离开 L0 后保留待发更新，回到 L0 后重新通告两类有限额度。
+
+`tb_dl_priority` 在 Gen1 至 Gen5 的 ×16 接口送入带定界和 CRC 的流控帧。最后两个位置依次送入补齐初值的 InitFC1-Cpl 和带不同额度的 InitFC2-P，验证进入正常状态后仍采用初始 64 份 PH。×16、32 位 PIPE 下流控接收逻辑并行处理 8 个候选位置。在相同的 Yosys 通用逻辑结构比较中，v0.107.0 和 v0.108.0 均为 849 个单元，最长组合路径从 59 级降至 33 级。
+
+[逐包参考模型](../formal/flow.sv)按顺序处理 8 个位置，用 [Yosys 脚本](../formal/flow.ys)和 Bitwuzla 核对并行接收逻辑。允许任意进入状态、有效位和 32 位 DLLP 值。比较特性向量、结束协商的标志、FI2、三类额度的记录许可和有效内容、缩放错误。基础检查和归纳均通过。此性质针对一个时钟拍内的译码，计时与跨拍发包由上述功能测试检查。
+
 ## 连续发送时的确认、额度与低功耗请求
 
 从 v0.71.0 起，每次应用取走有限额度的包都会登记 UpdateFC 请求。连续忙时，调度器可用一份累计 ACK 或 UpdateFC 报告多次进度。Gen1、Gen2、Gen3 至 Gen5 分别按 12、24、32 个符号时间提高等待中控制包的优先级。有空闲发送机会时可以提早发送。收到重复包或需要发送 NAK 时立即提升优先级，已经开始的帧仍完整发完。接收端按最老的未确认包计时。依据为 Base 5.0 §2.6.1.2、§3.6.3.1。
@@ -154,8 +164,11 @@ Yosys 将首次发送时的 LCRC 替换为独立的任意 32 位值。这样重�
 
 ```powershell
 New-Item -ItemType Directory -Path build -Force | Out-Null
-yosys -s formal/replay.ys
 $checker = Join-Path (Split-Path -Parent (Get-Command yosys-smtbmc).Source) 'yosys-smtbmc-script.py'
+yosys -s formal/flow.ys
+python -B $checker -s bitwuzla --noprogress -t 1 build/flow.smt2
+python -B $checker -s bitwuzla --noprogress -i -t 1 build/flow.smt2
+yosys -s formal/replay.ys
 python -B $checker -s bitwuzla --noprogress -t 3 build/replay.smt2
 python -B $checker -s bitwuzla --noprogress -i -t 3 build/replay.smt2
 yosys -s formal/queues.ys

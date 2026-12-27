@@ -4,6 +4,7 @@
 
 | 版本 | 已交付功能 | 对应的模块功能测试或说明 |
 | --- | --- | --- |
+| v0.108.0 | 按同拍先后顺序结束特性交换和锁存额度，保留随后收到的 InitFC2。核对两种更新周期和 8 个位置的并行接收 | [tb_flow](sim/tb_flow.sv)、[tb_dl_priority](sim/tb_dl_priority.sv)、[形式验证](formal/flow.sv) |
 | v0.107.0 | 并行选择链路控制包，简化三类 TLP 的轮询和暂停路径。检查非法字节使能和跨页请求，覆盖最长发送帧 | [tb_dl](sim/tb_dl.sv)、[tb_dl_priority](sim/tb_dl_priority.sv)、[tb_tx_stream](sim/tb_tx_stream.sv)、[形式验证](formal/completer.sv) |
 | v0.106.0 | 对合法页内读的分段、字节使能、完成包头与 CA 做时序归纳，核实零字节读、整页和中止路径可达 | [证明](formal/completer.sv)、[Yosys 脚本](formal/completer.ys) |
 | v0.105.0 | 全零字节使能的 I/O 读写在控制器内直接完成，避免触发外设副作用。检查 I/O、内存和 UR 完成信息 | [tb_windows](sim/tb_windows.sv)、[peer.py](sim/peer.py) |

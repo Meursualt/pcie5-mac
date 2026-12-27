@@ -6,7 +6,7 @@ module tb_dl_priority #(parameter int G=5);
     import pcie_tlp_pkg::*;
     localparam bit OLD=G<3;
     localparam int LIMIT=G==1 ? 48 : G==2 ? 99 : 144;
-    localparam int N=48, T=1184;
+    localparam int N=48, T=1184, SLOTS=OLD ? 4 : 8;
     bit clk, rst_n, request, responding;
     bit [3:0] offset;
     bit [511:0] rx_data;
@@ -23,7 +23,7 @@ module tb_dl_priority #(parameter int G=5);
         .gen(G[2:0]),.mps(3'd0),.link_width(5'd16),.pclk_rate(5'(G-1)),
         .symbol_step(rst_n),.tx_take(rst_n),.pause_req(1'b0),.block_offset(offset),
         .rx_valid(rst_n),.block_start(offset==0),.os_boundary(1'b0),.rx_error(1'b0),
-        .rx_data,.rx_k,.feature_enable(1'b0),.extended_sync(1'b0),.dl_active,
+        .rx_data,.rx_k,.feature_enable(1'b1),.extended_sync(1'b0),.dl_active,
         .tx_valid(3'd0),.tx_tlp({3*T{1'b0}}),.tx_dwords(33'd0),
         .rx_tlp_valid,.rx_ready(3'b111),.aspm_reject(1'b0),.pm_valid(request),.block_tlp(request),
         .ack_only(responding),.pm_type,.bad_tlp,.bad_dllp,.framing_error,.overflow,.malformed_tlp,
@@ -32,51 +32,57 @@ module tb_dl_priority #(parameter int G=5);
     function automatic bit [63:0] control(input bit [31:0] p);
         return OLD ? {END_K,dllp_crc(p),p,SDP} : {dllp_crc(p),p,SDP_TOKEN};
     endfunction
-    task automatic credits(input logic [1:0] phase);
-        for (int c=0;c<3;c++) begin
-            rx_data=control(fc_packet(phase,c,c==2 ? 0 : 64,c==0 ? 512 : c==1 ? 64 : 0,0,0));
-            rx_k=OLD ? 16'hff81 : 0;
-            if (OLD) rx_data[127:64]={8{PAD}};
-            @(negedge clk);
-        end
+    task automatic put(input int slot, input logic [31:0] p);
+        if (OLD) begin
+            rx_data[128*slot+:128]={{8{PAD}},control(p)};
+            rx_k[16*slot+:16]=16'hff81;
+        end else rx_data[64*slot+:64]=control(p);
+    endtask
+    task automatic credits;
+        // A Feature ACK after InitFC1 must be ignored. A subsequent
+        // InitFC2 in the final slot completes FI2, but cannot change PH.
+        put(0,fc_packet(FC1,POSTED,64,512,0,0));
+        put(1,32'h01008002);
+        put(2,fc_packet(FC1,NONPOSTED,64,64,0,0));
+        @(negedge clk);
+        for (int i=0;i<SLOTS-2;i++) put(i,32'h31);
+        put(SLOTS-2,fc_packet(FC1,COMPLETION,0,0,0,0));
+        put(SLOTS-1,fc_packet(FC2,POSTED,1,8,0,0));
+        @(negedge clk);
+        rx_data=0; rx_k=0;
+        wait(dl_active); @(negedge clk);
+        if (dut.feature_valid || dut.scaled || dut.flow.pool[0].h_limit!==64)
+            $fatal(1,"out-of-order InitFC");
     endtask
     task automatic power_batch;
         // x16 carries four legacy or eight block-encoded DLLPs per beat.
-        int slots, stride;
         bit [7:0] kind;
         for (int i=0;i<4;i++) begin
             kind=i==0 ? PM_L1 : i==1 ? PM_L23 : i==2 ? PM_ACK : PM_ASPM;
-            rx_data=control(kind); rx_k=OLD ? 16'hff81 : 0;
-            if (OLD) rx_data[127:64]={8{PAD}};
+            put(0,kind);
             @(negedge clk);
             if ({dut.rx_pm_aspm,dut.rx_pm_ack,dut.rx_pm_l23,dut.rx_pm_l1}!==(4'b1<<i))
                 $fatal(1,"wrong flags for isolated PM event %h",kind);
         end
-        slots=OLD ? 4 : 8;
-        stride=OLD ? 128 : 64;
         request=0;
-        for (int alt=0;alt<2;alt++) for (int pos=0;pos<=slots;pos++) begin
+        for (int alt=0;alt<2;alt++) for (int pos=0;pos<=SLOTS;pos++) begin
             rx_data=0; rx_k=0;
-            for (int i=0;i<slots;i++) begin
+            for (int i=0;i<SLOTS;i++) begin
                 kind=i==pos ? (alt ? PM_L23 : PM_L1) :
                      i==pos+1 ? (alt ? PM_L1 : PM_L23) :
                      i%2 ? PM_ACK : PM_ASPM;
-                rx_data[stride*i+:64]=control(kind);
-                if (OLD) begin
-                    rx_data[stride*i+64+:64]={8{PAD}};
-                    rx_k[16*i+:16]=16'hff81;
-                end
+                put(i,kind);
             end
             @(negedge clk);
-            if (dut.rx_pm_l1!==(pos<slots && !alt) || dut.rx_pm_l23!==(pos<slots && alt) ||
+            if (dut.rx_pm_l1!==(pos<SLOTS && !alt) || dut.rx_pm_l23!==(pos<SLOTS && alt) ||
                 dut.rx_pm_ack!==1 || dut.rx_pm_aspm!==1)
-                $fatal(1,"parallel PM decode position %0d of %0d",pos,slots);
+                $fatal(1,"parallel PM decode position %0d of %0d",pos,SLOTS);
         end
         rx_data=0; rx_k=0;
         @(negedge clk);
         if (dut.rx_pm_l1 || dut.rx_pm_l23 || dut.rx_pm_ack || dut.rx_pm_aspm)
             $fatal(1,"stale PM indication");
-        $display("PASS PM decode across %0d parallel DLLP positions",slots);
+        $display("PASS PM decode across %0d parallel DLLP positions",SLOTS);
     endtask
     task automatic write_one(input int n);
         bit [127:0] body;
@@ -129,10 +135,8 @@ module tb_dl_priority #(parameter int G=5);
     end
     initial begin
         repeat(2) @(negedge clk); rst_n=1;
-        wait(dut.flow.state==2); @(negedge clk);
-        credits(FC1); credits(FC2);
-        rx_data=0; rx_k=0;
-        wait(dl_active); @(negedge clk);
+        wait(dut.flow.state==1); @(negedge clk);
+        credits();
         first=cycle+1;
         for (int i=0;i<N;i++) begin
             request=i>=8;

@@ -40,7 +40,6 @@ module pcie_rx_framer #(
     logic [8*HIST-1:0] history;
     wire [8*(HIST+BYTES)-1:0] joined={data,history};
     wire [6:0] beat_bytes=7'(link_width*B);
-    logic [NT*A-1:0] origin;
     logic [NT-1:0] done, cancelled;
     wire [NT-1:0] emit, corrupt;
     logic [(NT+1)*P-1:0] starts, ends;
@@ -79,13 +78,14 @@ module pcie_rx_framer #(
         logic slot, in_body, end_header, advance, is_stp, is_sdp;
         logic [12:0] next_limit;
         logic [3:0] keys;
+        logic [STEPS-1:0] available;
         logic [2:0] legacy_mode, block_mode;
         logic [12:0] byte_bias, before_slot, body_bytes, boundary;
         logic [8:0] block_bytes;
         logic complete, nullify, finish_dl, header, bad, broken_tlp, launch;
         int t, f, pos, index, last, bad_pos;
         d=q;
-        origin=0; done=0; cancelled=0; numbers=0; sizes=0;
+        done=0; cancelled=0; numbers=0; sizes=0;
         starts=0; ends={(NT+1){beat_bytes[P-1:0]}}; seeds=0;
         dl_done=0; dl_pos=0; malformed=q.mode==DISCARD; ended=0; interrupted=0;
         t=0; f=0; faults=0;
@@ -96,6 +96,9 @@ module pcie_rx_framer #(
         if (!legacy && block_start && q.expect_os) begin
             malformed=1; faults='1;
         end
+        // Predecode which positions are free after each possible token.
+        // Each step selects bits instead of comparing the previous limit.
+        for (int k=0;k<STEPS;k++) available[k]=boundary<=13'(wide ? 4*k : k);
         for (int j=0;j<STEPS;j++) begin
             pos=wide ? 4*j : j;
             group=wide ? groups[32*j+:32] : {24'b0,data[8*j+:8]};
@@ -111,7 +114,7 @@ module pcie_rx_framer #(
             // Qualify the result once at the register boundary. A gap
             // must not run through every token decision in this beat.
             slot=pos<beat_bytes;
-            in_body=13'(pos)<boundary;
+            in_body=!available[j];
             is_stp=ch[3:0]==4'hf;
             is_sdp=ch==SDP_TOKEN[7:0];
             // The last byte of an x1/x2 STP is three slots after its first.
@@ -125,6 +128,9 @@ module pcie_rx_framer #(
                 next_item=is_sdp ? DLLP_BODY : is_stp ? STP_HEADER : EDB_BODY;
                 next_limit=13'(pos+(is_sdp ? 8 : 4));
             end
+            if (available[j] || end_header)
+                for (int k=j+1;k<STEPS;k++)
+                    available[k]=(!end_header && ch==0) || next_limit<=13'(wide ? 4*k : k);
             update_number=0; new_number={token[19:16],token[31:24]};
             finished_length=legacy ? 11'((body_bytes-6)>>2) : d.length;
             launch=0; complete=0; nullify=0; finish_dl=0; header=0; bad=0; broken_tlp=0;
@@ -167,10 +173,6 @@ module pcie_rx_framer #(
                         end
                         default: bad=1;
                     endcase
-                    if (keys!=0) begin
-                        legacy_mode=keys[0] && ch==STP ? LEGACY_TLP : keys[0] && ch==SDP ? DLLP_BODY : TOKEN;
-                        byte_bias=-13'(pos+1);
-                    end
                 end else if (in_body) begin
                     // A partial STP, SDP or EDB can span beats at x1/x2.
                     header=end_header;
@@ -199,22 +201,6 @@ module pcie_rx_framer #(
                         bad=1; bad_pos=pos+k;
                     end
                 end
-                // Stop committing at the first fault. A TLP ending at
-                // the faulty token still precedes it on the wire.
-                if (!malformed && finish_dl) begin
-                    dl_done[f]=1;
-                    dl_pos[P*f+:P]=P'(pos+stride)-P'(legacy);
-                    f=f+1;
-                end
-                if (!malformed && complete) begin
-                    done[t]=1;
-                    cancelled[t]=nullify;
-                    ends[P*t+:P]=P'(last);
-                    sizes[11*t+:11]=finished_length;
-                    numbers[12*t+:12]=d.number;
-                    if (finished_length<=11'(TLP_W/32)) origin[A*t+:A]=A'(HIST+last-4-finished_length*4);
-                    t=t+1;
-                end
                 if (header) begin
                     if (token==EDS_TOKEN && block_bytes==9'(pos+stride)) begin
                         d.expect_os=1; ended=!malformed;
@@ -225,14 +211,34 @@ module pcie_rx_framer #(
                         launch=1; update_number=1;
                     end
                 end
-                if (launch) begin
-                    starts[P*t+:P]=P'(pos+(legacy ? 1 : stride));
-                    seeds[12*t+:12]=new_number;
-                end
-                if (!malformed && bad) begin
-                    faults[bad_pos & (int'(link_width)-1)]=1;
-                    interrupted=broken_tlp;
-                end
+            end
+            if (!malformed && bad) begin
+                faults[bad_pos & (int'(link_width)-1)]=1;
+                interrupted=broken_tlp;
+            end
+            if (legacy && slot && |keys) begin
+                legacy_mode=keys[0] && ch==STP ? LEGACY_TLP : keys[0] && ch==SDP ? DLLP_BODY : TOKEN;
+                byte_bias=-13'(pos+1);
+            end
+            // Stop committing at the first fault. A TLP ending at
+            // the faulty token still precedes it on the wire.
+            if (!malformed && finish_dl) begin
+                dl_done[f]=1;
+                dl_pos[P*f+:P]=P'(pos+stride)-P'(legacy);
+            end
+            if (!malformed && complete) begin
+                done[t]=1;
+                cancelled[t]=nullify;
+                ends[P*t+:P]=P'(last);
+                sizes[11*t+:11]=finished_length;
+                numbers[12*t+:12]=d.number;
+            end
+            // Count the finished packet before assigning a new start at this slot.
+            f=f+int'(!malformed && finish_dl);
+            t=t+int'(!malformed && complete);
+            if (launch) begin
+                starts[P*t+:P]=P'(pos+(legacy ? 1 : stride));
+                seeds[12*t+:12]=new_number;
             end
             malformed=malformed || bad;
             if (update_number) d.number=new_number;
@@ -301,7 +307,8 @@ module pcie_rx_framer #(
     for (genvar i=0;i<NT;i++) begin : extract
         // A short packet starts near the end of joined. A logical shift
         // pads the high bits even when a maximum-size slice would overrun.
-        wire [TLP_W-1:0] payload=TLP_W'(joined >> {origin[i*A+:A],3'b0});
+        wire [A-1:0] origin=A'(HIST+ends[i*P+:P]-4-sizes[11*i+:11]*4);
+        wire [TLP_W-1:0] payload=TLP_W'(joined >> {origin,3'b0});
         always_ff @(posedge clk)
             if (emit[i] && valid)
                 tlp[TLP_W*i+:TLP_W]<=sizes[11*i+:11]>11'(TLP_W/32) ? '0 :

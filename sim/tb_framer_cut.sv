@@ -64,10 +64,10 @@ module tb_framer_cut #(parameter int W=32, MAX_PAYLOAD=128);
         else if (cancel) put_dw(32'hc0c0c0c0);
         if (!cancel) number++;
     endtask
-    task automatic ack;
+    task automatic ack(input int n=0);
         bit [31:0] v;
         bit [15:0] crc;
-        v=ack_packet(0,12'hdb2);
+        v=ack_packet(0,12'(12'hdb2+n));
         crc=dllp_crc(v);
         if (legacy) put(SDP,1);
         else begin put(8'hf0); put(8'hac); end
@@ -79,7 +79,7 @@ module tb_framer_cut #(parameter int W=32, MAX_PAYLOAD=128);
         #1; clk=1; #1; clk=0; #1;
     endtask
     task automatic run(input int width, phase, extra, kind);
-        int at, bad, wanted, len;
+        int at, bad, wanted, wanted_dl, len;
         bit interrupted;
         clear=1; valid=0; tick(); clear=0;
         link_width=width; span=width*W/8;
@@ -93,7 +93,7 @@ module tb_framer_cut #(parameter int W=32, MAX_PAYLOAD=128);
         if (legacy) while (size%width) put(PAD,1);
         ack();
         packet(3);
-        wanted=2; interrupted=0; at=size;
+        wanted=2; wanted_dl=1; interrupted=0; at=size;
         case (kind)
             0: begin packet(4); wanted=3; bad=-1; end
             1: begin
@@ -114,6 +114,19 @@ module tb_framer_cut #(parameter int W=32, MAX_PAYLOAD=128);
                     put_dw(32'h100);
                     // IDL at lane 0 followed by a non-idle byte.
                     bad=at+1;
+                end
+            end
+            5,6: begin
+                // Several TLPs can end in one beat. Vary all TLP headers
+                // and all DLLPs so slot losses or reordering are visible.
+                repeat(6) packet(3);
+                for (int i=1;i<=16;i++) ack(i);
+                packet(4);
+                wanted=9; wanted_dl=17;
+                bad=kind==6 ? size : -1;
+                if (kind==6) begin
+                    if (legacy) put(FTS,1);
+                    else put_dw(32'h55);
                 end
             end
             4: begin
@@ -150,7 +163,7 @@ module tb_framer_cut #(parameter int W=32, MAX_PAYLOAD=128);
                 faults++;
             end else if (|framing_lane || interrupted_tlp) $fatal(1,"stray framing sideband");
             for (int i=0;i<NT;i++) if (tlp_valid[i]) begin
-                len=seen==0 ? 19+extra : seen==1 ? 3 : 4;
+                len=seen==0 ? 19+extra : seen==(kind>=5 ? 8 : 2) ? 4 : 3;
                 if (seen>=wanted || seq[12*i+:12]!==12'(12'hffe+seen) || dwords[11*i+:11]!==len)
                     $fatal(1,"x%0d TLP %0d sequence or length",width,seen);
                 for (int k=0;k<T/8;k++)
@@ -159,7 +172,7 @@ module tb_framer_cut #(parameter int W=32, MAX_PAYLOAD=128);
                 seen++;
             end
             for (int i=0;i<ND;i++) if (dllp_valid[i]) begin
-                if (dllp[32*i+:32]!==ack_packet(0,12'hdb2)) $fatal(1,"DLLP data");
+                if (dllp[32*i+:32]!==ack_packet(0,12'(12'hdb2+controls))) $fatal(1,"DLLP data");
                 controls++;
             end
         end
@@ -167,7 +180,7 @@ module tb_framer_cut #(parameter int W=32, MAX_PAYLOAD=128);
             valid=0; os_boundary=1; tick(); os_boundary=0;
             if (framing_error || |tlp_valid) $fatal(1,"missing EDS before ordered set");
         end
-        if (seen!=wanted || controls!=1 || faults!=(kind!=0))
+        if (seen!=wanted || controls!=wanted_dl || faults!=(bad>=0))
             $fatal(1,"x%0d old%0d case%0d TLP%0d DLLP%0d faults%0d",width,legacy,kind,seen,controls,faults);
         scenarios++; packets+=seen;
     endtask
@@ -179,7 +192,7 @@ module tb_framer_cut #(parameter int W=32, MAX_PAYLOAD=128);
             for (int n=1;n<=N;n*=2)
                 for (int p=0;p<W/8;p++)
                     for (int len=0;len<(n>=4 ? n/4 : 1);len++)
-                        for (int e=0;e<5;e++) run(n,p,len,e);
+                        for (int e=0;e<7;e++) run(n,p,len,e);
         end
         $display("PASS W%0d MAX_PAYLOAD %0d B: %0d streams, %0d TLPs before cut, framing location, interrupt and restart",
                  W,MAX_PAYLOAD,scenarios,packets);

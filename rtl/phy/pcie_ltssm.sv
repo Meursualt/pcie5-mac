@@ -119,7 +119,7 @@ module pcie_ltssm #(
     logic got_train, got_ts2, got_exit, got_skip, peer_disable, peer_reset, reset_pair, peer_config, saw_idle;
     logic lock_speed, lock_width;
     logic [LANES-1:0] change_ts2;
-    logic [LANES-1:0] new_ts1;
+    logic [LANES-1:0] new_ts, training;
     logic extend_training;
     logic [LANES-1:0] peer_request;
     logic [1:0] retimer_flags, reported_retimers;
@@ -131,13 +131,29 @@ module pcie_ltssm #(
     logic [4:0] shared_rates;
     wire high_rate=ROOT_PORT ? rate_cap>1 : MAX_GEN>1;
     // Align the event with the updated run and last_ts from the watcher.
-    for (genvar i=0;i<LANES;i++)
-        always_ff @(posedge clk) new_ts1[i]<=os_valid[i] && os_kind[4*i+:4]==OS_TS1;
+    always_ff @(posedge clk) new_ts<=os_valid & training;
+    wire [LANES-1:0] fresh_ts=new_ts & ts_any & active;
+
+    // 4.2.6.3.6. Both 01 and 10 allow bypass. Keep the last complete
+    // eight-set result on each Lane, including a TS2 at the Idle edge.
+    for (genvar i=0;i<LANES;i++) begin : bypass_offer
+        logic [6:0] previous;
+        logic last_window;
+        wire capable=^last_ts[80*i+46+:2];
+        wire vote=capable && &previous;
+        wire sample_ts2=new_ts[i] && any_ts2[i];
+        always_ff @(posedge clk) begin
+            if (sample_ts2) previous<={previous[5:0],capable};
+            if (state==DET_QUIET) last_window<=0;
+            else if (sample_ts2 && complete[i]) last_window<=vote;
+        end
+        assign accepts_bypass[i]=sample_ts2 && complete[i] ? vote : last_window;
+    end
     always @* begin : qualify
         logic [79:0] t;
         logic [3:0] n, os, tail;
         logic addr, both_pad, agree, ts1, change, all_eight;
-        logic [LANES-1:0] eios, training, received_ts2, eieos, skip, idle;
+        logic [LANES-1:0] eios, received_ts2, eieos, skip, idle;
         logic [LANES-1:0] extend, speed, width_ok, disable_link, reset_link, hot_pair, configure;
         logic [LANES-1:0] one_retimer, two_retimers, eq3, eq4, eq5, supported[0:4];
         logic [LANES-1:0] observed, negotiated, request_eq;
@@ -173,7 +189,6 @@ module pcie_ltssm #(
             eq_ts2[i]=speed_cfg[i] && (legacy ? t[55] : t[63]);
             redo_peer[i]=ts1 && all_eight && change && t[55];
             ec_nonzero[i]=agree && ts1 && all_eight && !change && t[49:48]!=0;
-            accepts_bypass[i]=t[47:46]==1 || t[47:46]==2;
             disable_scr[i]=agree && any_ts2[i] && disable_pair[i];
             idle_ok[i]=idles[4*i+:4]>=8;
             peer_request[i]=present[i] && both_pad && all_eight && ts1 && t[44] && !t[42];
@@ -181,7 +196,7 @@ module pcie_ltssm #(
             loop_ts[i]=active[i] && ts1 && n>=2;
             loop_request[i]=loop_ts[i] && t[42];
             loop_enhanced[i]=MAX_GEN==5 && loop_request[i] && t[47:46]==1 && t[37];
-            extend[i]=new_ts1[i] && loop_ts[i] && t[50];
+            extend[i]=new_ts[i] && loop_ts[i] && t[50];
             speed[i]=agree && all_eight && change && (gen>1 || (high_rate && |t[37:34]));
             width_ok[i]=agree && n!=0 && ((!speed_change && !change) ||
                         (gen==1 && (!high_rate || t[37:34]==0)));
@@ -195,7 +210,7 @@ module pcie_ltssm #(
             reset_link[i]=loop_ts[i] && t[40];
             // A retained TS1 pair can outlive its last reception across
             // SKP. Only a fresh TS1 on this Lane renews the 2 ms timer.
-            hot_pair[i]=new_ts1[i] && reset_link[i] && agree;
+            hot_pair[i]=new_ts[i] && reset_link[i] && agree;
             configure[i]=ts1 && (state==RC_CONFIG ?
                 (all_eight && !agree && (!change || (gen==1 && (!high_rate || t[37:34]==0)))) :
                 (n>=2 && lane_pad[i]));
@@ -442,8 +457,8 @@ module pcie_ltssm #(
             if (next==DET_QUIET || next==HOT_RESET || next==DISABLED ||
                 loop_from_config || next==LB_ENTRY)
                 enhanced_rx<=0;
-            else if (MAX_GEN==5 && state>=POLL_ACTIVE && state<=CFG_COMPLETE && |(ts_any & active))
-                enhanced_rx<=last_ts[80*first(ts_any & active)+46+:2];
+            else if (MAX_GEN==5 && state>=POLL_ACTIVE && state<=CFG_COMPLETE && |fresh_ts)
+                enhanced_rx<=last_ts[80*first(fresh_ts)+46+:2];
             eq_event<=0;
             if (state==RC_CONFIG) begin
                 seen_request<=seen_request | peer_eq_request;

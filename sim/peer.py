@@ -442,8 +442,12 @@ class PipeLink(Link):
             first = symbols | ((keys >> i) & 15) << 32
             numbered = i == 0 and block[2] == 0
             words = [first | (j << 16 if numbered else 0) for j in range(self.lanes)]
-            if self.disable == "partial" and i == 4 and block[7] == self.TS2:
-                words[-1] &= ~(8 << 8)
+            if i == 4 and block[7] == self.TS2 and block[2] == 0 and not self.recovery:
+                if self.disable == "partial":
+                    words[-1] &= ~(8 << 8)
+                if self.tail and not self.enhanced:
+                    for lane in range(self.lanes-1):
+                        words[lane] |= 0x40 << 8
             self.wire(0, words)
         self.tx.reset(15)
         self.sent += 4
@@ -464,7 +468,7 @@ class PipeLink(Link):
             preset = 0x80 | self.initial << 3
         if change and self.goal == 5 and identifier == self.TS2:
             preset = 0x80 | self.initial << 3 | self.pre_tx
-        ctrl = (0x40 if self.direct and not self.recovery else 0) | retimers << 4
+        ctrl = (0 if self.recovery else self.enhanced << 6) | retimers << 4
         block = bytes([0xbc, link, lane, 32, rates, ctrl | disable << 3, preset] + [identifier]*9)
         self.ordered(block, keys)
 
@@ -478,7 +482,10 @@ class PipeLink(Link):
     def train(self, root, invert, direct, pre_tx, pre_rx, lanes):
         self.lanes, self.size = lanes, 4*lanes
         self.root, self.invert, self.corrected = root, invert, False
-        self.direct, self.pre_tx, self.pre_rx = direct, pre_tx, pre_rx
+        self.tail = {"short": 7, "edge": 8}.get(direct, 0)
+        self.direct = direct in ("full", "edge", "no-eq")
+        self.enhanced = 2 if direct == "no-eq" else int(direct == "full")
+        self.pre_tx, self.pre_rx = pre_tx, pre_rx
         self.plain = self.disable in ("pair", "held", "mixed")
         for _ in range(8):
             self.wire(self.IDLE)
@@ -514,6 +521,8 @@ class PipeLink(Link):
         if not self.retimers:
             # A short request may finish well before the eighth matching set.
             for i in range(16):
+                if i == 16-self.tail:
+                    self.enhanced = 1  # final Lane starts advertising after the others
                 disable = (self.disable == "held" or self.disable == "alternate" and i % 2 == 1
                            or self.disable == "single" and i == 4
                            or self.disable in ("pair", "partial", "foreign", "mixed") and i in (4, 5))
@@ -1552,6 +1561,11 @@ class BlockLink(PipeLink):
             self.encoder, self.decoder = self.encoders[0], self.decoders[0]
         self.rx_blocks = [bytearray() for _ in self.decoders]
 
+    def status32(self):
+        phases = 3 if self.phase1_only else 15
+        return (phases | self.enhanced << 6 | self.pre_tx << 8 | self.pre_rx << 9 |
+                (self.enhanced == 2) << 10)
+
     def high_speed(self, goal):
         self.goal = goal
         self.enter_speed()
@@ -1734,8 +1748,7 @@ def endpoint(link):
             assert link.cfg(0x16c) & 31 == lower
             assert link.cfg(0x170) == 0
         if link.speed == 5:
-            status = completed | link.direct << 6 | link.pre_tx << 8 | link.pre_rx << 9
-            assert link.cfg(0x1ac) == status
+            assert link.cfg(0x1ac) == link.status32()
             assert link.cfg(0x1c0) & 255 == link.initial << 4
         if link.initial > 10 and not link.direct:
             assert link.cfg(0x12c) >> 8 & 15 == link.initial
@@ -1803,6 +1816,9 @@ def endpoint(link):
 
 
 def root_port(link):
+    if isinstance(link, BlockLink) and link.speed == 5:
+        link.tick(command(0, 0x1ac))
+        assert int(link.csr, 16) == link.status32(), link.csr
     for offset, value in ((0x18, 0x30200), (0x1c, 0x1010), (0x20, 0x80008000),
                           (0x24, 0x90019001), (0x28, 1), (0x2c, 1), (4, 7), (0x68, 0x5850)):
         link.tick(1 << 41 | command(0, offset, value))
@@ -1906,7 +1922,8 @@ if __name__ == "__main__":
     parser.add_argument("--lanes", type=int, default=1, choices=(1, 2, 4, 8, 16))
     parser.add_argument("--reverse", action="store_true", help="Reverse the incoming lane order at the DUT Endpoint")
     parser.add_argument("--invert", action="store_true", help="Swap the incoming pair during PIPE training")
-    parser.add_argument("--direct", action="store_true", help="Negotiate Gen1 to Gen5 equalization bypass")
+    parser.add_argument("--direct", nargs="?", const="full", choices=("full", "no-eq", "short", "edge"),
+                        help="Offer Gen5 bypass, No Equalization Needed, or seven/eight bypass TS2s")
     parser.add_argument("--vary-precode", action="store_true", help="Change Gen5 EQ TS2 precode requests")
     parser.add_argument("--precode", choices=("off", "tx", "rx", "both"),
                         help="Gen5 precoding, specified from the DUT's viewpoint (default both)")
@@ -1956,6 +1973,8 @@ if __name__ == "__main__":
         parser.error("--reserved requires a Gen3+ PIPE Endpoint")
     if (args.dynamic or args.reject) and not (pipe and gen >= 3):
         parser.error("--dynamic and --reject require --pipe at Gen3 or higher")
+    if args.direct in ("short", "edge") and args.retimers:
+        parser.error("Late bypass and Retimer detection use different TS2 sequences")
     if (args.direct or args.precode or args.vary_precode) and not (pipe and gen == 5):
         parser.error("--direct, --precode and --vary-precode require --pipe --gen 5")
     mode = args.precode or ("both" if pipe and gen == 5 else "off")
@@ -1988,7 +2007,7 @@ if __name__ == "__main__":
                 link.phase1_only, link.disable = args.phase1_only, args.disable
                 link.initial = 15 if args.reserved else 4
                 link.train(root, args.invert, args.direct, pre_tx, pre_rx, lanes)
-                for goal in range(5 if args.direct else 3, gen+1):
+                for goal in range(5 if link.direct else 3, gen+1):
                     link.high_speed(goal)
             if args.traffic:
                 link.grant[D.UPDATE_FC_P] = (link.BURST, link.BURST)

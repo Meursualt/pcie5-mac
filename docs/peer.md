@@ -108,6 +108,25 @@ python sim/peer.py --pipe --gen 5 --lanes 4 --root-port --invert --dynamic --pre
 python sim/peer.py --pipe --gen 5 --lanes 16 --vary-precode --precode off --reverse --invert --reserved --dynamic
 ```
 
+### 直升 Gen5 的协商
+
+按 Base 5.0 §4.2.6.3.6，直升要求每条活动通道的连续 8 组 TS2 都给出 01b 或 10b。端口单独记录最近一组训练序列的增强控制字段，见配置空间 1ACh 位 7 至 6。仅靠这个字段的最终读数无法确定此前 8 组的内容。
+
+| 参考端选项 | 在最后一条逻辑通道上的操作 | 观测到的均衡 |
+| --- | --- | --- |
+| `--direct short` | 最后 7 组才通告 01b | Gen3、Gen4、Gen5 |
+| `--direct edge` | 最后 8 组通告 01b | 仅 Gen5 |
+| `--direct no-eq` | 以 10b 通告可免除均衡 | 本端回报 01b，双方仅执行 Gen5 均衡。1ACh 位 10 置位 |
+
+前两项让其他通道更早给出 01b。参考端检查切换前的速率标志和预设，再核对每个速率实际经过的训练阶段与读回状态。
+
+```sh
+python sim/peer.py --pipe --gen 5 --lanes 2 --root-port --direct short --dynamic --precode tx
+python sim/peer.py --pipe --gen 5 --lanes 2 --root-port --direct edge --invert --precode rx
+python sim/peer.py --pipe --gen 5 --lanes 2 --direct no-eq --reverse --invert --dynamic
+python sim/peer.py --pipe --gen 5 --lanes 2 --root-port --direct no-eq --precode tx --reject
+```
+
 ### 第一阶段提前结束均衡
 
 ```sh

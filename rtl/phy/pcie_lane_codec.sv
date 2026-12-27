@@ -162,7 +162,11 @@ module pcie_lane_codec #(
     logic signed [10:0] before_word;
     logic measured;
     wire signed [10:0] balance=measured ? update_balance(before_word,training_word) : 11'sd0;
-    wire [2:0] adjust={balance>0,balance>15 || balance< -15,balance>31 || balance< -31};
+    // A word moves the score by at most 32. If it hit either rail,
+    // clipping cannot change the sign or either correction threshold.
+    wire signed [10:0] raw=before_word+11'(2*$countones(training_word)-PIPE_WIDTH);
+    wire signed [10:0] decision=PIPE_WIDTH==32 ? (measured ? raw : 11'sd0) : balance;
+    wire [2:0] adjust={decision>0,decision>15 || decision< -15,decision>31 || decision< -31};
     if (PIPE_WIDTH==32) begin
         // Symbols 12..15 are sent together on the very next beat.
         assign {reduce_ones,correct}=adjust;

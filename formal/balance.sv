@@ -52,6 +52,7 @@ module proof_balance (
         always_comb if (started && rst_n) begin
             assert(score>= -511 && score<=511);
             assert(dut.balance==score);
+            if (dut.measured) assert(dut.before_word>= -511 && dut.before_word<=511);
             assert(offset==dut.pos && (offset & (B-1))==0);
             assert(training==(dut.kind==dut.TRAIN) && was_data==(dut.kind==dut.DATA));
             if (training && offset==12) assert(decision==score);

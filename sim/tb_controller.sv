@@ -186,6 +186,12 @@ module tb_controller #(
             wire [W-1:0] edit=release_reply && port[R].dut.phy.sent==OS_CTL && offset>=12 ?
                                W'(response>>(8*offset[1:0])) : 0;
             assign training_data=eq_data ^ (control ? D'(flags)<<POS : D'(edit)<<(PIN*W));
+        end else if (MANAGE==12) begin : withdraw
+            // Model both ends losing the peer's faster rates only
+            // during the first Gen1 negotiation. Keep speed_change.
+            wire ts=port[R].dut.phy.sent==OS_TS1 || port[R].dut.phy.sent==OS_TS2;
+            wire edit=stage==29 && gen[R]==1 && ts && port[R].dut.phy.block_offset==4;
+            assign training_data=edit ? eq_data & ~{PINS{W'(8'h3c)}} : eq_data;
         end else assign training_data=eq_data;
         wire [D-1:0] idle_mask=p==1 ? inject_idle : 0;
         if (WIRE_ERRORS && COMMON>=3 && p==1 && CONNECTED<=4) begin : bad_sync
@@ -921,7 +927,56 @@ module tb_controller #(
             issue(1,MRD,64'h42001000,32,0); receive_data(1,32,1,pattern[1023:0]);
             $display("PASS unidirectional lane loss: DL retained, Gen%0d x%0d, data preserved",gen[0],width[0]);
         end
-        if (MANAGE==11) begin
+        if (MANAGE==12) begin
+            int tx1, tx2;
+            if (COMMON!=1 || FASTEST<2) $fatal(1,"requires BOOT_SPEED 1 and Gen2 support");
+            // First withdraw the peer's offer, then restore it while
+            // the RP is retry-limited, and finally negotiate Gen2.
+            csr(12'h090,34);
+            for (int n=0;n<3;n++) begin
+                stage=29+n; tx1=0; tx2=0;
+                csr(12'h070,32'hc0000020);
+                wait(!l0[0]);
+                while (!(&l0)) begin
+                    @(negedge clk);
+                    if (!(&dl) || !(&link)) $fatal(1,"lost DL during retry %0d",n);
+                    if (gen[0]==1 && port[0].dut.phy.block_offset==4 && tx_valid[0][0] &&
+                        (port[0].dut.phy.sent==OS_TS1 || port[0].dut.phy.sent==OS_TS2)) begin
+                        for (int j=0;j<CONNECTED;j++)
+                            if (tx_data[0][j*W+1+:5]!==(n==1 ? 5'd1 : 5'd3) || !tx_data[0][j*W+7])
+                                $fatal(1,"retry %0d pin %0d rate %h",n,j,tx_data[0][j*W+:8]);
+                        if (port[0].dut.phy.sent==OS_TS1) tx1++;
+                        else tx2++;
+                    end
+                end
+                if (tx1<8 || tx2<(n==2 ? 32 : 16) || gen[0]!=(n==2 ? 2 : 1) || gen[1]!=gen[0] ||
+                    csr_rdata[0][31:30]!=1 || csr_rdata[0][27]) $fatal(1,"retry %0d L0 status %h",n,csr_rdata[0]);
+                repeat(64) begin
+                    @(negedge clk);
+                    if (!(&l0)) $fatal(1,"extra Recovery after retrain %0d",n);
+                end
+                issue(0,MWR,BASE+256,32,pattern+n);
+                issue(0,MRD,BASE+256,32,0); receive_data(0,32,1,pattern+n);
+                issue(1,MWR,64'h42001100,32,~pattern-n);
+                issue(1,MRD,64'h42001100,32,0); receive_data(1,32,1,~pattern-n);
+                $display("PASS retry %0d Gen%0d, TS1/2 %0d/%0d, BAR and DMA",n,gen[0],tx1,tx2);
+            end
+            // A single command can still require several steps to
+            // train intermediate rates with autonomous changes disabled.
+            if (FASTEST>=3) begin
+                stage=32;
+                csr(12'h090,32+FASTEST); csr(12'h070,32'hc0000020);
+                for (int g=3;g<=FASTEST;g++) begin
+                    wait(!l0[0]); wait(l0[0]); @(negedge clk);
+                    if (!(&dl) || gen[0]!=g || eq_entries[0]!=g-2 || eq_entries[1]!=g-2 ||
+                        csr_rdata[0][31:30]!=1) $fatal(1,"lost directed step Gen%0d",g);
+                end
+                wait(&l0); @(negedge clk);
+                issue(0,MRD,BASE+256,32,0); receive_data(0,32,1,pattern+2);
+                issue(1,MRD,64'h42001100,32,0); receive_data(1,32,1,~pattern-2);
+                $display("PASS one directed retrain Gen2 to Gen%0d after rate limit",FASTEST);
+            end
+        end else if (MANAGE==11) begin
             // Direct 2.5 -> 32 GT/s did not train either intermediate
             // rate. Disable bypass and request fresh EQ at each step.
             int starts, configs, expected;

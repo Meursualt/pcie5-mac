@@ -1028,7 +1028,7 @@ module pcie_ltssm #(
             if (next==HOT_RESET || next==DISABLED ||
                 loop_from_config || next==LB_ENTRY) link_up<=0;
             if (next==L0) stable_gen<=gen;
-            if (state==L0 && (capped==gen || retry_blocked)) directed_steps<=0;
+            if (state==L0 && (capped==gen || retry_blocked || rate_limited)) directed_steps<=0;
             if (state==L0 && next==RC_EXIT) begin
                 speed_change<=role_speed || directed_change;
                 need_eq<=ROOT_PORT && retrain && force_eq && target_speed==gen && gen>=3;
@@ -1037,7 +1037,9 @@ module pcie_ltssm #(
                 proposed_gen<=goal;
                 if (retrain) begin
                     retry_blocked<=0;
-                    directed_steps<=ROOT_PORT && goal!=capped;
+                    // A retry cap can hold us at the current rate. Only
+                    // a planned intermediate step authorizes another Recovery.
+                    directed_steps<=ROOT_PORT && !rate_limited && goal!=capped;
                 end
             end
             if (state==RC_LOCK && (|(speed_peer & active) || (lock_speed && next==RC_CONFIG))) begin

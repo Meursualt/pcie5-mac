@@ -286,6 +286,23 @@ Base 5.0 §6.11 要求普通变速失败后限制同一速率和更高速率的�
 ./sim/run.ps1 recovery -Parameters @{RETRY=10}
 ```
 
+#### 双端重训练
+
+`tb_controller MANAGE=12` 从 Gen1 开始，设置软件目标 Gen2 并禁止自主调速。第一次重训练时，在两端相连的 PIPE 数据线上把 TS1 和 TS2 的符号 4 改为仅支持 Gen1，保留变速标志。第二次训练时恢复真实通告，RP 在本次训练期间维持 Gen1。第三次再写 Retrain Link 后切换到 Gen2。
+
+每次检查全部活动通道上 RP 发出的符号 4、两端 LinkUp 和 DL_Active、管理状态以及训练结束后 64 拍内是否多出一次 Recovery。随后分别通过 BAR 和 DMA 写入并读回 128 B。按顺序记录三次 RP 发送的 TS1 / TS2 组数。
+
+| 接线与时钟 | 首次撤回 | 恢复通告 | 再次请求 |
+| --- | --- | --- | --- |
+| ×2 反接、32 位、Gen1 62.5 MHz 和 Gen2 125 MHz | 20 / 16 | 20 / 16 | 20 / 32 |
+| ×4 反接、16 位、Gen1 250 MHz 和 Gen2 500 MHz | 18 / 16 | 18 / 16 | 18 / 32 |
+
+×4 场景再用一次命令从 Gen2 升至 Gen5。逐档检查 Gen3、Gen4、Gen5 的均衡入口次数和管理状态，最后读回之前在 Gen2 写入的数据。按计划经过中间速率可以连续训练，因 200 ms 等待而暂留当前速率的请求则在本轮结束。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{N=4; G=5; W=16; BOOT_SPEED=1; MANAGE=12; REVERSE=1; ALL_RATES=1; RP_INVERT=5; EP_INVERT=10; EP_PRECODE=0; F1=250000; F2=500000; POWER=0}
+```
+
 ### 运行中通道丢失
 
 双端控制器的 `LANE_LOSS=1` 在链路运行时断开 EP 到 RP 方向低半数通道，反方向仍然接通。下面这组 Gen1 ×2 场景保留真实的 Recovery 超时计数。两端通过重新编号恢复为 ×1，整个协商过程保持 LinkUp 和 DL_Active。用例检查带宽中断及清除、故障前写入值、恢复后的双向数据访问，以及 L1 和 L2/L3 Ready 的进入和唤醒。

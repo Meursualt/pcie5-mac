@@ -385,8 +385,6 @@ module pcie_ltssm #(
     assign preset_exchange=speed_change && proposed_gen>=3 &&
         (!eq_done[proposed_gen-3] || pending_redo);
     assign restore_eq=gen>=3 && eq_done[gen-3] && !use_initial;
-    assign restart_eq=state==RC_LOCK && (next==EQ0 || next==EQ1) &&
-                      gen>=3 && gen==stable_gen && eq_done[gen-3];
     wire wait_all= &(exits | ~present);
     wire exit_timeout=ticks>=22'd1500000;
     // Base 5.0 Table 4-16. Count quarter-nanoseconds independently of
@@ -625,10 +623,11 @@ module pcie_ltssm #(
     end
 
     wire [5:0] sleep_target=enter_l2 ? L2_IDLE : L1_ENTRY;
+    wire force_recovery=got_train || (!legacy && got_exit) || inferred_idle || recovery_req;
     // A state change that replaces a training set takes effect at its
     // boundary. Electrical idle and PHY handshakes have their own exits.
     always @* begin
-        next=state;
+        next=state; restart_eq=0;
         case (state)
             DET_QUIET: if (enable && pipe_ready && &rx_termination && (!wait_gen1 || ticks>=62500) &&
                          (ticks>=750000 || !(&rx_elec_idle))) next=DET_ACTIVE;
@@ -697,9 +696,8 @@ module pcie_ltssm #(
             DIRECT_EXIT: if (stream_paused) next=exit_to;
             L0: begin
                 if (enter_sleep) next=PM_EXIT;
-                else if (got_train || (!legacy && got_exit) || inferred_idle ||
-                         recovery_req || role_speed || retrain ||
-                         hot_reset || link_disable || got_eios) next=RC_EXIT;
+                else if (role_speed || retrain || hot_reset || link_disable || got_eios ||
+                         force_recovery) next=RC_EXIT;
             end
             PM_EXIT: if (stream_paused) next=PM_EIOS;
             PM_EIOS: if (finished && sent==OS_EIOS && (gen!=2 || count!=0))
@@ -708,8 +706,7 @@ module pcie_ltssm #(
             // its EIOS. A broken negotiation restarts through Recovery.
             PM_WAIT: begin
                 if (got_eios) next=sleep_target;
-                else if (got_train || (!legacy && got_exit) || inferred_idle || recovery_req)
-                    next=RC_LOCK;
+                else if (force_recovery) next=RC_LOCK;
             end
             L1_ENTRY: if (ticks>=4) next=L1_IDLE;
             L1_IDLE: if (pipe_ready && (gen==1 || ticks>=3) &&
@@ -724,9 +721,10 @@ module pcie_ltssm #(
             L2_WAKE: if (wake_received) next=DET_QUIET;
             RC_EXIT: if (stream_paused) next=RC_LOCK;
             RC_LOCK: begin
-                if (need_eq && gen>=3) next=ROOT_PORT ? EQ1 : EQ0;
-                else if (!ROOT_PORT && gen>=3 && &(ec_nonzero | ~active)) next=EQ0;
-                else if (sent_ts && &(lock_ok | ~active) &&
+                if (gen>=3 && (need_eq || (!ROOT_PORT && &(ec_nonzero | ~active)))) begin
+                    next=ROOT_PORT ? EQ1 : EQ0;
+                    restart_eq=gen==stable_gen && eq_done[gen-3];
+                end else if (sent_ts && &(lock_ok | ~active) &&
                          (!extended_sync || count>=1023)) next=RC_CONFIG;
                 else if (exit_timeout) begin
                     if (lock_speed) next=RC_CONFIG;
@@ -804,7 +802,7 @@ module pcie_ltssm #(
         if (loop_eq && in_eq && (next==RC_LOCK || next==RC_EIOS)) next=LB_ENTRY;
         if (state==CFG_WIDTH_START && (ROOT_PORT ? link_disable : peer_disable))
             next=DISABLED;
-        if (!enable) next=DET_QUIET;
+        if (!enable) begin next=DET_QUIET; restart_eq=0; end
     end
 
     always @* begin

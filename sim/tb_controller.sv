@@ -316,12 +316,19 @@ module tb_controller #(
                         ((cycles-epoch)*16 < (1000<<pclk_rate))))
                         $fatal(1,"p%0d lane%0d Gen%0d early evaluation",p,j,gen[p]);
                 end
-                localparam logic [17:0] EXPECTED=!TUNE ? {6'd0,6'd40,6'd0} :
+                // A repair at the same speed starts again at P4 even if
+                // this lane's first EQ visit finished at P5 or P6.
+                localparam int INITIAL_VISITS=COMMON==5 && !SEQUENTIAL ? 1 : COMMON-2;
+                wire repaired=EQ_CHANGE && EQ_REPAIR && gen[p]==COMMON && eq_entries[p]>INITIAL_VISITS;
+                always @(posedge clk) if (EQ_CHANGE && EQ_REPAIR && stage==1 && state[p]==EQ1 &&
+                    (preset!==4 || dut.tx_deemph[18*j+:18]!=={6'd0,6'd40,6'd0}))
+                    $fatal(1,"p%0d lane%0d Gen%0d restart preset %0d",p,j,gen[p],preset);
+                wire [17:0] expected_taps=!TUNE || repaired ? {6'd0,6'd40,6'd0} :
                     p==0 ? {6'd0,6'd35,6'd5} : {6'd0,6'd36,6'd4};
                 always @(posedge clk) if (l0[p] && gen[p]>=3 && (MANAGE!=11 || stage!=28) &&
-                    (bus.evaluations[gen[p]]!=FAILS+1 || bus.taps!==EXPECTED))
+                    (bus.evaluations[gen[p]]!=FAILS+1+int'(repaired) || bus.taps!==expected_taps))
                     $fatal(1,"p%0d lane%0d Gen%0d FOM count %0d taps %h expected %h",
-                        p,j,gen[p],bus.evaluations[gen[p]],bus.taps,EXPECTED);
+                        p,j,gen[p],bus.evaluations[gen[p]],bus.taps,expected_taps);
             end
         end
         pcie_controller #(.LANES(L),.PIPE_WIDTH(W),.MAX_GEN(p==0 ? RP_MAX : EP_MAX),.PCLK_MIN_KHZ(FLOOR),
@@ -676,12 +683,19 @@ module tb_controller #(
             if (EQ_REPAIR) begin
                 int old_count;
                 old_count=eq_entries[0];
+                if (RETRY_EQ) begin
+                    csr(12'h070,32);
+                    wait(!l0[0]); wait(&l0); @(negedge clk);
+                    if (eq_entries[0]!=old_count || eq_entries[1]!=old_count || !root_irq[0])
+                        $fatal(1,"plain Retrain changed pending EQ or repeated evaluation");
+                end
                 csr(12'h124,3); csr(12'h070,32);
                 wait(!l0[0]); wait(&l0); repeat(2) @(negedge clk);
                 csr_addr=12'h124; #1;
                 if (csr_rdata[0]!=2 || eq_entries[0]!=old_count+1 || eq_entries[1]!=eq_entries[0])
                     $fatal(1,"EQ redo count or command");
                 cfg(0,eq_reg,complete);
+                if (RETRY_EQ) $display("PASS Gen%0d x%0d: kept P5/P6 on Retrain, repeated EQ from P4",COMMON,CONNECTED);
             end else csr(eq_reg,request_bit);
             if (root_irq[0]) $fatal(1,"equalization interrupt remained");
         end

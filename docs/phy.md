@@ -287,6 +287,18 @@ RP 的 `GEN3_RX_HINTS` 按物理通道编号设置。提示与发送预设 P4 �
 
 `tb_eq_cache` 使用不同的初始值、协商结果和保留预设编码验证两类恢复。`tb_controller` 分别以 Gen5 ×1 直升和 Gen5 ×2 反接逐级升速检查首个 DLLP 的时点和方向、切回已训练速率后的数据，以及均衡阶段的次数。Gen4 ×1 还覆盖关闭自主调速后由软件触发分步切速、请求中断和自动清除。
 
+### 同速重训练和重新均衡
+
+按 Base 5.0 §4.2.3、§4.2.6.4，进入均衡时根据当前速率和此前的训练记录决定是否恢复起始预设。v0.142.0 在 Recovery.RcvrLock 确定要进入阶段 0 或 1 的同一处生成此控制信号。L0 和等待低功耗握手时共用接收到训练序列、检测到退出电气空闲及收到恢复请求的判断。
+
+[tb_controller](../sim/tb_controller.sv) 同时启用 `EQ_CHANGE`、`EQ_REPAIR` 和 `RETRY_EQ`。两端初次训练时让一条通道分别调到 P5 和 P6，改变 TS1 的预设字段和相应奇偶位，引起重新均衡请求。只写 Retrain Link 时，检查请求中断保持、各通道的最终系数保持、评估次数不变。再写 Perform Equalization 和 Retrain Link，检查两端在阶段 1 回到 P4，所有通道的评估次数各加一，命令位与中断一起清除。
+
+已验证 Gen3 ×2 的 8 位 PIPE、Gen4 ×4 的 16 位 PIPE 和 Gen5 ×8 的 32 位 PIPE。三个场景均完成双向写入和读回，并打断一次 L1 协商，检查恢复、配置读与唤醒。另用 Yosys 对比新旧训练状态机。Gen1 ×1、Gen2 ×2、Gen3 ×4、Gen4 ×8、Gen5 ×16 的 EP 和 RP 共十种配置均通过等价检查。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{G=5; N=8; W=32; EQ_CHANGE=1; EQ_REPAIR=1; RETRY_EQ=1; SEQUENTIAL=1; CHECK_HINTS=1; PM_RESTART=1; POWER=1; WRITE_COUNT=384; REVERSE=1}
+```
+
 ### 直升后逐代重新均衡
 
 Base 5.0 §4.2.3、表 4-3、表 7-56 和表 7-72 规定了软件选择均衡路径时的起始速率与控制位。使用直升时，Gen3 与 Gen4 的系数尚未训练。如需为这两档建立设置，软件应先暂停新请求并等在途事务收尾，再按以下顺序操作。

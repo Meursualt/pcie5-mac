@@ -150,6 +150,22 @@ v0.72.0 将下一帧的开头放进上一帧末拍的剩余位置，并使用 v0
 ./sim/run.ps1 controller -Parameters @{N=16; G=5; W=32; PAYLOAD=4096; WRITE_COUNT=256; REVERSE=1; WINDOW_GUARD=1; REMOTE_WAKE=1; RP_PRECODE=0; EP_PRECODE=1}
 ```
 
+### 两端最大宽度不同
+
+按 Base 5.0 §4.2.6.1.2，只有部分通道检测到对端时，需要等待 12 ms，再次检测并确认接通的通道集合。测试从 Detect 的等待状态数到发起第二次检测，包含比较后切换状态的 1 拍。使用 Gen1 实际 PCLK 计算等待时间。32 位模式的时钟下限设为 125 MHz 时，实际选 250 MHz。
+
+| 连接 | 等待的端口 | PCLK | 状态停留周期 | 后续行为 |
+| --- | --- | ---: | ---: | --- |
+| RP ×2，EP ×1 | RP | 62.5 MHz | 750001 | Gen2 ×1，双向各写入 8192 B，降至 Gen1 再升速 |
+| RP ×8，EP ×16，反接 | EP | 250 MHz | 3000001 | Gen3 ×8 启动，双向各写 32768 B，逐步升到 Gen5 ×8，再按软件请求回到 Gen1 ×8 |
+
+第二组还核对通道提示、交错极性、两个带宽事件的本地 MSI 及休眠唤醒。RP 在第 3,027,208 拍进入 Gen5 的 L0，在第 3,028,512 拍回到 Gen1 的 L0。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{RP_LANES=2; EP_LANES=1; G=2; W=32; RP_INVERT=1; EP_INVERT=1; POWER=0; MANAGE=3; WRITE_COUNT=64; TRACE=1}
+./sim/run.ps1 controller -Parameters @{RP_LANES=8; EP_LANES=16; G=5; W=32; BOOT_SPEED=3; MANAGE=6; REVERSE=1; FLOOR=125000; RP_INVERT=90; EP_INVERT=42240; RP_PRECODE=0; EP_PRECODE=1; CHECK_HINTS=1; POWER=1; WRITE_COUNT=256; TRACE=1}
+```
+
 ### 带宽设置与通知
 
 RP 通过偏移 090h 的 Target Link Speed 指定代际上限。Polling 与初始通道编号交换通告全部硬件能力。从 Configuration.Complete 起锁存速率限制，在同一次 Recovery 的连续训练序列中保持速率掩码。偏移 070h 的第 5 位写 1 可要求重训练，第 27 位反映待开始或正在执行的训练。

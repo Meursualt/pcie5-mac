@@ -20,7 +20,10 @@ module tb_controller #(
     localparam int BAD_LANE=CONNECTED>=4 ? 2 : CONNECTED-1;
     localparam logic [47:0] HINTS=48'o0123456012345601;
     localparam logic [PINS-1:0] ATTACHED={PINS{1'b1}}>>(PINS-CONNECTED);
-    localparam int SCALE=(32/W)*((F1>FLOOR ? F1 : FLOOR)/62500);
+    // Gen1 32-bit PIPE skips 125 MHz. Size Detect timers using the
+    // selected clock, including that discontinuity in Table 3-1.
+    localparam int MIN1=(F1>0 ? F1 : FLOOR)/62500;
+    localparam int SCALE=W==32 && MIN1==2 ? 4 : MIN1>32/W ? MIN1 : 32/W;
     localparam logic [63:0] BASE=64'h1_90000000;
     bit clk, rst_n, wake, turn_off, csr_write, irq, restore_link;
     bit stopped, beacon;
@@ -242,8 +245,16 @@ module tb_controller #(
             .root_msi_write,.root_msi_address,.root_msi_data,
             .turn_off_ack(ack[p]),.bdf(bdf[p]),.bar0(bar0[p]),.errors(errors[p]));
         bit peer_idle;
-        int sent_idle;
+        int sent_idle, detect_wait;
         always @(posedge clk) begin
+            if (state[p]==DET_WAIT) detect_wait++;
+            else if (detect_wait!=0) begin
+                if (state[p]!=DET_REPEAT || (1<<pclk_rate)!=SCALE || detect_wait!=750000*SCALE+1)
+                    $fatal(1,"p%0d repeat Detect after %0d clocks at PCLK code %0d",p,detect_wait,pclk_rate);
+                $display("PASS p%0d partial Detect: 12 ms at %0d kHz, %0d clocks until repeat",
+                         p,62500<<pclk_rate,detect_wait);
+                detect_wait=0;
+            end
             if (l0[p]) begin peer_idle<=dut.got_eios; sent_idle<=0; end
             else if (dut.got_eios) peer_idle<=1;
             if (state[p]==PM_EIOS && dut.phy.finished && dut.phy.sent==OS_EIOS)

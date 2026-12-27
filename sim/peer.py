@@ -56,9 +56,11 @@ class ShutdownMessage(Tlp):
 
 
 class Link:
-    def __init__(self, process, gen, payload):
+    def __init__(self, process, gen, payload, dlf):
         self.payload = payload
-        self.pd_scale = 4 if payload == 4096 else 1
+        self.dlf = dlf
+        self.scale_code = int(dlf == "scaled")
+        self.pd_scale = 4 if self.scale_code and payload == 4096 else 1
         self.proc = process
         self.legacy = gen < 3
         self.offset = 0
@@ -71,7 +73,10 @@ class Link:
         self.results = deque()
         self.flags = 0
         self.timeouts, self.waiting_timeout = 0, False
-        self.limits = {D.UPDATE_FC_P: (8, 8*payload//16), D.UPDATE_FC_NP: (8, 8)}
+        initial_pd = 8*payload//16
+        if not self.scale_code:
+            initial_pd = min(2047, initial_pd)
+        self.limits = {D.UPDATE_FC_P: (8, initial_pd), D.UPDATE_FC_NP: (8, 8)}
         self.expected = self.limits.copy()
         self.grant = {D.UPDATE_FC_P: (1, payload//16), D.UPDATE_FC_NP: (1, 1)}
 
@@ -164,12 +169,18 @@ class Link:
 
     def credit_limit(self, d, posted):
         scale = self.pd_scale if posted else 1
-        assert (d.vc, d.hdr_scale, d.data_scale) == (0, 1, 2 if scale == 4 else 1), d
+        assert (d.vc, d.hdr_scale, d.data_scale) == (0, self.scale_code, 2 if scale == 4 else self.scale_code), d
         return d.hdr_fc, d.data_fc*scale
 
-    def initialize(self, initiate=False):
+    def advertise(self, kind, pair, command=0):
+        d = Dllp()
+        d.type, d.hdr_scale, d.data_scale = kind, self.scale_code, self.scale_code
+        d.hdr_fc, d.data_fc = pair
+        self.control(d, command)
+
+    def exchange_features(self, initiate):
         feature = Dllp()
-        feature.type, feature.feature_support = D.DATA_LINK_FEATURE, 1
+        feature.type, feature.feature_support = D.DATA_LINK_FEATURE, self.scale_code
         if initiate:
             self.control(feature)
         self.until(lambda: self.dllps)
@@ -180,14 +191,14 @@ class Link:
         self.until(lambda: any(d.feature_ack for d in self.dllps))
         feature.feature_ack = True
         self.control(feature)
+
+    def initialize(self, initiate=False):
+        if self.dlf != "skip":
+            self.exchange_features(initiate)
         for kinds in ((D.INIT_FC1_P, D.INIT_FC1_NP, D.INIT_FC1_CPL),
                       (D.INIT_FC2_P, D.INIT_FC2_NP, D.INIT_FC2_CPL)):
             for index, kind in enumerate(kinds):
-                d = Dllp()
-                d.type = kind
-                d.hdr_scale = d.data_scale = 1
-                d.hdr_fc, d.data_fc = (*self.grant.values(), (0, 0))[index]
-                self.control(d)
+                self.advertise(kind, (*self.grant.values(), (0, 0))[index])
             self.until(lambda: any(d.type == kinds[-1] for d in self.dllps))
             for kind, expected in zip(kinds, (*self.limits.values(), (0, 0))):
                 d = next(d for d in self.dllps if d.type == kind)
@@ -232,12 +243,10 @@ class Link:
 
     def release(self, packet, held=0):
         # Recycle a single header, including any associated data credits.
-        d = Dllp()
-        d.type = D.UPDATE_FC_P if packet.is_posted() else D.UPDATE_FC_NP
-        d.hdr_scale = d.data_scale = 1
-        h, data = self.grant[d.type]
-        d.hdr_fc, d.data_fc = self.grant[d.type] = h+1, data+packet.get_data_credits()
-        self.control(d, held)
+        pool = D.UPDATE_FC_P if packet.is_posted() else D.UPDATE_FC_NP
+        h, data = self.grant[pool]
+        self.grant[pool] = h+1, data+packet.get_data_credits()
+        self.advertise(pool, self.grant[pool], held)
 
     def cfg(self, offset, value=None, first=False, target=EP, hold=0):
         req = Tlp()
@@ -313,8 +322,8 @@ class PipeLink(Link):
     IDLE = 1 << 160
     BURST = 96
 
-    def __init__(self, proc, gen, payload):
-        super().__init__(proc, gen, payload)
+    def __init__(self, proc, gen, payload, dlf):
+        super().__init__(proc, gen, payload, dlf)
         self.target, self.goal, self.speed = gen, gen, 1
         self.tx, self.rx = Gen1Codec(), Gen1Codec()
         self.partial_ts = bytearray()
@@ -868,10 +877,8 @@ class PipeLink(Link):
                 self.tlps.clear()
             self.control(Dllp.create_ack(self.dut_seq-1))
             h, d = self.grant[pool]
-            update = Dllp()
-            update.type, update.hdr_scale, update.data_scale = pool, 1, 1
-            update.hdr_fc, update.data_fc = self.grant[pool] = ((h+count) % 256, (d+count) % 4096)
-            self.control(update)
+            self.grant[pool] = (h+count) % 256, (d+count) % 4096
+            self.advertise(pool, self.grant[pool])
             total += count
             if crossing:
                 # A duplicate 4095 only repeats ACK 1. Then exhaust all
@@ -1406,11 +1413,8 @@ class PipeLink(Link):
             elif self.time-refresh >= 6000:
                 # Advertise the unchanged finite windows during a long wait.
                 refresh = self.time
-                for kind, (headers, data) in self.grant.items():
-                    f = Dllp()
-                    f.type, f.hdr_scale, f.data_scale = kind, 1, 1
-                    f.hdr_fc, f.data_fc = headers, data
-                    self.control(f)
+                for kind, pair in self.grant.items():
+                    self.advertise(kind, pair)
             else:
                 self.tick()
         self.waiting_timeout = False
@@ -1436,16 +1440,17 @@ class PipeLink(Link):
         write.set_addr_be_data(base, image)
         self.request(write)
         self.until(lambda: self.limits == self.expected)
-        assert self.writes == 1 and self.limits[D.UPDATE_FC_P] == (9, 2304)
-        # Each two-byte write crosses a DW boundary but consumes one PD
-        # credit. The advertised limit can move only on the fourth return.
+        pd = 2304 if self.scale_code else 2303
+        assert self.writes == 1 and self.limits[D.UPDATE_FC_P] == (9, pd)
+        # Each two-byte write crosses a DW boundary and costs one PD.
+        # The returned limit advances in whole quanta of one or four.
         for i in range(4):
             address = 1024*i+3
             image[address:address+2] = bytes((0x60+i, 0xee-i))
             write.set_addr_be_data(base+address, image[address:address+2])
             self.request(write)
             self.until(lambda: self.limits[D.UPDATE_FC_P][0] == 10+i)
-            assert self.limits[D.UPDATE_FC_P][1] == (2308 if i == 3 else 2304)
+            assert self.limits[D.UPDATE_FC_P][1] == pd+(i+1)//self.pd_scale*self.pd_scale
         assert self.writes == 5 and self.limits == self.expected
 
         def completion(size):
@@ -2210,6 +2215,8 @@ if __name__ == "__main__":
     parser.add_argument("--vary-precode", action="store_true", help="Change Gen5 EQ TS2 precode requests")
     parser.add_argument("--precode", choices=("off", "tx", "rx", "both"),
                         help="Gen5 precoding, specified from the DUT's viewpoint (default both)")
+    parser.add_argument("--dlf", choices=("scaled", "plain", "skip"), default="scaled",
+                        help="Advertise Scaled FC, exchange no features, or start directly with InitFC1")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--retimers", action="store_true", help="Qualify Retimer presence at the Endpoint")
     modes.add_argument("--reads", action="store_true", help="32 outstanding reads with stalled response delivery")
@@ -2290,7 +2297,7 @@ if __name__ == "__main__":
         watchdog.start()
         try:
             partner = Link if not pipe else PipeLink if gen < 3 else BlockLink
-            link = partner(proc, gen, payload)
+            link = partner(proc, gen, payload, args.dlf)
             if pipe:
                 link.dynamic, link.reverse, link.retimers = args.dynamic, args.reverse, args.retimers
                 link.vary_precode, link.reject = args.vary_precode, args.reject
@@ -2311,6 +2318,14 @@ if __name__ == "__main__":
                 link.cross_skip()
             if pipe and gen == 2:
                 link.speed_change()
+            if args.dlf != "scaled":
+                if root:
+                    link.tick(command(0, 0x108))
+                    status = int(link.csr, 16)
+                else:
+                    status = link.cfg(0x108)
+                assert status == (0 if args.dlf == "skip" else 1 << 31), hex(status)
+                print(f"DLF {args.dlf}: remote status {status:08x}, unscaled P/NP {list(link.limits.values())}")
             if args.timing == "overlap":
                 link.overlap()
             elif args.margin:

@@ -87,6 +87,33 @@ v0.154.0 的 ×8 场景选用每通道 16 位，最低 PCLK 500 MHz。Gen5 的 P
 
 在 PIPE 的 RP 基本场景中，参考端暂停应用对读与 I/O 的接收，依次发送字节使能全零的 I/O 读、I/O 写和内存读，检查完成状态、长度、地址、Byte Count、Tag 和数据。仅由控制器完成握手，接收应用始终保持暂停。
 
+## 与普通流控对端互通
+
+`--dlf` 选择参考端启动时发送的内容。依据为 Base 5.0 §3.3、§3.4.2 与 §7.7.4。两种普通流控模式都检查每个 InitFC 和 UpdateFC 的缩放字段为 00b。EP 用线上配置读、RP 用本地寄存器读检查偏移 108h，区分收到零特性与完全跳过交换的情况。
+
+| 对端模式 | 参考端启动动作 | 受测端远端特性状态 | 4 KiB 最大载荷下首次通告的 PD |
+| --- | --- | --- | ---: |
+| `scaled`，默认 | 协商缩放 | 双方支持缩放，按各自缓存选倍率 | 2,048，编码 512 × 4 |
+| `plain` | 交换特性，支持位全零 | 80000000h | 2,047 |
+| `skip` | 直接发送 InitFC1 | 00000000h | 2,047 |
+
+Gen1 ×1 EP 跳过交换，Gen5 ×2 RP 协商零特性。两者完成 4 KiB 写后，累计 PD 均从 2,047 上升到 2,303。再做四笔跨 DW 的两字节写，每次加一，最终为 2,307。两轮[长完成包中途确认](#在长完成包中途确认上一包)的重发间隔在 Gen1 上均为 27,001 个符号时间，在 Gen5 上均为 27,427 个符号时间。
+
+普通流控还覆盖下列不同场景。表中的确认用时从最早未确认的包尾量到累计 ACK 首符号。
+
+| 受测端 | 对端模式 | 检查结果 |
+| --- | --- | --- |
+| Gen1 ×16 EP 反接、反相 | `plain` | 每向 96 笔写，最长确认用时 24 / 48 个符号，单份额度下交替发出 DMA 与 MSI 各 16 笔 |
+| Gen2 ×2 EP 反接、反相 | `plain` | L1 返回后第 0 和 4 个符号时间发出两类更新，随后经 L2 发出 Beacon |
+| Gen4 ×8 EP 反接、反相 | `skip` | TC0 至 TC7 整页读、并发写和两份完成包重放 |
+| Gen5 ×16 RP 反相 | `skip` | 每向 96 笔写，最长确认用时 45 / 144 个符号，37 次 UpdateFC-P |
+
+```sh
+python sim/peer.py --pipe --gen 1 --lanes 1 --invert --timing overlap --dlf skip
+python sim/peer.py --pipe --gen 5 --lanes 2 --root-port --direct full --dynamic --precode rx --timing overlap --dlf plain
+python sim/peer.py --pipe --gen 5 --lanes 16 --root-port --precode tx --traffic --dlf skip --invert
+```
+
 ## 从 PIPE 开始独立建链
 
 默认场景从已解扰的 ×1 数据流开始。加上 `--pipe` 后，Python 改为连接整个 `pcie_controller` 的 Gen1 ×1、32 位 Original PIPE 信号。测试 PHY 对接收端检测和电源命令返回 PhyStatus。参考端以自身发出的 TS1、TS2 和收到的有序集决定训练进度。PHY 通过 K 标志区分控制字符。独立加扰器使用附录 C.1 的初值和 §4.2.1.3 的输出递推关系。

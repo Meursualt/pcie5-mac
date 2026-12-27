@@ -4,6 +4,7 @@
 
 | 版本 | 已交付功能 | 对应的模块功能测试或说明 |
 | --- | --- | --- |
+| v0.97.0 | 将训练字的直流平衡计数移出发送数据路径，按符号核对三种位宽的饱和和修正阈值 | [tb_codec_words](sim/tb_codec_words.sv)、[形式验证](formal/balance.sv)、[物理层](docs/phy.md) |
 | v0.96.0 | 修复 L1 期间数据奇偶值提前清零，核对唤醒后的 Control SKP 和 Recovery.Speed 的初始化 | [tb_codec](sim/tb_codec.sv)、[独立对端](docs/peer.md)、[物理层](docs/phy.md) |
 | v0.95.0 | 同一个 IDL 或 EDB 中记录全部出错通道，核对反接后的配置读回、逐位清除和独立的奇偶校验记录 | [tb_token_edges](sim/tb_token_edges.sv)、[tb_controller](sim/tb_controller.sv) |
 | v0.94.0 | 提前计算各位置的定界条件，优化包头定位，检查密集收包与首错前的交付顺序 | [tb_framer_cut](sim/tb_framer_cut.sv)、[数据链路层](docs/data-link.md) |

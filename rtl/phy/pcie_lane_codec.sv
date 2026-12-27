@@ -23,7 +23,6 @@ module pcie_lane_codec #(
     logic [4:0] pos, pos_d;
     logic [22:0] lfsr_d;
     logic prev, prev_d, parity_d, check_parity, check_d, after_data;
-    logic signed [10:0] balance;
     logic [1:0] correct;
     logic reduce_ones;
     wire legacy = gen < 3;
@@ -158,28 +157,36 @@ module pcie_lane_codec #(
         else if (clear_parity) parity<=0;
         else if (step && !idle) parity<=parity_d;
 
-    wire signed [10:0] counted=update_balance(balance,data_out);
+    // Count an accepted TS word from a register, off the stream data
+    // path. The word ending at symbol 11 determines the correction.
+    logic [PIPE_WIDTH-1:0] training_word;
+    logic signed [10:0] before_word;
+    logic measured;
+    wire signed [10:0] balance=measured ? update_balance(before_word,training_word) : 11'sd0;
+    wire [2:0] adjust={balance>0,balance>15 || balance< -15,balance>31 || balance< -31};
+    if (PIPE_WIDTH==32) begin
+        // Symbols 12..15 are sent together on the very next beat.
+        assign {reduce_ones,correct}=adjust;
+    end else begin
+        always_ff @(posedge clk) if (step && pos==12) {reduce_ones,correct}<=adjust;
+    end
+    always_ff @(posedge clk) if (step && !RX && !legacy && kind_d==TRAIN) begin
+        training_word<=data_out;
+        before_word<=balance;
+    end
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             kind<=OTHER; pos<=0; lfsr<=23'hffff; prev<=1;
-            check_parity<=0; after_data<=0; balance<=0; correct<=0; reduce_ones<=0;
+            check_parity<=0; after_data<=0; measured<=0;
         end else if (idle) begin
             kind<=OTHER; pos<=0; lfsr<=legacy ? 23'hffff : seed(seed_index);
-            check_parity<=0; after_data<=0; balance<=0;
+            check_parity<=0; after_data<=0; measured<=0;
         end else if (step) begin
             if (start_block) after_data<=kind==DATA;
             kind<=kind_d; pos<=pos_d; lfsr<=lfsr_d; prev<=prev_d;
             check_parity<=check_d;
-            if (!legacy && start_block && kind==DATA && kind_d==EXIT_IDLE) balance<=0;
-            else if (!RX && !legacy && kind_d==TRAIN) begin
-                balance<=counted;
-                // Symbol 11 ends a word at all supported widths.
-                if (pos_d==12) begin
-                    reduce_ones<=counted>0;
-                    correct[0]<=counted>31 || counted< -31;
-                    correct[1]<=counted>15 || counted< -15;
-                end
-            end
+            if (!legacy && start_block && kind==DATA && kind_d==EXIT_IDLE) measured<=0;
+            else if (!RX && !legacy && kind_d==TRAIN) measured<=1;
         end
     end
 endmodule

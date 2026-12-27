@@ -30,7 +30,7 @@ module codec_words #(parameter int W=32) (output bit done);
     endtask
 
     task automatic stream(input bit [127:0] src, input bit [15:0] keys, apply_mask,
-                          input bit [1:0] hdr, input bit is_ts=0, input int drive=0);
+                          input bit [1:0] hdr, input bit is_ts=0, input int forced_ones=-1);
         bit prev, v, scrambled;
         bit [W-1:0] expected, check_mask;
         bit [7:0] sym;
@@ -61,8 +61,8 @@ module codec_words #(parameter int W=32) (output bit done);
                 for (int j=0;j<8;j++) begin
                     // Synthetic TS bodies force the encoded bits in either
                     // direction, independently of the lane's current seed.
-                    if (drive!=0 && at>0 && at<14) begin
-                        sym[j]=(drive>0) ^ q[22] ^ (gen==5 && precode && prev);
+                    if (forced_ones>=0 && at>0 && at<14) begin
+                        sym[j]=(8*(at-1)+j<forced_ones) ^ q[22] ^ (gen==5 && precode && prev);
                         data_in[8*i+j]=sym[j];
                     end
                     scrambled=sym[j] ^ (apply_mask[at] && (gen<3 ? q[15] : q[22]));
@@ -126,8 +126,16 @@ module codec_words #(parameter int W=32) (output bit done);
                 end
                 if (lane==0) begin
                     payload={{15{TS2_ID}},TS2};
-                    repeat(8) stream(payload,0,16'hfffe,HDR_OS,1,1);
-                    repeat(14) stream(payload,0,16'hfffe,HDR_OS,1,-1);
+                    // Reach both sides of the 15 and 31 correction thresholds
+                    // at symbol 11, before computing symbols 14 and 15.
+                    for (int sign=-1;sign<=1;sign+=2) begin
+                        for (int n=14;n<=32;n+=2) if (n<=16 || n>=30) begin
+                            launch(lane,p);
+                            stream(payload,0,16'hfffe,HDR_OS,1,44+sign*n/2);
+                        end
+                    end
+                    repeat(8) stream(payload,0,16'hfffe,HDR_OS,1,104);
+                    repeat(14) stream(payload,0,16'hfffe,HDR_OS,1,0);
                     // EIEOS after a TS preserves running balance.
                     stream(exit_pattern(gen),0,0,HDR_OS);
                 end

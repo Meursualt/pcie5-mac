@@ -4,6 +4,7 @@
 
 | 版本 | 已交付功能 | 对应的模块功能测试或说明 |
 | --- | --- | --- |
+| v0.73.0 | 整拍预编码和训练序列直流平衡，按活动通道汇总训练事件、速率与均衡请求 | [tb_codec_words](sim/tb_codec_words.sv)、[tb_controller](sim/tb_controller.sv) |
 | v0.72.0 | 发送端同拍衔接前后两帧，检查 EDS 和恢复，测量每向 1 MiB 的 Gen5 ×16 写入 | [tx_stream](sim/tb_tx_stream.sv)、[controller](sim/tb_controller.sv)、[独立对端](docs/peer.md)、[吞吐](docs/integration.md) |
 | v0.71.0 | 合并忙时累计确认和额度更新，保障持续接收期间 PM 请求的发送机会及空闲上限 | [dl_priority](sim/tb_dl_priority.sv)、[数据链路层](docs/data-link.md) |
 | v0.70.0 | 双端连续写入计时，覆盖 Gen5 ×1 至 ×16 和三种包长，独立 PIPE 对端核对双向写入时的累计确认 | [controller](sim/tb_controller.sv)、[peer.py](sim/peer.py)、[周期与吞吐](docs/integration.md)、[确认时限](docs/peer.md) |

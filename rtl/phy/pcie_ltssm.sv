@@ -133,10 +133,10 @@ module pcie_ltssm #(
         logic [79:0] t;
         logic [3:0] n, os, tail;
         logic addr, both_pad, agree, ts1, change, all_eight;
-        got_eios=0; got_train=0; got_ts2=0; got_exit=0; got_skip=0; peer_disable=0; peer_reset=0;
-        lock_speed=0; lock_width=0; extend_training=0;
-        retimer_flags=0; peer_eq_request=0;
-        saw_idle=0; reset_pair=0; peer_config=0; shared_rates=rate_mask(MAX_GEN[2:0]);
+        logic [LANES-1:0] eios, training, received_ts2, eieos, skip, idle;
+        logic [LANES-1:0] extend, speed, width_ok, disable_link, reset_link, hot_pair, configure;
+        logic [LANES-1:0] one_retimer, two_retimers, eq3, eq4, eq5, supported[0:4];
+        logic [LANES-1:0] observed, negotiated, request_eq;
         for (int i=0;i<LANES;i++) begin
             t=last_ts[80*i+:80]; n=run[4*i+:4]; os=os_kind[4*i+:4]; tail=os_tail[4*i+:4];
             ts1=!ts2[i]; change=t[39]; both_pad=link_pad[i] && lane_pad[i];
@@ -176,36 +176,52 @@ module pcie_ltssm #(
             loop_ts[i]=active[i] && ts1 && n>=2;
             loop_request[i]=loop_ts[i] && t[42];
             loop_enhanced[i]=MAX_GEN==5 && loop_request[i] && t[47:46]==1 && t[37];
-            if (active[i]) begin
-                if (new_ts1[i] && ts1 && n>=2 && t[50]) extend_training=1;
-                if (agree && n!=0) begin
-                    if (all_eight && change && (gen>1 || (high_rate && |t[37:34]))) lock_speed=1;
-                    if ((!speed_change && !change) || (gen==1 && (!high_rate || t[37:34]==0))) lock_width=1;
-                end
-                if (complete[i] && gen==1) retimer_flags=retimer_flags | t[45:44];
-                if (ROOT_PORT && complete[i] && gen>=3 && t[55]) begin
-                    case (t[53:52])
-                        0: peer_eq_request[0]=1;
-                        2: if (MAX_GEN>=4) peer_eq_request[1]=1;
-                        1: if (MAX_GEN>=5) peer_eq_request[2]=1;
-                        default: ;
-                    endcase
-                end
-                if (ts1 && n>=2 && t[41]) peer_disable=1;
-                if (ts1 && n>=2 && t[40]) peer_reset=1;
-                if (ts1 && n>=2 && t[40] && agree) reset_pair=1;
-                if (ts1 && (state==RC_CONFIG ?
-                    (all_eight && !agree && (!change || (gen==1 && (!high_rate || t[37:34]==0)))) :
-                    (n>=2 && lane_pad[i]))) peer_config=1;
-                if (idles[4*i+:4]!=0) saw_idle=1;
-                if (os_valid[i] && (os==OS_EIOS || tail==OS_EIOS)) got_eios=1;
-                if (os_valid[i] && (os==OS_TS1 || os==OS_TS2)) got_train=1;
-                if (os_valid[i] && os==OS_TS2 && !inverted[i]) got_ts2=1;
-                if (os_valid[i] && os==OS_EIEOS) got_exit=1;
-                if (os_valid[i] && (os==OS_SKP || os==OS_CTL || tail==OS_SKP)) got_skip=1;
-                shared_rates=shared_rates & t[37:33];
-            end
+            extend[i]=new_ts1[i] && loop_ts[i] && t[50];
+            speed[i]=agree && all_eight && change && (gen>1 || (high_rate && |t[37:34]));
+            width_ok[i]=agree && n!=0 && ((!speed_change && !change) ||
+                        (gen==1 && (!high_rate || t[37:34]==0)));
+            one_retimer[i]=t[44];
+            two_retimers[i]=t[45];
+            request_eq[i]=active[i] && complete[i] && t[55];
+            eq3[i]=t[53:52]==0;
+            eq4[i]=t[53:52]==2;
+            eq5[i]=t[53:52]==1;
+            disable_link[i]=loop_ts[i] && t[41];
+            reset_link[i]=loop_ts[i] && t[40];
+            hot_pair[i]=reset_link[i] && agree;
+            configure[i]=ts1 && (state==RC_CONFIG ?
+                (all_eight && !agree && (!change || (gen==1 && (!high_rate || t[37:34]==0)))) :
+                (n>=2 && lane_pad[i]));
+            idle[i]=idles[4*i+:4]!=0;
+            eios[i]=os==OS_EIOS || tail==OS_EIOS;
+            training[i]=os==OS_TS1 || os==OS_TS2;
+            received_ts2[i]=os==OS_TS2 && !inverted[i];
+            eieos[i]=os==OS_EIEOS;
+            skip[i]=os==OS_SKP || os==OS_CTL || tail==OS_SKP;
+            for (int j=0;j<5;j++) supported[j][i]=t[33+j];
         end
+        // Reduce independent lane events together. A lane that did not
+        // participate in training must not affect the negotiated link.
+        observed=active & os_valid;
+        negotiated=active & complete;
+        extend_training=|extend;
+        lock_speed=|(active & speed);
+        lock_width=|(active & width_ok);
+        retimer_flags=gen==1 ? {|(negotiated & two_retimers),|(negotiated & one_retimer)} : 0;
+        peer_eq_request[0]=ROOT_PORT && gen>=3 && |(request_eq & eq3);
+        peer_eq_request[1]=ROOT_PORT && MAX_GEN>=4 && gen>=3 && |(request_eq & eq4);
+        peer_eq_request[2]=ROOT_PORT && MAX_GEN>=5 && gen>=3 && |(request_eq & eq5);
+        peer_disable=|disable_link;
+        peer_reset=|reset_link;
+        reset_pair=|hot_pair;
+        peer_config=|(active & configure);
+        saw_idle=|(active & idle);
+        got_eios=|(observed & eios);
+        got_train=|(observed & training);
+        got_ts2=|(observed & received_ts2);
+        got_exit=|(observed & eieos);
+        got_skip=|(observed & skip);
+        for (int j=0;j<5;j++) shared_rates[j]=j<MAX_GEN && &(~active | supported[j]);
     end
 
     wire [LANES-1:0] group=widest(state==CFG_LANE_ACCEPT ?

@@ -12,8 +12,8 @@ module codec_words #(parameter int W=32) (output bit done);
     wire [22:0] tx_state, rx_state;
     wire tx_par, rx_par;
     bit [22:0] q;
-    bit parity;
-    int balance, beats, singles, doubles;
+    bit parity, after_data;
+    int balance, beats, singles, doubles, high_hits, low_hits;
     pcie_lane_codec #(.PIPE_WIDTH(W)) tx(.*, .data_out(encoded),.lfsr(tx_state),
         .parity(tx_par),.parity_error(),.retimer_error());
     pcie_lane_codec #(.PIPE_WIDTH(W),.RX(1)) rx(.*, .data_in(encoded),.data_out(decoded),
@@ -25,16 +25,19 @@ module codec_words #(parameter int W=32) (output bit done);
     task automatic launch(input int lane, input bit coding);
         seed_index=lane; precode=coding; idle=1; step=0;
         q=gen<3 ? 23'hffff : seed(seed_index);
-        balance=0; parity=0; tick(); idle=0;
+        balance=0; parity=0; after_data=0; tick(); idle=0;
     endtask
 
     task automatic stream(input bit [127:0] src, input bit [15:0] keys, apply_mask,
-                          input bit [1:0] hdr, input bit is_ts=0);
+                          input bit [1:0] hdr, input bit is_ts=0, input int drive=0);
         bit prev, v, scrambled;
         bit [W-1:0] expected, check_mask;
         bit [7:0] sym;
         int at, d, limit;
         prev=1;
+        if (hdr==HDR_OS && src[7:0]==EIEOS && after_data) balance=0;
+        if (hdr==HDR_OS && src[7:0]==SDS) parity=0;
+        after_data=hdr==HDR_DATA;
         for (int pos=0;pos<16;pos+=B) begin
             if (beats%5==1) begin
                 step=0; data_in='1; tick();
@@ -55,6 +58,12 @@ module codec_words #(parameter int W=32) (output bit done);
                 end
                 d=0;
                 for (int j=0;j<8;j++) begin
+                    // Synthetic TS bodies force the encoded bits in either
+                    // direction, independently of the lane's current seed.
+                    if (drive!=0 && at>0 && at<14) begin
+                        sym[j]=(drive>0) ^ q[22] ^ (gen==5 && precode && prev);
+                        data_in[8*i+j]=sym[j];
+                    end
                     scrambled=sym[j] ^ (apply_mask[at] && (gen<3 ? q[15] : q[22]));
                     if (gen>=3 && hdr==HDR_DATA) parity^=scrambled;
                     v=scrambled;
@@ -66,10 +75,11 @@ module codec_words #(parameter int W=32) (output bit done);
                         q={7'b0,q[14:0],1'b0} ^ (q[15] ? 23'h39 : 0);
                 end
                 if (gen<3 && keys[at] && sym==COM) q=23'hffff;
+                if (gen>=3 && hdr==HDR_OS && src[7:0]==EIEOS && at==15) q=seed(seed_index);
                 if (is_ts) begin
                     balance+=d;
-                    if (balance>511) balance=511;
-                    if (balance< -511) balance=-511;
+                    if (balance>511) begin balance=511; high_hits++; end
+                    if (balance< -511) begin balance=-511; low_hits++; end
                     if (at==11) limit=balance;
                 end
             end
@@ -78,6 +88,8 @@ module codec_words #(parameter int W=32) (output bit done);
                 $fatal(1,"W%0d G%0d lane%0d beat %d TX %h/%h RX %h/%h",
                        W,gen,seed_index,beats,encoded,expected,decoded,data_in);
             tick(); beats++;
+            if (gen>=3 && tx.balance!==11'(balance))
+                $fatal(1,"W%0d G%0d beat %0d balance %0d/%0d",W,gen,beats,tx.balance,balance);
             if (tx_state!==q || rx_state!==q || tx_par!==parity || rx_par!==parity)
                 $fatal(1,"W%0d G%0d beat %d LFSR %h/%h parity %b/%b",W,gen,beats,tx_state,q,tx_par,parity);
         end
@@ -89,6 +101,8 @@ module codec_words #(parameter int W=32) (output bit done);
         tick(); rst_n=1;
         for (int g=1;g<=2;g++) begin
             gen=g; launch(0,0);
+            stream({{10{TS1_ID}},8'h00,8'h3e,8'h20,PAD,PAD,COM},7,0,0);
+            stream(128'hffeeddcc_bbaa9988_77665544_33221100,0,'1,0);
             for (int off=0;off<8;off++) for (int n=1;n<=5;n++) begin
                 payload=128'hffeeddccbbaa99887766554433221100;
                 keys=0; keys[off]=1; payload[8*off+:8]=COM;
@@ -109,15 +123,25 @@ module codec_words #(parameter int W=32) (output bit done);
                     payload={{10{TS1_ID}},8'h00,8'h3e,8'h20,8'(lane),8'(n),TS1};
                     stream(payload,0,16'hfffe,HDR_OS,1);
                 end
+                if (lane==0) begin
+                    payload={{15{TS2_ID}},TS2};
+                    repeat(8) stream(payload,0,16'hfffe,HDR_OS,1,1);
+                    repeat(14) stream(payload,0,16'hfffe,HDR_OS,1,-1);
+                    // EIEOS after a TS preserves running balance.
+                    stream(exit_pattern(gen),0,0,HDR_OS);
+                end
+                stream(sds_pattern(gen),0,0,HDR_OS);
                 for (int n=0;n<16;n++) begin
                     for (int b=0;b<16;b++) payload[8*b+:8]=8'(n*19+lane*31+b*11);
                     stream(payload,0,'1,HDR_DATA);
                 end
+                stream(exit_pattern(gen),0,0,HDR_OS);
             end
         end
+        if (!high_hits || !low_hits) $fatal(1,"missing DC saturation");
         if (!singles || !doubles) $fatal(1,"no training balance corrections");
-        $display("PASS W%0d: %0d words, all lane seeds, %0d single and %0d paired DC corrections",
-                 W,beats,singles,doubles);
+        $display("PASS W%0d: %0d words, all lane seeds, %0d single and %0d paired DC corrections, %0d/%0d saturations",
+                 W,beats,singles,doubles,high_hits,low_hits);
         done=1;
     end
 endmodule

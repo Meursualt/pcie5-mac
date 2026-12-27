@@ -23,9 +23,9 @@ module pcie_lane_codec #(
     logic [4:0] pos, pos_d;
     logic [22:0] lfsr_d;
     logic prev, prev_d, parity_d, check_parity, check_d, after_data;
-    logic signed [10:0] balance, balance_d;
-    logic [1:0] correct, correct_d;
-    logic reduce_ones, reduce_d;
+    logic signed [10:0] balance;
+    logic [1:0] correct;
+    logic reduce_ones;
     wire legacy = gen < 3;
 
     // Gen3+ either advances a whole PIPE word or holds the state.
@@ -55,98 +55,103 @@ module pcie_lane_codec #(
         return {q[7:0],8'b0} ^ hi ^ (hi<<3) ^ (hi<<4) ^ (hi<<5);
     endfunction
 
+    // The balance saturates after each symbol. At most 32 bits change
+    // in one beat, so only one rail can be reached. Clamp once using
+    // the extreme prefix, retaining later movement away from that rail.
+    function automatic logic signed [10:0] update_balance(
+        input logic signed [10:0] level, input logic [PIPE_WIDTH-1:0] encoded);
+        logic signed [10:0] sum, peak, low;
+        sum=0; peak=0; low=0;
+        for (int i=0;i<B;i++) begin
+            sum=sum+11'(2*$countones(encoded[8*i+:8])-8);
+            if (sum>peak) peak=sum;
+            if (sum<low) low=sum;
+        end
+        if (level+peak>511) return 11'sd511+sum-peak;
+        if (level+low< -511) return -11'sd511+sum-low;
+        return level+sum;
+    endfunction
+
     always @* begin : transform
-        logic [7:0] sym, out_byte, mask, scrambled;
-        logic use_mask, k, reset_seed;
+        logic [7:0] sym, mask;
+        logic [PIPE_WIDTH-1:0] symbols, apply_mask, scrambled, prefix;
+        logic k, use_mask;
+        k=0; mask=0; use_mask=0; apply_mask=0;
+        symbols=data_in; scrambled=0; prefix=0; data_out=0;
         kind_d=kind; pos_d=pos; lfsr_d=lfsr; prev_d=prev;
         parity_d=parity; check_d=check_parity; parity_error=0; retimer_error=0;
-        balance_d=balance; correct_d=correct; reduce_d=reduce_ones;
-        if (!legacy && start_block) begin
-            pos_d=0;
-            prev_d=1;
-            if (header==HDR_DATA) kind_d=DATA;
-            else if (data_in[7:0]==TS1 || data_in[7:0]==TS2) kind_d=TRAIN;
-            else if (data_in[7:0]==skp_id(gen)) kind_d=SKIPS;
-            else if (data_in[7:0]==EIEOS) begin
-                if (kind==DATA) balance_d=0;
-                kind_d=EXIT_IDLE;
-            end else begin
-                if (data_in[7:0]==SDS) parity_d=0;
-                kind_d=OTHER;
-            end
-        end
-
-        if (!legacy && kind_d!=SKIPS) lfsr_d=word[PIPE_WIDTH+:23];
-        for (int i=0; i<B; i++) begin
-            sym = data_in[8*i+:8];
-            k = legacy && data_k[i];
-            reset_seed = k && sym==COM;
-            if (legacy) begin
-                // COM starts an ordered set. K28.0, K28.1 and K28.3
-                // distinguish the short sets from sixteen-symbol training.
-                if (reset_seed) pos_d=15;
-                else if (k && (sym==SKP || sym==IDL || sym==FTS)) pos_d=0;
-                use_mask = !k && pos_d==0 && !disable_scramble;
+        if (legacy) begin
+            for (int i=0;i<B;i++) begin
+                sym=data_in[8*i+:8]; k=data_k[i];
                 for (int j=0;j<8;j++) mask[j]=lfsr_d[15-j];
-                if (reset_seed) lfsr_d=23'hffff;
-                else if (!(k && sym==SKP)) lfsr_d={7'd0,advance16(lfsr_d[15:0])};
-            end else begin
-                use_mask = kind_d==DATA || (kind_d==TRAIN && pos_d!=0);
-                mask=word[8*i+:8];
-                // Only symbols 0..13 are needed by the training receiver.
-                if (!RX && kind_d==TRAIN && (pos_d==14 || pos_d==15)
-                    && correct[pos_d[0]]) begin
-                    use_mask=0;
-                    if (pos_d==14) sym=reduce_ones ? 8'h20 : 8'hdf;
-                    else sym=reduce_ones ? 8'h08 : 8'hf7;
+                data_out[8*i+:8]=sym ^ (!k && pos_d==0 && !disable_scramble ? mask : 8'b0);
+                if (k && sym==COM) begin
+                    pos_d=15;
+                    lfsr_d=23'hffff;
+                end else begin
+                    if (k && (sym==SKP || sym==IDL || sym==FTS)) pos_d=0;
+                    else if (pos_d!=0) pos_d=pos_d-1'b1;
+                    if (!(k && sym==SKP)) lfsr_d={7'd0,advance16(lfsr_d[15:0])};
                 end
+            end
+        end else begin
+            if (start_block) begin
+                pos_d=0;
+                prev_d=1;
+                if (header==HDR_DATA) kind_d=DATA;
+                else if (data_in[7:0]==TS1 || data_in[7:0]==TS2) kind_d=TRAIN;
+                else if (data_in[7:0]==skp_id(gen)) kind_d=SKIPS;
+                else if (data_in[7:0]==EIEOS) kind_d=EXIT_IDLE;
+                else begin
+                    if (data_in[7:0]==SDS) parity_d=0;
+                    kind_d=OTHER;
+                end
+            end
+            if (kind_d!=SKIPS) lfsr_d=word[PIPE_WIDTH+:23];
+            for (int i=0;i<B;i++) begin
+                sym=data_in[8*i+:8];
+                use_mask=kind_d==DATA || (kind_d==TRAIN && pos_d!=0);
+                // A DC correction bypasses both scrambling and precoding.
+                if (!RX && kind_d==TRAIN && (pos_d==14 || pos_d==15) && correct[pos_d[0]]) begin
+                    use_mask=0;
+                    symbols[8*i+:8]=pos_d==14 ? (reduce_ones ? 8'h20 : 8'hdf) :
+                                                 (reduce_ones ? 8'h08 : 8'hf7);
+                end
+                apply_mask[8*i+:8]={8{use_mask}};
                 if (kind_d==SKIPS) begin
                     if (check_d) begin
-                        parity_error = RX && step && (gen>=4 || after_data) && sym[7]!=parity_d;
-                        if (RX && step && gen>=4)
-                            retimer_error={sym[5],sym[6]} ^ {2{parity_d}};
+                        parity_error=RX && step && (gen>=4 || after_data) && sym[7]!=parity_d;
+                        if (RX && step && gen>=4) retimer_error={sym[5],sym[6]} ^ {2{parity_d}};
                         parity_d=0;
                     end
-                    check_d = pos_d[1:0]==0 && (gen==3 ? sym==SKP_END : sym==SKP_CTL);
+                    check_d=pos_d[1:0]==0 && (gen==3 ? sym==SKP_END : sym==SKP_CTL);
                 end
-            end
-            scrambled=sym ^ (use_mask ? mask : 8'b0);
-            out_byte=scrambled;
-            if (gen==5 && precode && use_mask) begin
-                if (RX) out_byte=scrambled ^ {sym[6:0],prev_d};
-                else begin
-                    // Parallel prefix XOR of this byte, seeded by the
-                    // previous transmitted bit within this block.
-                    out_byte=out_byte ^ (out_byte<<1);
-                    out_byte=out_byte ^ (out_byte<<2);
-                    out_byte=out_byte ^ (out_byte<<4) ^ {8{prev_d}};
-                end
-                prev_d=RX ? sym[7] : out_byte[7];
-            end
-            data_out[8*i+:8]=out_byte;
-            if (legacy) begin
-                if (!reset_seed && pos_d!=0) pos_d=pos_d-1'b1;
-            end else begin
-                // Parity is taken between scrambling and precoding.
-                if (kind_d==DATA) parity_d=parity_d ^ (^(RX ? out_byte ^ mask : scrambled));
                 if (kind_d==EXIT_IDLE && pos_d==15) lfsr_d=seed(seed_index);
-                if (!RX && kind_d==TRAIN) begin
-                    balance_d = balance_d + 11'(2*$countones(out_byte)-8);
-                    if (balance_d>511) balance_d=511;
-                    if (balance_d< -511) balance_d=-511;
-                end
                 pos_d=pos_d+1'b1;
             end
-        end
-        // Symbol 11 ends a word for every supported width. Symbols 14
-        // and 15 can therefore use the registered decision.
-        if (!RX && !legacy && kind_d==TRAIN && pos_d==12) begin
-            reduce_d = balance_d>0;
-            correct_d[0] = balance_d>31 || balance_d< -31;
-            correct_d[1] = balance_d>15 || balance_d< -15;
+            scrambled=symbols ^ (word[PIPE_WIDTH-1:0] & apply_mask);
+            data_out=scrambled;
+            if (gen==5 && precode) begin
+                if (RX) begin
+                    for (int i=0;i<B;i++) if (apply_mask[8*i]) begin
+                        data_out[8*i+:8]=scrambled[8*i+:8] ^ {symbols[8*i+:7],prev_d};
+                        prev_d=symbols[8*i+7];
+                    end
+                end else begin
+                    // Masked-off bytes contribute zero to the prefix XOR.
+                    prefix=scrambled & apply_mask;
+                    for (int j=1;j<PIPE_WIDTH;j*=2) prefix=prefix ^ (prefix<<j);
+                    prefix=prefix ^ {PIPE_WIDTH{prev_d}};
+                    data_out=(prefix & apply_mask) | (symbols & ~apply_mask);
+                    prev_d=prefix[PIPE_WIDTH-1];
+                end
+            end
+            if (kind_d==DATA)
+                parity_d=parity ^ (^(RX ? data_out ^ word[PIPE_WIDTH-1:0] : scrambled));
         end
     end
 
+    wire signed [10:0] counted=update_balance(balance,data_out);
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             kind<=OTHER; pos<=0; lfsr<=23'hffff; prev<=1; parity<=0;
@@ -157,7 +162,17 @@ module pcie_lane_codec #(
         end else if (step) begin
             if (start_block) after_data<=kind==DATA;
             kind<=kind_d; pos<=pos_d; lfsr<=lfsr_d; prev<=prev_d; parity<=parity_d;
-            check_parity<=check_d; balance<=balance_d; correct<=correct_d; reduce_ones<=reduce_d;
+            check_parity<=check_d;
+            if (!legacy && start_block && kind==DATA && kind_d==EXIT_IDLE) balance<=0;
+            else if (!RX && !legacy && kind_d==TRAIN) begin
+                balance<=counted;
+                // Symbol 11 ends a word at all supported widths.
+                if (pos_d==12) begin
+                    reduce_ones<=counted>0;
+                    correct[0]<=counted>31 || counted< -31;
+                    correct[1]<=counted>15 || counted< -15;
+                end
+            end
         end
     end
 endmodule

@@ -52,7 +52,8 @@ module tb_loopback #(parameter int G=3, N=1, parameter bit EQ=0, ROOT=0, FAST=0,
         .margin(15'd0),.symbols,.data_k(symbol_k));
     pcie_lane_codec codec(.clear_parity(1'b0),.clk,.rst_n,.idle(!training),.step,.gen,.seed_index(3'b0),
         .disable_scramble(1'b0),.precode(1'b0),.start_block(index==0),
-        .header(pcie_pkg::HDR_OS),.data_k(train_k),.data_in(symbols[32*index+:32]),.data_out(physical));
+        .header(pcie_pkg::HDR_OS),.data_k(train_k),.data_in(symbols[32*index+:32]),
+        .controls({train_k,symbols[32*index+:32]}),.data_out(physical));
     always @(posedge clk) begin
         if (!training) begin index<=0; exits<=0; pipe_beat<=0; end
         else begin
@@ -115,6 +116,7 @@ module tb_loopback #(parameter int G=3, N=1, parameter bit EQ=0, ROOT=0, FAST=0,
         repeat(8) @(negedge clk); wake=0;
         wait(active); @(negedge clk);
         if (gen!=G || (G>=2 && cycles<125000*(1<<(G-1)))) $fatal(1,"loop speed or delay");
+        if (dut.eq_status!==0) $fatal(1,"loopback changed link equalization status");
         if (EQ && eq_seen!==(ROOT ? 4'he : 4'hf)) $fatal(1,"loop equalization %h",eq_seen);
         if (!EQ && !FAST && G>=3 && tx_deemph[17:0]!=={6'd5,6'd30,6'd5}) $fatal(1,"loop preset");
         if (G==2 && tx_deemph[17:0]!=1) $fatal(1,"loop de-emphasis");

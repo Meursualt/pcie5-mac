@@ -23,7 +23,8 @@ module tb_stream_rules;
     for (genvar i=0;i<4;i++) begin : src
         pcie_lane_codec codec(.clear_parity(1'b0),.clk,.rst_n,.idle(1'b0),.step(strobe),.gen,
             .seed_index(3'(i)),.disable_scramble(1'b0),.precode(1'b0),.start_block(start),
-            .header(hdr),.data_k(4'd0),.data_in(plain[32*i+:32]),.data_out(line_data[32*i+:32]));
+            .header(hdr),.data_k(4'd0),.data_in(plain[32*i+:32]),
+            .controls(hdr==HDR_DATA ? '0 : {4'b0,plain[32*i+:32]}),.data_out(line_data[32*i+:32]));
     end
     pcie_phy_rx rx(.clk,.rst_n,.gen,.state,.disable_scramble(1'b0),
         .precode(1'b0),.check_pattern(1'b0),.seed_index({3'd3,3'd2,3'd1,3'd0}),

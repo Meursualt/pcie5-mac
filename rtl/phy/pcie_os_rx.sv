@@ -61,11 +61,12 @@ module pcie_os_rx #(
                 else if (header==HDR_OS) mode_d=raw[7:0]==skp_id(gen) ? SKIP_RUN : COLLECT;
                 else begin mode_d=WAIT_HDR; event_d=1; end
             end
+            // SKP sets bypass the scrambler and Gen5 precoder.
             if (mode_d==SKIP_RUN) begin
-                if (count_d>=4 && count_d[1:0]==0 && (data_in[7:0]==SKP_END ||
-                    (gen>=4 && data_in[7:0]==SKP_CTL))) begin
+                if (count_d>=4 && count_d[1:0]==0 && (raw[7:0]==SKP_END ||
+                    (gen>=4 && raw[7:0]==SKP_CTL))) begin
                     mode_d=SKIP_END; count_d=0;
-                end else if (data_in!={B{skp_id(gen)}} || count_d>=20) begin
+                end else if (raw!={B{skp_id(gen)}} || count_d>=20) begin
                     event_d=1; mode_d=WAIT_HDR;
                 end
             end

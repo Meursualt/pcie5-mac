@@ -801,7 +801,7 @@ module pcie_ltssm #(
 
     always_ff @(posedge clk) begin : status
         if (!rst_n || next==DET_QUIET) begin
-            eq_status<=0; bypass<=0; initial_speed<=1;
+            bypass<=0; initial_speed<=1;
         end else begin
             if (state==CFG_COMPLETE && next==CFG_IDLE && !link_up) begin
                 if (MAX_GEN==5) bypass<=!disable_bypass && (!ROOT_PORT || target_speed==5) &&
@@ -809,16 +809,21 @@ module pcie_ltssm #(
             end
             if (ROOT_PORT ? (state==L0 && (gen==capped || retry_blocked)) : received_dllp)
                 initial_speed<=0;
-            if (gen>=3 && state!=next && !loop_eq && !loop_from_config) begin
-                if (next==EQ0 || (next==EQ1 && state!=EQ0))
-                    eq_status[4*(gen-3)+:4]<=0;
-                if (state==EQ1 && next==EQ2) eq_status[4*(gen-3)+1]<=1;
-                if (state==EQ2 && next==EQ3) eq_status[4*(gen-3)+2]<=1;
-                if (state==EQ3 && next==RC_LOCK) eq_status[4*(gen-3)+:4]<=4'hf;
-                if (state==EQ1 && next==RC_LOCK) eq_status[4*(gen-3)+:4]<=4'h3;
-                if (in_eq && next==RC_EIOS) eq_status[4*(gen-3)]<=1;
-            end
         end
+    end
+    for (genvar k=0;k<3;k++) begin : equalization_status
+        always_ff @(posedge clk)
+            if (!rst_n || next==DET_QUIET) eq_status[4*k+:4]<=0;
+            else if (gen==3+k && state!=next && !loop_eq && !loop_from_config)
+                case (next)
+                    EQ0, EQ1: if (next==EQ0 || state!=EQ0) eq_status[4*k+:4]<=0;
+                    EQ2: if (state==EQ1) eq_status[4*k+1]<=1;
+                    EQ3: if (state==EQ2) eq_status[4*k+2]<=1;
+                    RC_LOCK: if (state==EQ3 || state==EQ1)
+                        eq_status[4*k+:4]<=state==EQ3 ? 4'hf : 4'h3;
+                    RC_EIOS: if (in_eq) eq_status[4*k]<=1;
+                    default: ;
+                endcase
     end
 
     always_ff @(posedge clk or negedge rst_n) begin

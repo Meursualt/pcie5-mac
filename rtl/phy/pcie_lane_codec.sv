@@ -11,6 +11,8 @@ module pcie_lane_codec #(
     input  logic [1:0] header,
     input  logic [PIPE_WIDTH/8-1:0] data_k,
     input  logic [PIPE_WIDTH-1:0] data_in,
+    // Ordered-set K bits and symbols, zero for TX packet traffic.
+    input  logic [PIPE_WIDTH+PIPE_WIDTH/8-1:0] controls,
     output logic [PIPE_WIDTH-1:0] data_out,
     output logic [22:0] lfsr,
     output logic parity, parity_error,
@@ -81,9 +83,9 @@ module pcie_lane_codec #(
         parity_d=parity; check_d=check_parity; parity_error=0; retimer_error=0;
         if (legacy) begin
             for (int i=0;i<B;i++) begin
-                sym=data_in[8*i+:8]; k=data_k[i];
+                sym=controls[8*i+:8]; k=controls[PIPE_WIDTH+i];
                 for (int j=0;j<8;j++) mask[j]=lfsr_d[15-j];
-                data_out[8*i+:8]=sym ^ (!k && pos_d==0 && !disable_scramble ? mask : 8'b0);
+                data_out[8*i+:8]=data_in[8*i+:8] ^ (!data_k[i] && pos_d==0 && !disable_scramble ? mask : 8'b0);
                 if (k && sym==COM) pos_d=15;
                 else if (k && (sym==SKP || sym==IDL || sym==FTS)) pos_d=0;
                 else if (pos_d!=0) pos_d=pos_d-1'b1;
@@ -95,17 +97,17 @@ module pcie_lane_codec #(
                 pos_d=0;
                 prev_d=1;
                 if (header==HDR_DATA) kind_d=DATA;
-                else if (data_in[7:0]==TS1 || data_in[7:0]==TS2) kind_d=TRAIN;
-                else if (data_in[7:0]==skp_id(gen)) kind_d=SKIPS;
-                else if (data_in[7:0]==EIEOS) kind_d=EXIT_IDLE;
+                else if (controls[7:0]==TS1 || controls[7:0]==TS2) kind_d=TRAIN;
+                else if (controls[7:0]==skp_id(gen)) kind_d=SKIPS;
+                else if (controls[7:0]==EIEOS) kind_d=EXIT_IDLE;
                 else begin
-                    if (data_in[7:0]==SDS) parity_d=0;
+                    if (controls[7:0]==SDS) parity_d=0;
                     kind_d=OTHER;
                 end
             end
             if (kind_d!=SKIPS) lfsr_d=word[PIPE_WIDTH+:23];
             for (int i=0;i<B;i++) begin
-                sym=data_in[8*i+:8];
+                sym=controls[8*i+:8];
                 use_mask=kind_d==DATA || (kind_d==TRAIN && pos_d!=0);
                 // A DC correction bypasses both scrambling and precoding.
                 if (!RX && kind_d==TRAIN && (pos_d==14 || pos_d==15) && correct[pos_d[0]]) begin

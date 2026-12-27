@@ -56,6 +56,7 @@ module pcie_phy_rx #(
             .clk, .rst_n, .idle, .step, .gen, .seed_index(seed_index[3*i+:3]),
             .disable_scramble, .precode, .start_block(rx_start_block[i]),
             .header(rx_header[2*i+:2]), .data_k(keys),
+            .controls({keys,rx_data[i*PIPE_WIDTH+:PIPE_WIDTH]}),
             .data_in(rx_data[i*PIPE_WIDTH+:PIPE_WIDTH]), .data_out(data[i*PIPE_WIDTH+:PIPE_WIDTH]),
             .lfsr(), .parity(), .parity_error(parity_fault),.retimer_error);
         wire raw_valid;

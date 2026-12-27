@@ -234,10 +234,11 @@ module pcie_rx_framer #(
                 sizes[11*t+:11]=finished_length;
                 numbers[12*t+:12]=d.number;
             end
-            // Count the finished packet before assigning a new start at this slot.
-            f=f+int'(!malformed && finish_dl);
-            t=t+int'(!malformed && complete);
-            if (launch) begin
+            // Count candidates separately from the fault mask. After the
+            // first fault no later slot commits and the tail is discarded.
+            f=f+int'(finish_dl);
+            t=t+int'(complete);
+            if (!malformed && launch) begin
                 starts[P*t+:P]=P'(pos+(legacy ? 1 : stride));
                 seeds[12*t+:12]=new_number;
             end
@@ -248,7 +249,7 @@ module pcie_rx_framer #(
                 if (next_item==TLP_BODY) d.length=length-2;
             end
         end
-        tail=T'(t);
+        tail=malformed ? 0 : T'(t);
         if (legacy) begin
             d.mode=legacy_mode;
             d.count=byte_bias+13'(beat_bytes);

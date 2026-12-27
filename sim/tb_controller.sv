@@ -358,6 +358,9 @@ module tb_controller #(
             end
             if (state[p]==EQ1 && dut.phy.training.ticks==0 && dut.phy.training.prescale==0)
                 eq_entries[p]++;
+            if ((state[p]==EQ2 || state[p]==EQ3) &&
+                dut.eq_status[4*(gen[p]-3)+:4]!==(state[p]==EQ2 ? 4'h2 : 4'h6))
+                $fatal(1,"p%0d Gen%0d phase status %h",p,gen[p],dut.eq_status);
             if (l0[p]) begin
                 if (gen[p]==5 && dut.tx_precode!==(p==0 ? EP_PRECODE : RP_PRECODE))
                     $fatal(1,"p%0d transmitter precoding",p);
@@ -581,6 +584,12 @@ module tb_controller #(
         @(negedge clk);
         if (COMMON>=3 && (!(&saw_control) || eq_entries[0]!=(COMMON==5 && !SEQUENTIAL ? 1 : COMMON-2) ||
             eq_entries[0]!=eq_entries[1])) $fatal(1,"initial EQ count %0d/%0d",eq_entries[0],eq_entries[1]);
+        for (int i=0;i<3;i++) begin
+            logic [3:0] expected;
+            expected=i+3<=COMMON && (COMMON!=5 || SEQUENTIAL || i==2) ? 4'hf : 0;
+            if (port[0].dut.eq_status[4*i+:4]!==expected || port[1].dut.eq_status[4*i+:4]!==expected)
+                $fatal(1,"Gen%0d equalization completion status",i+3);
+        end
         stage=1;
         csr(12'h018,32'h00010100); csr(12'h024,32'h90019001);
         csr(12'h028,1); csr(12'h02c,1); csr(4,6);
@@ -593,11 +602,19 @@ module tb_controller #(
         if (CHECK_HINTS) lane_hints();
         if (COMMON==2) cfg(0,12'h090,32'h00010000 | EP_MAX);
         if (EQ_CHANGE) begin
-            csr_addr=COMMON==3 ? 12'h090 : COMMON==4 ? 12'h16c : 12'h1ac;
+            logic [11:0] eq_reg;
+            logic [31:0] complete, request_bit;
+            eq_reg=COMMON==3 ? 12'h090 : COMMON==4 ? 12'h16c : 12'h1ac;
+            // Enhanced Link Behavior records the partner's TS2 offer.
+            // Sequential training disables the RP's Gen5 shortcut.
+            complete=COMMON==3 ? (32'h001e0000 | EP_MAX) : COMMON==4 ? 32'h0f :
+                     {22'd0,EP_PRECODE,RP_PRECODE,1'b0,!SEQUENTIAL,2'b0,4'hf};
+            request_bit=COMMON==3 ? 32'h00200000 : 32'h10;
+            csr_addr=eq_reg;
             #1;
             if (!root_irq[0] || !csr_rdata[0][COMMON==3 ? 21 : 4])
                 $fatal(1,"missing equalization request COMMON%0d status=%h",COMMON,csr_rdata[0]);
-            cfg(0,csr_addr,COMMON==3 ? 32'h003e0003 : COMMON==4 ? 32'h1f : 32'h5f);
+            cfg(0,eq_reg,complete | request_bit);
             if (EQ_REPAIR) begin
                 int old_count;
                 old_count=eq_entries[0];
@@ -606,9 +623,8 @@ module tb_controller #(
                 csr_addr=12'h124; #1;
                 if (csr_rdata[0]!=2 || eq_entries[0]!=old_count+1 || eq_entries[1]!=eq_entries[0])
                     $fatal(1,"EQ redo count or command");
-                cfg(0,COMMON==3 ? 12'h090 : COMMON==4 ? 12'h16c : 12'h1ac,
-                    COMMON==3 ? 32'h001e0003 : COMMON==4 ? 32'h0f : 32'h4f);
-            end else csr(csr_addr,COMMON==3 ? 32'h00200000 : 16);
+                cfg(0,eq_reg,complete);
+            end else csr(eq_reg,request_bit);
             if (root_irq[0]) $fatal(1,"equalization interrupt remained");
         end
         stage=2;

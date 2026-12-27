@@ -31,7 +31,9 @@ module pcie_deskew #(
     wire aligned = pop && !mismatch;
     assign os_boundary = aligned && |(marker & active);
     assign valid = aligned && !(|(marker & active));
-    assign block_start = valid && |(head & active);
+    // Like data_out, block_start is consumed only with valid. Read it
+    // directly from the queued head, independently of arriving symbols.
+    assign block_start = |(head & available & active);
 
     for (genvar lane=0;lane<LANES;lane++) begin : fifo
         logic [10:0] mem [0:DEPTH-1];

@@ -136,11 +136,14 @@ module pcie_phy_tx #(
             .sos,.gen,.lane(seed_index[3*i+:3]),.preset(test_preset[4*i+:4]),
             .error_status(pattern_status[8*i+:8]),.data(pattern_data),.data_k(pattern_k),
             .header(pattern_header),.negative,.boundary(pattern_end[i]));
-        wire [PIPE_WIDTH-1:0] raw=use_pattern ? pattern_data :
-            sent==OS_DATA ? stream_data[PIPE_WIDTH*i+:PIPE_WIDTH] :
+        // A frame carries STP, SDP, END, EDB and PAD. Only the
+        // pattern and OS generators can issue a scrambler command.
+        wire stream=sent==OS_DATA && !use_pattern;
+        wire [PIPE_WIDTH-1:0] special=use_pattern ? pattern_data :
             first ? os[PIPE_WIDTH-1:0] : saved[8*offset+:PIPE_WIDTH];
-        wire [B-1:0] codes=use_pattern ? pattern_k : sent==OS_DATA ? stream_k[B*i+:B] :
-            first ? k[B-1:0] : saved_k[offset+:B];
+        wire [B-1:0] special_k=use_pattern ? pattern_k : first ? k[B-1:0] : saved_k[offset+:B];
+        wire [PIPE_WIDTH-1:0] raw=stream ? stream_data[PIPE_WIDTH*i+:PIPE_WIDTH] : special;
+        wire [B-1:0] codes=stream ? stream_k[B*i+:B] : special_k;
         wire [1:0] hdr=use_pattern ? pattern_header : sent==OS_DATA ? HDR_DATA : HDR_OS;
         assign tx_k[B*i+:B]=legacy ? codes : '0;
         assign tx_header[2*i+:2]=!legacy && first ? hdr : 0;
@@ -148,7 +151,7 @@ module pcie_phy_tx #(
             .clear_parity(state==RC_SPEED || state==DET_QUIET),
             .clk, .rst_n, .idle(idle[i]), .step, .gen, .seed_index(seed_index[3*i+:3]),
             .disable_scramble(disable_scramble || pattern_mode), .precode, .start_block(first), .header(hdr),
-            .data_k(codes), .data_in(raw), .data_out(tx_data[PIPE_WIDTH*i+:PIPE_WIDTH]),
+            .data_k(codes), .data_in(raw),.controls(stream ? '0 : {special_k,special}), .data_out(tx_data[PIPE_WIDTH*i+:PIPE_WIDTH]),
             .lfsr, .parity, .parity_error(),.retimer_error());
     end
 endmodule

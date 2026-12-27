@@ -163,10 +163,11 @@ module pcie_completer #(
                     cpl<=TLP_W'(completion_header(np[63:0],bdf,UR,0,requested_bytes,first_address));
                     cpl_len<=3;
                     state<=RETURN;
-                end else if (config_hit || (load && nf==0)) begin
+                end else if (config_hit || nf==0) begin
+                    // A zero-byte Memory or I/O request has no side effects.
                     cpl<=TLP_W'({config_hit && !np[6] ? cfg_rdata : 32'b0,
                         completion_header(np[63:0],cfg_write ? cfg_target : bdf,SC,np[6] ? 0 : 1,
-                            config_hit ? 13'd4 : 13'd1,config_hit ? 7'd0 : na[6:0])});
+                            requested_bytes,first_address)});
                     cpl_len<=np[6] ? 3 : 4;
                     state<=RETURN;
                 end else state<=ISSUE;

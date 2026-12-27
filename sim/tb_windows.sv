@@ -71,6 +71,24 @@ module tb_windows;
             $fatal(1,"read Completion %h",a);
         @(negedge clk);
     endtask
+    // No enabled byte may touch a device register, even if the read
+    // normally consumes data or the target is holding off all operations.
+    task automatic empty_io(input bit wr, allowed);
+        mem_np_ready=0;
+        rx_tlp[T+:128]=request_header(wr ? IO_WR : IO_RD,64'h1040,0,16'h100,0,8'h72,1,0,0);
+        if (wr) rx_tlp[T+96+:32]=32'hffffffff;
+        rx_dwords[11+:11]=3+wr; rx_tlp_valid=2; #1;
+        if (!rx_ready[1] || errors) $fatal(1,"empty I/O was not accepted");
+        @(negedge clk); rx_tlp_valid=0;
+        if (mem_np_valid || mem_rsp_ready || tx_valid!==4 ||
+            tx_tlp[2*T+:8]!==(wr || !allowed ? CPL : CPLD) ||
+            tx_tlp[2*T+53+:3]!==(allowed ? SC : UR) ||
+            tx_tlp[2*T+56+:8]!==4 || tx_tlp[2*T+80+:16]!==16'h0072 ||
+            (!wr && allowed && (tx_tlp[2*T+24+:8]!==1 || tx_tlp[2*T+96+:32]!==0)))
+            $fatal(1,"zero-BE I/O write=%b allowed=%b pending=%b cpl=%h",
+                   wr,allowed,mem_np_valid,tx_tlp[2*T+:128]);
+        @(negedge clk); mem_np_ready=1;
+    endtask
     task automatic stalled_io(input bit wr);
         mem_np_ready=0;
         rx_tlp[T+:128]=request_header(wr ? IO_WR : IO_RD,64'h1040,0,16'h100,0,8'h67,1,5,0);
@@ -99,6 +117,7 @@ module tb_windows;
         write_reg(12'h020,32'h80108000);
         write_reg(12'h024,32'h0001fff1);
         write_reg(12'h028,1); write_reg(12'h02c,2); write_reg(4,6);
+        empty_io(0,1); empty_io(1,1);
         stalled_io(0); stalled_io(1);
         route(64'h7fff_fffc,0,1); route(64'h8000_0000,1,0);
         route(64'h801f_fffc,1,0); route(64'h8020_0000,0,1);
@@ -109,7 +128,8 @@ module tb_windows;
         write_reg(12'h02c,1); route(64'h1_fff0_0000,0,1);
         write_reg(4,4); route(64'h8000_0000,0,1);
         write_reg(4,2); route(64'h8000_0000,1,0); route(64'h8020_0000,0,0);
-        $display("PASS Type 1: stalled I/O and Posted writes, 32/64-bit windows, wrap and command bits");
+        empty_io(0,0); empty_io(1,0);
+        $display("PASS Type 1: zero-BE and stalled I/O and Posted writes, 32/64-bit windows, wrap and command bits");
         $finish;
     end
 endmodule

@@ -68,6 +68,8 @@ foreach ($role in 'ep','rp') {
 | `mem_p_valid` 和 `mem_p_ready` | 普通内存写，含 MSI。字段为 `mem_p_addr`、`mem_p_len`、`mem_p_first_be`、`mem_p_last_be`、`mem_p_data` | 按字节使能提交写入，无返回包 |
 | `mem_np_valid` 和 `mem_np_ready` | 内存读或 RP 接收的 I/O 读写。字段为 `mem_np_addr`、`mem_np_len`、`mem_np_first_be`、`mem_np_last_be`。`mem_np_io` 表示 I/O，`mem_np_write` 标识 I/O 写，写值在 `mem_np_wdata[31:0]` | 每次握手对应一份应答。拉高 `mem_rsp_valid`，保持至 `mem_rsp_ready`。读值放在 `mem_rdata`，用 `mem_abort` 表示中止 |
 
+按 §2.2.5，1 DW 请求的字节使能可以全部为零。对支持的地址，控制器丢弃空内存写，直接完成空内存读和空 I/O 读写，两组应用请求口都不会拉高。读完成携带 1 DW 零值。空内存读的 Byte Count 为 1，Lower Address 保留请求地址低 7 位。I/O 的 Byte Count 为 4，Lower Address 为 0。对未开放的地址仍按 UR 处理。
+
 应用应在等待回应读或 I/O 时继续处理写入。单端口存储器需公平仲裁，避免等待某笔读请求时又堵住释放这笔读的通知写。接收队列按 Base 5.0 §2.4 表 2-40 保留先前写入对后续请求的顺序约束。后到的写入可通过受阻的读和 I/O 请求，适用于同一 TC。
 
 `tb_completer` 在两路同时有效时，依次暂停两路、单独接收写、同拍接收读写、等待读结果时继续写。`tb_windows` 检查 I/O 读写被暂停时的通路。`tb_controller` 设为 `POSTED_BYPASS=1` 时，两端各自等到对端的通知写才允许接收先前的读请求。`sim/peer.py --pipe --page` 另用独立参考端核对被暂停的读请求最终返回的内容。

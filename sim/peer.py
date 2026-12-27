@@ -1810,6 +1810,26 @@ def root_port(link):
     link.request(read)
     check_ur(link.receive(), read, ROOT, 41, 11)
 
+    if isinstance(link, PipeLink):
+        # Hold application responses off. The non-prefetchable I/O
+        # target must not see any cycle when all bytes are disabled.
+        link.stall = 1 << (167+36*link.lanes)
+        for kind in (T.IO_READ, T.IO_WRITE, T.MEM_READ):
+            req = Tlp()
+            req.fmt_type, req.requester_id, req.tag = kind, EP, 0x327
+            req.set_addr_be(0x41000040 if kind == T.MEM_READ else 0x2040, 4)
+            req.first_be = 0
+            if kind == T.IO_WRITE:
+                req.set_data(b"\xff"*4)
+            link.request(req)
+            c = link.receive()
+            assert not link.flags & (1 << 23) and c.status == CplStatus.SC
+            assert (c.completer_id, c.requester_id, c.tag) == (ROOT, EP, req.tag)
+            assert (c.byte_count, c.lower_address) == ((1, 64) if kind == T.MEM_READ else (4, 0))
+            assert c.fmt_type == (T.CPL if kind == T.IO_WRITE else T.CPL_DATA)
+            assert c.data == (b"" if kind == T.IO_WRITE else bytes(4))
+        link.stall = 0
+
 
 if __name__ == "__main__":
     if not __debug__:

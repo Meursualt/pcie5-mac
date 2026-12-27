@@ -47,6 +47,7 @@
 | §5.4.1.2.1、§2.2.8.2、§3.6.2.2 | ASPM 关闭时回复 PM_Active_State_Nak，同拍忽略保留的 DLLP 类型 | [dl](../rtl/dl/pcie_dl.sv)、[pm](../rtl/dl/pcie_pm.sv)、[messages](../rtl/tl/pcie_messages.sv) | [aspm](../sim/tb_aspm.sv)、[tl](../sim/tb_tl.sv) |
 | §6.1、§7.7.1 | EP 单向量 MSI、RP 本地 MSI 或 INTA、下游 INTx 转发 | [tl](../rtl/tl/pcie_tl.sv)、[config](../rtl/tl/pcie_config.sv)、[messages](../rtl/tl/pcie_messages.sv) | [tl](../sim/tb_tl.sv)、[controller](../sim/tb_controller.sv) |
 | §7.5.1–3 | Type 0/1 配置头、Cache Line Size 字节使能、EP 的 BAR0、RP 的总线号与转发窗口、链路控制与状态 | [config](../rtl/tl/pcie_config.sv) | [config](../sim/tb_config.sv)、[tl](../sim/tb_tl.sv)、[controller](../sim/tb_controller.sv) |
+| §2.2.5、§2.2.9、§2.3.1.1 | 全零字节使能、无副作用读写与完成包字段 | [completer](../rtl/tl/pcie_completer.sv) | [windows](../sim/tb_windows.sv)、[独立对端](../sim/peer.py) |
 | §7.5.1.3、§6.12.1.1 | 32 位和 64 位窗口、命令位与单端口回指策略 | [tlp_pkg](../rtl/tl/pcie_tlp_pkg.sv)、[completer](../rtl/tl/pcie_completer.sv) | [windows](../sim/tb_windows.sv)、[controller](../sim/tb_controller.sv) |
 | §7.7.3、§7.7.5–6 | 逐通道预设、均衡请求、两级 Retimer 奇偶错误、带宽事件 | [config](../rtl/tl/pcie_config.sv)、[phy](../rtl/phy/pcie_phy.sv) | [lane_status](../sim/tb_lane_status.sv)、[eq_cache](../sim/tb_eq_cache.sv)、[controller](../sim/tb_controller.sv) |
 

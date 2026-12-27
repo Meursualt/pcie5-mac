@@ -39,6 +39,8 @@ python sim/peer.py --gen 5 --root-port
 
 两种角色均使用非对齐读验证 UR 的请求者、完成者、Tag、Byte Count 和 Lower Address。对照 Base 5.0 表 2-39，参考端直接保存原始字节偏移 17 和 41 作为预期值。实测 0.2.16 的 `get_lower_address()` 在这两个首字节偏移为 1 的例子中给出 16 和 40，因此这里独立检查该字段。
 
+在 PIPE 的 RP 基本场景中，参考端暂停应用对读与 I/O 的接收，依次发送字节使能全零的 I/O 读、I/O 写和内存读，检查完成状态、长度、地址、Byte Count、Tag 和数据。仅由控制器完成握手，接收应用始终保持暂停。
+
 ## 从 PIPE 开始独立建链
 
 默认场景从已解扰的 ×1 数据流开始。加上 `--pipe` 后，Python 改为连接整个 `pcie_controller` 的 Gen1 ×1、32 位 Original PIPE 信号。测试 PHY 对接收端检测和电源命令返回 PhyStatus。参考端以自身发出的 TS1、TS2 和收到的有序集决定训练进度。PHY 通过 K 标志区分控制字符。独立加扰器使用附录 C.1 的初值和 §4.2.1.3 的输出递推关系。

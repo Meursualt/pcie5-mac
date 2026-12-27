@@ -62,7 +62,12 @@ module proof_replay #(parameter int WIDTH=32) (
     wire request=(nak || expired || (retry_again && !advanced)) && left!=0;
     wire [11:0] remaining=todo<left ? todo : left;
     wire [11:0] from_cursor=issued-dut.cursor;
-    wire sending=link_up && in_l0 && !retrain;
+    // Each replay without progress consumes one position. The fourth
+    // requires leaving L0 before the held replay can start on the wire.
+    logic [3:0] attempts;
+    logic recover;
+    wire begin_retry=request && todo==0;
+    wire sending=link_up && in_l0 && !recover;
     wire admit=sending && !replaying && !request && level<4;
     // An advancing ACK leaves an older complete original, or the
     // current frame must finish before it can be timed.
@@ -72,13 +77,17 @@ module proof_replay #(parameter int WIDTH=32) (
     always_ff @(posedge clk) begin
         if (!rst_n || !link_up) begin
             stamp<=0; origin<=0; armed<=0; elapsed_pulse<=0; phase<=RUN;
+            attempts<=1; recover<=0;
         end else begin
             stamp<=after_tick;
             elapsed_pulse<=expired;
-            if (request && todo==0) phase<=AWAIT_HEAD;
+            if (advanced) attempts<=1;
+            else if (begin_retry) attempts<={attempts[2:0],attempts[3]};
+            recover<=(begin_retry && !advanced && attempts[3]) || (recover && in_l0);
+            if (begin_retry) phase<=AWAIT_HEAD;
             else if ((left==0 && !issue) || replay_tail) phase<=RUN;
             else if (phase==AWAIT_HEAD && retry_accepted) phase<=AWAIT_TAIL;
-            if (!waiting || expired || (request && todo==0)) armed<=0;
+            if (!waiting || expired || begin_retry) armed<=0;
             else if (advanced || replay_tail || (!armed && phase==RUN && sent_tlp)) begin
                 armed<=1; origin<=after_tick;
             end
@@ -119,6 +128,9 @@ module proof_replay #(parameter int WIDTH=32) (
         assert(armed==dut.timer_on && timeout==elapsed_pulse);
         assert(dut.timer<90000 && dut.timer==(armed ? age : 0));
         assert(dut.expired==expired);
+        assert(attempts==(4'b0001 << dut.retries));
+        assert(retrain==recover);
+        cover(rst_n && link_up && in_l0 && recover && replaying && outstanding && grant);
         if (restart_due) assert(dut.timer_on && dut.timer==0);
         cover(rst_n && link_up && !replaying && !nak && level>=2 && left==1 &&
               finished==level-1 && !sent_tlp);

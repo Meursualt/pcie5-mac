@@ -86,7 +86,8 @@ module tb_controller #(
     bit one_way_loss, received_off;
     int rate_recovery_cycles, host_cycles;
     int frame_faults;
-    bit [1:0] flipped;
+    bit rollover_seen, recovered;
+    logic [11:0] original_seq;
     int bad_packets, bad_controls, naks, timeouts, replays, duplicates, accepted_writes;
     int blocked_writes;
     int full_writes[2];
@@ -216,14 +217,14 @@ module tb_controller #(
             localparam int BEAT=INDEX/(CONNECTED*W/8);
             localparam int PIN=p==0 && REVERSE ? PINS-1-INDEX%CONNECTED : INDEX%CONNECTED;
             localparam int POS=PIN*W+8*((INDEX/CONNECTED)%(W/8));
-            int left;
-            wire first=p==1 ? ((stage==14 && !flipped[p]) || (stage==17 && COMMON<3)) && port[R].dut.dl.retry.fresh :
-                stage==15 && !flipped[p] && port[R].dut.dl.ack_grant && port[R].dut.dl.ack_dllp[7:0]==0;
+            int left, flips;
+            wire first=p==1 ? ((stage==14 && flips==0) || (stage==17 && COMMON<3)) && port[R].dut.dl.retry.fresh :
+                stage==15 && flips<4 && port[R].dut.dl.ack_grant && port[R].dut.dl.ack_dllp[7:0]==0;
             wire flip=port[R].dut.tx_take && (BEAT==0 ? first : left==1);
             always @(posedge clk) begin
                 if (first) left<=BEAT;
                 else if (port[R].dut.tx_take && left!=0) left<=left-1;
-                if (flip) flipped[p]<=1;
+                if (flip) flips<=flips+1;
             end
             wire [7:0] delta=stage==17 ? training_data[POS+:8]^PAD : 1;
             assign channel_data=training_data ^ idle_mask ^ (flip ? D'(delta)<<POS : 0);
@@ -515,15 +516,35 @@ module tb_controller #(
                 mem_rsp_valid<=1;
             end
             if (stage==14 || stage==15 || stage==17) begin
-                if ((!l0[p] && stage!=17) || !dl[p]) $fatal(1,"unexpected link loss on wire error");
-                if (p==0 && dut.dl.retry.accepted && dut.dl.retry.replaying) replays++;
+                if (!dl[p] || !link[p] || (!l0[p] && stage!=17 && !rollover_seen))
+                    $fatal(1,"unexpected link loss on wire error");
+                if (stage==15 && p==0) begin
+                    if (dut.dl.retry.fresh) original_seq<=dut.dl.seq;
+                    if (dut.replay_rollover) begin
+                        if (replays!=4 || !dut.outstanding) $fatal(1,"early retry rollover");
+                        rollover_seen<=1;
+                    end
+                    if (state[p]==RC_LOCK) begin
+                        if (!rollover_seen || !dut.outstanding || replays!=4)
+                            $fatal(1,"retry queue lost during Recovery");
+                        recovered<=1;
+                    end
+                end
+                if (p==0 && dut.dl.retry.accepted && dut.dl.retry.replaying) begin
+                    if (stage==15 && (!l0[p] || dut.dl.seq!==original_seq || (replays==4 && !recovered)))
+                        $fatal(1,"retry order on rollover");
+                    replays++;
+                    last_progress=cycles;
+                end
                 if (p==1 && dut.dl.ack_grant && dut.dl.ack_dllp[7:0]==8'h10) naks++;
                 if (p==1 && dut.dl.duplicate) duplicates++;
             end
             if (stage==19 && (!dl[p] || !link[p])) $fatal(1,"lost DL during width recovery p%0d",p);
             if (stage==14 && p==1 && dut.bad_tlp && errors[p]==1) bad_packets++;
             else if (stage==15 && p==0 && dut.bad_dllp && errors[p]==1) bad_controls++;
-            else if (stage==15 && p==0 && dut.replay_timeout && errors[p]==1) timeouts++;
+            else if (stage==15 && p==0 && (dut.replay_timeout || dut.replay_rollover) && errors[p]==1) begin
+                if (dut.replay_timeout) timeouts++;
+            end
             else if (stage==17 && p==1 && errors[p]==1 &&
                      (COMMON<3 ? dut.dl.interrupted_tlp : dut.rx_error && dut.dl.receiving)) interruptions++;
             else if (rst_n && stage==13 && p==1 && dut.framing_error && errors[p]==1) frame_faults++;
@@ -1041,8 +1062,8 @@ module tb_controller #(
                 stage=14+pass;
                 issue(0,MWR,BASE+1024,32,pattern+pass);
                 wait(!port[0].dut.outstanding); repeat(8) @(negedge clk);
-                if (bad_packets!=1 || naks!=1 || bad_controls!=pass || timeouts!=pass ||
-                    replays!=pass+1 || duplicates!=pass || accepted_writes!=pass+1)
+                if (bad_packets!=1 || naks!=1 || bad_controls!=4*pass || timeouts!=4*pass ||
+                    replays!=4*pass+1 || duplicates!=4*pass || accepted_writes!=pass+1 || recovered!=(pass==1))
                     $fatal(1,"pass%0d bad=%0d/%0d NAK=%0d timeout=%0d replays=%0d duplicates=%0d writes=%0d",
                         pass,bad_packets,bad_controls,naks,timeouts,replays,duplicates,accepted_writes);
                 stage=16;
@@ -1074,14 +1095,14 @@ module tb_controller #(
                 stage=17;
                 issue(0,MWR,BASE+1024,32,~pattern);
                 wait(!l0[1]); wait(&l0 && !port[0].dut.outstanding); repeat(8) @(negedge clk);
-                if (interruptions!=1 || naks!=2 || replays!=3 || accepted_writes!=3)
+                if (interruptions!=1 || naks!=2 || replays!=6 || accepted_writes!=3)
                     $fatal(1,"interrupted TLP events %0d/%0d/%0d/%0d",interruptions,naks,replays,accepted_writes);
                 stage=16;
                 if (COMMON>=3) cfg(0,12'h128,1<<(REVERSE ? EP_LANES-1-BAD_LANE : BAD_LANE));
                 issue(0,MRD,BASE+1024,32,0);
                 receive_data(0,32,1,~pattern);
             end
-            $display("PASS PIPE errors: TLP corruption, NAK, lost ACK, timeout, duplicate filtering, exact write count");
+            $display("PASS PIPE errors: TLP corruption, NAK, four ACK losses, retry rollover, Recovery, exact write count");
         end
         if (LANE_LOSS) begin
             stage=19;

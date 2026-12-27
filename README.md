@@ -111,7 +111,7 @@ for model in replay_8 replay_16 replay
 do
   yosys-smtbmc -s bitwuzla -t 4 build/$model.smt2
   yosys-smtbmc -s bitwuzla -i -t 4 build/$model.smt2
-  yosys-smtbmc -s bitwuzla -c -t 8 build/$model.smt2
+  yosys-smtbmc -s bitwuzla -c -t 14 build/$model.smt2
 done
 yosys -s formal/queues.ys
 yosys-smtbmc -s bitwuzla -t 3 build/queues.smt2

@@ -80,6 +80,10 @@ yosys-smtbmc -s bitwuzla -c -t 80 build/pipe.smt2
 yosys -s formal/legacy.ys
 yosys-smtbmc -s bitwuzla -t 3 build/legacy.smt2
 yosys-smtbmc -s bitwuzla -i -t 3 build/legacy.smt2
+yosys -s formal/polling.ys
+yosys-smtbmc -s bitwuzla -t 4 build/polling.smt2
+yosys-smtbmc -s bitwuzla -i -t 4 build/polling.smt2
+yosys-smtbmc -s bitwuzla -c -t 12 build/polling.smt2
 yosys -s formal/training.ys
 yosys-smtbmc -s bitwuzla -t 3 build/training.smt2
 yosys-smtbmc -s bitwuzla -i -t 3 build/training.smt2

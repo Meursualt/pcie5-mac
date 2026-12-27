@@ -23,13 +23,16 @@ module pcie_ts_watch #(
                      (state==CFG_LANE_WAIT || state==CFG_LANE_ACCEPT));
     wire [7:0] rate_fields=configuring || state==RC_CONFIG ? 8'hfe :
                             state==RC_LOCK ? 8'h80 : 8'h00;
-    wire [7:0] ctrl_fields=state==POLL_ACTIVE ? 8'h14 :
-                           configuring ? (check_retimers ? 8'h30 : 8'h00) : 8'h07;
+    // In Polling.Active only a Compliance Receive TS1 without Loopback
+    // belongs to the other run. Polling TS2s qualify by their two PADs.
+    wire [7:0] ctrl_fields=configuring ? (check_retimers ? 8'h30 : 8'h00) : 8'h07;
+    wire control_ok=state==POLL_ACTIVE ? os_kind==OS_TS2 ||
+                    (last[44] && !last[42])==(ts[44] && !ts[42]) :
+                    state==POLL_CONFIG || ~|((last[47:40]^ts[47:40]) & ctrl_fields);
     wire same_ts = ts2==(os_kind==OS_TS2) && pad_link==link_pad && pad_lane==lane_pad &&
                    last[23:8]==ts[23:8] && last[55:48]==ts[55:48] &&
                    (legacy || last[79:56]==ts[79:56]);
-    wire same = same_ts && ~|((last[39:32]^ts[39:32]) & rate_fields) &&
-                ~|((last[47:40]^ts[47:40]) & ctrl_fields);
+    wire same = same_ts && control_ok && ~|((last[39:32]^ts[39:32]) & rate_fields);
     logic [3:0] idle_d;
     always @* begin
         idle_d=idles;

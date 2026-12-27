@@ -459,7 +459,7 @@ class PipeLink(Link):
             value |= 0x40
         return value
 
-    def ts(self, identifier, link, lane, change, retimers=0, disable=False):
+    def ts(self, identifier, link, lane, change, retimers=0, disable=False, control=0):
         self.skip()
         keys = 1 | (link == self.PAD) << 1 | (lane == self.PAD) << 2
         rates = self.rates(identifier, change)
@@ -468,7 +468,7 @@ class PipeLink(Link):
             preset = 0x80 | self.initial << 3
         if change and self.goal == 5 and identifier == self.TS2:
             preset = 0x80 | self.initial << 3 | self.pre_tx
-        ctrl = (0 if self.recovery else self.enhanced << 6) | retimers << 4
+        ctrl = (0 if self.recovery else self.enhanced << 6) | retimers << 4 | control
         block = bytes([0xbc, link, lane, 32, rates, ctrl | disable << 3, preset] + [identifier]*9)
         self.ordered(block, keys)
 
@@ -491,12 +491,24 @@ class PipeLink(Link):
             self.wire(self.IDLE)
         poll = self.TS1, self.PAD, self.PAD, 0
         poll2 = self.TS2, self.PAD, self.PAD, 0
-        for _ in range(1024):
-            self.ts(*poll)
-        self.respond(poll, poll2, 1)
+        if self.poll_variation:
+            # Seven normal TS1s separated by one Compliance Receive TS1.
+            for i in range(1056):
+                PipeLink.ts(self, *poll, control=0x10 if i % 8 == 7 else 0)
+            assert self.counts[poll] >= 1024 and poll2 not in self.counts
+            # Every subsequent TS1 qualifies, even as Loopback varies.
+            for i in range(32):
+                PipeLink.ts(self, *poll, control=(i % 2) << 2)
+                if self.last == poll2:
+                    break
+            assert self.last == poll2, "qualifying TS1s did not advance Polling.Active"
+        else:
+            for _ in range(1024):
+                self.ts(*poll)
+            self.respond(poll, poll2, 1)
         assert self.counts[poll] >= 1024 and self.detects
-        for _ in range(16):
-            self.ts(*poll2)
+        for i in range(16):
+            PipeLink.ts(self, *poll2, control=(self.poll_variation and i % 2) << 2)
         assert self.corrected == self.invert
         # A Downstream Port supplies the Link and Lane numbers.
         self.number = 0 if root else 0x35
@@ -1921,6 +1933,8 @@ if __name__ == "__main__":
     parser.add_argument("--pipe", action="store_true", help="Connect a PIPE peer to the full RTL")
     parser.add_argument("--lanes", type=int, default=1, choices=(1, 2, 4, 8, 16))
     parser.add_argument("--reverse", action="store_true", help="Reverse the incoming lane order at the DUT Endpoint")
+    parser.add_argument("--poll-variation", action="store_true",
+                        help="Vary Loopback and Compliance Receive during Gen1 Polling")
     parser.add_argument("--invert", action="store_true", help="Swap the incoming pair during PIPE training")
     parser.add_argument("--direct", nargs="?", const="full", choices=("full", "no-eq", "short", "edge"),
                         help="Offer Gen5 bypass, No Equalization Needed, or seven/eight bypass TS2s")
@@ -1953,8 +1967,8 @@ if __name__ == "__main__":
     if args.rcb_128 and (not args.reads or args.root_port):
         parser.error("--rcb-128 requires --reads on an Endpoint")
     tags = 32 if args.reads else 8
-    if (args.invert or args.lanes > 1) and not args.pipe:
-        parser.error("--invert and multiple lanes require --pipe")
+    if (args.invert or args.poll_variation or args.lanes > 1) and not args.pipe:
+        parser.error("--invert, --poll-variation and multiple lanes require --pipe")
     if args.reverse and (args.root_port or not args.pipe or args.lanes == 1):
         parser.error("--reverse requires a multi-lane PIPE Endpoint")
     lanes, reverse = args.lanes, int(args.reverse)
@@ -2005,6 +2019,7 @@ if __name__ == "__main__":
                 link.dynamic, link.reverse, link.retimers = args.dynamic, args.reverse, args.retimers
                 link.vary_precode, link.reject = args.vary_precode, args.reject
                 link.phase1_only, link.disable = args.phase1_only, args.disable
+                link.poll_variation = args.poll_variation
                 link.initial = 15 if args.reserved else 4
                 link.train(root, args.invert, args.direct, pre_tx, pre_rx, lanes)
                 for goal in range(5 if link.direct else 3, gen+1):

@@ -4,6 +4,7 @@
 
 | 版本 | 已交付功能 | 对应的模块功能测试或说明 |
 | --- | --- | --- |
+| v0.123.0 | 按合规请求条件区分 Polling.Active 的两类 TS1，允许有效 TS1 和 TS2 的无关控制位变化 | [计数归纳证明](formal/polling.sv)、[独立 PIPE 对端](docs/peer.md#polling-的连续训练序列) |
 | v0.122.0 | 以独立输入模型证明三种 PIPE 位宽下 ×16 命令、换钟、供电、逐通道检测、块起点与补偿拍 | [PIPE 时序归纳](formal/pipe.sv)、[可达场景](docs/phy.md#时钟与有效数据拍) |
 | v0.121.0 | 分开记录对端最新通告和当前连接的历史能力，软件重训练时即便最终保持原速也按目标发起协商 | [tb_recovery](sim/tb_recovery.sv)、[tb_controller](sim/tb_controller.sv) |
 | v0.120.0 | 主机端合并训练期间的重复重训练请求，首次返回 L0 就报告管理状态与中断，保留独立自主带宽事件 | [tb_config](sim/tb_config.sv)、[tb_controller](sim/tb_controller.sv) |

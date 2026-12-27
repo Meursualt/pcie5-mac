@@ -4,6 +4,7 @@
 
 | 版本 | 已交付功能 | 对应的模块功能测试或说明 |
 | --- | --- | --- |
+| v0.104.0 | 对端拒绝均衡预设时按 PIPE 时序置 InvalidRequest，再评估上次有效预设。独立对端逐通道核对请求顺序和持续时间 | [tb_equalizer](sim/tb_equalizer.sv)、[tb_pipe_bus](sim/tb_pipe_bus.sv)、[tb_dynamic](sim/tb_dynamic.sv)、[peer.py](sim/peer.py) |
 | v0.103.0 | 从首个实际发出的 TS1 开始均衡计时，等两组新的有效回报再评估。开放往返延迟预算 | [tb_equalizer](sim/tb_equalizer.sv)、[tb_dynamic](sim/tb_dynamic.sv)、[tb_controller](sim/tb_controller.sv)、[peer.py](sim/peer.py) |
 | v0.102.0 | 在 Recovery.Idle 接收 SDS 前中继器发出的有效裕量回报，保留 Usage Model，DL_Down 优先复位 | [tb_margin](sim/tb_margin.sv)、[tb_controller](sim/tb_controller.sv) |
 | v0.101.0 | 在两种配置头实现 0Ch 的 Cache Line Size，核对字节使能、D3hot 保留和复位范围 | [tb_config](sim/tb_config.sv)、[tb_tl](sim/tb_tl.sv)、[tb_controller](sim/tb_controller.sv) |

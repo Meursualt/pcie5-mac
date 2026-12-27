@@ -7,7 +7,7 @@ module pcie_pipe_bus #(
     input  logic clk, rst_n, phy_status,
     input  logic [7:0] p2m,
     output logic [7:0] m2p,
-    input  logic polarity, align_blocks, eval_req, eval_phase,
+    input  logic polarity, align_blocks, eval_req, eval_reject, eval_phase,
     input  logic [17:0] deemph,
     input  logic [2:0] gen,
     input  logic [4:0] pclk_rate,
@@ -43,9 +43,11 @@ module pcie_pipe_bus #(
     logic ack_pending, read_pending, waiting, bus_ready;
     localparam logic [2:0] NONE=0, FOM=1, MARGIN=2, CLEAR=3, PRESET=4;
     logic [2:0] posted;
-    logic [1:0] prev_eval;
-    logic clear_eval;
-    wire evaluating=eval_req && !clear_eval;
+    logic [2:0] prev_eval;
+    logic clear_eval, invalid;
+    // PIPE 5.1 section 7.1.7. Serialize RxEqEval low, InvalidRequest
+    // high, then the simultaneous deassertion and next evaluation.
+    wire evaluating=eval_req && !clear_eval && !eval_reject && (!invalid || prev_eval[2]);
     logic [7:0] read_byte;
     wire [4:0] idx=reg_index(address);
     wire [19:0] written=dirty | (20'd1<<idx);
@@ -119,7 +121,8 @@ module pcie_pipe_bus #(
     wire [7:0] start_control={4'b0,resets,margin_control[1:0]};
     logic [2:0] prev_tx_margin;
     logic prev_align, prev_polarity, progress, reset_pending;
-    wire [1:0] eq_control={eval_phase && (progress || evaluating),evaluating};
+    wire [2:0] eq_control={invalid && !prev_eval[0] && !evaluating,
+                           eval_phase && (progress || evaluating),evaluating};
     logic [11:0] addr, dest;
     logic [1:0] left, length;
     logic [23:0] payload, data;
@@ -187,7 +190,7 @@ module pcie_pipe_bus #(
             dest=12'h406; length=2;
             data[15:0]={2'b0,peer_limits[11:6],2'b0,peer_limits[5:0]};
         end else if (prev_eval!=eq_control && (!evaluating || posted==NONE)) begin
-            dest=12'h006; data[1:0]=eq_control;
+            dest=12'h006; data[2:0]=eq_control;
         end else if (prev_tx_margin!=tx_margin) begin
             dest=12'h408; data[2:0]=tx_margin;
         end else if ((prev_margin!=margin_levels || |resets) && posted==NONE) begin
@@ -215,7 +218,7 @@ module pcie_pipe_bus #(
     end
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            tx_state<=IDLE; waiting<=0; progress<=0; reset_pending<=0; clear_eval<=0;
+            tx_state<=IDLE; waiting<=0; progress<=0; reset_pending<=0; clear_eval<=0; invalid<=0;
             addr<=0; left<=0; payload<=0; saved_read<=0; posted<=NONE;
             count_reset<=0; prev_deemph<=1; prev_limits<=0; prev_margin<=0; prev_tx_margin<=0;
             prev_align<=0; prev_polarity<=0; prev_eval<=0;
@@ -223,6 +226,7 @@ module pcie_pipe_bus #(
             if (preset_reply || cleared || (commit_in && ((posted==FOM && written[10]) ||
                 (posted==MARGIN && written[0] && |updated[1:0])))) posted<=NONE;
             progress<=eq_control[1];
+            if (eval_reject) invalid<=1;
             // A cancelled evaluation still returns a posted result.
             // Preserve the falling edge even across a stalled write ACK.
             if (prev_eval[0] && !eval_req) clear_eval<=1;
@@ -249,7 +253,7 @@ module pcie_pipe_bus #(
                         12'h006: begin
                             prev_eval<=eq_control;
                             clear_eval<=0;
-                            if (evaluating) posted<=FOM;
+                            if (evaluating) begin posted<=FOM; invalid<=0; end
                         end
                         12'h408: prev_tx_margin<=tx_margin;
                         12'h000,12'h001: begin

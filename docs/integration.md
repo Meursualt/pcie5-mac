@@ -63,6 +63,13 @@ Gen1 ×1、32 位 PIPE 的完整等待用例在 62.5 MHz 下运行。上电训�
 ./sim/run.ps1 controller -Parameters @{N=2; G=5; REVERSE=1; SEQUENTIAL=1; POWER_CYCLE=2; WRITE_COUNT=128; RP_INVERT=1; EP_INVERT=2; PM_RESTART=1}
 ```
 
+额外的完整计时场景也在双端数字模型中运行。表中只统计主机等待时钟，链路训练、包传送和复位另行计时。
+
+| 场景 | 等待段 | PCLK 周期数 | 检查结果 |
+| --- | --- | ---: | --- |
+| Gen1 ×1、62.5 MHz、管理模式 2 | 首次上电、热复位和断电重启各 100 ms，进出 D3hot 各 10 ms | 20,000,000 | 次级复位仅清除 EP 配置，断电重启后两端恢复默认值，BAR 及 DMA 恢复 |
+| Gen5 ×2 反接、1 GHz | 两次上电各 100 ms，进出 D3hot 各 10 ms | 220,000,000 | 每向写入 32 KiB，进入 L2/L3 Ready 后断电重启，重新枚举并完成双向访问 |
+
 ## 停钟与唤醒
 
 按 Base 5.0 §5.2 和 §5.3.2.1，RP 收到进入请求的当拍停止调度新 TLP。EP 收到 PM_Request_Ack、RP 收到对端 EIOS 的当拍，各自停止发起新 DLLP，发完已经开始的包。协商被 Recovery 打断时，RP 重新等待请求，EP 优先恢复原先的 L1 或 L2/L3 Ready 协商。只有实际完成双向空闲序列交换，才会在后续唤醒时恢复普通业务。

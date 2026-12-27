@@ -19,7 +19,7 @@ module pcie_equalizer #(
     input  logic ts2, tx_ts1, rx_ts1,
     input  logic [3:0] run,
     input  logic eval_done, eval_good,
-    output logic eval_req, accepted, setting_error,
+    output logic eval_req, eval_reject, accepted, setting_error,
     input  logic request_eq, preset_exchange, restore_eq, restart_eq,
     output logic [17:0] deemph,
     output logic [11:0] peer_limits,
@@ -61,7 +61,9 @@ module pcie_equalizer #(
     wire legal=pre<=FS/4 && 8'(pre)+8'(main)+8'(post)==8'(FS) && 8'(main)>=8'(pre)+8'(post)+8'(LF);
     wire supported=ts[55] ? requested<=10 : legal;
     wire [7:0] hint=gen<3 ? ts[55:48] : ts[63:56];
-    logic [3:0] preset, initial_preset, trial;
+    logic [3:0] preset, initial_preset, candidate, last_valid;
+    logic retry_last;
+    wire [3:0] trial=retry_last ? last_valid : candidate;
     logic [17:0] setting;
     logic [21:0] saved[0:2];
     logic [3:0] start_preset[0:2];
@@ -82,7 +84,8 @@ module pcie_equalizer #(
     wire [22:0] retry_cycles=23'd6250<<pclk_rate;
     logic reply, seen;
     wire echoed=reply && seen && match_phase && requested==trial;
-    wire advance=age>=retry_cycles || (echoed && ts[78]) || (eval_req && eval_done && !eval_good);
+    assign eval_reject=requester && !accepted && echoed && ts[78];
+    wire advance=age>=retry_cycles || eval_reject || (eval_req && eval_done && !eval_good);
 
     wire testing=state==POLL_COMPLIANCE || state==POLL_CHANGE || state==POLL_DRAIN;
     wire loop_setting=state==LB_CHANGE || state==LB_ENTRY || state==LB_ACTIVE;
@@ -126,7 +129,8 @@ module pcie_equalizer #(
     end
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            preset<=4; initial_preset<=4; trial<=4; setting<=fixed_taps(4);
+            preset<=4; initial_preset<=4; setting<=fixed_taps(4);
+            candidate<=4; last_valid<=15; retry_last<=0;
             loop_deemphasis<=0; compare_preset<=0; accepted_preset<=0; was_equalizing<=0;
             trained_presets<={ROOT_PORT ? GEN3_RX_HINT : 3'b111,12'hfff};
             reply<=0; seen<=0;
@@ -188,13 +192,19 @@ module pcie_equalizer #(
             // Require two arrivals after settling, ignoring a retained run.
             reply<=requester && !advance && rx_ts1 && age>=settle_cycles;
             if (!requester) begin
-                trial<=4; age<=0; accepted<=0; eval_req<=0; seen<=0;
+                candidate<=4; last_valid<=15; retry_last<=0;
+                age<=0; accepted<=0; eval_req<=0; seen<=0;
             end else if (!accepted) begin
                 if (tx_ts1 || age!=0) age<=age+1'b1;
                 if (reply) seen<=1;
-                if (echoed && !ts[78] && !eval_done) eval_req<=1;
+                if (echoed && !ts[78] && !eval_done) begin
+                    eval_req<=1; last_valid<=trial;
+                end
                 if (advance) begin
-                    trial<=trial==10 ? 0 : trial+1'b1;
+                    // PIPE 5.1 section 7.1.7. After a NACK, rescore the
+                    // last accepted setting once before continuing the sweep.
+                    if (!retry_last) candidate<=candidate==10 ? 0 : candidate+1'b1;
+                    retry_last<=eval_reject && last_valid!=15 && last_valid!=trial;
                     age<=0; eval_req<=0; seen<=0;
                 end else if (eval_req && eval_done && eval_good) begin
                     accepted<=1; eval_req<=0;

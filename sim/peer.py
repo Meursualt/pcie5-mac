@@ -1314,9 +1314,15 @@ class BlockLink(PipeLink):
             assert self.exits and raw[0] in (0x1e, 0x2d), raw.hex()
             decoded = [codec.train(block, receive=True) for codec, block in zip(self.decoders, blocks)]
             ts = decoded[0]
+            request = raw[0] == 0x1e and ts[6] & 3 == (3 if self.root else 2) and ts[6] & 0x80
             assert ts[1] == self.number and ts[3] and ts[4] & 2
             for lane, row in enumerate(decoded):
-                assert row[:3] == ts[:2]+bytes([lane]) and row[3:7] == ts[3:7], (lane, row.hex())
+                assert row[:3] == ts[:2]+bytes([lane]) and row[3:6] == ts[3:6], (lane, row.hex())
+                if self.reject and request and lane:
+                    # Only logical lane zero tries alternative presets.
+                    assert row[6] & 0xfb == 0xa0 | (ts[6] & 3), (lane, row.hex())
+                else:
+                    assert row[6] == ts[6]
                 if raw[0] == 0x2d:
                     assert row[7:] == ts[7:]
                     continue
@@ -1337,8 +1343,17 @@ class BlockLink(PipeLink):
                 self.last_ts1 = decoded
                 ec = ts[6] & 3
                 self.phase_count[ec] += 1
-                if ec == (3 if self.root else 2) and ts[6] & 0x80:
-                    assert ts[6] >> 3 & 15 == 4
+                preset = ts[6] >> 3 & 15
+                if self.reject and self.attempt_start is not None and (not request or preset != self.attempts[-1]):
+                    # The first TS1 of the next phase closes the final trial.
+                    assert self.time-self.attempt_start >= 1000 << (self.speed-3)
+                    self.attempt_start = None
+                if request:
+                    if not self.reject:
+                        assert preset == 4
+                    elif self.attempt_start is None:
+                        self.attempts.append(preset)
+                        self.attempt_start = self.time
                     self.saw_request = True
             else:
                 preset = 0xa0 | (self.pre_rx and self.goal == 5) if ts[4] & 0x80 else self.TS2
@@ -1346,6 +1361,8 @@ class BlockLink(PipeLink):
                 if self.sending_cfg and not self.best_ts2:
                     self.ts_interval = 0
             self.record(ts, b"".join(row[6:10] for row in decoded[1:]))
+            if self.reject and request and self.consecutive >= 2:
+                self.echo = preset
             if raw[0] == 0x1e and ts[6] & 4 and self.consecutive >= 2:
                 self.ts_interval = 0
 
@@ -1418,11 +1435,19 @@ class BlockLink(PipeLink):
         blocks = []
         for lane, codec in enumerate(self.encoders):
             data[2] = lane
-            blocks.append(codec.train(data))
+            row = data
+            if self.reject and first and not lane and request is None and ec != 1 and self.echo != 4:
+                # Keep P6 taps when rejecting P7, then echo P6 for the retry.
+                row = data.copy()
+                row[6] = data[6] & 0x87 | self.echo << 3
+                pre = 4 if self.echo == 5 else 5
+                row[7:10] = bytes([data[7] & 0x40 | pre, 40-pre, 0x40 if self.echo == 7 else 0])
+                row[9] |= (int.from_bytes(row[6:10], "little").bit_count() & 1) << 7
+            blocks.append(codec.train(row))
         self.block(blocks)
 
     def phase(self, sent, expected):
-        for _ in range(512):
+        for _ in range(2048 if self.reject else 512):
             if (self.last == (self.TS1, self.number, 0, 0) and self.identity[2] & 3 == expected
                     and self.consecutive >= 2):
                 return
@@ -1472,6 +1497,7 @@ class BlockLink(PipeLink):
                 rx = sum(c.parity << i for i, c in enumerate(self.encoders))
                 print(f"PIPE L1 parity by lane: DUT TX={tx:#x} RX={rx:#x}")
         else:
+            self.attempts, self.echo, self.attempt_start = [], 4, None
             self.encoders = [BlockCodec(self.speed, self.pre_rx, i) for i in range(self.lanes)]
             self.decoders = [BlockCodec(self.speed, self.pre_tx, i) for i in range(self.lanes)]
             self.encoder, self.decoder = self.encoders[0], self.decoders[0]
@@ -1495,6 +1521,10 @@ class BlockLink(PipeLink):
             self.phase(2, 3)
             self.request_preset(3)
         assert self.saw_request and all(self.phase_count[1:]), self.phase_count
+        if self.reject:
+            assert self.attempt_start is None, "unfinished trial"
+            assert self.attempts == [4, 5, 6, 7, 6] and self.echo == 6, self.attempts
+            print(f"PIPE Gen{goal} Lane 0 partner NACK P7, evaluation order {self.attempts}")
         self.exit_sequence()
         lock = self.TS1, self.number, 0, 0
         for _ in range(32):
@@ -1805,6 +1835,7 @@ if __name__ == "__main__":
     modes.add_argument("--margin", action="store_true", help="Lane margining commands, status and Control SKP")
     modes.add_argument("--power", action="store_true", help="PCI-PM D3hot, L1 wake and L2/L3 Ready")
     parser.add_argument("--dynamic", action="store_true", help="Exercise per-lane PHY preset discovery")
+    parser.add_argument("--reject", action="store_true", help="Reject the P7 request on logical lane zero")
     parser.add_argument("--reserved", action="store_true",
                         help="Send a reserved initial preset and a rejected adjustment to the Endpoint")
     args = parser.parse_args()
@@ -1823,8 +1854,8 @@ if __name__ == "__main__":
         parser.error("--retimers requires a PIPE Endpoint")
     if args.reserved and not (pipe and gen >= 3 and not root):
         parser.error("--reserved requires a Gen3+ PIPE Endpoint")
-    if args.dynamic and not (pipe and gen >= 3):
-        parser.error("--dynamic requires --pipe at Gen3 or higher")
+    if (args.dynamic or args.reject) and not (pipe and gen >= 3):
+        parser.error("--dynamic and --reject require --pipe at Gen3 or higher")
     if (args.direct or args.precode or args.vary_precode) and not (pipe and gen == 5):
         parser.error("--direct, --precode and --vary-precode require --pipe --gen 5")
     mode = args.precode or ("both" if pipe and gen == 5 else "off")
@@ -1833,12 +1864,14 @@ if __name__ == "__main__":
     if os.name == "nt":
         subprocess.run(["pwsh", "-NoProfile", "-Command",
                         f"./sim/run.ps1 peer -CompileOnly -Parameters @{{ROOT_PORT={root}; PIPE={pipe}; "
-                        f"PRECODE={pre_rx}; LANES={lanes}; TAGS={tags}; REVERSE={reverse}; DYNAMIC={int(args.dynamic)}}}"], check=True)
+                        f"PRECODE={pre_rx}; LANES={lanes}; TAGS={tags}; REVERSE={reverse}; "
+                        f"DYNAMIC={int(args.dynamic)}; REJECT={int(args.reject)}}}"], check=True)
     else:
         Path("build").mkdir(exist_ok=True)
         subprocess.run(["iverilog", "-g2012", "-s", "tb_peer", f"-Ptb_peer.ROOT_PORT={root}",
                         f"-Ptb_peer.PIPE={pipe}", f"-Ptb_peer.PRECODE={pre_rx}",
                         f"-Ptb_peer.DYNAMIC={int(args.dynamic)}", f"-Ptb_peer.TAGS={tags}",
+                        f"-Ptb_peer.REJECT={int(args.reject)}",
                         f"-Ptb_peer.LANES={lanes}", f"-Ptb_peer.REVERSE={reverse}", "-o", "build/tb_peer.vvp",
                         "-f", "rtl/files.f", "sim/pipe_sideband.sv", "sim/tb_peer.sv"], check=True)
     with subprocess.Popen(["vvp", "-i", "build/tb_peer.vvp", f"+gen={gen}"], text=True,
@@ -1850,7 +1883,7 @@ if __name__ == "__main__":
             link = partner(proc, gen)
             if pipe:
                 link.dynamic, link.reverse, link.retimers = args.dynamic, args.reverse, args.retimers
-                link.vary_precode = args.vary_precode
+                link.vary_precode, link.reject = args.vary_precode, args.reject
                 link.initial = 15 if args.reserved else 4
                 link.train(root, args.invert, args.direct, pre_tx, pre_rx, lanes)
                 for goal in range(5 if args.direct else 3, gen+1):

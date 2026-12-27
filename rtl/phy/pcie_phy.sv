@@ -43,7 +43,7 @@ module pcie_phy #(
     output logic [4:0] pclk_rate, timer_pclk,
     output logic [LANES*18-1:0] tx_deemph,
     output logic [LANES*12-1:0] peer_limits,
-    output logic [LANES-1:0] eval_req,
+    output logic [LANES-1:0] eval_req, eval_reject,
     input  logic [LANES-1:0] eval_done, eval_good,
     output logic rate_ready,
     input  logic [LANES-1:0] presets_ready,
@@ -136,6 +136,7 @@ module pcie_phy #(
             .tx_ts1(tx_step && block_offset==0 && sent==OS_TS1 && !tx_elec_idle[i]),
             .rx_ts1(os_valid[i] && os_kind[4*i+:4]==OS_TS1),
             .eval_done(eval_done[i]),.eval_good(eval_good[i]),.eval_req(eval_req[i]),
+            .eval_reject(eval_reject[i]),
             .accepted(eq_accepted[i]),.deemph(tx_deemph[18*i+:18]),
             .peer_limits(peer_limits[12*i+:12]),.eq(eq[31*i+:31]));
     end

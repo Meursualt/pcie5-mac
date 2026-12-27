@@ -1,5 +1,5 @@
 module tb_pipe_bus;
-    bit clk, rst_n, polarity, align_blocks, eval_req, eval_phase, elastic_reset;
+    bit clk, rst_n, polarity, align_blocks, eval_req, eval_reject, eval_phase, elastic_reset;
     bit [7:0] p2m;
     bit [17:0] deemph=1;
     bit [11:0] peer_limits, margin_control;
@@ -111,6 +111,18 @@ module tb_pipe_bus;
         cycle(0,0); cycle(0,8'h20); cycle(0,6); cycle(0,3); cycle(8'h50,0);
         phy_write(8'ha,15,1);
         if (!eval_done || eval_good) $fatal(1,"new candidate score lost");
+        // A NACK must survive the falling edge and a delayed Write Ack.
+        eval_reject=1; eval_req=0;
+        cycle(0,8'h50); eval_reject=0;
+        cycle(0,0); cycle(0,8'h20); cycle(0,6); cycle(0,2);
+        eval_req=1; repeat(3) cycle(0,0);
+        cycle(8'h50,0);
+        cycle(0,0); cycle(0,8'h20); cycle(0,6); cycle(0,6);
+        repeat(5) cycle(0,0);
+        cycle(8'h50,0);
+        cycle(0,0); cycle(0,8'h20); cycle(0,6); cycle(0,3); cycle(8'h50,0);
+        phy_write(8'ha,120,1);
+        if (!eval_done || !eval_good) $fatal(1,"missing reevaluation after InvalidRequest");
         $display("PASS PIPE bus: atomic TX, simultaneous RX, ACK stalls, reads, FOM abort and restart");
         $finish;
     end

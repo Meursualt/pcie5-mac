@@ -149,6 +149,15 @@ python sim/peer.py --pipe --gen 5 --lanes 2 --reserved --dynamic --precode tx --
 
 参考主机在初始 EQ TS2 中发送保留编码 15，检查设备的 Phase 0 拒绝位、反馈编号和实际系数。随后又请求保留编码 13，先核对拒绝结果，再发送合法 P6 并检查调整生效。逐级切速时还会读回 Gen3 和 Gen4 的预设记录。
 
+### 对端拒绝均衡请求
+
+`--reject` 让逻辑通道 0 获得三次低于门限的 PHY 评分，并由对端拒绝下一次请求。参考端解码线上 TS1，检查预设编号依次为 P4、P5、P6、P7、P6。每次请求持续至少 1 μs，最后一次按收到下一阶段首个 TS1 的时间核对，其余通道保持 P4。拒绝用 TS1 的 Reject Coefficient Values 位表达，重评步骤见[物理层说明](phy.md)。
+
+```sh
+python sim/peer.py --pipe --gen 5 --lanes 4 --reverse --direct --reject --reserved --precode rx --power
+python sim/peer.py --pipe --gen 5 --lanes 8 --root-port --dynamic --reject --precode tx --invert --traffic
+```
+
 ### 连续帧和作废包
 
 ×8 和 ×16 会继续执行一组连续传输。先单独发送 EDB 和取反后的 LCRC，等待 256 个符号时间，核对没有 ACK、NAK 或内存写入。再只改变一个 LCRC 位，确认控制器返回上一正确序号的 NAK 并报告 Bad TLP。

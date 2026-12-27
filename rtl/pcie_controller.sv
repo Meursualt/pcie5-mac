@@ -89,7 +89,7 @@ module pcie_controller #(
     output logic [3:0] errors
 );
     import pcie_pkg::*;
-    wire [LANES-1:0] eval_req, eval_done, eval_good, rx_polarity, block_align_control;
+    wire [LANES-1:0] eval_req, eval_reject, eval_done, eval_good, rx_polarity, block_align_control;
     wire [LANES-1:0] lane_error, parity_error, rx_margin_valid;
     wire [LANES-1:0] framing_lane;
     wire [LANES-1:0] first_parity_error, second_parity_error;
@@ -173,7 +173,7 @@ module pcie_controller #(
             .preset_taps(preset_taps[198*i+:198]),.local_limits(local_limits[12*i+:12]),
             .clk,.rst_n,.phy_status(phy_status[i]),.m2p(m2p[8*i+:8]),.p2m(p2m[8*i+:8]),
             .polarity(rx_polarity[i]),.align_blocks(block_align_control[i]),
-            .eval_req(eval_req[i]),.eval_phase(ROOT_PORT ? state==EQ3 : state==EQ2),
+            .eval_req(eval_req[i]),.eval_reject(eval_reject[i]),.eval_phase(ROOT_PORT ? state==EQ3 : state==EQ2),
             .eval_done(eval_done[i]),.eval_good(eval_good[i]),.tx_margin(drive_margin),
             .deemph(tx_deemph[18*i+:18]),.peer_limits(peer_limits[12*i+:12]),
             .margin_control(command),.margin_status(result),.samples,.errors(error_count),

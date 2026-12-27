@@ -16,24 +16,25 @@ module tb_dynamic;
     wire [197:0] preset_taps;
     wire [17:0] deemph;
     wire [30:0] eq;
-    wire eval_req, eval_good, eval_done, accepted, limits_ready, presets_ready;
+    wire eval_req, eval_reject, eval_good, eval_done, accepted, limits_ready, presets_ready;
     int cycles, last_taps, observations;
+    bit invalid;
     bit [17:0] previous;
     always #2 clk=!clk;
 
-    pipe_sideband #(.PIN(1),.DYNAMIC_PRESETS(1),.REJECT_EVALS(1)) model(
+    pipe_sideband #(.PIN(1),.DYNAMIC_PRESETS(1),.REJECT_EVALS(3)) model(
         .clk,.rst_n,.gen,.link_up(1'b1),.m2p,.p2m(model_tx),.limits_ready);
     pcie_pipe_bus #(.DYNAMIC_PRESETS(1),.MIN_FOM(121)) bus(
         .clk,.rst_n,.phy_status,.rate_ready,.gen,.pclk_rate,.m2p,.p2m,
         .presets_ready,.preset_taps,.local_limits,.deemph,.peer_limits,
-        .eval_req,.eval_phase(state==EQ3),.eval_good,.eval_done,
+        .eval_req,.eval_reject,.eval_phase(state==EQ3),.eval_good,.eval_done,
         .polarity(1'b0),.align_blocks(1'b0),.elastic_reset(1'b0),
         .tx_margin(3'd0),.margin_control(12'd0));
     pcie_equalizer #(.ROOT_PORT(1),.DYNAMIC_PRESETS(1)) eq_lane(
         .clk,.rst_n,.gen,.proposed_gen(gen),.pclk_rate,.state,.active(1'b1),
         .ts,.run,.ts2(1'b0),.tx_ts1(1'b1),.rx_ts1(1'b1),.preset_gen(3'd0),.tx_precode(1'b0),.select_deemphasis(1'b1),
         .test_preset(4'd0),.request_eq(1'b0),.preset_exchange(1'b0),
-        .restart_eq(1'b0),.restore_eq(1'b0),.eval_req,.eval_good,.eval_done,.accepted,
+        .restart_eq(1'b0),.restore_eq(1'b0),.eval_req,.eval_reject,.eval_good,.eval_done,.accepted,
         .preset_taps,.local_limits,.peer_limits,.deemph,.eq);
 
     always @(posedge clk) begin
@@ -41,9 +42,14 @@ module tb_dynamic;
         if (cycles>30000) $fatal(1,"timeout Gen%0d, state=%0d",gen,state);
         previous<=model.taps;
         if (previous!=model.taps) last_taps=cycles;
+        if (model.phase==2 && model.commit && model.addr==6) begin
+            if (m2p[2] && (model.evaluating || m2p[0])) $fatal(1,"InvalidRequest overlaps RxEqEval");
+            if (invalid && !m2p[2] && !m2p[0]) $fatal(1,"early InvalidRequest clear");
+            invalid<=m2p[2];
+        end
         if (eval_done) begin
             observations++;
-            if (eval_good!==(observations%2==0)) $fatal(1,"FOM threshold");
+            if (eval_good!==(observations%4==0)) $fatal(1,"FOM threshold");
         end
     end
 
@@ -94,9 +100,17 @@ module tb_dynamic;
         adjustment(0,0,0);
 
         state=EQ3; ts=0; ts[49:48]=3; ts[54:51]=4; run=2;
-        wait(eq[6:3]==5); @(negedge clk); ts[54:51]=5;
+        // P4, P5, P6 score below threshold. The partner rejects P7.
+        for (int preset=5;preset<=7;preset++) begin
+            wait(eq[6:3]==preset); @(negedge clk); ts[54:51]=preset;
+        end
+        ts[78]=1;
+        wait(eq[6:3]==6); @(negedge clk);
+        ts[54:51]=6; ts[78]=0;
+        wait(invalid);
+        if (model.evaluations[g]!=3) $fatal(1,"evaluated a rejected preset");
         wait(accepted); @(negedge clk); run=0;
-        if (model.evaluations[g]!=2) $fatal(1,"unexpected number of evaluations");
+        if (model.evaluations[g]!=4 || invalid || eq[6:3]!=6) $fatal(1,"P6 reevaluation");
         state=RC_LOCK; repeat(12) @(negedge clk);
     endtask
 
@@ -119,7 +133,7 @@ module tb_dynamic;
             $fatal(1,"lost first PHY status group");
         boot=0; @(negedge clk);
         rate(3,36,12); rate(4,44,14); rate(5,52,16);
-        $display("PASS dynamic PHY: 33 preset queries, 3 FS/LF pairs, legal and rejected taps, six FOM observations");
+        $display("PASS dynamic PHY: 33 preset queries, 3 FS/LF pairs, twelve FOM observations and P7 rejection");
         $finish;
     end
 endmodule

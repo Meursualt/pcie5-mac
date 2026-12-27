@@ -1,6 +1,6 @@
 // A partner drives a live Link through Recovery into Configuration
 // twice. Higher-numbered physical lanes acquire new logical numbers.
-module tb_rewidth #(parameter bit FOREIGN=0, parameter int G=1);
+module tb_rewidth #(parameter bit FOREIGN=0, parameter int G=1, GAP=0);
     import pcie_pkg::*;
     bit clk, rst_n, recovery_req, autonomous;
     bit [3:0] candidates=15;
@@ -17,9 +17,13 @@ module tb_rewidth #(parameter bit FOREIGN=0, parameter int G=1);
     wire polling=state==POLL_ACTIVE || state==POLL_CONFIG;
     bit connected, inserted;
     int train_sets, delays;
-    wire resize=state==RC_CONFIG && connected;
+    bit checking_gap, resume;
+    bit [3:0] pulse;
+    wire gap_l0=checking_gap && in_l0;
+    wire gap_cfg=checking_gap && state==RC_CONFIG;
+    wire resize=state==RC_CONFIG && connected && !checking_gap;
     wire offers=state==CFG_WIDTH_START || state==CFG_WIDTH_ACCEPT;
-    wire second=state==POLL_CONFIG || state==CFG_COMPLETE || (state==RC_CONFIG && !connected);
+    wire second=state==POLL_CONFIG || state==CFG_COMPLETE || (state==RC_CONFIG && (!connected || resume));
     wire [1:0] ec=state==EQ1 ? 1 : state==EQ2 || state==EQ3 ? 3 : 0;
     // A silent lane stays silent while the RP tries an initial number.
     wire numbering=state==CFG_LANE_WAIT || state==CFG_LANE_ACCEPT;
@@ -32,13 +36,15 @@ module tb_rewidth #(parameter bit FOREIGN=0, parameter int G=1);
     wire insert=gen>=3 && state==CFG_LANE_ACCEPT && train_sets==32 && !inserted;
     wire [3:0] sent=insert ? OS_EIEOS : request;
     wire finished=|tx_enable && (beat==3 || (sent==OS_DATA && gen<3));
-    wire [3:0] partner=state==RC_WAIT ? OS_EIOS : insert ? OS_EIEOS : second ? OS_TS2 : OS_TS1;
+    wire [3:0] partner=gap_l0 ? OS_SKP : state==RC_WAIT ? OS_EIOS :
+                         insert ? OS_EIEOS : second ? OS_TS2 : OS_TS1;
+    wire [3:0] visible=gap_l0 || gap_cfg ? pulse : state==RC_WAIT ? 4'hf : participants;
     always #5 clk=!clk;
     for (genvar i=0;i<4;i++) begin : peer
         wire [7:0] number=FOREIGN && connected && state==RC_LOCK ? 8'(i+32) : lane_id[8*i+:8];
         assign last_ts[80*i+:80]={30'b0,ec,8'b0,rates[7],autonomous,rate_mask(G[2:0]),1'b0,
                                   8'd32,number,8'b0,COM};
-        assign runs[4*i+:4]=participants[i] ? 8 : 0;
+        assign runs[4*i+:4]=(gap_cfg ? pulse[i] : participants[i]) ? 8 : 0;
     end
     always @(posedge clk) begin
         beat<=!tx_enable || finished ? 0 : beat+1'b1;
@@ -70,7 +76,7 @@ module tb_rewidth #(parameter bit FOREIGN=0, parameter int G=1);
         .tx_margin(3'd0),.loop_end(4'd0),.enter_sleep(1'b0),.enter_l2(1'b0),
         .wake_link(1'b0),.pclk_rate(5'(gen-1)),.gen,.target_gen,.rates,.pipe_ready(1'b1),
         .detect_done(detect),.detected(4'hf),.rx_elec_idle(4'd0),.rx_valid(4'hf),
-        .os_valid(state==pcie_pkg::RC_WAIT ? 4'hf : participants),.disable_pair(4'b0),.inverted(4'd0),.ts2({4{second}}),
+        .os_valid(visible),.disable_pair(4'b0),.inverted(4'd0),.ts2({4{second}}),
         .link_pad({4{polling || resize}}),.lane_pad({4{polling || resize || offers}}),
         .os_tail(16'b0),.os_kind({4{partner}}),.run(runs),.idles(16'h8888),
         .last_ts,.finished,.stream_paused(1'b1),.packet_start(1'b1),.sent,
@@ -93,10 +99,49 @@ module tb_rewidth #(parameter bit FOREIGN=0, parameter int G=1);
             if (!in_l0 || active!==mask) $fatal(1,"lost negotiated width");
         end
     endtask
+    // All but the last active Lane continue sending SKP in L0 or
+    // matching TS1 in Recovery.RcvrCfg. The last Lane may be skewed.
+    task automatic silence(input logic [5:0] phase, input int limit);
+        pulse=active;
+        @(negedge clk);
+        pulse=active & 4'b0111;
+        repeat(limit-1) @(negedge clk);
+        if (state!=phase) $fatal(1,"short activity window in %0d",phase);
+        pulse=4'b1000;
+        @(negedge clk);
+        if (state!=phase) $fatal(1,"missed last-cycle Lane activity");
+        pulse=active & 4'b0111;
+        repeat(limit-1) @(negedge clk);
+        if (state!=phase) $fatal(1,"did not renew %0d",phase);
+        if (phase==RC_CONFIG && GAP==2) resume=1;
+        @(negedge clk);
+    endtask
     initial begin
         repeat(3) @(negedge clk); rst_n=1;
         wait(in_l0 && gen==G); @(negedge clk);
         if (events || active!=15 || seed_index!=12'o3210) $fatal(1,"initial x4");
+        if (GAP!=0) begin
+            if (GAP==2) narrow(4'b1100,4'b1100,1);
+            events=0; checking_gap=1;
+            silence(L0,8000<<(G-1));
+            if (state!=RC_EXIT) $fatal(1,"missing SKP masked by another Lane");
+            wait(state==RC_CONFIG); @(negedge clk);
+            silence(RC_CONFIG,G<=2 ? 32 : 250000<<(G-1));
+            if (GAP==2 || G==1) begin
+                if (state!=RC_CONFIG) $fatal(1,"unexpected speed fallback");
+                resume=1; pulse=active;
+                wait(in_l0); @(negedge clk);
+                if (active!=(GAP==2 ? 4'b1100 : 4'b1111) || gen!=G) $fatal(1,"valid recovery changed Link");
+            end else begin
+                if (state!=RC_EIOS) $fatal(1,"missing training masked by another Lane");
+                resume=1; pulse=active;
+                wait(in_l0); @(negedge clk);
+                if (gen!=1 || !link_up) $fatal(1,"failed fallback");
+            end
+            $display("PASS Gen%0d lane silence x%0d, last-cycle SKP and TS%0d, restored Gen%0d",
+                     G,link_width,GAP,gen);
+            $finish;
+        end
         if (FOREIGN) begin
             recovery_req=1; @(negedge clk); recovery_req=0;
             wait(state==RC_LOCK); @(negedge clk);

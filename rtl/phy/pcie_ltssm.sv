@@ -116,7 +116,8 @@ module pcie_ltssm #(
     logic [LANES-1:0] poll_good, poll_cfg, offer, numbered, confirmed, complete;
     logic [LANES-1:0] lock_ok, speed_peer, speed_cfg, idle_cfg, ts_any, any_ts2, idle_ok;
     logic [LANES-1:0] ec0,ec1,ec2,ec3, no_extend, eq_ts2, disable_scr;
-    logic got_train, got_ts2, got_exit, got_skip, peer_disable, peer_reset, reset_pair, peer_config, saw_idle;
+    logic got_train, got_ts2, got_exit, peer_disable, peer_reset, reset_pair, peer_config, saw_idle;
+    logic [LANES-1:0] skip, activity_seen;
     logic lock_speed, lock_width;
     logic [LANES-1:0] change_ts2;
     logic [LANES-1:0] new_ts, training;
@@ -160,7 +161,7 @@ module pcie_ltssm #(
         logic [79:0] t;
         logic [3:0] n, os, tail;
         logic addr, both_pad, agree, ts1, change, all_eight;
-        logic [LANES-1:0] eios, received_ts2, eieos, skip, idle;
+        logic [LANES-1:0] eios, received_ts2, eieos, idle;
         logic [LANES-1:0] extend, speed, width_ok, disable_link, reset_link, hot_pair, configure;
         logic [LANES-1:0] one_retimer, two_retimers, eq3, eq4, eq5, supported[0:4];
         logic [LANES-1:0] observed, negotiated, request_eq;
@@ -250,7 +251,6 @@ module pcie_ltssm #(
         got_train=|(observed & training);
         got_ts2=|(observed & received_ts2);
         got_exit=|(observed & eieos);
-        got_skip=|(observed & skip);
         for (int j=0;j<5;j++) shared_rates[j]=j<MAX_GEN && &(~active | supported[j]);
     end
 
@@ -385,7 +385,16 @@ module pcie_ltssm #(
         failed ? (gen==1 ? 3200 : gen==2 ? 12800 : gen==3 ? 8000 : gen==4 ? 4000 : 2000) :
                  (gen==1 ? 2048 : gen==2 ? 1024 : gen==3 ? 2340 : gen==4 ? 1170 : 585);
     wire exit_seen=gen==1 ? |(rx_valid & ~rx_elec_idle & active) : got_exit;
-    wire activity=watch_skp ? got_skip : state==RC_WAIT && failed ? exit_seen : got_train;
+    // A shared Table 4-16 window needs activity from every configured
+    // lane in L0 and RcvrCfg. Recovery.Speed instead waits for silence
+    // on all lanes, so any relevant reception restarts that window.
+    wire per_lane=watch_skp || state==RC_CONFIG;
+    wire [LANES-1:0] seen_now=activity_seen | (os_valid & (watch_skp ? skip : training));
+    wire activity=per_lane ? &(seen_now | ~active) : failed ? exit_seen : got_train;
+    always_ff @(posedge clk) begin
+        if (!rst_n || state!=next || !per_lane || activity) activity_seen<=0;
+        else activity_seen<=seen_now;
+    end
     wire inferred_idle=!activity && quiet_next>=quiet_limit;
     // The first TS2 may precede EIOS on the same PIPE beat. The
     // consecutive-run monitor reflects that TS2 one clock later.

@@ -1,0 +1,30 @@
+read_slang -Wno-unconnected-output-port --top proof_width -G N=1 rtl/pcie_pkg.sv rtl/phy/pcie_compliance.sv rtl/phy/pcie_ltssm.sv formal/width.sv
+script formal/width.ys proof
+write_smt2 build/width_1.smt2
+design -reset
+
+read_slang -Wno-unconnected-output-port --top proof_width -G N=2 rtl/pcie_pkg.sv rtl/phy/pcie_compliance.sv rtl/phy/pcie_ltssm.sv formal/width.sv
+script formal/width.ys proof
+write_smt2 build/width_2.smt2
+design -reset
+
+read_slang -Wno-unconnected-output-port --top proof_width -G N=4 rtl/pcie_pkg.sv rtl/phy/pcie_compliance.sv rtl/phy/pcie_ltssm.sv formal/width.sv
+script formal/width.ys proof
+write_smt2 build/width_4.smt2
+design -reset
+
+read_slang -Wno-unconnected-output-port --top proof_width -G N=8 rtl/pcie_pkg.sv rtl/phy/pcie_compliance.sv rtl/phy/pcie_ltssm.sv formal/width.sv
+script formal/width.ys proof
+write_smt2 build/width_8.smt2
+design -reset
+
+read_slang -Wno-unconnected-output-port --top proof_width -G N=16 rtl/pcie_pkg.sv rtl/phy/pcie_compliance.sv rtl/phy/pcie_ltssm.sv formal/width.sv
+proof:
+prep -top proof_width -flatten
+chformal -lower
+async2sync
+opt_clean
+check -assert
+dffunmap
+default_output:
+write_smt2 build/width_16.smt2

@@ -111,6 +111,12 @@ class Host:
         for line in self.port.stdout:
             if line == "HOST_SCAN\n":
                 ep = await self.probe()
+                for slot in range(1, 32):
+                    assert await self.config_read_dword(PcieId(1, slot, 0), 0) == 0xffffffff
+                assert await self.config_read_dword(PcieId(1, 0, 7), 0) == 0xffffffff
+                await self.config_write(PcieId(1, 31, 0), 4, bytes(2))
+                assert await ep.config_read_word(4) & 6 == 6
+                print("PASS 31 absent Devices, absent Function 7 and local write isolation")
                 vectors = [ep.msi_vectors[0], ep.upstream_bridge().msi_vectors[0]]
                 assert vectors[0].data != vectors[1].data
                 self.port.stdin.write("0\n")

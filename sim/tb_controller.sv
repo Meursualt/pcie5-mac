@@ -837,9 +837,17 @@ module tb_controller #(
                 end
             end else begin
                 issue(0,writing ? CFG_WR : CFG_RD,addr,1,value);
+                // Device 1..31 ends at the RP. Device 0 Function 7
+                // travels on the Link and is rejected by the EP.
+                if (rsp_valid[0]!== (|cfg_target[7:3])) $fatal(1,"routing %h",cfg_target);
                 wait(rsp_valid[0]); @(negedge clk);
                 value=rsp_data[0][31:0];
-                receive_data(0,!writing,1,writing ? 0 : value,4);
+                if (cfg_target[7:0]!=0) begin
+                    if (rsp_status[0]!==UR || rsp_cookie[0]!==cookie[0] || !rsp_last[0] ||
+                        rsp_bytes[0]!==4 || rsp_len[0]!==0 || rsp_lower[0]!==0)
+                        $fatal(1,"missing configuration UR %h",cfg_target);
+                    rsp_ready[0]=1; @(negedge clk); rsp_ready[0]=0;
+                end else receive_data(0,!writing,1,writing ? 0 : value,4);
             end
             $display("CFG %08h",value);
             $fflush();

@@ -75,6 +75,10 @@ python sim/peer.py --pipe --enumerate --width 16 --gen 5 --lanes 16 --pclk-khz 5
 - 保持 MSI 关闭，向 64 位 MSI 地址的高 DWORD 逐字节写入 `12h`、`34h`、`56h`、`78h`。每次都读回整个 DWORD，检查其他三个字节保持原值。分配向量并启用 MSI 后再次检查地址。
 - 用上述结果运行 BAR 读写、DMA 和中断。主机模型接收 EP 的真实写包，默认检查分配给设备的向量事件仅到达一次，启用连续中断时[逐笔检查事件](#双向写入时连续接收-msi)。当前主机资源池给 EP 分配地址 `0xfee00000`、数据 `0x20`。
 
+从 v0.223.0 起，主机在完成枚举并记录访问次数后，额外探测直连总线设备 1 至 31，以及设备 0 的功能 7。测试平台检查前 31 笔由 RP 立即返回本地 UR，后一笔经链路由 EP 返回 UR。主机在 32 次读中都得到 `FFFFFFFFh`。随后向设备 31 的 Command 写零，再读回设备 0 的 Command，确认内存译码和总线主控仍然开启。
+
+反接的 Gen3 ×2、16 位 PIPE 在 1 GHz 完成上述扫描，随后双向各写入 4,224 B，外部主机收到 34 个设备中断。复现参数为 `HOST_ENUM=1 N=2 G=3 W=16 F1=250000 F2=500000 F3=1000000 REVERSE=1 EP_INVERT=1 RP_INVERT=2 POWER=0 POSTED_BYPASS=1 STREAM_MSI=1 WRITE_COUNT=33 TRACE=1`。
+
 在 Windows 上从仓库根目录执行。先加 `-CompileOnly` 生成镜像，随后由 Python 启动并驱动仿真。
 
 ```powershell

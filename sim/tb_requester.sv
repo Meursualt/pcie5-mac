@@ -1,4 +1,4 @@
-module tb_requester #(parameter bit ROOT=1, parameter int TAGS=4);
+module tb_requester #(parameter bit ROOT=1, CFG_SCAN=0, parameter int TAGS=4);
     import pcie_tlp_pkg::*;
     bit clk, rst_n, dl_up, dl_active, tick_us, rcb_128;
     always #5 clk=!clk;
@@ -210,10 +210,47 @@ module tb_requester #(parameter bit ROOT=1, parameter int TAGS=4);
         if (transactions_pending || req.reserved || rsp_valid) $fatal(1,"pending Tag or response");
         $display("PASS %0d Tags: sparse reuse, concurrent timeouts, CRS=%b",TAGS,ROOT);
     endtask
+    // A non-ARI link has exactly one Device, with up to eight Functions.
+    task automatic scan_devices;
+        tx_ready=0; req_valid=1; req_len=1;
+        for (int i=1;i<=65;i++) begin
+            req_target={8'd2,5'(1+(i-1)%31),i[2:0]};
+            req_cookie=i; req_op=i[0] ? CFG_RD : CFG_WR; req_first_be=i[3:0];
+            #1;
+            if (req_error || |tx_valid || transactions_pending || req_ready!==(i<=64))
+                $fatal(1,"direct probe %h ready=%b error=%b TX=%b",req_target,req_ready,req_error,tx_valid);
+            if (i==65) begin
+                rsp_ready=1; #1;
+                if (!req_ready || req_error || |tx_valid || rsp_data!==1024'hffffffff)
+                    $fatal(1,"full local UR queue");
+                pop(1,0,0,1,UR);
+            end else @(negedge clk);
+        end
+        req_valid=0;
+        for (int i=2;i<=65;i++) begin
+            if (rsp_data!==(i[0] ? 1024'hffffffff : '0) || rsp_byte_count!==4 ||
+                rsp_lower!==0 || rsp_poisoned || transactions_pending) $fatal(1,"local UR %0d",i);
+            pop(i,0,0,1,UR);
+        end
+        tx_ready=3;
+        req_target=16'h0207;
+        issue(CFG_RD,12'hffc,1,5,66,0);
+        if (sent[95:64]!==32'hfc0f0702 || sent[7:0]!=4) $fatal(1,"Type 0 Function 7");
+        complete(0,UR,0,4,0,0,0); pop(66,0,0,1,UR);
+        req_target=16'h03ff;
+        issue(CFG_WR,12'hffc,1,10,67,0);
+        if (sent[95:64]!==32'hfc0fff03 || sent[7:0]!=8'h45) $fatal(1,"Type 1 Device 31");
+        complete(0,UR,0,4,0,0,0); pop(67,0,0,1,UR);
+        req_target=16'h0208;
+        issue(CFG_WR,0,1,8'h1f,68,1);
+        if (rsp_valid || transactions_pending) $fatal(1,"unexpected response");
+        $display("PASS RP configuration scan: local UR for Devices 1-31, Type 0/1 and queue reuse");
+    endtask
     initial begin
         repeat(3) @(negedge clk);
         rst_n=1; dl_up=1; dl_active=1; tx_ready=3;
         @(negedge clk);
+        if (CFG_SCAN) begin scan_devices(); $finish; end
         tag_pressure();
         modified_count();
         if (!ROOT) begin
@@ -269,7 +306,7 @@ module tb_requester #(parameter bit ROOT=1, parameter int TAGS=4);
         complete(0,SC,1,4,0,77,0);
         pop(19,1,77,1,SC);
         req_target=16'h0208;
-        issue(CFG_RD,0,1,15,0,1);
+        issue(CFG_RD,0,1,8'h1f,0,1);
         req_target=16'h0310;
         issue(CFG_WR,4,1,3,20,0);
         if (sent[7:0]!=8'h45) $fatal(1,"config type 1");

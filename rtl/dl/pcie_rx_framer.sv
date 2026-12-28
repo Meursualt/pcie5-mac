@@ -80,7 +80,7 @@ module pcie_rx_framer #(
         logic [3:0] keys, bad_bytes;
         logic [STEPS-1:0] available, accepted_eds;
         bit [STEPS-1:0] eds;
-        bit push_dllp, push_tlp, open_tlp;
+        bit push_dllp, push_tlp, open_tlp, end_token;
         logic [STEPS:0] invalid;
         logic [2:0] legacy_mode, block_mode;
         logic [12:0] byte_bias, before_slot, body_bytes, boundary;
@@ -110,7 +110,7 @@ module pcie_rx_framer #(
             pos=by_dw ? 4*j : j;
             group=by_dw ? groups[32*j+:32] : {24'b0,data[8*j+:8]};
             keys=by_dw ? marks[4*j+:4] : {3'b0,data_k[j]};
-            ch=group[7:0];
+            ch=j==0 ? data[7:0] : group[7:0];
             token=by_dw ? group : joined[8*(HIST+j-3)+:32];
             length={token[14:8],token[7:4]};
             index=!by_dw || keys[0] ? 0 : keys[1] ? 1 : keys[2] ? 2 : 3;
@@ -147,7 +147,7 @@ module pcie_rx_framer #(
             finished_length=legacy ? 11'((body_bytes-6)>>2) : d.length;
             // STP and EDB have different first bytes. Header detection
             // does not depend on whether a previous TLP is ending here.
-            header=slot && !legacy && (in_body ? end_header : wide && is_stp);
+            header=&{slot,!legacy,in_body ? end_header : wide && is_stp};
             launch=0; complete=0; nullify=0; finish_dl=0; bad=0; broken_tlp=0;
             last=pos; bad_pos=pos; bad_bytes=0;
             if (slot) begin
@@ -214,12 +214,14 @@ module pcie_rx_framer #(
                     end
                 end
             end
-            eds[j]=header && token==EDS_TOKEN && block_bytes==9'(pos+stride);
+            // Classify EDS without waiting for the preceding packet to end.
+            end_token=token==EDS_TOKEN && block_bytes==9'(pos+stride);
+            eds[j]=header && end_token;
             accepted_eds[j]=eds[j] && !malformed;
-            if (header && !eds[j] && (length<5 || length>=1152 || token!=stp_token(length,new_number))) begin
+            if (header && !end_token && (length<5 || length>=1152 || token!=stp_token(length,new_number))) begin
                 bad=1; bad_pos=pos+stride-1;
             end
-            if (header && !eds[j]) begin
+            if (header && !end_token) begin
                 launch=1; update_number=1;
             end
             if (!malformed && bad) begin

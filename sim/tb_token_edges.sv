@@ -41,7 +41,7 @@ module tb_token_edges;
         if (legacy) begin
             emit(STP,1); emit(8'ha); emit(8'h52);
         end else begin
-            token=stp_token(5,12'ha52);
+            token=stp_token(11'(content/4+2),12'ha52);
             for (int i=0;i<4;i++) emit(token[8*i+:8]);
         end
         crc=seq_crc(12'ha52);
@@ -82,6 +82,36 @@ module tb_token_edges;
         good+=count; failures+=events; streams++;
     endtask
 
+    task automatic check_eds(input int width);
+        int limit, content;
+        logic [31:0] token;
+        // Section 4.2.2.3.3. The EDS starts just after a complete TLP.
+        // Align the TLP to lane 0, including on x16.
+        limit=width==1 ? 32 : 16*width;
+        content=width==16 ? 20 : 12;
+        for (int b=-1;b<32;b++) begin
+            prepare(0); last=limit-content-12;
+            frame(0,content);
+            token=b<0 ? EDS_TOKEN : EDS_TOKEN ^ (32'd1<<b);
+            for (int i=0;i<4;i++) emit(token[8*i+:8]);
+            // A bad identifier is detected immediately. Other fields
+            // are checked when the last byte of the token arrives.
+            consume(b<0 ? -1 : b<4 ? limit-4 : limit-1,1,b<0);
+            if (b<0) begin
+                os_boundary=1; valid=0; clock_beat();
+                if (framing_error) $fatal(1,"valid ordered-set boundary");
+            end
+        end
+        // The same four bytes anywhere else cannot end this block.
+        for (int pos=0;pos<16*width;pos+=width<4 ? width : 4) begin
+            if (pos!=16*width-4) begin
+                prepare(0); last=pos;
+                for (int i=0;i<4;i++) emit(EDS_TOKEN[8*i+:8]);
+                consume(pos+3,0);
+            end
+        end
+    endtask
+
     initial begin
         clock_beat(); rst_n=1;
         for (int width=1;width<=16;width*=2) begin
@@ -98,12 +128,7 @@ module tb_token_edges;
             prepare(0); last=span-width;
             frame(1,12); bytes[last-2]=0;
             consume(last-2,0);
-            prepare(0);
-            last=width*16-4;
-            for (int i=0;i<4;i++) emit(EDS_TOKEN[8*i+:8]);
-            consume(-1,0,1);
-            os_boundary=1; valid=0; clock_beat();
-            if (framing_error) $fatal(1,"valid ordered-set boundary");
+            check_eds(width);
             if (width>1) begin
                 prepare(0); last=span-width;
                 emit(0); emit(8'h77); consume(last-1,0);

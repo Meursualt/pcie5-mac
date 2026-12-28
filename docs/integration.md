@@ -332,6 +332,27 @@ v0.72.0 将下一帧的开头放进上一帧末拍的剩余位置，并使用 v0
 ./sim/run.ps1 controller -Parameters @{N=16; G=5; W=32; PAYLOAD=4096; WRITE_COUNT=256; REVERSE=1; WINDOW_GUARD=1; REMOTE_WAKE=1; RP_PRECODE=0; EP_PRECODE=1}
 ```
 
+#### 全宽链路上的 4 KiB 写入和中断
+
+v0.206.0 的 Gen5 ×16 反接模型将 `PAYLOAD` 设为 4096，两端先验证整页写和整页读完成包，再各发 4,097 笔写入。每个方向 16,781,312 B。EP 在写入之间轮流发出 4,097 次 MSI，目标地址为 `0x1_fee00000`。主机逐笔检查 DMA 与 MSI 的先后次序。带宽只统计 DMA 数据。
+
+| 方向 | 1 GHz PCLK 周期数 | DMA 载荷 | 占扣除编码开销后单向带宽的比例 |
+| --- | ---: | ---: | ---: |
+| RP → EP | 275,818 | 60.84 GB/s | 96.55% |
+| EP → RP | 277,942 | 60.38 GB/s | 95.81% |
+
+单向参照值按 32 GT/s × 16 × 128/130 ÷ 8 计算，约为 63.02 GB/s。表中为数字仿真的应用数据量除以协商 PCLK 对应的时间，包含接收暂停及双向链路维护开销。实际带宽由器件时序、所接 PHY 和应用端供数共同决定。
+
+```sh
+mkdir -p build
+verilator --binary --timing -Wno-fatal --replication-limit 131072 --top-module tb_controller \
+  --Mdir build/page16 -GG=5 -GN=16 -GW=32 -GPAYLOAD=4096 -GREVERSE=1 -GPOWER=0 \
+  -GRP_INVERT=21845 -GEP_INVERT=43690 -GWRITE_COUNT=4097 -GSTREAM_MSI=1 \
+  -GF1=250000 -GF2=250000 -GF3=500000 -GF4=500000 -GALL_RATES=1 \
+  -f rtl/files.f sim/pipe_channel.sv sim/pipe_sideband.sv sim/tb_controller.sv
+./build/page16/Vtb_controller
+```
+
 ### 逐代均衡和共同空闲
 
 v0.140.0 的 Gen5 ×16 双端控制器采用反接和两组不同的接收极性，延迟到 TS2 显示反相。Gen1、Gen2 的 PCLK 为 250 MHz，Gen3、Gen4 为 500 MHz，Gen5 为 1 GHz。每次变速都执行 PIPE 握手，检查 16 条通道的 Gen3 预设提示、逐代均衡、共同空闲和最终进入 L0。

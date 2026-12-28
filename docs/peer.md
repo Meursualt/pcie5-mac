@@ -758,6 +758,27 @@ python sim/peer.py --pipe --gen 5 --lanes 8 --invert --reverse --direct full --r
 python sim/peer.py --pipe --gen 5 --lanes 16 --root-port --dynamic --reads --precode both --direct full
 ```
 
+#### 变更后的定界器和请求端
+
+v0.206.0 的独立对端在以下四条链路上分别占满 32 个 Tag，暂停应用接收直到积压 64 份结果。每组都在取走两份后复用 Tag 0，正确交付 66 份分片并丢弃两份迟到结果。四组还核对了 PCI 状态和各分片的毒化标记。
+
+| 受测端口 | 每通道位宽 | 每份分片 | 训练条件 |
+| --- | ---: | ---: | --- |
+| EP，Gen2 ×1 | 8 | 64 B | 反相，逐代握手 |
+| EP，Gen4 ×4 | 8 | 64 B | 反接，拒绝一次 P7 |
+| RP，Gen5 ×8 | 16 | 128 B | 两向预编码，拒绝一次 P7 |
+| EP，Gen5 ×16 | 32 | 128 B | 反接并重新编号，动态预设，仅接收预编码 |
+
+另在 Gen3 ×2、32 位 PIPE 的 RP 上验证整页读。对端要求重发两份完成包。并发掩码写在 248 个符号时间得到确认，测试上限是 385。后续读取核对修改过的字节，重发内容仍与原包一致。
+
+```sh
+python sim/peer.py --pipe --gen 2 --lanes 1 --width 8 --reads --invert --pclk-khz 500000 1000000 1000000 2000000 --all-rates
+python sim/peer.py --pipe --gen 4 --lanes 4 --width 8 --reads --invert --dynamic --reverse --reject --pclk-khz 1000000 1000000 2000000 4000000 --all-rates
+python sim/peer.py --pipe --gen 5 --lanes 8 --width 16 --reads --root-port --dynamic --reject --precode both --pclk-khz 500000 500000 1000000 1000000 --all-rates
+python sim/peer.py --pipe --gen 5 --lanes 16 --width 32 --reads --rcb-128 --renumber --reverse --dynamic --invert --direct edge --precode rx --pclk-khz 250000 250000 500000 500000 --all-rates
+python sim/peer.py --pipe --gen 3 --lanes 2 --width 32 --page --root-port --dynamic --invert --pclk-khz 250000 250000 500000 500000 --all-rates
+```
+
 ### 消息路由和中断引脚
 
 `--messages` 让独立对端单独设置消息码、路由、数据格式、TC、毒化位和载荷。每笔消息要求正确的链路 ACK、Posted 包头及数据额度回收，核对 Device Status、写 1 清除和实际通知。另检查应用内存写入计数保持为零。依据为 Base 5.0 §2.2.8、§2.3.1、§5.3.3.3.1 和 §6.1。

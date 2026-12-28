@@ -88,8 +88,8 @@ module pcie_requester #(
         else bad_route=!ROOT_PORT || !io_enable || req_op>IO_WR ||
                        req_len!=1 || !io_downstream(req_addr,io_base,io_limit,isa_enable);
     end
-    wire invalid=|{d3hot,req_addr[1:0],req_len==0,req_len>1024,bad_route,
-                   !legal_be(req_len,req_addr[2],req_first_be,req_last_be)};
+    wire legal=&{!d3hot,req_addr[1:0]==0,req_len!=0,req_len<=1024,!bad_route,
+                 legal_be(req_len,req_addr[2],req_first_be,req_last_be)};
     wire [12:0] request_bytes=mem ? byte_count(req_len,req_first_be,req_last_be) : 13'd4;
     wire [6:0] request_lower=mem ? {req_addr[6:2],first_offset(req_first_be)} : 7'd0;
     // Extract the lowest set bit once and encode its index in parallel.
@@ -113,18 +113,18 @@ module pcie_requester #(
         (header[5] ? TLP_W'({req_data,header}) : TLP_W'({req_data,header[95:0]})) : TLP_W'(header);
     wire [10:0] length=packet_dw(header[31:0]);
     wire np_room=!(&busy) && has_space && !have_retry && !cancel;
-    assign tx_valid[0]=&{req_valid,dl_active,!invalid,posted};
-    assign tx_valid[1]=dl_active && (have_retry || (req_valid && !invalid && !posted && np_room));
+    assign tx_valid[0]=&{req_valid,dl_active,legal,posted};
+    assign tx_valid[1]=dl_active && (have_retry || (req_valid && legal && !posted && np_room));
     assign tx_tlp[0+:TLP_W]=outbound;
     assign tx_tlp[TLP_W+:TLP_W]=have_retry ? TLP_W'(cfg_packet[retry_id]) : outbound;
     assign tx_len[10:0]=length;
     assign tx_len[21:11]=have_retry ? (op[retry_id]==CFG_WR ? 11'd4 : 11'd3) : length;
     wire local_slot=busy==0 && (Q+2)'(queued)<capacity;
-    assign req_ready=disconnected ? (invalid || posted || local_slot) :
-        dl_active && (invalid || (posted ? tx_ready[0] : (np_room && tx_ready[1])));
-    assign req_error=req_valid && req_ready && (invalid || (disconnected && posted));
+    assign req_ready=disconnected ? (!legal || posted || local_slot) :
+        dl_active && (!legal || (posted ? tx_ready[0] : (np_room && tx_ready[1])));
+    assign req_error=req_valid && req_ready && (!legal || (disconnected && posted));
     assign transactions_pending=|busy;
-    wire request_np=req_valid && !invalid && !posted;
+    wire request_np=req_valid && legal && !posted;
     wire local_ur=request_np && disconnected && local_slot;
     wire allocate=request_np && !disconnected && req_ready;
 

@@ -157,6 +157,19 @@ module tb_token_edges;
                 end
             end
         end
+        // An uncertain IDL preceding a spanning TLP must not create
+        // a clean LCRC result. A fresh stream must still be receivable.
+        if (1'bx !== 1'b0) begin
+            link_width=4; span=16;
+            for (int z=0;z<2;z++) begin
+                prepare(0); last=4;
+                bytes[1]=z ? 9'h0zz : 9'h0xx;
+                frame(0,12); consume(-1,1);
+                if (bad[0]===1'b0) $fatal(1,"uncertain IDL gave clean LCRC");
+            end
+            prepare(0); frame(0,12); consume(-1,1);
+            if (bad[0]!==1'b0) $fatal(1,"LCRC did not recover after clear");
+        end
         $display("PASS token edges: %0d streams, %0d accepted TLPs, %0d located framing errors",
                  streams,good,failures);
         $finish;

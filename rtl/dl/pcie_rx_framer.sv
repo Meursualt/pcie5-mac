@@ -75,7 +75,7 @@ module pcie_rx_framer #(
         logic [11:0] new_number;
         logic update_number;
         logic [2:0] next_item, header_due;
-        logic slot, in_body, end_header, advance, is_stp, is_sdp;
+        logic slot, in_body, end_header, advance, is_stp, is_sdp, by_dw;
         logic [12:0] next_limit;
         logic [3:0] keys, bad_bytes;
         logic [STEPS-1:0] available, accepted_eds;
@@ -94,7 +94,8 @@ module pcie_rx_framer #(
         t=0; f=0; faults=0;
         legacy_mode=q.mode; block_mode=q.mode;
         byte_bias=q.count; boundary=q.mode==TOKEN ? 0 : q.count;
-        header_due=q.mode==STP_HEADER ? (3'd1<<(q.count[1:0]-1'b1)) : 0;
+        for (int i=0;i<3;i++)
+            header_due[i]=q.mode==STP_HEADER && q.count[1:0]==2'(i+1);
         block_bytes=block_start ? 9'(link_width*16) : q.block_left;
         if (!legacy && block_start && q.expect_os) begin
             malformed=1; faults='1;
@@ -102,15 +103,17 @@ module pcie_rx_framer #(
         invalid=(STEPS+1)'(malformed);
         // Predecode which positions are free after each possible token.
         // Each step selects bits instead of comparing the previous limit.
-        for (int k=0;k<STEPS;k++) available[k]=boundary<=13'(wide ? 4*k : k);
+        for (int k=0;k<STEPS;k++) available[k]=boundary<=13'((k>=NARROW || wide) ? 4*k : k);
         for (int j=0;j<STEPS;j++) begin
-            pos=wide ? 4*j : j;
-            group=wide ? groups[32*j+:32] : {24'b0,data[8*j+:8]};
-            keys=wide ? marks[4*j+:4] : {3'b0,data_k[j]};
+            // Slots beyond the last possible x2 symbol are DW-only.
+            by_dw=j>=NARROW || wide;
+            pos=by_dw ? 4*j : j;
+            group=by_dw ? groups[32*j+:32] : {24'b0,data[8*j+:8]};
+            keys=by_dw ? marks[4*j+:4] : {3'b0,data_k[j]};
             ch=group[7:0];
-            token=wide ? group : joined[8*(HIST+j-3)+:32];
+            token=by_dw ? group : joined[8*(HIST+j-3)+:32];
             length={token[14:8],token[7:4]};
-            index=!wide || keys[0] ? 0 : keys[1] ? 1 : keys[2] ? 2 : 3;
+            index=!by_dw || keys[0] ? 0 : keys[1] ? 1 : keys[2] ? 2 : 3;
             stop=group[8*index+:8];
             before_slot=byte_bias+13'(pos);
             body_bytes=before_slot+13'(index);
@@ -124,17 +127,19 @@ module pcie_rx_framer #(
             // The last byte of an x1/x2 STP is three slots after its first.
             end_header=j<NARROW && &{!legacy,!wide,j<beat_bytes,header_due[0]};
             header_due={is_stp && !in_body,header_due[2:1]};
-            advance=(slot && !legacy && ch!=0 && available[j]) || end_header;
+            advance=end_header || &{slot,!legacy,ch!=0,available[j]};
             if (end_header || (wide && is_stp)) begin
                 next_item=token==EDS_TOKEN ? TOKEN : TLP_BODY;
-                next_limit=13'(pos+stride)+((13'(length)-1'b1)<<2);
+                // An STP spans four bytes. In narrow mode the parser
+                // sees the completed header three bytes after its origin.
+                next_limit=13'(by_dw ? 4*j : j-3)+{length,2'b0};
             end else begin
                 next_item=is_sdp ? DLLP_BODY : is_stp ? STP_HEADER : EDB_BODY;
                 next_limit=13'(pos+(is_sdp ? 8 : 4));
             end
             if (available[j] || end_header)
                 for (int k=j+1;k<STEPS;k++)
-                    available[k]=(!end_header && ch==0) || next_limit<=13'(wide ? 4*k : k);
+                    available[k]=(!end_header && ch==0) || next_limit<=13'((k>=NARROW || wide) ? 4*k : k);
             update_number=0; new_number={token[19:16],token[31:24]};
             finished_length=legacy ? 11'((body_bytes-6)>>2) : d.length;
             // STP and EDB have different first bytes. Header detection
@@ -229,7 +234,7 @@ module pcie_rx_framer #(
             // two-state like procedural if, then OR the disjoint fields.
             push_dllp=!malformed && finish_dl;
             push_tlp=!malformed && complete;
-            open_tlp=!malformed && launch;
+            open_tlp=~|{invalid,!launch};
             dl_done|=ND'(push_dllp)<<f;
             dl_pos|=(push_dllp ? (ND*P)'(pos+stride-int'(legacy)) : 0) << (P*f);
             done|=NT'(push_tlp)<<t;
@@ -241,8 +246,8 @@ module pcie_rx_framer #(
             // first fault no later slot commits and the tail is discarded.
             f=f+int'(finish_dl);
             t=t+int'(complete);
-            starts|=(open_tlp ? ((NT+1)*P)'(pos+(legacy ? 1 : stride)) : 0) << (P*t);
-            seeds|=(open_tlp ? ((NT+1)*12)'(new_number) : 0) << (12*t);
+            starts|=open_tlp ? ((NT+1)*P)'(pos+(legacy ? 1 : stride)) << (P*t) : '0;
+            seeds|=open_tlp ? ((NT+1)*12)'(new_number) << (12*t) : '0;
             invalid[j+1]=bad;
             malformed=|invalid;
             if (update_number) d.number=new_number;

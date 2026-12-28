@@ -379,12 +379,14 @@ Base 5.0 §4.2.3、表 4-3、表 7-56 和表 7-72 规定了软件选择均衡路
 | --- | --- |
 | ×4 反接、16 位 PIPE、交错极性、EP 请求预编码关闭 | 18 / 128，19 / 32，18 / 128，17 / 128 |
 | ×8 正接、32 位 PIPE、Gen3 与 Gen4 均为 500 MHz、RP 请求预编码关闭 | 19 / 128，18 / 32，18 / 128，19 / 128 |
+| ×16 反接、8 位 PIPE、Gen3 至 Gen5 均为 4 GHz 的数字时钟设定、两端预编码 | 18 / 128，19 / 32，18 / 128，17 / 128 |
 
 在 ×4 中，指定的 RP 通道首次评估失败一次，指定的 EP 通道失败两次。各自再次升至 Gen5 时，这两条通道的 Gen5 累计评估次数分别为 3 和 4，其他通道均为 2。
 
 ```powershell
 ./sim/run.ps1 controller -Parameters @{N=4; G=5; W=16; MANAGE=11; REVERSE=1; ALL_RATES=1; RETRY_EQ=1; RP_INVERT=5; EP_INVERT=10; EP_PRECODE=0; CHECK_HINTS=1; POWER=0}
 ./sim/run.ps1 controller -Parameters @{N=8; G=5; W=32; MANAGE=11; ALL_RATES=1; RP_INVERT=195; EP_INVERT=60; RP_PRECODE=0; F1=250000; F2=250000; F3=500000; CHECK_HINTS=1; EQ_RTT=1500; POWER=0}
+./sim/run.ps1 controller -Parameters @{N=16; G=5; W=8; MANAGE=11; REVERSE=1; ALL_RATES=1; RETRY_EQ=1; RP_INVERT=43690; EP_INVERT=21845; CHECK_HINTS=1; POWER=0; F1=1000000; F2=2000000; F3=4000000; F4=4000000; EQ_RTT=1731; STRESS=1; WRITE_COUNT=256; POSTED_BYPASS=1}
 ```
 
 ## 通道编号和降宽
@@ -500,6 +502,19 @@ Recovery.RcvrCfg 也按每条已配置通道记录 TS1 或 TS2。Gen1 和 Gen2 �
 `tb_speed` 在请求 Gen5 时用 `LOWER_OFFER=1` 让对端随后改报 Gen4，检查 Gen5 的预设和预编码保持。用 `FIRST_LOWER=1` 让对端先报 Gen4，检查 P7 写到 Gen4、Gen5 仍为复位值。`DROP_PRECODE=1` 验证对端在同一速率撤销预编码请求。
 
 在 `tb_controller` 中，`SEQUENTIAL=1 RETRY_EQ=1` 使模拟 PHY 在每个速率分别拒绝初次或前两次评估。测试核对进入各代 L0 时每条通道的评估次数和最终发送系数，覆盖 ×1 的 8 位接口、反接 ×2 的 16 位接口与反接 ×4 的 32 位接口。×4 同时进行单向预编码、包损坏和丢失 ACK 的故障注入。
+
+### 同时收到不同的速率提议
+
+从 v0.176.0 起，每条通道在检查 TS2 时并行计算双方共同支持的最高速率。多条通道同拍满足条件时，有标准 TS2 则优先采用标准 TS2，同类取物理编号最低的通道。选定后保留速率通告，只有相同目标速率的新提议可以更新预设。这是本实现处理冲突通告的选择。连续接收、发送计数、预设等待和预编码条件分别依据 Base 5.0 §4.2.6.4.4 和 §4.2.2.5。
+
+`tb_speed MIXED=1` 给通道 0 较慢的 EQ TS2，通道 1 同时给出标准 TS2。检查速率和带宽事件，较慢通道的预设不得写入目标档。首次进入 Gen5 时，标准 TS2 本身没有请求预编码。Gen1 到 Gen2、Gen3 和 Gen5 各计到 36 组 TS2，Gen2 到 Gen5 计到 44 组并在 EIEOS 后重新计数，Gen3 到 Gen4 和 Gen4 到 Gen5 各计到 132 组。
+
+```powershell
+./sim/run.ps1 speed -Parameters @{START=2; TARGET=5; MIXED=1}
+./sim/run.ps1 speed -Parameters @{START=3; TARGET=4; MIXED=1}
+```
+
+用 Yosys 将整个训练状态机与 v0.175.0 比较，覆盖两种端口角色、五种通道数、三种 PIPE 位宽，最高速率均设为 Gen5。30 组配置的 46,524 个比较点全部通过。单独综合 ×16 主机端口的 32 位训练状态机，通用单元从 4,433 降至 4,424，最长组合路径从 64 级降至 57 级。数据仅描述该模块的通用逻辑结构。
 
 ## 均衡期间的 EIEOS 间隔
 

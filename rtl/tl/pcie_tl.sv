@@ -23,7 +23,7 @@ module pcie_tl #(
     input  logic [LANES*15-1:0] trained_presets,
     input  logic [LANES*16-1:0] margin_status,
     output logic [LANES*16-1:0] margin_control,
-    input  logic correctable, fatal_error,
+    input  logic [1:0] correctable, fatal_error, // [1] received TLP, [0] other Link events
     output logic [2:0] target_speed, tx_margin, mps,
     output logic retrain, link_disable, bridge_reset, extended_sync, d3hot,
     output logic force_eq, disable_bypass, enter_compliance, modified_compliance, compliance_sos,
@@ -135,14 +135,22 @@ module pcie_tl #(
     // separate until after applying the precedence rules for each.
     wire ur=unsupported[0] || unsupported_msg;
     wire poison_error=(poison[1] && !unsupported[1]) || (poison[0] && !ur && !malformed_msg);
-    wire nonfatal=cpl_timeout || poison_error;
+    wire tlp_fatal=fatal_error[1] || malformed || malformed_msg || malformed_cpl;
+    wire tlp_nonfatal=poison_error || (ur && (report_enable[3] || serr_enable));
     wire [2:0] report;
-    assign errors={ur,fatal_error || malformed || malformed_msg || malformed_cpl,
-                   nonfatal || ur,correctable};
-    assign report[0]=correctable && report_enable[0];
-    assign report[1]=(nonfatal || (ur && (report_enable[3] || serr_enable))) &&
-                     (report_enable[1] || serr_enable);
+    assign errors={ur,tlp_fatal || fatal_error[0],cpl_timeout || poison_error || ur,|correctable};
+    assign report[0]=errors[0] && report_enable[0];
+    assign report[1]=(cpl_timeout || tlp_nonfatal) && (report_enable[1] || serr_enable);
     assign report[2]=errors[2] && (report_enable[2] || serr_enable);
+
+    // Record status immediately. In D3hot only received TLP errors
+    // initiate Messages. Merge saved events of the same severity.
+    logic [2:0] deferred;
+    wire [2:0] notify=d3hot ? report & {tlp_fatal,tlp_nonfatal,correctable[1]} : report | deferred;
+    always_ff @(posedge clk)
+        if (!rst_n || !dl_up) deferred<=0;
+        else deferred<=(report | deferred) & ~notify;
+
     wire sent_serr=serr_enable && send_msg && tx_ready[0] &&
                    (msg[63:56]==8'h31 || msg[63:56]==8'h33);
     // Local Root Port MSI writes target the host interrupt fabric.
@@ -174,7 +182,7 @@ module pcie_tl #(
         .cpl_valid(tx_valid[2]),.cpl_ready(tx_ready[2]),.cpl(tx_tlp[2*TLP_W+:TLP_W]),
         .cpl_len(tx_dwords[32:22]));
     pcie_messages #(.ROOT_PORT(ROOT_PORT)) messages(
-        .*,.valid(send_msg),.ready(tx_ready[0]),.packet(msg),
+        .*,.report(notify),.valid(send_msg),.ready(tx_ready[0]),.packet(msg),
         .quiescent(~|{outstanding,transactions_pending,completer_busy,rx_tlp_valid[1]}));
 
     // MSI uses an ordinary posted write. The payload remains little-endian.

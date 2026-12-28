@@ -11,7 +11,7 @@ import zlib
 
 from host_probe import Host
 from pipe_blocks import BlockCodec
-from cocotbext.pcie.core.dllp import Dllp, DllpType as D
+from cocotbext.pcie.core.dllp import Dllp, DllpType as D, crc16
 from cocotbext.pcie.core.tlp import Tlp, TlpType as T, PcieId, CplStatus
 
 ROOT = PcieId(0, 1, 0)
@@ -965,15 +965,18 @@ class PipeLink(Link):
         self.offset = (self.offset+1) % 4
         data = bytearray(start)
         keys = 0
-        for packet in frames:
+        for i, packet in enumerate(frames):
             if self.legacy:
                 keys |= 1 << len(data) | 1 << (len(data)+len(packet)-1)
             data.extend(packet)
-        end = len(data)
-        if self.legacy:
-            pad = -len(data) % self.lanes
-            keys |= ((1 << pad)-1) << len(data)
-            data.extend([self.PAD]*pad)
+            end = len(data)
+            # At most one SDP per symbol time (Base 5.0 sections
+            # 4.2.1.2 and 4.2.2.3.2). Fill unused lanes on x16.
+            if len(packet) == 8 or self.legacy and i == len(frames)-1:
+                pad = -end % self.lanes
+                if self.legacy:
+                    keys |= ((1 << pad)-1) << end
+                data.extend([self.PAD if self.legacy else 0]*pad)
         data.extend(bytes(-len(data) % self.size))
         for i in range(0, len(data), self.size):
             self.data_word(data[i:i+self.size], keys >> i, command)
@@ -1245,6 +1248,84 @@ class PipeLink(Link):
         assert self.elastic.count == sets
         assert all(len(q) == d*self.symbols for q, d in zip(self.elastic.queue, self.elastic.delay))
         print(f"PIPE elastic: {sets} variable SKP sets, {sets*128} bytes verified, delays {self.elastic.delay}")
+
+    def ack_window(self):
+        # Base 5.0 sections 3.5 and 3.6.2.2. Retain four unacknowledged
+        # Completions, then request only the suffix not covered by ACKs.
+        base = self.memory_window()+0x500
+        source, dest = (EP, ROOT) if self.root else (ROOT, EP)
+        write = Tlp()
+        write.requester_id = source
+        write.fmt_type = T.MEM_WRITE if self.root else T.MEM_WRITE_64
+        write.set_addr_be_data(base, bytes(range(128)))
+        self.request(write)
+        self.until(lambda: self.writes == 1 and self.limits == self.expected)
+
+        def control(kind, seq, damage=False):
+            # Intentionally fill the Reserved bits with ones. Compute
+            # a valid CRC even for a completely unknown Type encoding.
+            data = bytes([kind, 0xff, 0xf0 | (seq >> 8), seq & 255])
+            check = ((~crc16(data) & 0xffff) ^ damage).to_bytes(2, "little")
+            body = data+check
+            return b"\x5c"+body+b"\xfd" if self.legacy else SDP+body
+
+        prior = (self.dut_seq-1) % 4096
+        self.send_frames([control(0, prior), control(0x31, 0), control(0xff, 0)])
+        original = []
+        for i in range(4):
+            read = Tlp()
+            read.requester_id, read.tag = source, 0x312+i
+            read.fmt_type = T.MEM_READ if self.root else T.MEM_READ_64
+            read.set_addr_be(base+32*i, 32)
+            self.request(read)
+            self.until(lambda: self.tlps)
+            seq, c = self.tlps.popleft()
+            assert seq == (self.dut_seq+i) % 4096 and c.fmt_type == T.CPL_DATA
+            assert c.completer_id == dest and c.requester_id == source and c.tag == read.tag
+            assert c.status == CplStatus.SC and c.byte_count == 32 and c.lower_address == 32*i
+            assert c.data == write.data[32*i:32*i+32]
+            original.append((seq, c.pack()))
+
+        a, b, _, last = (n for n, _ in original)
+        # A corrupt ACK is a Bad DLLP. Well-formed out-of-window
+        # ACK/NAK are Data Link Protocol Errors. None releases a slot.
+        for fault, packet in ((16, control(0, last, True)), (36, control(0, (last+1) % 4096)),
+                              (36, control(0x10, (prior-1) % 4096))):
+            self.expected_fault = fault
+            self.send_frames([packet])
+            self.until(lambda: not self.expected_fault)
+            for _ in range(16):
+                self.tick()
+            assert not self.tlps
+
+        # The last four DLLPs fit one x16 W32 beat. The ACK for a
+        # goes backwards even with the first ACK for b in that beat.
+        self.expected_fault = 36
+        self.offset = 0
+        self.send_frames([control(0, prior), control(0, a), control(0x32, 0), control(0, a),
+                          control(0, b), control(0, a), control(0, b), control(0x10, b)])
+        self.until(lambda: not self.expected_fault and len(self.tlps) >= 2)
+        assert [(n, c.pack()) for n, c in self.tlps] == original[2:]
+        self.tlps.clear()
+        self.dut_seq = (last+1) % 4096
+        self.control(Dllp.create_ack(last))
+        self.control(Dllp.create_ack(last))
+        # Advance past any partially transmitted replay before reading
+        # local Root Port registers. The next wire sequence must be new.
+        read.tag += 1
+        read.set_addr_be(base, 128)
+        self.request(read)
+        c = self.receive()
+        assert c.fmt_type == T.CPL_DATA and c.status == CplStatus.SC and c.tag == read.tag
+        assert c.requester_id == source and c.completer_id == dest and c.data == write.data
+        assert self.register(0x68) == 0x52810
+        self.register(0x68, 0x12810)
+        assert self.register(0x68) == 0x42810
+        self.register(0x68, 0x42810)
+        assert self.register(0x68) == 0x2810
+        self.until(lambda: self.limits == self.expected)
+        assert not self.bad and self.writes == 1 and not any(d.type == D.NAK for d in self.dllps)
+        print("PIPE ACK window: Bad DLLP, three protocol errors, exactly two Completions replayed")
 
     def sequence_errors(self):
         # Base 5.0 section 3.6.3.1. Probe both sides of the half-space
@@ -2805,6 +2886,7 @@ if __name__ == "__main__":
     modes.add_argument("--digest", type=int, choices=(128, 256, 512, 1024, 2048, 4096), metavar="BYTES",
                         help="Exercise TLP Digest handling at the selected maximum payload")
     modes.add_argument("--elastic", action="store_true", help="Vary SKP lengths and per-lane PIPE latency")
+    modes.add_argument("--ack-window", action="store_true", help="Exercise ACK validity and cumulative replay")
     modes.add_argument("--sequence", action="store_true", help="Probe sequence gaps, duplicates and nullified TLPs")
     modes.add_argument("--wrap", action="store_true", help="Wrap both sequence and flow-credit spaces on PIPE")
     modes.add_argument("--traffic", action="store_true", help="Concurrent writes and cumulative ACK deadlines")
@@ -2823,7 +2905,7 @@ if __name__ == "__main__":
                         help="Send a reserved initial preset and a rejected adjustment to the Endpoint")
     args = parser.parse_args()
     if not args.pipe and (args.traffic or args.wrap or args.page or args.timing or args.power or
-                          args.reads or args.poison or args.errors or args.sequence or args.elastic or args.digest):
+                          args.reads or args.poison or args.errors or args.sequence or args.ack_window or args.elastic or args.digest):
         parser.error("The selected traffic scenario requires --pipe")
     if args.enumerate and (not args.pipe or args.root_port):
         parser.error("--enumerate requires a PIPE Endpoint")
@@ -2946,6 +3028,8 @@ if __name__ == "__main__":
                 link.digest()
             elif args.elastic:
                 link.elastic_data()
+            elif args.ack_window:
+                link.ack_window()
             elif args.sequence:
                 link.sequence_errors()
             elif args.wrap:
@@ -2979,6 +3063,7 @@ if __name__ == "__main__":
                "local and forwarded error reporting" if args.errors else
                "digest sizes, malformed TLPs and Completion data" if args.digest else
                "lane delays and elastic buffer adjustment" if args.elastic else
+               "ACK validity, Bad DLLP and suffix replay" if args.ack_window else
                "TLP sequence gaps, duplicates and cancellation" if args.sequence else
                "bidirectional sequence and FC counter wrap" if args.wrap else
                "continuous writes, readback and ACK latency" if args.traffic else

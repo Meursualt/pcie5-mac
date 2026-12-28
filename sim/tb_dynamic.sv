@@ -121,15 +121,15 @@ module tb_dynamic;
             @(negedge clk);
             if (m2p!=0) $fatal(1,"message bus active during initialization");
         end
-        // First legal PCLK after initialization, then a grouped update.
+        // Load Gen3 via RX Status first. The PHY later replaces the pair via TX Status.
         phy_status=0;
         start_data=8'h10; @(negedge clk);
         start_data=6;     @(negedge clk);
-        start_data=36;    @(negedge clk);
+        start_data=32;    @(negedge clk);
         start_data=8'h20; @(negedge clk);
         start_data=7;     @(negedge clk);
-        start_data=12;    @(negedge clk);
-        if (m2p!==8'h50 || bus.live[63:48]!==16'h0c24)
+        start_data=10;    @(negedge clk);
+        if (m2p!==8'h50 || bus.live[63:48]!==16'h0a20)
             $fatal(1,"lost first PHY status group");
         boot=0; @(negedge clk);
         rate(3,36,12); rate(4,44,14); rate(5,52,16);

@@ -21,10 +21,14 @@ module tb_pipe_bus;
         if (m2p!==mac) $fatal(1,"expected %h, received %h at %0t",mac,m2p,$time);
         @(negedge clk);
     endtask
-    task automatic phy_write(input logic [7:0] addr, value, input logic commit);
-        cycle(commit ? 8'h20 : 8'h10,0);
-        cycle(addr,0);
+    task automatic phy_write(input logic [11:0] addr, input logic [7:0] value, input logic commit);
+        cycle({commit ? 4'h2 : 4'h1,addr[11:8]},0);
+        cycle(addr[7:0],0);
         cycle(value,0);
+    endtask
+    task automatic phy_read(input logic [11:0] addr, input logic [7:0] expected);
+        cycle({4'h3,addr[11:8]},0); cycle(addr[7:0],0);
+        cycle(0,8'h40); cycle(0,expected);
     endtask
     initial begin
         repeat (3) @(negedge clk);
@@ -71,7 +75,16 @@ module tb_pipe_bus;
         if (samples!=25 || errors!=6 || margin_status!=2)
             $fatal(1,"delayed status group");
         cycle(0,8'h50);
-        cycle(8'h30,0); cycle(0,0); cycle(0,8'h40); cycle(0,0);
+        phy_read(0,0);
+        // One TX status group replaces both sets of limits. Read
+        // through RX status, then update Gen4 in the other direction.
+        phy_write(12'h403,36,0); phy_write(12'h404,12,0);
+        phy_write(12'h405,44,0); phy_write(12'h406,14,1); cycle(0,8'h50);
+        phy_read(6,36); phy_read(7,12); phy_read(8,44); phy_read(9,14);
+        phy_write(8,42,0); phy_write(9,11,1); cycle(0,8'h50);
+        phy_read(12'h405,42); phy_read(12'h406,11);
+        phy_read(12'h403,36); phy_read(12'h404,12);
+        phy_read(5,0); phy_read(12'h407,0);
         elastic_reset=1;
         cycle(0,0); elastic_reset=0;
         cycle(0,0); cycle(0,8'h20); cycle(0,8); cycle(0,3);

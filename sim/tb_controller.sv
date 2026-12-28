@@ -8,11 +8,12 @@ module tb_controller #(
     parameter int F1=0, F2=0, F3=0, F4=0, EQ_RTT=500,
     parameter bit ALL_RATES=0, EQ_REPAIR=0, SEQUENTIAL=0, FAULT=0, WIRE_ERRORS=0,
     parameter bit REVERSE=0, TRACE=0, POWER=1, HOST_TIMING=0, HOST_ENUM=0, STRESS=0, EQ_CHANGE=0,
-    parameter bit POSTED_BYPASS=0, RP_PRECODE=!EQ_CHANGE, EP_PRECODE=!EQ_CHANGE, RETRY_EQ=0, LANE_LOSS=0,
+    parameter bit STREAM_MSI=0, POSTED_BYPASS=0, RP_PRECODE=!EQ_CHANGE, EP_PRECODE=!EQ_CHANGE, RETRY_EQ=0, LANE_LOSS=0,
     parameter int L1_TIMER_PORT=-1
 );
     import pcie_pkg::*;
     import pcie_tlp_pkg::*;
+    localparam int EXPECTED_MSI=1+(STREAM_MSI ? WRITE_COUNT : 0);
     localparam int FASTEST=RP_MAX<EP_MAX ? RP_MAX : EP_MAX;
     localparam int COMMON=BOOT_SPEED!=0 && BOOT_SPEED<FASTEST ? BOOT_SPEED : FASTEST;
     localparam bit RESET_TEST=MANAGE==2 || MANAGE==10;
@@ -274,6 +275,7 @@ module tb_controller #(
         wire [10:0] mem_p_len, mem_np_len;
         wire [3:0] mem_p_first_be, mem_p_last_be, mem_np_first_be, mem_np_last_be;
         wire [63:0] mem_p_addr, mem_np_addr;
+        wire is_msi=p==0 && mem_p_addr==64'hfee00000;
         wire [APP_W-1:0] mem_p_data;
         bit mem_rsp_valid;
         bit [APP_W-1:0] mem_rdata;
@@ -501,10 +503,16 @@ module tb_controller #(
                 if (!l0[p] || !dl[p]) $fatal(1,"p%0d left L0 during writes",p);
                 if (req_valid[p] && req_ready[p] && !first_cycle[p]) first_cycle[p]=cycles;
                 if (mem_p_valid && mem_p_ready) begin
-                    if (mem_p_len!=PAYLOAD/4 || delivered[p]>=WRITE_COUNT ||
-                        mem_p_addr!==write_target(R,delivered[p]) || mem_p_data!==write_data(R,delivered[p]))
-                        $fatal(1,"p%0d write %0d order, address, length or data",p,delivered[p]);
-                    delivered[p]++;
+                    // One MSI arrived before the stream. Each DMA then
+                    // brings the two counters level until its MSI arrives.
+                    if (p==0 && is_msi!==(STREAM_MSI && delivered[p]==msi_seen))
+                        $fatal(1,"out of order: %0d DMA, %0d MSI",delivered[p],msi_seen-1);
+                    if (!is_msi) begin
+                        if (mem_p_len!=PAYLOAD/4 || delivered[p]>=WRITE_COUNT ||
+                            mem_p_addr!==write_target(R,delivered[p]) || mem_p_data!==write_data(R,delivered[p]))
+                            $fatal(1,"p%0d write %0d order, address, length or data",p,delivered[p]);
+                        delivered[p]++;
+                    end
                     last_cycle[p]=cycles;
                 end
             end
@@ -535,7 +543,7 @@ module tb_controller #(
                 end
                 if (p==1 && (stage==14 || stage==15 || stage==17)) accepted_writes++;
                 if (mem_p_first_be!=15 || mem_p_last_be!=(mem_p_len==1 ? 0 : 15)) $fatal(1,"write enables");
-                if (p==0 && mem_p_addr==64'hfee00000) begin
+                if (is_msi) begin
                     if (mem_p_len!=1) $fatal(1,"bad MSI length");
                     if (HOST_ENUM) $display("MSI %h %h",mem_p_addr,mem_p_data[31:0]);
                     else if (mem_p_data[31:0]!==32'ha55a) $fatal(1,"bad MSI");
@@ -988,6 +996,7 @@ module tb_controller #(
         if (!HOST_ENUM) begin
             cfg(1,12'h054,32'hfee00000); cfg(1,12'h05c,32'ha55a); cfg(1,12'h050,32'h10000);
         end
+        if (HOST_ENUM && STREAM_MSI) $display("MSI_COUNT %0d",EXPECTED_MSI);
         irq=1; do @(posedge clk); while (!irq_ready[1]);
         @(negedge clk); irq=0; wait(msi_seen==1); @(negedge clk);
         stage=4;
@@ -1045,12 +1054,21 @@ module tb_controller #(
             fork
                 write_stream(0);
                 write_stream(1);
+                if (STREAM_MSI) begin
+                    irq=1;
+                    repeat (WRITE_COUNT) begin
+                        do @(posedge clk); while (!irq_ready[1]);
+                        @(negedge clk);
+                    end
+                    irq=0;
+                end
             join
-            wait(delivered[0]==WRITE_COUNT && delivered[1]==WRITE_COUNT);
+            wait(delivered[0]==WRITE_COUNT && delivered[1]==WRITE_COUNT && msi_seen==EXPECTED_MSI);
             // A cumulative ACK can precede the remote memory commit.
             do @(negedge clk); while (port[0].dut.outstanding || port[1].dut.outstanding ||
                 port[0].dut.rx_tlp_valid[0] || port[1].dut.rx_tlp_valid[0] ||
                 port[0].mem_p_valid || port[1].mem_p_valid);
+            if (STREAM_MSI) $display("PASS interleaved %0d EP DMA writes and %0d MSI",WRITE_COUNT,msi_seen-1);
             $display("PASS posted traffic: Gen%0d x%0d W%0d PCLK %0d kHz, %0d bytes each, RP->EP %0d periods, EP->RP %0d periods",
                      gen[0],width[0],W,62500<<port[0].pclk_rate,PAYLOAD*WRITE_COUNT,
                      last_cycle[1]-first_cycle[0],last_cycle[0]-first_cycle[1]);
@@ -1754,7 +1772,7 @@ module tb_controller #(
             end
             $display("PASS L2 wake RP Lane 0 at pin %0d and EP %0d pins",RP_ZERO,EP_LANES);
         end
-        if (msi_seen!=1) $fatal(1,"MSI count");
+        if (msi_seen!=EXPECTED_MSI) $fatal(1,"MSI count");
         $display("PASS controller Gen%0d x%0d W%0d reverse=%b: enumeration, BAR, RCB, DMA, MSI, margin=%b, PM=%b stress=%b management=%0d",
                  COMMON,CONNECTED,W,REVERSE,COMMON>=4,POWER,STRESS,MANAGE);
         $finish;

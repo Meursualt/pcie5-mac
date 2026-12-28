@@ -109,20 +109,25 @@ class Host:
     async def run(self):
         ep = await self.probe()
         self.port.stdin.close()
-        expected, received = 1, 0
+        vectors = [ep.msi_vectors[0], ep.upstream_bridge().msi_vectors[0]]
+        assert vectors[0].data != vectors[1].data
+        received, expected = [0, 0], None
         for line in self.port.stdout:
             print(line, end="")
             if line.startswith("MSI_COUNT "):
-                expected = int(line.split()[1])
-            elif line.startswith("MSI "):
-                _, address, data = line.split()
-                await self.mem_address_space.write(int(address, 16), int(data, 16).to_bytes(4, "little"))
-                assert int(data, 16) == ep.msi_vectors[0].data and ep.msi_vectors[0].event.is_set()
-                received += 1
-                ep.msi_vectors[0].event.clear()
+                expected = [int(v) for v in line.split()[1:]]
+            elif line.startswith(("MSI ", "RP_MSI ")):
+                kind, address, data = line.split()
+                port = int(kind == "RP_MSI")
+                vector = vectors[port]
+                assert int(address, 16) == vector.addr and int(data, 16) == vector.data
+                await self.mem_address_space.write(vector.addr, vector.data.to_bytes(4, "little"))
+                assert vector.event.is_set() and not vectors[1-port].event.is_set()
+                vector.event.clear()
+                received[port] += 1
         assert self.port.wait() == 0
         assert received == expected
-        print(f"PASS host enumeration, resource assignment, bus mastering and MSI delivery ({received})")
+        print(f"PASS host enumeration, resource assignment, bus mastering and MSI delivery EP/RP={received}")
 
 
 if __name__ == "__main__":

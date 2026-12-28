@@ -47,6 +47,13 @@ Gen1 ×1、32 位 PIPE 的完整等待用例在 62.5 MHz 下运行。上电训�
 
 反接的 Gen5 ×2 在 1 GHz 时钟参数下，上电后的 L0 完整等待 100,000,000 拍，进入和退出 D3hot 后分别等待 10,000,000 拍。同时检查逐代均衡、每向 32 KiB 连续写、故障恢复以及对端唤醒。
 
+v0.192.0 还验证了支持 Gen5 的 RP 以 Gen1 ×4 启动。上电和 L2 唤醒后的两次首次配置访问都在 DL_Active 后等待完整的 100 ms。两端各写 512 笔 128 B，外部主机收到 513 次 EP 中断。控制器在第 6,272,007 拍完成 Gen5 ×4 升速，在第 6,272,832 拍回到 Gen1 ×4。进入 D3hot 和返回 D0 后分别等待 10 ms。此组使用当时测试平台的固定 RP 向量。当前测试平台使用[枚举所得的两个向量](peer.md#区分设备和根端口的-msi)。
+
+```powershell
+./sim/run.ps1 controller -CompileOnly -Parameters @{N=4; G=5; W=32; HOST_ENUM=1; HOST_TIMING=1; BOOT_SPEED=1; MANAGE=6; REVERSE=1; RP_INVERT=9; EP_INVERT=10; STREAM_MSI=1; WRITE_COUNT=512; STRESS=1; POSTED_BYPASS=1; POWER=1; REMOTE_WAKE=1; TRACE=1}
+python sim/host_probe.py
+```
+
 ## 关机和重新上电
 
 按 Base 5.0 §5.3.3.2.1，平台电源管理器发出关机请求后要设置超时，推荐限值为 1 至 10 ms。`turn_off_ack` 表示关机消息应答，`pclk_stop_ok` 允许停止 PIPE 时钟。正常情况下，平台在观察到所管理的所有链路进入 L2/L3 Ready 后，至少再等 100 ns 才能移除参考时钟和主电源。超时则可直接继续关机。计时应由平台常开电源域承担。
@@ -423,17 +430,22 @@ Base 5.0 §6.11 要求普通变速失败后限制同一速率和更高速率的�
 ./sim/run.ps1 controller -Parameters @{N=4; G=5; W=32; REVERSE=1; RP_INVERT=5; EP_INVERT=10; LANE_LOSS=1; SEQUENTIAL=1; WRITE_COUNT=128; POWER=1; REMOTE_WAKE=1; TRACE=1}
 ```
 
-以下两组还在故障前同时发起两笔 4 KiB 读取，核对 64 个完成包。表中的拍数从仿真起点算起，恢复时刻取双方都回到 L0 的较晚一拍。重训练期间 LinkUp 和 DL_Active 保持。重新接通全部通道后，从 L2 唤醒并重新枚举，BAR 与 DMA 读回均通过。
+以下四组还在故障前同时发起两笔 4 KiB 读取，核对 64 个完成包。表中的拍数从仿真起点算起，恢复时刻取双方都回到 L0 的较晚一拍。各行按实测记录，Gen2、Gen3、Gen4、Gen5 分别基于 v0.193.0、v0.184.0、v0.191.0、v0.174.0 的 RTL，测试平台的状态清除操作会影响后续绝对拍号。重训练期间 LinkUp 和 DL_Active 保持。重新接通全部通道后，从 L2 唤醒并重新枚举，BAR 与 DMA 读回均通过。
 
 | 原链路 | 每向写入 | 降宽后的 Gen1 | 软件重训练后 | L2 唤醒后双方 DL_Active |
 | --- | ---: | --- | --- | --- |
+| Gen2 ×4 | 32 KiB | ×2，第 4,512,447 拍 | Gen2 ×2，第 4,512,890 拍 | Gen2 ×4，第 4,643,750 拍 |
 | Gen3 ×8 | 32 KiB | ×4，第 7,509,480 拍 | Gen3 ×4，第 7,510,023 拍 | Gen3 ×8，第 7,642,280 拍 |
+| Gen4 ×4 | 32 KiB | ×2，第 13,515,988 拍 | Gen4 ×2，第 13,517,837 拍 | Gen4 ×4，第 13,653,271 拍 |
 | Gen5 ×16 | 64 KiB | ×8，第 25,517,130 拍 | Gen5 ×8，第 25,520,718 拍 | Gen5 ×16，第 25,661,766 拍 |
 
-Base 5.0 §4.2.4.8 规定了解偏斜时的接收错误处理。Gen3 用例中 RP 引脚 4 的缓存峰值为 48 个符号，容量为 64。Gen5 用例中 RP 的接收引脚 0 至 7 断开，余下引脚继续收数，8、10、12、14 出现一次同时溢出。测试平台的 `LOSS_OVERFLOW=21760` 对应此时序下的实测位图 `0x5500`。仅在接收锁定阶段核准这一次事件，同时检查 Device Status 的可纠正错误置位和写 1 清除。事件缺失、重复、引脚不符或伴随其他错误均会使验证失败。默认值 0 要求全程无此错误。
+Base 5.0 §4.2.4.8 规定了解偏斜时的接收错误处理。Gen3 用例中 RP 引脚 4 的缓存峰值为 48 个符号，容量为 64。Gen4 用例中 RP 的引脚 0 和 1 断开，第 15,346 拍引脚 2 和 3 已分别缓存 64、60 个符号。各再到达 4 个符号时只有引脚 2 溢出，位图为 `0x0004`。Gen5 用例中 RP 的接收引脚 0 至 7 断开，余下引脚继续收数，8、10、12、14 出现一次同时溢出。测试平台的 `LOSS_OVERFLOW=21760` 对应此时序下的实测位图 `0x5500`。仅在接收锁定阶段核准这一次事件，同时检查 Device Status 的可纠正错误置位和写 1 清除。事件缺失、重复、引脚不符或伴随其他错误均会使验证失败。默认值 0 要求全程无此错误。
 
 ```powershell
+./sim/run.ps1 controller -CompileOnly -Parameters @{N=4; G=2; W=32; LANE_LOSS=1; REVERSE=1; RP_INVERT=9; EP_INVERT=6; HOST_ENUM=1; STREAM_MSI=1; WRITE_COUNT=256; STRESS=1; POSTED_BYPASS=1; POWER=1; REMOTE_WAKE=1; TRACE=1}
+python sim/host_probe.py
 ./sim/run.ps1 controller -Parameters @{N=8; G=3; W=32; REVERSE=1; LANE_LOSS=1; LOSS_OVERFLOW=0; SEQUENTIAL=1; RP_INVERT=149; EP_INVERT=170; WRITE_COUNT=256; TRACE=1; STRESS=1; POWER=1; REMOTE_WAKE=1; POSTED_BYPASS=1}
+./sim/run.ps1 controller -Parameters @{N=4; G=4; W=32; LANE_LOSS=1; REVERSE=1; RP_INVERT=5; EP_INVERT=10; POWER=1; REMOTE_WAKE=1; WRITE_COUNT=256; STRESS=1; POSTED_BYPASS=1; SEQUENTIAL=1; TRACE=1; LOSS_OVERFLOW=4}
 ./sim/run.ps1 controller -Parameters @{G=5; N=16; W=32; REVERSE=1; LANE_LOSS=1; RP_INVERT=16988; EP_INVERT=43833; POWER=1; REMOTE_WAKE=1; WRITE_COUNT=512; SEQUENTIAL=1; TRACE=1; STRESS=1; POSTED_BYPASS=1; LOSS_OVERFLOW=21760}
 ```
 

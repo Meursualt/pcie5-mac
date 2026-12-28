@@ -99,7 +99,7 @@ module tb_controller #(
     bit [2:0] buffer_code;
     int buffer_events[2], buffer_resets[2];
     int updates[2][2];
-    int root_vectors;
+    int root_vectors, expected_vectors;
     bit [1:0] saw_control, doorbell;
     int eq_entries[2];
     function automatic logic [63:0] write_target(input int sender, index);
@@ -465,7 +465,9 @@ module tb_controller #(
                 (!peer_idle || sent_idle!=(gen[p]==2 ? 2 : 1)))
                 $fatal(1,"p%0d entered low power without EIOS exchange",p);
             if (root_msi_write) begin
-                if (p!=0 || MANAGE!=6 || root_msi_address!==64'h1_fee01000 || root_msi_data!==32'hcafe)
+                if (p!=0) $fatal(1,"Root Port MSI from Endpoint");
+                if (HOST_ENUM) $display("RP_MSI %h %h",root_msi_address,root_msi_data);
+                else if (MANAGE!=6 || root_msi_address!==64'h1_fee01000 || root_msi_data!==32'hcafe)
                     $fatal(1,"root vector delivery");
                 root_vectors++;
             end
@@ -624,6 +626,11 @@ module tb_controller #(
     end
     // Base 5.0 6.6.1 and Table 5-13. Keep both endpoints running for
     // every host wait cycle, including SKP and credit maintenance.
+    task automatic check_root_irq(input bit msi);
+        if (msi) expected_vectors++;
+        if (root_irq[0]!==!msi || root_vectors!=expected_vectors)
+            $fatal(1,"Root Port interrupt stage=%0d INTx=%b MSI=%0d/%0d",stage,root_irq[0],root_vectors,expected_vectors);
+    endtask
     task automatic host_delay(input int ms, input logic [5:0] expected_state, input bit run_timer=HOST_TIMING);
         int clocks;
         logic [4:0] rate_code;
@@ -791,7 +798,7 @@ module tb_controller #(
         repeat(5) @(negedge clk); wake=0;
         if (BOOT_SPEED!=0) csr(12'h090,BOOT_SPEED);
         if (SEQUENTIAL) csr(12'h1a8,1);
-        if (EQ_CHANGE) csr(12'h124,2);
+        if (EQ_CHANGE && !HOST_ENUM) csr(12'h124,2);
         if (MANAGE==14 || MANAGE==15) begin
             // The software write precedes physical LinkUp by a few TS2s.
             wait(state[0]==CFG_COMPLETE); @(negedge clk);
@@ -869,9 +876,12 @@ module tb_controller #(
             complete=COMMON==3 ? (32'h001e0000 | EP_MAX) : COMMON==4 ? 32'h0f :
                      {22'd0,EP_PRECODE,RP_PRECODE,1'b0,!SEQUENTIAL,2'b0,4'hf};
             request_bit=COMMON==3 ? 32'h00200000 : 32'h10;
+            // The host must finish programming both MSI targets first.
+            if (HOST_ENUM) begin csr(12'h124,2); @(negedge clk); end
+            check_root_irq(HOST_ENUM);
             csr_addr=eq_reg;
             #1;
-            if (!root_irq[0] || !csr_rdata[0][COMMON==3 ? 21 : 4])
+            if (!csr_rdata[0][COMMON==3 ? 21 : 4])
                 $fatal(1,"missing equalization request COMMON%0d status=%h",COMMON,csr_rdata[0]);
             cfg(0,eq_reg,complete | request_bit);
             if (EQ_REPAIR) begin
@@ -880,7 +890,9 @@ module tb_controller #(
                 if (RETRY_EQ) begin
                     csr(12'h070,32);
                     wait(!l0[0]); wait(&l0); @(negedge clk);
-                    if (eq_entries[0]!=old_count || eq_entries[1]!=old_count || !root_irq[0])
+                    csr_addr=eq_reg; #1;
+                    if (eq_entries[0]!=old_count || eq_entries[1]!=old_count || root_irq[0]!==!HOST_ENUM ||
+                        !csr_rdata[0][COMMON==3 ? 21 : 4])
                         $fatal(1,"plain Retrain changed pending EQ or repeated evaluation");
                 end
                 csr(12'h124,3); csr(12'h070,32);
@@ -996,7 +1008,6 @@ module tb_controller #(
         if (!HOST_ENUM) begin
             cfg(1,12'h054,32'hfee00000); cfg(1,12'h05c,32'ha55a); cfg(1,12'h050,32'h10000);
         end
-        if (HOST_ENUM && STREAM_MSI) $display("MSI_COUNT %0d",EXPECTED_MSI);
         irq=1; do @(posedge clk); while (!irq_ready[1]);
         @(negedge clk); irq=0; wait(msi_seen==1); @(negedge clk);
         stage=4;
@@ -1191,7 +1202,8 @@ module tb_controller #(
             wait(!l0[0]);
             wait(&l0 && width[0]==CONNECTED/2 && width[1]==CONNECTED/2);
             repeat(4) @(negedge clk);
-            if (!root_irq[0] || csr_rdata[0][31:30]!==1 || csr_rdata[0][25:20]!=CONNECTED/2)
+            check_root_irq(HOST_ENUM);
+            if (csr_rdata[0][31:30]!==1 || csr_rdata[0][25:20]!=CONNECTED/2)
                 $fatal(1,"width management %h",csr_rdata[0]);
             csr(12'h070,32'h40000000);
             if (root_irq[0]) $fatal(1,"width IRQ clear");
@@ -1205,11 +1217,14 @@ module tb_controller #(
             end
             if (COMMON>1) begin
                 if (gen[0]!=1 || gen[1]!=1) $fatal(1,"expected Gen1 width repair");
-                csr(12'h070,32'h20);
+                // Re-arm the same source for a directed speed change.
+                csr(12'h070,32'h420);
                 wait(&l0 && gen[0]==COMMON && gen[1]==COMMON);
                 repeat(4) @(negedge clk);
-                if (width[0]!=CONNECTED/2 || width[1]!=CONNECTED/2)
-                    $fatal(1,"width lost when restoring speed");
+                check_root_irq(HOST_ENUM);
+                if (width[0]!=CONNECTED/2 || width[1]!=CONNECTED/2 || csr_rdata[0][31:30]!==1)
+                    $fatal(1,"width or status lost when restoring speed");
+                csr(12'h070,32'h40000000);
             end
             cfg(0,12'h010,BASE[31:0] | 12);
             issue(0,MRD,BASE+64,4,0); receive_data(0,4,1,{~pattern[127:0]});
@@ -1217,6 +1232,7 @@ module tb_controller #(
             issue(1,MRD,64'h42001000,32,0); receive_data(1,32,1,pattern[1023:0]);
             $display("PASS unidirectional lane loss: DL retained, Gen%0d x%0d, data preserved",gen[0],width[0]);
         end
+        if (HOST_ENUM && (MANAGE==5 || MANAGE==8 || MANAGE==9)) csr(12'h050,0);
         if (MANAGE==17) begin
             // One millisecond spans 33 or 34 ordinary refreshes per pool,
             // and 8 or 9 with Extended Synch. Neither may cause Recovery.
@@ -1497,7 +1513,7 @@ module tb_controller #(
             $display("PASS TxMargin: deferred update, speed change and next retrain");
         end else if (MANAGE==5 || MANAGE==6) begin
             stage=18;
-            if (MANAGE==6) begin
+            if (MANAGE==6 && !HOST_ENUM) begin
                 csr(12'h054,32'hfee01000); csr(12'h058,1);
                 csr(12'h05c,32'hcafe); csr(12'h050,32'h10000);
             end
@@ -1505,7 +1521,8 @@ module tb_controller #(
             csr(12'h090,FASTEST);
             wait(&l0 && gen[0]==FASTEST && gen[1]==FASTEST); @(negedge clk);
             csr_addr=12'h070; #1;
-            if (root_irq[0]!==(MANAGE==5) || csr_rdata[0][31:30]!=2 || root_vectors!=(MANAGE==6))
+            check_root_irq(MANAGE==6);
+            if (csr_rdata[0][31:30]!=2)
                 $fatal(1,"autonomous speed event");
             @(negedge clk);
             csr(12'h070,32'h80000400);
@@ -1514,8 +1531,8 @@ module tb_controller #(
             csr(12'h070,32'h420);
             if (!csr_rdata[0][27]) $fatal(1,"training not pending");
             wait(&l0 && gen[0]==1 && gen[1]==1); repeat(2) @(negedge clk);
-            if (root_irq[0]!==(MANAGE==5) || csr_rdata[0][31:30]!=1 || csr_rdata[0][27] ||
-                root_vectors!=(MANAGE==6 ? 2 : 0))
+            check_root_irq(MANAGE==6);
+            if (csr_rdata[0][31:30]!=1 || csr_rdata[0][27])
                 $fatal(1,"directed speed event");
             csr(12'h070,32'h40000000);
             if (root_irq[0]) $fatal(1,"directed status clear");
@@ -1772,7 +1789,8 @@ module tb_controller #(
             end
             $display("PASS L2 wake RP Lane 0 at pin %0d and EP %0d pins",RP_ZERO,EP_LANES);
         end
-        if (msi_seen!=EXPECTED_MSI) $fatal(1,"MSI count");
+        if (msi_seen!=EXPECTED_MSI || root_vectors!=expected_vectors) $fatal(1,"MSI count");
+        if (HOST_ENUM) $display("MSI_COUNT %0d %0d",EXPECTED_MSI,expected_vectors);
         $display("PASS controller Gen%0d x%0d W%0d reverse=%b: enumeration, BAR, RCB, DMA, MSI, margin=%b, PM=%b stress=%b management=%0d",
                  COMMON,CONNECTED,W,REVERSE,COMMON>=4,POWER,STRESS,MANAGE);
         $finish;

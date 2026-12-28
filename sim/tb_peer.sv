@@ -3,7 +3,8 @@
 // The alternative x1 test starts at the post-descrambler boundary.
 module tb_peer #(
     parameter bit ROOT_PORT=0, PIPE=0, PRECODE=0, REVERSE=0, DYNAMIC=0, REJECT=0, PHASE1_ONLY=0,
-    parameter int LANES=1, TAGS=8, PAYLOAD=512, PIPE_WIDTH=32
+    parameter int LANES=1, TAGS=8, PAYLOAD=512, PIPE_WIDTH=32,
+    parameter int F1=0, F2=0, F3=0, F4=0, parameter bit ALL_RATES=0
 );
     timeunit 1ps;
     timeprecision 1ps;
@@ -52,11 +53,21 @@ module tb_peer #(
     wire [3:0] rate, power_down;
     wire pclk_stop_ok, pclk_wake_req, turn_off_ack, parity_mismatch;
     wire switch_now;
-    bit [2:0] clock_code;
+    bit [2:0] active_rate;
+    function automatic int khz(input int code);
+        case (code)
+            0: khz=F1;
+            1: khz=F2;
+            2: khz=F3;
+            3: khz=F4;
+            default: khz=0;
+        endcase
+        if (!khz) khz=62500 << (code+SHIFT);
+    endfunction
     always begin
-        #(8000 >> (clock_code+SHIFT)) clk=1;
-        if (switch_now) clock_code=rate[2:0];
-        #(8000 >> (clock_code+SHIFT)) clk=0;
+        #(500000000/khz(active_rate)) clk=1;
+        if (switch_now) active_rate=rate[2:0];
+        #(500000000/khz(active_rate)) clk=0;
     end
 `define APP_PORTS \
         .csr_rdata,.csr_write(stimulus[41]),.csr_addr(stimulus[59:48]),.csr_be(4'hf),.csr_wdata(stimulus[143:112]), \
@@ -74,7 +85,6 @@ module tb_peer #(
         wire [4:0] pclk_rate;
         wire clock_request, pclk_change_ack;
         bit pclk_change_ok, clock_switched;
-        assign switch_now=clock_request && clock_switched;
         wire [8*LANES-1:0] m2p, p2m;
         wire [PIPE_WIDTH*LANES-1:0] rx_data;
         wire [B*LANES-1:0] rx_k;
@@ -89,41 +99,50 @@ module tb_peer #(
         assign pclk_change_ack=clock_ack[0];
         wire [2:0] trained_gen;
         bit [3:0] previous_power, previous_rate, idle_rate;
-        bit prev_detect, phy_status;
+        bit prev_detect, phy_status, wait_limits;
+        wire handshake=ALL_RATES || khz(rate)!=khz(previous_rate);
+        wire same_change=rate!=previous_rate && !handshake;
+        assign switch_now=same_change || (clock_request && clock_switched);
         bit [2:0] rx_status;
         time idle_start=0;
         // Start the timer at EIOS recognition (Base 5.0 section 4.2.4.3).
         // With 8-bit PIPE, COM IDL IDL qualifies one PCLK before the
         // peer asserts RxElecIdle. At Gen3+ it takes four 66h symbols.
-        bit [2:0] eios_bytes;
-        wire eios_seen=eios_bytes==(rate<2 ? 3 : 4);
+        // A recognized EIOS remains valid if Rate changes in a gap
+        // between the qualifying symbols and physical RxElecIdle.
+        bit [2:0] eios_progress;
+        wire eios_seen=eios_progress==4;
         wire eios_word=rx_data[0+:PIPE_WIDTH]=={B{8'h66}};
         wire receiver_idle=stimulus[160] || eios_seen;
-        // The PHY replies to power and detection on the next beat. Rate
-        // changes include a distinct clock request and acknowledgement.
+        // With unchanged PCLK, a rate command can complete without
+        // a clock handshake. In both modes wait for the new PHY limits.
         always @(posedge clk) begin
-            if (!rst_n || stimulus[160]) eios_bytes<=0;
-            else if (rate<2 && B==1) begin
-                if (rx_k[0] && rx_data[7:0]==COM) eios_bytes<=1;
-                else if (eios_bytes && rx_k[0] && rx_data[7:0]==IDL) eios_bytes<=eios_bytes+1'b1;
-                else eios_bytes<=0;
-            end else if (rate>=2 && !stimulus[161]) begin
-                if (|stimulus[163:162])
-                    eios_bytes<=stimulus[163:162]==1 && eios_word ? B : 0;
-                else if (eios_bytes && !eios_seen)
-                    eios_bytes<=eios_word ? eios_bytes+B : 0;
+            if (!rst_n || stimulus[160]) eios_progress<=0;
+            else if (!stimulus[161] && !eios_seen) begin
+                if (rate<2 && B==1) begin
+                    if (rx_k[0] && rx_data[7:0]==COM) eios_progress<=1;
+                    else if (eios_progress && rx_k[0] && rx_data[7:0]==IDL)
+                        eios_progress<=eios_progress==2 ? 4 : 2;
+                    else eios_progress<=0;
+                end else if (rate>=2) begin
+                    if (|stimulus[163:162])
+                        eios_progress<=stimulus[163:162]==1 && eios_word ? B : 0;
+                    else if (eios_progress) eios_progress<=eios_word ? eios_progress+B : 0;
+                end
             end
             previous_power<=power_down;
             previous_rate<=rate;
             prev_detect<=detect;
             clock_switched<=clock_request;
             if (!rst_n || (phy_status && pclk_change_ack)) pclk_change_ok<=0;
-            else if (rate!=previous_rate) pclk_change_ok<=1;
+            else if (rate!=previous_rate && handshake) pclk_change_ok<=1;
+            if (!rst_n || phy_status) wait_limits<=0;
+            else if (switch_now) wait_limits<=1;
             phy_status<=!rst_n || previous_power!=power_down || (detect && !prev_detect) ||
-                        (pclk_change_ok && pclk_change_ack && !phy_status && &limits_ready);
+                        (wait_limits && (!pclk_change_ok || pclk_change_ack) && !phy_status && &limits_ready);
             rx_status<=detect ? 3'b011 : 0;
             if (rst_n) begin
-                if (rate>=gen || pclk_rate!=rate+SHIFT || (detect && power_down!=2))
+                if (rate>=gen || (62500 << pclk_rate)!=khz(rate) || (detect && power_down!=2))
                     $fatal(1,"PHY command, rate=%d PCLK=%d power=%d",rate,pclk_rate,power_down);
                 if (rate!=previous_rate && !(tx_idle && receiver_idle))
                     $fatal(1,"rate change before electrical idle tx_idle=%b rx_idle=%b",tx_idle,receiver_idle);
@@ -145,7 +164,7 @@ module tb_peer #(
             assign output_lanes[36*J+:36]={4'(tx_k[B*i+:B]),32'(tx_data[PIPE_WIDTH*i+:PIPE_WIDTH])};
             localparam int LOW_SCORES=REJECT && J==0 ? 3 : 0;
             pipe_sideband #(.PIN(i),.DYNAMIC_PRESETS(DYNAMIC),.REJECT_EVALS(LOW_SCORES)) bus(
-                .clk,.rst_n,.link_up,.gen(clock_code+3'd1),.limits_ready(limits_ready[i]),
+                .clk,.rst_n,.link_up,.gen(active_rate+3'd1),.limits_ready(limits_ready[i]),
                 .m2p(m2p[8*i+:8]),.p2m(p2m[8*i+:8]),.polarity(invert[i]));
             wire [17:0] expected_taps=bus.preset(PHASE1_ONLY ? 4 : 6,
                                                  DYNAMIC ? bus.fs : 40,DYNAMIC ? bus.lf : 12);
@@ -165,7 +184,8 @@ module tb_peer #(
             end
         end
         pcie_controller #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.MAX_PAYLOAD(PAYLOAD),.ROOT_PORT(ROOT_PORT),.TAGS(TAGS),
-            .DYNAMIC_PRESETS(DYNAMIC),.MIN_FOM(8'd160),.REQUEST_PRECODE(PRECODE),.ROOT_ID(16'h0008)) dut(
+            .PCLK_GEN1_KHZ(F1),.PCLK_GEN2_KHZ(F2),.PCLK_GEN3_KHZ(F3),.PCLK_GEN4_KHZ(F4),
+            .HANDSHAKE_ALL_RATES(ALL_RATES),.DYNAMIC_PRESETS(DYNAMIC),.MIN_FOM(8'd160),.REQUEST_PRECODE(PRECODE),.ROOT_ID(16'h0008)) dut(
             .clk,.rst_n,.enable(1'b1),.wake(stimulus[164+36*LANES]),.pclk_stop_ok,.pclk_wake_req,
             .phy_status({LANES{phy_status}}),.rx_status({LANES{rx_status}}),
             .rx_elec_idle({LANES{stimulus[160]}}),.rx_valid({LANES{!stimulus[160] && power_down==0}}),

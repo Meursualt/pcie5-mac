@@ -148,7 +148,7 @@ python sim/peer.py --pipe --gen 5 --lanes 16 --reverse --dynamic --poll-variatio
 
 ### 每条通道的位宽
 
-`--width` 选择每拍每条通道传输的数据位，`--lanes` 选择通道数。参考端按[原生 PCLK](../README.md#pipe-参数)逐拍交换信号。每拍为 1、2 或 4 个符号时间，单次应用请求只在一个时钟沿提交。×1 和 ×2 的单个 DW 可以跨多拍，参考端按线上顺序保存符号及各自的 K 标志。Gen3 起每 64 个有效拍空出一个 PCLK 补偿同步头，按各方向的块起点独立计数。
+`--width` 选择每拍每条通道传输的数据位，`--lanes` 选择通道数。默认按[原生 PCLK](../README.md#pipe-参数)逐拍交换信号。每个有效拍承载 1、2 或 4 个符号，单次应用请求只在一个时钟沿提交。×1 和 ×2 的单个 DW 可以跨多拍，参考端按线上顺序保存符号及各自的 K 标志。Gen3 起每 64 个有效拍留出一次数据传输的时间补偿同步头，按各方向的块起点独立计数。
 
 ```sh
 python sim/peer.py --pipe --width 8 --gen 3 --lanes 1 --root-port --power
@@ -168,6 +168,29 @@ python sim/peer.py --pipe --width 16 --gen 5 --lanes 16 --root-port --direct ful
 | Gen5 ×4 EP，16 位 | 保持 32 个活动 Tag，暂停交付 64 个响应，复用 Tag，核对 66 份返回并丢弃 2 份过期响应 |
 | Gen5 ×8 EP，8 位 | 反接、极性反转、接收预编码。有效作废包、损坏作废包的 NAK、连续 8 笔写入和读回均符合预期，重放间隔 27,423 个符号时间 |
 | Gen5 ×16 RP，16 位 | 直接升速，按通道获取系数表。TC0 至 TC7 的整页读中重放两份完成包，按字节使能写入越过暂停的读，ACK 延迟为 66 个符号时间，上限 182 |
+
+### 逐代设置 PCLK
+
+`--pclk-khz` 按顺序指定 Gen1 到 Gen4 的 PCLK，单位为 kHz。每项填 0 可自动取原生频率，Gen5 随位宽决定。可选值见[频率表](../README.md#pipe-参数)。两种速率的 PCLK 相同时，默认直接向 PHY 发出换速命令，添加 `--all-rates` 可要求 PHY 在每次换速时都执行时钟握手。
+
+例如，32 位 PIPE 在 Gen1 使用 250 MHz 时每 4 拍交换一次数据，Gen2 保持 250 MHz 时每 2 拍一次。参考端在空拍撤销 RxDataValid，独立跟踪反向的 TxDataValid。同步头补偿会占用完整的一次传输时间。应用请求与返回、错误报告及换钟握手仍逐个时钟沿处理。EIOS 一经识别便保持接收侧的空闲判定，直到看到 RxElecIdle。切换 Rate 后仍可完成前一速率的空闲序列。
+
+```sh
+python sim/peer.py --pipe --width 32 --lanes 2 --gen 2 --pclk-khz 250000 250000 0 0 --reverse --invert --timing normal
+python sim/peer.py --pipe --width 16 --gen 3 --pclk-khz 125000 500000 1000000 0 --delay-idle --invert --timing normal
+python sim/peer.py --pipe --width 8 --gen 5 --pclk-khz 4000000 4000000 4000000 4000000 --all-rates --root-port --power
+```
+
+| 受测端 | 已执行的数字仿真 |
+| --- | --- |
+| 32 位 ×2 EP | Gen1 到 Gen2 保持 250 MHz。写入确认间隔 9 个符号时间，重放间隔 27,001 个符号时间 |
+| 16 位 ×1 EP | Gen1 直升 Gen3，固定 500 MHz，双向各写 96 次，另交错发送 16 次 DMA 写与 16 次 MSI |
+| 8 位 ×1 RP | Gen1 到 Gen2 从 1 GHz 降到 500 MHz，空闲 804 ns。完成 L1、D0 和 L2 唤醒 |
+| 16 位 ×1 EP | Gen3 运行在 1 GHz。延迟对端 Idle 时，时钟补偿间隔为 6,046、6,044 个符号时间，重放间隔 27,423 个符号时间 |
+| 32 位 ×4 EP | Gen3 运行在 500 MHz。暂停返回接收时占满 32 个 Tag、64 个响应槽，取走两份后复用首个 Tag |
+| 32 位 ×2 RP | Gen1、Gen3、Gen4、Gen5 依次采用 250、500、500、1,000 MHz。按通道获取系数，三次切换空闲分别为 804、804、802 ns |
+| 8 位 ×1 RP | 固定 4 GHz，每次换速握手。从 Gen1 的每 16 拍一次数据到 Gen5 的原生节拍，三次切换空闲均为 800.5 ns，完成 L1、D0 和 L2 唤醒 |
+| 8 位 ×2 EP | Gen1、Gen3、Gen4、Gen5 依次采用 1、1、4、4 GHz，反接并拒绝 P7。三次均回到 P6，整页读中重放两份完成包，按字节写入的确认间隔为 245 个符号时间，上限 385 |
 
 ### Gen2 切换速率
 

@@ -9,6 +9,7 @@ module tb_controller #(
     parameter bit ALL_RATES=0, EQ_REPAIR=0, SEQUENTIAL=0, FAULT=0, WIRE_ERRORS=0,
     parameter bit REVERSE=0, TRACE=0, POWER=1, HOST_TIMING=0, HOST_ENUM=0, STRESS=0, EQ_CHANGE=0,
     parameter bit STREAM_MSI=0, POSTED_BYPASS=0, RP_PRECODE=!EQ_CHANGE, EP_PRECODE=!EQ_CHANGE, RETRY_EQ=0, LANE_LOSS=0,
+    parameter bit MARGIN_DWELL=0,
     parameter int L1_TIMER_PORT=-1
 );
     import pcie_pkg::*;
@@ -45,6 +46,8 @@ module tb_controller #(
         native=(2000000/W)<<(speed-1);
         return chosen!=0 ? chosen : native<FLOOR ? FLOOR : native;
     endfunction
+    localparam int SAMPLED=MARGIN_DWELL && COMMON>=4 ?
+        (COMMON==5 ? 32000000 : 16000000)/expected_khz(COMMON) : 0;
     // Hot Reset and Link Disable each repeat the 12 ms partial Detect.
     localparam int REDETECT=RESET_TEST && CONNECTED<PINS ? 2*750000*SCALE : 0;
     localparam logic [63:0] BASE=64'h1_90000000;
@@ -307,7 +310,7 @@ module tb_controller #(
                 $fatal(1,"p%0d lane%0d PHY polarity %b expected %b",p,j,polarity,SWAP);
             localparam bit TUNE=j==(p==1 && REVERSE ? L-1 : 0);
             localparam int FAILS=RETRY_EQ && TUNE ? p+1 : 0;
-            pipe_sideband #(.REJECT_EVALS(FAILS)) bus(
+            pipe_sideband #(.REJECT_EVALS(FAILS),.SAMPLE_BITS(SAMPLED)) bus(
                 .clk,.rst_n,.link_up(link[p]),.gen(gen[p]),.m2p(m2p[j*8+:8]),
                 .p2m(p2m[j*8+:8]),.polarity);
             if (MANAGE==16) begin : buffer_test
@@ -687,7 +690,7 @@ module tb_controller #(
         localparam int EM=12'h1e8+4*(REVERSE ? EP_LANES-1 : 0);
         csr(RM,rp);
         cfg(1,EM,ep);
-        repeat(44) @(negedge clk);
+        repeat(MARGIN_DWELL ? expected_khz(COMMON)/100 : 44) @(negedge clk);
         cfg(0,EM,{ep_status,ep});
         if (RETIMER_TEST) while (csr_rdata[0]!=={rp_status,rp}) @(negedge clk);
         else if (csr_rdata[0]!=={rp_status,rp}) $fatal(1,"RP margin %h got %h",rp,csr_rdata[0]);
@@ -695,12 +698,30 @@ module tb_controller #(
     task automatic margin_idle;
         margin_pair(16'h9c38,16'h9c38,16'h9c38,16'h9c38);
     endtask
+    task automatic sample_count;
+        margin_pair(16'h8f09,16'h8f0e,16'h5109,16'h510e);
+        margin_idle();
+    endtask
+    task automatic measure_step;
+        // 160 million bits at either rate. The Table 8-11 sample
+        // count is floor(3*log2(N)) = 81. Read it while sampling.
+        if (MARGIN_DWELL) begin
+            host_delay(COMMON==5 ? 5 : 10,L0,1);
+            margin_idle();
+            sample_count();
+            margin_pair(16'h5510,16'h5510,RETIMER_TEST ? 16'h5514 : 16'h5511,16'h5516);
+            margin_idle();
+            margin_pair(16'h8f09,16'h8f0e,16'h5109,16'h510e);
+            $display("PASS margin Gen%0d: %0d bits per PCLK, both sample counts 81 across error clear",COMMON,SAMPLED);
+        end
+    endtask
     task automatic finish_margin;
         margin_idle();
         margin_pair(16'h0f10,16'h0f10,RETIMER_TEST ? 16'h0f14 : 16'h0f11,16'h0f16);
         margin_idle();
         margin_pair(16'h5510,16'h5510,RETIMER_TEST ? 16'h5514 : 16'h5511,16'h5516);
         margin_idle();
+        if (MARGIN_DWELL) sample_count();
     endtask
     task automatic rejected_read(input logic [63:0] addr);
         issue(1,MRD,addr,32,0);
@@ -1025,11 +1046,14 @@ module tb_controller #(
             margin_pair(16'h8c09,16'h8b0e,COMMON==5 ? 16'h2d09 : 16'h0509,COMMON==5 ? 16'h320e : 16'h190e);
             margin_idle();
             margin_pair(16'h0521,16'h061e,16'h8021,16'h801e);
+            measure_step();
             margin_idle();
             margin_pair(COMMON==5 ? 16'h7f21 : 16'h2021,COMMON==5 ? 16'h3f1e : 16'h081e,
                         16'h8021,16'h801e);
+            measure_step();
             finish_margin();
             margin_pair(16'h8421,16'h481e,16'h8021,16'h801e);
+            measure_step();
             finish_margin();
             cfg(1,12'h090,EP_MAX); csr(12'h090,speed);
         end

@@ -1,7 +1,7 @@
 // Model the PHY side of a lane's PIPE message bus. Handle committed
 // register groups, return FOM and acknowledge margin start/change/stop.
 module pipe_sideband #(
-    parameter int REJECT_EVALS=0, PIN=0,
+    parameter int REJECT_EVALS=0, PIN=0, SAMPLE_BITS=0,
     parameter bit DYNAMIC_PRESETS=0
 ) (
     input logic clk, rst_n, link_up,
@@ -56,11 +56,32 @@ module pipe_sideband #(
     assign polarity=polarity_pipe[19];
     wire [7:0] next0=addr==0 ? m2p : control0;
     wire [7:0] next1=addr==1 ? m2p : control1;
+    // Base 5.0 Table 8-11. Model a sampler testing every serial bit.
+    // Recompute the log code only on crossing the next threshold.
+    bit [6:0] sample_code, reported;
+    if (SAMPLE_BITS>0) begin : sampler
+        longint unsigned tested, threshold;
+        wire [63:0] total=tested+64'(SAMPLE_BITS);
+        always @(posedge clk) begin
+            if (!rst_n || (phase==2 && commit && addr<=1 && next0[3])) begin
+                tested<=0; threshold<=1; sample_code<=0;
+            end else if (old0[0] && sample_code!=127) begin
+                tested<=total;
+                if (total>=threshold) begin
+                    int code;
+                    code=$rtoi(3.0*$ln(total)/$ln(2.0));
+                    sample_code<=7'(code);
+                    threshold<=longint'($ceil(2.0**((code+1)/3.0)));
+                end
+            end
+        end
+    end
+
     always @(posedge clk) begin
         if (!rst_n || !link_up)
             for (int g=3;g<=5;g++) evaluations[g]<=0;
         if (!rst_n) begin
-            phase<=0; ack<=0; fom<=0; report<=0; clear<=0; waiting<=0;
+            phase<=0; ack<=0; fom<=0; report<=0; clear<=0; waiting<=0; reported<=0;
             group<=0; taps<=1; evaluating<=0;
             announced<=0; announcing<=0; queries<=0; reply<=0;
             polarity_request<=0; polarity_pipe<=0;
@@ -122,7 +143,7 @@ module pipe_sideband #(
             if (left!=0) begin
                 p2m<=response[7:0]; response<=response>>8; left<=left-1'b1;
             end else if (ack) begin p2m<=8'h50; ack<=0; end
-            else if (!waiting && (!limits_ready || reply || fom || clear || report)) begin
+            else if (!waiting && (!limits_ready || reply || fom || clear || report || sample_code!=reported)) begin
                 waiting<=1;
                 if (!limits_ready) begin
                     // Advertise both limits as one group before PhyStatus.
@@ -138,9 +159,15 @@ module pipe_sideband #(
                         (DYNAMIC_PRESETS ? 24'h780a20 : 24'h000a20) : 24'hc80a20;
                     left<=3; fom<=0;
                 end else if (report) begin
-                    response<=72'h010020_000210_000110; left<=9; report<=0;
+                    // A Start reports zero, a Stop returns the final sample count.
+                    reported<=old0[0] ? 0 : sample_code;
+                    response<={48'h010020_000210,1'b0,old0[0] ? 7'b0 : sample_code,16'h0110};
+                    left<=9; report<=0;
                 end else begin
-                    response<=48'h000220_000110; left<=6; clear<=0;
+                    // Both a counter update and Clear Error Log preserve samples.
+                    reported<=sample_code;
+                    response<={24'h000220,1'b0,sample_code,16'h0110};
+                    left<=6; clear<=0;
                 end
             end
         end

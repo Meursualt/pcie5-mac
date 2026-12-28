@@ -1,6 +1,6 @@
 # 用独立参考端验证链路层和事务层
 
-[Python 端](../sim/peer.py)使用 [cocotbext-pcie 0.2.16](https://pypi.org/project/cocotbext-pcie/0.2.16/) 的 TLP、DLLP 对象和 DLLP CRC。Python 根据 Base 5.0 §3.6、§4.2.1.2 和 §4.2.2.3 另外构造链路序号、LCRC 和定界符。独立端与 [SystemVerilog 测试环境](../sim/tb_peer.sv) 每周期每条通道交换 32 位数据以及控制标志。可综合文件清单保持独立。
+[Python 端](../sim/peer.py)使用 [cocotbext-pcie 0.2.16](https://pypi.org/project/cocotbext-pcie/0.2.16/) 的 TLP、DLLP 对象和 DLLP CRC。Python 根据 Base 5.0 §3.6、§4.2.1.2 和 §4.2.2.3 另外构造链路序号、LCRC 和定界符。独立端与 [SystemVerilog 测试环境](../sim/tb_peer.sv) 在每个有效 PIPE 周期按每通道 8、16 或 32 位交换数据和控制标志。可综合文件清单保持独立。
 
 ## 运行
 
@@ -116,7 +116,7 @@ python sim/peer.py --pipe --gen 5 --lanes 16 --root-port --precode tx --traffic 
 
 ## 从 PIPE 开始独立建链
 
-默认场景从已解扰的 ×1 数据流开始。加上 `--pipe` 后，Python 改为连接整个 `pcie_controller` 的 Gen1 ×1、32 位 Original PIPE 信号。测试 PHY 对接收端检测和电源命令返回 PhyStatus。参考端以自身发出的 TS1、TS2 和收到的有序集决定训练进度。PHY 通过 K 标志区分控制字符。独立加扰器使用附录 C.1 的初值和 §4.2.1.3 的输出递推关系。
+默认场景从已解扰的 ×1 数据流开始。加上 `--pipe` 后，Python 改为连接整个 `pcie_controller` 的 Original PIPE 端口。默认使用 Gen1 ×1、每通道 32 位。测试 PHY 对接收端检测和电源命令返回 PhyStatus。参考端以自身发出的 TS1、TS2 和收到的有序集决定训练进度。PHY 通过 K 标志区分控制字符。独立加扰器使用附录 C.1 的初值和 §4.2.1.3 的输出递推关系。
 
 ```sh
 python sim/peer.py --pipe
@@ -145,6 +145,29 @@ Gen1 ×1 EP 和 Gen5 ×2 RP 在 Polling 阶段分别发出 1064 和 1062 个 TS1
 ```sh
 python sim/peer.py --pipe --gen 5 --lanes 16 --reverse --dynamic --poll-variation --direct short --precode both --power
 ```
+
+### 每条通道的位宽
+
+`--width` 选择每拍每条通道传输的数据位，`--lanes` 选择通道数。参考端按[原生 PCLK](../README.md#pipe-参数)逐拍交换信号。每拍为 1、2 或 4 个符号时间，单次应用请求只在一个时钟沿提交。×1 和 ×2 的单个 DW 可以跨多拍，参考端按线上顺序保存符号及各自的 K 标志。Gen3 起每 64 个有效拍空出一个 PCLK 补偿同步头，按各方向的块起点独立计数。
+
+```sh
+python sim/peer.py --pipe --width 8 --gen 3 --lanes 1 --root-port --power
+python sim/peer.py --pipe --width 8 --gen 5 --lanes 2 --invert --reverse --precode both --power
+python sim/peer.py --pipe --width 16 --gen 5 --lanes 16 --root-port --direct full --dynamic --precode tx --page
+```
+
+按 §4.2.4.3 和 §4.2.6.4.3，成功协商后从双方均满足电气空闲条件时起计，至少保持 800 ns。旧编码下收到 COM 和三个 IDL 中任意两个就认可 EIOS。8 位接口发送完好的 EIOS 时，在第三个符号之后开始计算接收侧空闲，最后一个 IDL 仍须发完。新编码下，前四个符号符合 EIOS 即认可。时钟交接可能发生在其余 12 个符号期间。测试 PHY 按仿真时间检查，Python 对端按实际 PCLK 的周期累计，精度为 0.25 ns。
+
+| 受测端与位宽 | 原生时钟下的验证结果 |
+| --- | --- |
+| Gen1 ×1 EP，8 位 | 极性纠正、配置、DMA、双向重放。写入至 ACK 间隔 3 个符号时间，重放间隔 27,001 个符号时间 |
+| Gen2 ×2 EP，16 位 | 反接，切速空闲 808 ns，完成 D3hot、L1、D0 和 L2 唤醒 |
+| Gen3 ×1 RP，8 位 | 从 Gen1 切速空闲 802 ns。退出 L1 后 P、NP 的 UpdateFC 分别在第 0、8 个符号时间开始 |
+| Gen4 ×2 RP，8 位 | Gen3 和 Gen4 在通道 0 均拒绝 P7，最终采纳 P6。各方向 96 笔写入，最长确认延迟为 48 个符号时间，上限 224 |
+| Gen5 ×2 EP，8 位 | 反接并反相，双向预编码。逐级进入 Gen3、Gen4、Gen5 的共同空闲分别为 802、801、800.5 ns，退出 L1 后两类 UpdateFC 在第 1、5 个符号时间开始 |
+| Gen5 ×4 EP，16 位 | 保持 32 个活动 Tag，暂停交付 64 个响应，复用 Tag，核对 66 份返回并丢弃 2 份过期响应 |
+| Gen5 ×8 EP，8 位 | 反接、极性反转、接收预编码。有效作废包、损坏作废包的 NAK、连续 8 笔写入和读回均符合预期，重放间隔 27,423 个符号时间 |
+| Gen5 ×16 RP，16 位 | 直接升速，按通道获取系数表。TC0 至 TC7 的整页读中重放两份完成包，按字节使能写入越过暂停的读，ACK 延迟为 66 个符号时间，上限 182 |
 
 ### Gen2 切换速率
 
@@ -301,7 +324,7 @@ python sim/peer.py --pipe --gen 5 --lanes 8 --root-port --dynamic --reject --pre
 
 ### 等待对端空闲时的时钟补偿
 
-`--delay-idle` 在目标速率继续发送 TS2，让受测端停留在 Configuration.Idle 或 Recovery.Idle。依据 Base 5.0 §4.2.6.3.6、§4.2.6.4.5、§4.2.7.3，此时应维持时钟补偿。对端等受测端开始发送空闲数据后，按收到的 PIPE 数据记录 SKP 的时间。32 位 PIPE 每拍为 4 个符号时间，包含同步头补偿周期。Gen1 和 Gen2 的调度间隔为 1280 个符号时间，Gen3 至 Gen5 为 372 个块，加上同步头补偿后相邻两组的测量值为 6044 或 6048。测试要求每个场景至少三组。
+`--delay-idle` 在目标速率继续发送 TS2，让受测端停留在 Configuration.Idle 或 Recovery.Idle。依据 Base 5.0 §4.2.6.3.6、§4.2.6.4.5、§4.2.7.3，此时应维持时钟补偿。对端等受测端开始发送空闲数据后，按收到的 PIPE 数据记录 SKP 的时间。32 位 PIPE 每拍为 4 个符号时间，包含同步头补偿周期。Gen1 和 Gen2 的调度间隔为 1280 个符号时间，Gen3 至 Gen5 为 372 个块，含同步头的平均间隔为 6045 个符号时间。按原生 PCLK 采样，8 位时为 6045，16 位时为 6044 或 6046，32 位时为 6044 或 6048。测试要求每个场景至少三组。
 
 数据链路层在等待期间提供 Idle 和 EDS，正常 TLP、DLLP 等进入 L0 后才发送。Gen3 以上在每组 SKP 之前检查块末尾的 EDS。Gen4 和 Gen5 的周期性 Control SKP 与开头紧接 SDS 的 Control SKP 分开处理。收到对端首个 Idle 后，Gen1 和 Gen2 按实际符号数计数。Gen3 以上先等当前块尾结束，再发完一个完整的空闲块。测试环境扣掉 EDS 占用的符号，核对进入 L0 前至少已发送 16 个 Idle。
 

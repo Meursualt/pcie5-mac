@@ -1,13 +1,14 @@
-// One little-endian 32-bit PIPE word per lane and per PCLK.
+// Each lane contributes 1, 2 or 4 symbols per native PCLK.
+// The text protocol reserves 32 data bits and four K flags per lane.
 // The alternative x1 test starts at the post-descrambler boundary.
 module tb_peer #(
     parameter bit ROOT_PORT=0, PIPE=0, PRECODE=0, REVERSE=0, DYNAMIC=0, REJECT=0, PHASE1_ONLY=0,
-    parameter int LANES=1, TAGS=8, PAYLOAD=512
+    parameter int LANES=1, TAGS=8, PAYLOAD=512, PIPE_WIDTH=32
 );
     timeunit 1ps;
     timeprecision 1ps;
     import pcie_pkg::*;
-    localparam int W=8*PAYLOAD, T=W+160;
+    localparam int W=8*PAYLOAD, T=W+160, B=PIPE_WIDTH/8, SHIFT=$clog2(4/B);
     bit clk, rst_n;
     bit [3:0] offset;
     // Data and K flags share the command word with an application
@@ -16,8 +17,8 @@ module tb_peer #(
     wire [36*LANES-1:0] output_lanes;
     bit [2:0] gen;
     wire [31:0] csr_rdata;
-    wire [32*LANES-1:0] tx_data;
-    wire [4*LANES-1:0] tx_k;
+    wire [PIPE_WIDTH*LANES-1:0] tx_data;
+    wire [B*LANES-1:0] tx_k;
     wire [2:0] mps, tx_valid, tx_ready, rx_tlp_valid, rx_ready;
     wire [3*T-1:0] tx_tlp, rx_tlp;
     wire [32:0] tx_dwords, rx_dwords;
@@ -53,9 +54,9 @@ module tb_peer #(
     wire switch_now;
     bit [2:0] clock_code;
     always begin
-        #(8000 >> clock_code) clk=1;
+        #(8000 >> (clock_code+SHIFT)) clk=1;
         if (switch_now) clock_code=rate[2:0];
-        #(8000 >> clock_code) clk=0;
+        #(8000 >> (clock_code+SHIFT)) clk=0;
     end
 `define APP_PORTS \
         .csr_rdata,.csr_write(stimulus[41]),.csr_addr(stimulus[59:48]),.csr_be(4'hf),.csr_wdata(stimulus[143:112]), \
@@ -75,8 +76,8 @@ module tb_peer #(
         bit pclk_change_ok, clock_switched;
         assign switch_now=clock_request && clock_switched;
         wire [8*LANES-1:0] m2p, p2m;
-        wire [32*LANES-1:0] rx_data;
-        wire [4*LANES-1:0] rx_k;
+        wire [PIPE_WIDTH*LANES-1:0] rx_data;
+        wire [B*LANES-1:0] rx_k;
         wire [2*LANES-1:0] headers;
         wire [LANES-1:0] idle, step, start, detecting, invert, clock_ack, limits_ready;
         assign tx_header=headers[1:0];
@@ -91,16 +92,27 @@ module tb_peer #(
         bit prev_detect, phy_status;
         bit [2:0] rx_status;
         time idle_start=0;
-        // A Gen3+ receiver recognizes electrical idle from symbols 0..3
-        // of EIOS, even while the remaining symbols are still arriving.
-        bit eios_seen;
+        // Start the timer at EIOS recognition (Base 5.0 section 4.2.4.3).
+        // With 8-bit PIPE, COM IDL IDL qualifies one PCLK before the
+        // peer asserts RxElecIdle. At Gen3+ it takes four 66h symbols.
+        bit [2:0] eios_bytes;
+        wire eios_seen=eios_bytes==(rate<2 ? 3 : 4);
+        wire eios_word=rx_data[0+:PIPE_WIDTH]=={B{8'h66}};
         wire receiver_idle=stimulus[160] || eios_seen;
         // The PHY replies to power and detection on the next beat. Rate
         // changes include a distinct clock request and acknowledgement.
         always @(posedge clk) begin
-            if (!rst_n || stimulus[160]) eios_seen<=0;
-            else if (rate>=2 && |stimulus[163:162])
-                eios_seen<=stimulus[163:162]==1 && rx_data[31:0]==32'h66666666;
+            if (!rst_n || stimulus[160]) eios_bytes<=0;
+            else if (rate<2 && B==1) begin
+                if (rx_k[0] && rx_data[7:0]==COM) eios_bytes<=1;
+                else if (eios_bytes && rx_k[0] && rx_data[7:0]==IDL) eios_bytes<=eios_bytes+1'b1;
+                else eios_bytes<=0;
+            end else if (rate>=2 && !stimulus[161]) begin
+                if (|stimulus[163:162])
+                    eios_bytes<=stimulus[163:162]==1 && eios_word ? B : 0;
+                else if (eios_bytes && !eios_seen)
+                    eios_bytes<=eios_word ? eios_bytes+B : 0;
+            end
             previous_power<=power_down;
             previous_rate<=rate;
             prev_detect<=detect;
@@ -111,7 +123,7 @@ module tb_peer #(
                         (pclk_change_ok && pclk_change_ack && !phy_status && &limits_ready);
             rx_status<=detect ? 3'b011 : 0;
             if (rst_n) begin
-                if (rate>=gen || pclk_rate!=rate || (detect && power_down!=2))
+                if (rate>=gen || pclk_rate!=rate+SHIFT || (detect && power_down!=2))
                     $fatal(1,"PHY command, rate=%d PCLK=%d power=%d",rate,pclk_rate,power_down);
                 if (rate!=previous_rate && !(tx_idle && receiver_idle))
                     $fatal(1,"rate change before electrical idle tx_idle=%b rx_idle=%b",tx_idle,receiver_idle);
@@ -128,8 +140,9 @@ module tb_peer #(
         end
         for (genvar i=0;i<LANES;i++) begin : lane
             localparam int J=REVERSE ? LANES-1-i : i;
-            assign {rx_k[4*i+:4],rx_data[32*i+:32]}=stimulus[164+36*J+:36];
-            assign output_lanes[36*J+:36]={tx_k[4*i+:4],tx_data[32*i+:32]};
+            assign rx_data[PIPE_WIDTH*i+:PIPE_WIDTH]=stimulus[164+36*J+:PIPE_WIDTH];
+            assign rx_k[B*i+:B]=stimulus[196+36*J+:B];
+            assign output_lanes[36*J+:36]={4'(tx_k[B*i+:B]),32'(tx_data[PIPE_WIDTH*i+:PIPE_WIDTH])};
             localparam int LOW_SCORES=REJECT && J==0 ? 3 : 0;
             pipe_sideband #(.PIN(i),.DYNAMIC_PRESETS(DYNAMIC),.REJECT_EVALS(LOW_SCORES)) bus(
                 .clk,.rst_n,.link_up,.gen(clock_code+3'd1),.limits_ready(limits_ready[i]),
@@ -151,7 +164,7 @@ module tb_peer #(
                     $fatal(1,"lane %0d taps=%h evaluations=%0d",J,bus.taps,bus.evaluations[trained_gen]);
             end
         end
-        pcie_controller #(.LANES(LANES),.MAX_PAYLOAD(PAYLOAD),.ROOT_PORT(ROOT_PORT),.TAGS(TAGS),
+        pcie_controller #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.MAX_PAYLOAD(PAYLOAD),.ROOT_PORT(ROOT_PORT),.TAGS(TAGS),
             .DYNAMIC_PRESETS(DYNAMIC),.MIN_FOM(8'd160),.REQUEST_PRECODE(PRECODE),.ROOT_ID(16'h0008)) dut(
             .clk,.rst_n,.enable(1'b1),.wake(stimulus[164+36*LANES]),.pclk_stop_ok,.pclk_wake_req,
             .phy_status({LANES{phy_status}}),.rx_status({LANES{rx_status}}),
@@ -171,7 +184,7 @@ module tb_peer #(
         always @(posedge clk) begin
             waiting<=at_idle;
             if (!at_idle || !dut.phy.training.idle_seen) idle_sent<=0;
-            else if (dut.tx_take) idle_sent<=idle_sent+4-
+            else if (dut.tx_take) idle_sent<=idle_sent+B-
                 ((rate>=2 && dut.stream_paused) ? (4+LANES-1)/LANES : 0);
             if (waiting && in_l0 && idle_sent<16)
                 $fatal(1,"only %0d Idle symbols after first Idle at Gen%0d",idle_sent,trained_gen);

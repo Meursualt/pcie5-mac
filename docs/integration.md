@@ -135,6 +135,19 @@ python sim/host_probe.py
 ./sim/run.ps1 controller -Parameters @{N=2; G=4; W=32; L1_TIMER_PORT=0; WRITE_COUNT=256; STRESS=1; POSTED_BYPASS=1; POWER=1; REMOTE_WAKE=1; REVERSE=1; RP_INVERT=1; EP_INVERT=2; SEQUENTIAL=1; TRACE=1}
 ```
 
+Gen5 ×1 的双端仿真使用 v0.192.0 和 1 GHz PCLK。初次建链后，外部主机等待 100,000,000 拍，完成 71 次本地配置访问和 77 次下游配置访问。两端各写入 131,200 B，EP 在数据写之间交替发送 1,025 次 MSI，另有一笔初始 MSI。两笔 4 KiB 并发读取的 64 个完成包逐一核对。
+
+| 事件 | PCLK 编号或时长 | 检查 |
+| --- | ---: | --- |
+| EP 进入 L1.Idle | 100,075,049 | D3hot，数据链路有效 |
+| EP 定时转入 Recovery.RcvrLock | 200,075,050 | 计足 100,000,000 拍后退出 |
+| RP 跟进 | 200,075,056 | 两端保持 Gen5 |
+| 双方回到 L0 | 200,075,195 | 各端在退出后 2 ns 内启动两类 UpdateFC |
+| 再次进入 L1 和返回 D0 | 各 10,000,000 拍 | 进入请求中断后重发，排队的配置读触发唤醒 |
+| EP 以 Beacon 唤醒 RP | 100,000,000 拍 | 重新建链后再等 100 ms，测试平台重配 EP 并核对 BAR 和 DMA |
+
+本次以 `L1_TIMER_PORT=1`、`HOST_TIMING=1`、`HOST_ENUM=1`、`PM_RESTART=1` 和 `REMOTE_WAKE=1` 运行。L2 唤醒保留主电源。断电后由主机再次枚举的独立用例见[两轮主机访问](peer.md#断电后由主机重新枚举)。
+
 [局部时序证明](../formal/l1.sv)以 0.25 ns 为单位，在任意初始状态和计数位置上同时检查启用和关闭两种设置。覆盖七档 PCLK 的计数推进、进入时清零、到期时等待 PHY、主动唤醒以及过期后保持。由形式求解器从局部状态检查相邻两拍的关系，完整的 100 ms 或 150 ms 停留由上述训练功能仿真验证。
 
 ```sh

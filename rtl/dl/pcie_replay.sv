@@ -34,10 +34,10 @@ module pcie_replay #(
     wire progress=|delta;
     wire [16:0] limit=extended_sync ? 17'd90000 : 17'd27000;
     wire tick=symbol_step && in_l0 && timer_on;
-    wire expired=tick && timer>=limit-17'(PIPE_WIDTH/8) && !progress;
+    wire expired=tick && (timer>=limit-17'(PIPE_WIDTH/8) && !progress);
     // Finish this pass in order. An advancing ACK supersedes a NAK
     // received during replay, even if the two arrive in different beats.
-    wire requested=(nak || expired || (deferred && !progress)) && live!=0;
+    wire requested=(nak || (deferred && !progress) || expired) && live!=0;
     wire start_retry=requested && !replaying;
     wire can_issue=link_up && in_l0 && !retrain && !start_retry;
     wire room=used<12'(DEPTH);

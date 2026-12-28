@@ -102,7 +102,8 @@ module pcie_replay #(
             protocol_error<=0; timeout<=0;
         end else begin
             protocol_error<=invalid;
-            timeout<=expired;
+            // A NAK outside replay resets the timer even at its deadline (3.6.2.1).
+            timeout<=expired && (!nak || replaying);
             deferred<=replaying && requested;
             acked<=ack_d;
             if (fresh) next_seq<=next_seq+1'b1;

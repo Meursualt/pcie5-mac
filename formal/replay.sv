@@ -80,7 +80,7 @@ module proof_replay #(parameter int WIDTH=32) (
             attempts<=1; recover<=0;
         end else begin
             stamp<=after_tick;
-            elapsed_pulse<=expired;
+            elapsed_pulse<=expired && !(begin_retry && nak);
             if (advanced) attempts<=1;
             else if (begin_retry) attempts<={attempts[2:0],attempts[3]};
             recover<=(begin_retry && !advanced && attempts[3]) || (recover && in_l0);

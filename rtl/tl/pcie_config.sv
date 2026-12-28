@@ -89,7 +89,8 @@ module pcie_config #(
     wire [31:0] merged=(rdata & ~mask) | (wdata & mask);
     wire [31:0] clear_bits=write ? wdata & mask : 0;
     wire [11:0] offset={addr[11:2],2'b0};
-    wire trained=state==L0 && !was_l0;
+    // On L1 exit the first L0 launches the pending software retrain.
+    wire trained=state==L0 && !was_l0 && !retrain;
     wire training=(state>=CFG_WIDTH_START && state<=CFG_IDLE) ||
                   (state>=RC_LOCK && state<=EQ3) || state==RC_EXIT || state==DIRECT_EXIT;
     wire ask_retrain=ROOT_PORT && offset==12'h070 && clear_bits[5];
@@ -306,7 +307,7 @@ module pcie_config #(
             if (!dl_active) margin_control<={LANES{16'h9c38}};
             dev_status<=(dev_status & ~(offset==12'h068 ? clear_bits[19:16] : 4'h0)) | errors;
             // Base 5.0 7.5.3.7-8. A write during training is serviced
-            // by that training. Report completion on the first L0 cycle.
+            // by that training. Report completion on return to L0.
             if (ask_retrain && !training) retrain<=1;
             else if (state==L0) retrain<=0;
             if (ask_retrain) retrain_busy<=dl_up;

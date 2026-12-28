@@ -25,7 +25,7 @@
 | §4.2.3、§4.2.6.4、§7.7.3 | 同速重训练保留系数，软件要求重新均衡时恢复初始预设并重新评估 | [ltssm](../rtl/phy/pcie_ltssm.sv)、[equalizer](../rtl/phy/pcie_equalizer.sv) | [双端仿真记录](phy.md#同速重训练和重新均衡)、[controller](../sim/tb_controller.sv) |
 | §4.2.3、§4.2.6.3.6、§7.7.6.4 | 按通道检查 8 组 TS2 的均衡旁路能力、记录最新增强控制字段 | [ltssm](../rtl/phy/pcie_ltssm.sv)、[config](../rtl/tl/pcie_config.sv) | [独立对端](peer.md#直升-gen5-的协商)、[关闭旁路与重新均衡](phy.md#直升后逐代重新均衡) |
 | §4.2.6.4.2.2、§7.5.3.20、§7.7.5–6 | 端点第一及第三阶段的退出次数、跳过调整、按速率读取结果 | [ltssm](../rtl/phy/pcie_ltssm.sv) | [loopback](../sim/tb_loopback.sv)、[独立对端](peer.md#第一阶段提前结束均衡) |
-| §4.2.3、§4.2.6.4、表 8-1 | 端口角色、均衡四阶段、首个 TS1 至接收评估的等待、协商预设和系数、分速率保存结果 | [equalizer](../rtl/phy/pcie_equalizer.sv)、[ltssm](../rtl/phy/pcie_ltssm.sv) | [equalizer](../sim/tb_equalizer.sv)、[eq_cache](../sim/tb_eq_cache.sv)、[training_interval](../sim/tb_training_interval.sv)、[controller](../sim/tb_controller.sv) |
+| §4.2.3、§4.2.6.4、表 8-1 | 端口角色、均衡四阶段、首个 TS1 至接收评估的等待、协商预设和系数、分速率保存结果 | [equalizer](../rtl/phy/pcie_equalizer.sv)、[ltssm](../rtl/phy/pcie_ltssm.sv) | [equalizer](../sim/tb_equalizer.sv)、[eq_cache](../sim/tb_eq_cache.sv)、[复位后的预设](phy.md#重新建链后的通道预设)、[training_interval](../sim/tb_training_interval.sv)、[controller](../sim/tb_controller.sv) |
 | §4.2.6.4.1、§7.5.3.19、PIPE 5.1 §8.7 | 发送电压档位采样、切速保持和 408h 提交时限 | [ltssm](../rtl/phy/pcie_ltssm.sv)、[pipe_bus](../rtl/phy/pcie_pipe_bus.sv) | [controller](../sim/tb_controller.sv)、[时限](phy.md#发送电压设置) |
 | §6.11、§4.2.3、§4.2.6.5 | 普通升速失败后的 200 ms 窗口、重新通告及必经均衡速率 | [ltssm](../rtl/phy/pcie_ltssm.sv) | [recovery](../sim/tb_recovery.sv)、[十一种变速场景](integration.md#升速失败后的等待)、[双端重训练](integration.md#双端重训练) |
 | §4.2.4.8、§4.2.6.3–4 | 单向失去半数通道、解偏斜溢出、接收错误上报、降宽与恢复 | [deskew](../rtl/phy/pcie_deskew.sv)、[ltssm](../rtl/phy/pcie_ltssm.sv)、[config](../rtl/tl/pcie_config.sv) | [controller](../sim/tb_controller.sv)、[运行中通道丢失](integration.md#运行中通道丢失) |
@@ -72,7 +72,7 @@
 | §2.2.5、§2.2.9、§2.3.1.1 | 字节使能、跨 4 KiB 页、内存读分段、128 B 边界、剩余字节数和中途 CA | [completer](../rtl/tl/pcie_completer.sv) | [形式验证](../formal/completer.sv)、[Yosys 脚本](../formal/completer.ys) |
 | §2.2.5、§2.2.9、§2.3.1.1 | 全零字节使能、无副作用读写与完成包字段 | [completer](../rtl/tl/pcie_completer.sv) | [windows](../sim/tb_windows.sv)、[独立对端](../sim/peer.py) |
 | §7.5.1.3、§6.12.1.1 | 32 位和 64 位窗口、命令位、单端口回指策略与[逐包配置](transaction.md#接收时的配置) | [tlp_pkg](../rtl/tl/pcie_tlp_pkg.sv)、[completer](../rtl/tl/pcie_completer.sv) | [windows](../sim/tb_windows.sv)、[controller](../sim/tb_controller.sv) |
-| §4.2.6.3.6、§4.2.6.4.5、§7.5.3.7–8 | 训练期间再次请求重训练、L0 首拍的状态与中断、断链取消和独立清除 | [config](../rtl/tl/pcie_config.sv) | [config](../sim/tb_config.sv)、[controller](../sim/tb_controller.sv) |
+| §4.2.6.3.6、§4.2.6.4.5、§7.5.3.7–8、§7.7.3.2 | 训练期间再次请求重训练、L1 唤醒后的状态与中断、断链取消和独立清除 | [config](../rtl/tl/pcie_config.sv) | [唤醒和重训练](integration.md#从-l1-唤醒后发起重训练)、 [config](../sim/tb_config.sv)、[controller](../sim/tb_controller.sv) |
 | §7.7.3.4、§7.7.5.9、§7.7.6.9、§7.7.7.3–5 | 四组通道表的读回次序、尾部补零、控制字分字节写入与断链复位 | [config](../rtl/tl/pcie_config.sv) | [五十组配置证明](../formal/config.sv)、[脚本](../formal/config.ys)、[方法与结果](transaction.md#逐通道配置寄存器) |
 | §4.2.7.2、§7.7.3、§7.7.5–6 | 逐通道预设、均衡请求、两级 Retimer 奇偶错误、带宽事件 | [config](../rtl/tl/pcie_config.sv)、[phy](../rtl/phy/pcie_phy.sv) | [lane_status](../sim/tb_lane_status.sv)、[截断 SKP 后的奇偶检查](phy.md#截断-skp-后的奇偶检查)、[eq_cache](../sim/tb_eq_cache.sv)、[controller](../sim/tb_controller.sv) |
 

@@ -454,6 +454,25 @@ Base 5.0 §6.11 要求普通变速失败后限制同一速率和更高速率的�
 ./sim/run.ps1 recovery -Parameters @{RETRY=10}
 ```
 
+#### 从 L1 唤醒后发起重训练
+
+按 Base 5.0 §7.5.3.7–8、§7.7.3.2，软件在 L1 请求重训练和重新均衡时，RP 先回到 L0，再发起所请求的训练。第一次进入 L0 时仍有请求待处理，Link Training 保持为 1。等重训练结束后，Link Training 清零，Link Bandwidth Management Status（LBMS）置位并按设置通知主机。
+
+[配置模块用例](../sim/tb_retrain_wake.sv)分别核对 INTx、单次 MSI 和写 1 清除。[双端场景](../sim/tb_controller.sv)设置 `MANAGE=18`，适用于 Gen3 及以上。设备进入 D3hot，两端进入 L1 后，主机请求重新均衡。中间 L0 检查中断和 LBMS 均为零。均衡完成后只置位一次，主机清除状态，经 Type 0 配置写和读确认 EP 返回 D0。此处使用压缩的主机等待时间，逐拍核对唤醒和通知的先后次序。
+
+| 速率与宽度 | PIPE 位宽 | RP 进入 L1 | 唤醒后首次 L0 | 进入均衡阶段 1 | 返回 L0 并通知 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 反接 Gen3 ×2 | 8 | 47,540 | 49,654 | 49,687 | 55,764 |
+| 反接 Gen4 ×4 | 16 | 20,454 | 21,026 | 21,036 | 23,626 |
+| Gen5 ×1 | 32 | 9,693 | 9,887 | 9,892 | 12,243 |
+
+```powershell
+./sim/run.ps1 retrain_wake
+./sim/run.ps1 controller -Parameters @{MANAGE=18; TRACE=1}
+./sim/run.ps1 controller -Parameters @{N=2; G=3; W=8; F1=500000; F2=1000000; F3=2000000; MANAGE=18; RP_INVERT=1; EP_INVERT=2; ALL_RATES=1; REVERSE=1; TRACE=1}
+./sim/run.ps1 controller -Parameters @{N=4; G=4; W=16; F1=125000; F2=500000; F3=1000000; F4=1000000; MANAGE=18; RP_INVERT=9; EP_INVERT=6; ALL_RATES=1; REVERSE=1; TRACE=1}
+```
+
 #### 双端重训练
 
 `tb_controller MANAGE=12` 从 Gen1 开始，设置软件目标 Gen2 并禁止自主调速。第一次重训练时，在两端相连的 PIPE 数据线上把 TS1 和 TS2 的符号 4 改为仅支持 Gen1，保留变速标志。第二次训练时恢复真实通告，RP 在本次训练期间维持 Gen1。第三次再写 Retrain Link 后切换到 Gen2。

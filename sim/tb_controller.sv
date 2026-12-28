@@ -917,6 +917,32 @@ module tb_controller #(
                 $fatal(1,"Gen%0d equalization completion status",i+3);
         end
         stage=1;
+        if (MANAGE==18) begin
+            int prior_eq;
+            if (COMMON<3) $fatal(1,"MANAGE=18 requires a Gen3 or faster link");
+            prior_eq=eq_entries[0];
+            csr(12'h018,32'h00010100);
+            cfg(1,12'h044,3);
+            wait(state[0]==L1_IDLE && state[1]==L1_IDLE);
+            @(negedge clk);
+            csr(12'h124,1);
+            csr(12'h070,32'h40000420);
+            // L1 exit reaches L0 before the RP launches the requested EQ.
+            wait(l0[0]); @(negedge clk);
+            if (csr_rdata[0][30] || !csr_rdata[0][27] || root_irq[0])
+                $fatal(1,"premature L1 retrain notification %h",csr_rdata[0]);
+            wait(state[0]==EQ1);
+            wait(l0[0]); @(negedge clk);
+            if (!csr_rdata[0][30] || csr_rdata[0][27] || !root_irq[0] ||
+                eq_entries[0]!=prior_eq+1 || eq_entries[1]!=eq_entries[0] || !d3[1])
+                $fatal(1,"directed equalization after L1 %h",csr_rdata[0]);
+            csr(12'h070,32'h40000400);
+            if (root_irq[0] || csr_rdata[0][30]) $fatal(1,"LBMS clear");
+            cfg(1,12'h044,0);
+            cfg(0,12'h044,8);
+            $display("PASS Gen%0d x%0d L1 wake, forced equalization, LBMS, INTx and D0",COMMON,CONNECTED);
+            $finish;
+        end
         if (HOST_ENUM) host_probe();
         else begin
             csr(12'h018,32'h00010100); csr(12'h024,32'h90019001);

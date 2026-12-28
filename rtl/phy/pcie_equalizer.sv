@@ -151,6 +151,8 @@ module pcie_equalizer #(
             end
             if (state==DET_QUIET) begin
                 remote_limits<=0;
+                // Restore EP capture defaults after DL_Down (2.9.1).
+                if (!ROOT_PORT) trained_presets<='1;
                 initial_preset<=4; preset<=4; setting<=fixed_taps(4);
             end
             if (state==DET_QUIET || state==RC_CONFIG || state==RC_SPEED || state==EQ0)

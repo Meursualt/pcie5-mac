@@ -432,6 +432,22 @@ Base 5.0 §4.2.2.3.2 规定 Gen3 至 Gen5 的数据流内发送 SKP 前，最后
 python sim/peer.py --pipe --gen 3 --lanes 1 --root-port --idle-timeout
 ```
 
+### 弹性缓冲与通道延迟
+
+`--elastic` 在 L0 开始时给每条通道安排不同的到达时间。Gen1、Gen2 的通道轮流延迟 0、1 个有效数据拍。Gen3 至 Gen5 依次延迟 0、1、2、3 个有效数据拍。PCLK 高于最低频率时，每个数据拍之间仍保留原有的空拍。接收的同步头和 RxStatus 随各自的数据移动。
+
+按 Base 5.0 §4.2.7.1、§4.2.7.2、§4.2.7.4 和 PIPE 5.1 §8.14，参考端模拟一级 Retimer 与接收 PHY 各自增减 SKP 的结果。同一组在每条通道上的长度相同。依次送入 5、1、4、2、3 个 SKP 单位，每个单位在 Gen1 和 Gen2 为 1 个符号，在更高速率为 4 个符号。保留 COM 或各通道原有的四符号尾部。RxStatus 只反映最后一级的增减。Gen4 和 Gen5 交替发送标准和控制 SKP，两种格式分别覆盖这五种长度。
+
+每组之后写入再读回 128 B，核对完整数据、请求与完成方 ID、Tag、写入次数、奇偶校验、NAK 和额度。全程保持 L0 和数据链路激活，最后逐通道核对队列长度回到起始值。
+
+```sh
+python sim/peer.py --pipe --elastic --gen 2 --lanes 2 --width 8 --root-port --pclk-khz 500000 1000000 0 0 --invert
+python sim/peer.py --pipe --elastic --gen 3 --lanes 4 --width 8 --reverse --dynamic --phase1-only
+python sim/peer.py --pipe --elastic --gen 5 --lanes 16 --width 32 --reverse --invert --precode both --direct full
+```
+
+设备端覆盖 Gen1 ×4、Gen2 ×4、Gen3 ×4、Gen4 ×8 和 Gen5 ×16，主机端覆盖 Gen1 ×1、Gen2 ×2 和 Gen5 ×4。合计经过 55 组补偿序列，写入并读回 7,040 B。其中 Gen1 ×1、Gen2 ×4、Gen3 ×4 和 Gen5 ×16 还逐拍检查 L0、原始 SKP 前缀和收尾时的队列深度。
+
 ### 连续帧和作废包
 
 ×8 和 ×16 会继续执行一组连续传输。先单独发送 EDB 和取反后的 LCRC，等待 256 个符号时间，核对没有 ACK、NAK 或内存写入。再只改变一个 LCRC 位，确认控制器返回上一正确序号的 NAK 并报告 Bad TLP。

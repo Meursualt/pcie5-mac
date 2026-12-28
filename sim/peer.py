@@ -369,6 +369,57 @@ class Gen1Codec:
         return result
 
 
+class ElasticChannel:
+    """Receive-side SKP adjustment and lane delay in L0 (PIPE 5.1 section 8.14)."""
+    def __init__(self, link):
+        self.lanes, self.width = link.lanes, link.symbols
+        self.legacy = link.speed < 3
+        self.skp = 0x11c if self.legacy else link.encoder.skp
+        # Start with a different number of inactive PCLK slots on each
+        # lane. Keep the SKP size identical on all lanes (Base 4.2.7.4).
+        self.delay = [i % (2 if self.legacy else 4) for i in range(self.lanes)]
+        self.queue = [deque([(0, 1)]*(d*self.width)) for d in self.delay]
+        self.count = self.skip_left = 0
+
+    def transfer(self, word, packed):
+        header = word >> 162 & 3
+        first = (packed & 255) | (packed >> 32 & 1) << 8
+        start = first == 0x1bc if self.legacy else header == 1 and first == self.skp
+        if start:
+            # Across the Retimer and the PHY, add/remove up to two
+            # groups in total. RxStatus reports the PHY's single edit.
+            groups = (5, 1, 4, 2, 3)[self.count % 5]
+            self.count += 1
+            status = 1 if groups > 3 else 2 if groups < 3 else 0
+            length = 1+groups if self.legacy else 4*groups
+            self.skip_left = 4 if self.legacy else 12
+            for fifo in self.queue:
+                fifo.append((first, status << 3 | header << 1))
+                fifo.extend([(self.skp, 0)]*(length-1))
+
+        # Replace only the nominal SKP prefix. The final four symbols
+        # of a 128b/130b set carry lane-specific parity and margin data.
+        data = 0
+        word &= ~(3 << 162)
+        for lane, fifo in enumerate(self.queue):
+            src = packed >> (36*lane)
+            for j in range(self.width):
+                sym = src >> (8*j) & 255 | (src >> (32+j) & 1) << 8
+                if self.skip_left:
+                    assert sym == (first if start and not j else self.skp)
+                else:
+                    fifo.append((sym, header << 1 if not j else 0))
+            flags = 0
+            for j in range(self.width):
+                sym, mark = fifo.popleft()
+                flags |= mark
+                data |= ((sym & 255) << (8*j) | (sym >> 8) << (32+j)) << (36*lane)
+            word |= flags << (168+36*self.lanes+5*lane)
+        if self.skip_left:
+            self.skip_left -= self.width
+        return word, data
+
+
 class PipeLink(Link):
     """Only PIPE symbols and electrical signals drive training."""
     PAD, TS1, TS2 = 0xf7, 0x4a, 0x45
@@ -390,6 +441,7 @@ class PipeLink(Link):
         self.skips = self.sent = self.detects = self.idles = 0
         self.eios = self.exits = 0
         self.recovery = self.waking = self.power_check = False
+        self.elastic = None
         self.pm_expected = None
         self.time = 0
         self.idle_q = None
@@ -450,6 +502,8 @@ class PipeLink(Link):
                 inputs |= word & ~(3 << 162)
             for _ in range(self.divider-1):
                 self.clock(1 << 161, 0)
+            if self.elastic:
+                inputs, packed = self.elastic.transfer(inputs, packed)
             self.clock(inputs, packed)
             if offset < idle_at <= offset+b:
                 self.idle_q = 0
@@ -472,9 +526,11 @@ class PipeLink(Link):
             self.offering -= 1
         if self.waking and self.wake_start is None and self.flags & (1 << 26):
             self.wake_start = self.time-self.symbols+1
-        if self.power_check:
-            assert not self.flags & (1 << 24), "unexpected parity mismatch during PCI-PM"
-            assert self.flags & 0x11 == 0x11, "Link or DL dropped during PCI-PM"
+        if self.elastic:
+            assert self.flags & (1 << 26), "left L0 during elastic buffer adjustment"
+        if self.power_check or self.elastic:
+            assert not self.flags & (1 << 24), "unexpected parity mismatch"
+            assert self.flags & 0x11 == 0x11, "Link or DL dropped"
             assert not self.flags & (1 << 21) or (self.flags >> 17) & 15 == 3, "early PCLK stop"
         if self.flags & 0x100:
             assert self.invert, "unexpected polarity inversion"
@@ -1009,6 +1065,40 @@ class PipeLink(Link):
         self.until(lambda: self.limits == self.expected)
         assert not self.bad and not any(d.type == D.NAK for d in self.dllps)
         print(f"PIPE poison: {4*len(cases)} isolated non-fatal events, status, reporting and original data verified")
+
+    def elastic_data(self):
+        address = self.memory_window()+0x500
+        source, dest = (EP, ROOT) if self.root else (ROOT, EP)
+        self.elastic = ElasticChannel(self)
+        # At Gen4/5 the formats alternate. Drive every size for each.
+        sets = 10 if self.speed >= 4 else 5
+        for i in range(sets):
+            for _ in range(1600):
+                self.tick()
+                if self.elastic.count > i:
+                    break
+            else:
+                raise TimeoutError("missing SKP on the receive channel")
+            payload = bytes((i*31+k) % 256 for k in range(128))
+            write = Tlp()
+            write.requester_id = source
+            write.fmt_type = T.MEM_WRITE if self.root else T.MEM_WRITE_64
+            write.set_addr_be_data(address, payload)
+            self.request(write)
+            read = Tlp()
+            read.requester_id, read.tag = source, 0x310+i
+            read.fmt_type = T.MEM_READ if self.root else T.MEM_READ_64
+            read.set_addr_be(address, len(payload))
+            self.request(read)
+            c = self.receive()
+            assert c.fmt_type == T.CPL_DATA and c.status == CplStatus.SC and c.tag == read.tag
+            assert c.requester_id == source and c.completer_id == dest and c.data == payload
+            assert self.writes == i+1 and not self.bad and not self.elastic.skip_left
+        self.until(lambda: self.limits == self.expected)
+        assert not any(d.type == D.NAK for d in self.dllps)
+        assert self.elastic.count == sets
+        assert all(len(q) == d*self.symbols for q, d in zip(self.elastic.queue, self.elastic.delay))
+        print(f"PIPE elastic: {sets} variable SKP sets, {sets*128} bytes verified, delays {self.elastic.delay}")
 
     def sequence_errors(self):
         # Base 5.0 section 3.6.3.1. Probe both sides of the half-space
@@ -2513,6 +2603,7 @@ if __name__ == "__main__":
     modes.add_argument("--page", action="store_true", help="Full-page read, in-flight NAK and masked write")
     modes.add_argument("--timing", choices=("normal", "extended", "overlap"),
                         help="Measure replay at PIPE, optionally acknowledging an older TLP during a 4 KiB Completion")
+    modes.add_argument("--elastic", action="store_true", help="Vary SKP lengths and per-lane PIPE latency")
     modes.add_argument("--sequence", action="store_true", help="Probe sequence gaps, duplicates and nullified TLPs")
     modes.add_argument("--wrap", action="store_true", help="Wrap both sequence and flow-credit spaces on PIPE")
     modes.add_argument("--traffic", action="store_true", help="Concurrent writes and cumulative ACK deadlines")
@@ -2531,7 +2622,7 @@ if __name__ == "__main__":
                         help="Send a reserved initial preset and a rejected adjustment to the Endpoint")
     args = parser.parse_args()
     if not args.pipe and (args.traffic or args.wrap or args.page or args.timing or args.power or
-                          args.reads or args.poison or args.sequence):
+                          args.reads or args.poison or args.sequence or args.elastic):
         parser.error("The selected traffic scenario requires --pipe")
     if args.enumerate and (not args.pipe or args.root_port):
         parser.error("--enumerate requires a PIPE Endpoint")
@@ -2646,6 +2737,8 @@ if __name__ == "__main__":
                 link.reads(args.rcb_128)
             elif args.page:
                 link.page()
+            elif args.elastic:
+                link.elastic_data()
             elif args.sequence:
                 link.sequence_errors()
             elif args.wrap:
@@ -2675,6 +2768,7 @@ if __name__ == "__main__":
                "configuration and per-lane margining" if args.margin else
                "32 Tags, response backpressure, split Completions and Tag reuse" if args.reads else
                "page read replay, byte enables and split Completions" if args.page else
+               "lane delays and elastic buffer adjustment" if args.elastic else
                "TLP sequence gaps, duplicates and cancellation" if args.sequence else
                "bidirectional sequence and FC counter wrap" if args.wrap else
                "continuous writes, readback and ACK latency" if args.traffic else

@@ -19,7 +19,7 @@ module proof_balance (
         wire [W-1:0] data_out;
         pcie_lane_codec #(.PIPE_WIDTH(W)) dut(
             .*,.data_in(data_in[W-1:0]),.data_k({B{1'b0}}),.disable_scramble(1'b0),.clear_parity(1'b0),
-            .controls(header==HDR_DATA ? '0 : {B'(0),data_in[W-1:0]}),
+            .skp_check(4'b0),.controls(header==HDR_DATA ? '0 : {B'(0),data_in[W-1:0]}),
             .lfsr(),.parity(),.parity_error(),.retimer_error());
 
         logic signed [10:0] score, updated, decision;

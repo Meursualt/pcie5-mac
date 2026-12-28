@@ -15,7 +15,8 @@ module pcie_os_rx #(
     output logic [79:0] ts,
     output logic pad_link, pad_lane, inverted,
     output logic [14:0] margin,
-    output logic margin_valid
+    output logic margin_valid,
+    output logic [3:0] skp_check
 );
     import pcie_pkg::*;
     localparam int B=PIPE_WIDTH/8;
@@ -197,6 +198,11 @@ module pcie_os_rx #(
             else if (collected==FTS_PATTERN) kind_d=OS_FTS;
         end
     end
+
+    // Use the complete tail even on narrow PIPE. A new header or
+    // bad SKP run before this word cancels the entire comparison.
+    assign skp_check={step && !idle && (kind_d==OS_CTL || (gen==3 && kind_d==OS_SKP)),
+                      last_dw[15:13]};
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin

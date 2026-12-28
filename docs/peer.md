@@ -37,7 +37,7 @@ python sim/peer.py --pipe --enumerate --width 16 --gen 5 --lanes 16 --pclk-khz 5
 - 探测 EP 的 64 位可预取 BAR0，核对大小为 4 KiB，基址为 `0x1_90000000`。主机设置桥的转发窗口并开启内存译码和总线主控。
 - 在 RP 与 EP 分别检查 Cache Line Size 上电初值为零，逐字节写入 16，读回整个配置头 DWORD 核对 Header Type 保持不变。
 - 保持 MSI 关闭，向 64 位 MSI 地址的高 DWORD 逐字节写入 `12h`、`34h`、`56h`、`78h`。每次都读回整个 DWORD，检查其他三个字节保持原值。分配向量并启用 MSI 后再次检查地址。
-- 用上述结果运行 BAR 读写、DMA 和中断。主机模型接收 EP 的真实写包，检查分配给设备的向量事件仅到达一次。当前主机资源池给 EP 分配地址 `0xfee00000`、数据 `0x20`。
+- 用上述结果运行 BAR 读写、DMA 和中断。主机模型接收 EP 的真实写包，默认检查分配给设备的向量事件仅到达一次，启用连续中断时[逐笔检查事件](#双向写入时连续接收-msi)。当前主机资源池给 EP 分配地址 `0xfee00000`、数据 `0x20`。
 
 在 Windows 上从仓库根目录执行。先加 `-CompileOnly` 生成镜像，随后由 Python 启动并驱动仿真。
 
@@ -79,6 +79,32 @@ v0.154.0 的 ×8 场景选用每通道 16 位，最低 PCLK 500 MHz。Gen5 的 P
 
 ```sh
 -GHOST_ENUM=1 -GG=5 -GN=8 -GW=16 -GFLOOR=500000 -GREVERSE=1 -GRP_INVERT=180 -GEP_INVERT=59 -GPOSTED_BYPASS=1 -GSTRESS=1 -GPOWER=1 -GWRITE_COUNT=512
+```
+
+### 双向写入时连续接收 MSI
+
+`STREAM_MSI=1` 时，EP 和 RP 同时连续提交 `WRITE_COUNT` 笔内存写，EP 保持中断申请，直到应用接口接纳相同数量的通知。接收应用每 7 拍暂停 2 拍。RP 逐包检查 EP 的 DMA 写与 MSI 严格交替，从 DMA 开始。另一方向独立核对全部写入。该顺序用于验证本控制器的[轮换策略](transaction.md#dma-写与-msi-共用发送队列)。
+
+主机程序把每笔 MSI 写送入 `MsiRegion`，核对已分配的向量和本次事件，随后清除事件再等下一笔。总数包含连续传输前的一次中断。以下五组使用数字通道、压缩的主机等待时间和独立的枚举程序。时钟周期从各自首笔 DMA 的本地握手算起，RP → EP 到最后一笔内存写被接收，EP → RP 到最后一笔 MSI 被接收。每向写入量只列 DMA 字节。
+
+| 写入阶段 | 每通道位宽 | 每包字节 | 每向写入量 | 主机收到的 EP 中断 | RP → EP 周期 | EP → RP 周期 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Gen1 ×1 | 8 | 128 | 8,320 B | 66 | 10,972 | 12,273 |
+| Gen2 ×2 | 16 | 128 | 16 KiB | 129 | 5,332 | 5,955 |
+| Gen3 ×4 | 32 | 128 | 48 KiB | 385 | 4,209 | 4,564 |
+| Gen4 ×8 | 32 | 4,096 | 512 KiB | 129 | 16,978 | 17,100 |
+| Gen5 ×16 | 32 | 128 | 512 KiB | 4,097 | 11,568 | 18,507 |
+
+Gen2 ×2 在连续传输后自主升至 Gen5，再由软件要求降至 Gen1。测试平台另核对两笔 RP 本地 MSI。Gen5 ×16 使用 71 次 RP 寄存器访问和 77 次 Type 0 访问完成初次枚举。连续传输后，两笔 4 KiB 读共返回 64 份完成包。所有组合都从 L2 唤醒、重新枚举并读回两侧数据。
+
+下列每行替换上方 Verilator 命令中的一组参数，执行时由 `python sim/host_probe.py` 启动生成的程序。4 KiB 最大载荷场景加上 `--replication-limit 131072`。
+
+```sh
+-GN=1 -GW=8 -GG=1 -GSTREAM_MSI=1 -GWRITE_COUNT=65 -GSTRESS=1 -GEP_INVERT=1 -GPOSTED_BYPASS=1 -GPOWER=1 -GHOST_ENUM=1 -GREMOTE_WAKE=1
+-GN=2 -GW=16 -GG=5 -GBOOT_SPEED=2 -GMANAGE=6 -GSTREAM_MSI=1 -GWRITE_COUNT=128 -GSTRESS=1 -GREVERSE=1 -GEP_INVERT=2 -GRP_INVERT=1 -GPOSTED_BYPASS=1 -GPOWER=1 -GHOST_ENUM=1 -GREMOTE_WAKE=1 -GALL_RATES=1
+-GN=4 -GW=32 -GG=3 -GSTREAM_MSI=1 -GWRITE_COUNT=384 -GSTRESS=1 -GREVERSE=1 -GEP_INVERT=11 -GRP_INVERT=5 -GPOSTED_BYPASS=1 -GPOWER=1 -GHOST_ENUM=1 -GREMOTE_WAKE=1
+-GN=8 -GW=32 -GG=4 -GSTREAM_MSI=1 -GWRITE_COUNT=128 -GREVERSE=1 -GRP_INVERT=165 -GEP_INVERT=90 -GPOSTED_BYPASS=1 -GPAYLOAD=4096 -GPOWER=1 -GHOST_ENUM=1 -GREMOTE_WAKE=1 -GWINDOW_GUARD=1
+-GHOST_ENUM=1 -GG=5 -GN=16 -GW=32 -GREVERSE=1 -GEP_INVERT=43801 -GRP_INVERT=17035 -GPOWER=1 -GPOSTED_BYPASS=1 -GWRITE_COUNT=4096 -GF1=250000 -GF2=250000 -GF3=500000 -GF4=500000 -GALL_RATES=1 -GSEQUENTIAL=1 -GCHECK_HINTS=1 -GSTRESS=1 -GSTREAM_MSI=1 -GREMOTE_WAKE=1
 ```
 
 ## 设备端场景

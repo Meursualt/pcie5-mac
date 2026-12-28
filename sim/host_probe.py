@@ -109,16 +109,20 @@ class Host:
     async def run(self):
         ep = await self.probe()
         self.port.stdin.close()
-        received = []
+        expected, received = 1, 0
         for line in self.port.stdout:
             print(line, end="")
-            if line.startswith("MSI "):
+            if line.startswith("MSI_COUNT "):
+                expected = int(line.split()[1])
+            elif line.startswith("MSI "):
                 _, address, data = line.split()
                 await self.mem_address_space.write(int(address, 16), int(data, 16).to_bytes(4, "little"))
-                received.append(int(data, 16))
+                assert int(data, 16) == ep.msi_vectors[0].data and ep.msi_vectors[0].event.is_set()
+                received += 1
+                ep.msi_vectors[0].event.clear()
         assert self.port.wait() == 0
-        assert received == [ep.msi_vectors[0].data] and ep.msi_vectors[0].event.is_set()
-        print("PASS host enumeration, resource assignment, bus mastering and MSI delivery")
+        assert received == expected
+        print(f"PASS host enumeration, resource assignment, bus mastering and MSI delivery ({received})")
 
 
 if __name__ == "__main__":

@@ -311,8 +311,9 @@ module pcie_rx_framer #(
         pcie_crc #(.BITS(8*BYTES)) crc32(.data(input_bits),.value(folded));
         assign residue[i]=folded ^ state[8*BYTES+:32];
         if (i<NT) begin
-            assign emit[i]=done[i] && (!cancelled[i] || residue[i]!=0);
-            assign corrupt[i]=emit[i] && (cancelled[i] || residue[i]!=32'hdebb20e3);
+            wire deliver=!cancelled[i] || residue[i]!=0;
+            assign emit[i]=done[i] && deliver;
+            assign corrupt[i]=&{done[i],deliver,cancelled[i] || residue[i]!=32'hdebb20e3};
         end
     end
     always_ff @(posedge clk)

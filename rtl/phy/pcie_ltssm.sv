@@ -109,6 +109,13 @@ module pcie_ltssm #(
     wire [6:0] step_time=7'd64>>pclk_rate;
     // Preserve the fraction of a 16 ns timer tick across a PCLK change.
     wire [6:0] elapsed={1'b0,prescale}+step_time;
+    // Leave room for entry to RcvrLock and the first sampled Tx beat.
+    // At a downclock the handover can charge one old, shorter period.
+    logic [6:0] entry_period;
+    always_ff @(posedge clk) if (state==RC_WAIT) entry_period<=step_time;
+    wire [7:0] exit_time={step_time,1'b0} +
+        (step_time>entry_period ? step_time-entry_period : 8'd0);
+    wire speed_expired={ticks[15:0],prescale}>22'd4000000-22'(exit_time);
     wire legacy=gen<3;
     wire in_eq=state>=EQ0 && state<=EQ3;
     wire at_idle=state==CFG_IDLE || state==RC_IDLE;
@@ -773,8 +780,11 @@ module pcie_ltssm #(
                 else if (ticks>=3000000) next=DET_QUIET;
             end
             RC_SPEED: begin
-                if (pipe_ready && ticks>=(failed ? 375 : 50)) next=RC_LOCK;
-                else if (ticks>=62500) next=DET_QUIET;
+                // Base 5.0 4.2.6.4.3: hold idle for 6 us or 800 ns.
+                // Allow one 16 ns tick for the last EIOS to reach the
+                // next TxDataValid edge and the PCLK handover.
+                if (speed_expired) next=DET_QUIET;
+                else if (pipe_ready && ticks>(failed ? 375 : 50)) next=RC_LOCK;
             end
             EQ0: begin
                 if (sent_ts && &(ec1 | ~active)) next=EQ1;

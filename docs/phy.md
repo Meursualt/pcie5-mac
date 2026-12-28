@@ -78,6 +78,34 @@ python formal/pipe_matrix.py
 ./sim/run.ps1 controller -Parameters @{N=16; G=5; W=8; FLOOR=4000000; F1=4000000; F2=4000000; F3=4000000; F4=4000000; ALL_RATES=1; REVERSE=1; RP_INVERT=21845; EP_INVERT=43690; SEQUENTIAL=1; MANAGE=3; STRESS=1; WIRE_ERRORS=1; POWER=1; REMOTE_WAKE=1; RP_PRECODE=1; EP_PRECODE=0}
 ```
 
+### 切换速率时的电气空闲窗口
+
+按 Base 5.0 §4.2.6.4.3 与 PIPE 5.1 §8.6.1，接收通道进入空闲后才能切换速率。两端均已空闲后，成功协商至少继续保持 800 ns，失败回落至少保持 6 μs，额外等待上限为 1 ms。
+
+[时钟与训练联合场景](../sim/tb_pipe_speed_idle.sv)让对端在本端发出最后一组 EIOS 时已进入空闲。从 PHY 在 `TxDataValid` 有效时采到 `TxElecIdle` 上升沿开始，计到第一次采到有效发送数据。另检查 Rate 改变时发送器仍空闲、`RxStandby` 有效，跨入 Gen3 时第一拍带块起始标志。
+
+8 位 PIPE 固定 4 GHz 时，Gen1 每 16 拍才有一拍有效。原实现按状态入口计时，实际空闲仅为 796.75 ns 和 5,998.75 ns。[训练状态机](../rtl/phy/pcie_ltssm.sv)为最后一次有效发送和换钟留一个 16 ns 计时单位。接近上限时，预留进入 RcvrLock 与首个采样沿的两个 PCLK，降频时还计入新旧周期差。如果已来不及恢复发送，控制器保持空闲并返回 Detect。
+
+| 位宽与 PCLK | 目标 | PHY 延后换钟许可 | 升速后的空闲时间 | 回落时的空闲时间 |
+| --- | --- | ---: | ---: | ---: |
+| 8 位，固定 4 GHz | Gen2 | 0 ns | 812.75 ns | 6,014.75 ns |
+| 16 位，固定 500 MHz | Gen2 | 56 ns | 814 ns | 6,018 ns |
+| 32 位，250 ↔ 500 MHz | Gen3 | 0 ns | 807 ns | 6,025 ns |
+| 8 位，固定 4 GHz | Gen3 | 33 ns | 812.75 ns | 6,015.75 ns |
+| 32 位，62.5 ↔ 125 MHz | Gen2 | 999,904 ns | 999,980 ns | 999,996 ns |
+| 32 位，62.5 ↔ 125 MHz | Gen2 | 999,920 ns | 999,996 ns | 999,996 ns 时保持空闲并返回 Detect |
+
+前两行记录下限修正后的测量，后四行包含上限保护。表中按数字 PIPE 安排连续 PCLK，在下降沿切换频率，首个新时钟上升沿确认。平台应给换钟确认、PHY 应答和所需的预设读取留够时间。若实际系统停钟、确认延后多个新周期或模拟收发器有额外延迟，集成时还需分别核对这段时间。
+
+```powershell
+./sim/run.ps1 pipe_speed_idle
+./sim/run.ps1 pipe_speed_idle -Parameters @{W=16; F1=500000; F2=500000; ALL_RATES=1; HOLD_NS=56}
+./sim/run.ps1 pipe_speed_idle -Parameters @{W=32; F1=62500; F2=125000; HOLD_NS=999904}
+./sim/run.ps1 pipe_speed_idle -Parameters @{W=32; F1=62500; F2=125000; HOLD_NS=999920; EXPECT_TIMEOUT=1}
+./sim/run.ps1 pipe_speed_idle -Parameters @{W=32; F1=250000; F3=500000}
+./sim/run.ps1 pipe_speed_idle -Parameters @{W=8; F1=4000000; F3=4000000; ALL_RATES=1; HOLD_NS=33}
+```
+
 ### 由 PHY 提供均衡参数
 
 按 §4.2.6.4.2，EP 在阶段 2、RP 在阶段 3 发出预设请求。每条通道从首个携带该请求的 TS1 发到 PIPE 的那一拍开始计时。等待时间取 1 μs 和 500 ns 加上 `EQ_ROUND_TRIP_NS` 两者中的较大值，按 16 ns 向上取整，再按实际 PCLK 计拍。随后收到连续两组匹配的新 TS1，才根据 Reject 位决定是否启动接收质量评估。每个候选的评估窗口为 100 μs，往返延迟参数上限为实现选择，给稳定后的 TS1 和 PHY 回报预留时间。

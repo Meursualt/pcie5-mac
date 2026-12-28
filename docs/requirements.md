@@ -11,6 +11,7 @@
 | 章节 | 核对行为 | RTL | 功能测试 |
 | --- | --- | --- | --- |
 | §4.2.1.2、§4.2.2.3、§4.2.6.3 | 通道选择、正反向条带和解条带、K 位对齐 | [lane_map](../rtl/phy/pcie_lane_map.sv) | [lane_map](../sim/tb_lane_map.sv)、[controller](../sim/tb_controller.sv) |
+| §4.2.6.4.3、PIPE 5.1 §8.6.1 | 在有效 PIPE 边沿测量成功与失败切速的空闲窗口，处理迟到的换钟许可 | [ltssm](../rtl/phy/pcie_ltssm.sv)、[pipe](../rtl/phy/pcie_pipe.sv) | [切速空闲窗口](phy.md#切换速率时的电气空闲窗口)、[pipe_speed_idle](../sim/tb_pipe_speed_idle.sv) |
 | PIPE 5.1 表 3-1、§6.1、§8.2–3、§8.6、§8.9 | PCLK 与位宽、接收端检测、所有通道确认后切频和切换电源状态 | [pipe](../rtl/phy/pcie_pipe.sv) | [pipe](../sim/tb_pipe.sv)、[detect](../sim/tb_detect.sv)、[controller](../sim/tb_controller.sv)、[clock_plans](../sim/tb_clock_plans.sv)、[逐通道应答证明](../formal/pipe.sv)、[全部时钟组合](../formal/pipe_matrix.py)、[逐代设置 PCLK](peer.md#逐代设置-pclk) |
 | PIPE 5.1 §6.1.4、第 7 章、§8.17、§8.20、§8.28 | 逐通道消息提交、极性修正、评估应答与中止 | [pipe_bus](../rtl/phy/pcie_pipe_bus.sv) | [提交和应答时限](phy.md#消息总线的提交与读回)、[归纳证明](../formal/pipe_bus.sv)、[pipe_bus](../sim/tb_pipe_bus.sv)、[controller](../sim/tb_controller.sv) |
 | PIPE 5.1 §7.1.4、§7.1.9、§8.14、§8.15.3 | 半满缓冲时钟补偿、溢出与欠载、复位和重训练 | [controller](../rtl/pcie_controller.sv)、[pipe_bus](../rtl/phy/pcie_pipe_bus.sv) | [逐通道复位](phy.md#按通道复位弹性缓冲)、[独立对端](peer.md#弹性缓冲与通道延迟) |

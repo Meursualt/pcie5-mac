@@ -168,6 +168,10 @@ yosys -s formal/messages.ys
 yosys-smtbmc -s bitwuzla -t 4 build/messages.smt2
 yosys-smtbmc -s bitwuzla -i -t 4 build/messages.smt2
 yosys-smtbmc -s bitwuzla -c -t 8 build/messages.smt2
+yosys -s formal/ep_status.ys
+yosys-smtbmc -s bitwuzla -t 5 build/ep_status.smt2
+yosys-smtbmc -s bitwuzla -i -t 5 build/ep_status.smt2
+yosys-smtbmc -s bitwuzla -c -t 12 build/ep_status.smt2
 yosys -s formal/posted.ys
 yosys-smtbmc -s bitwuzla -t 3 build/posted.smt2
 yosys-smtbmc -s bitwuzla -i -t 3 build/posted.smt2

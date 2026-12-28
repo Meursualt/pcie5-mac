@@ -740,6 +740,20 @@ python sim/peer.py --pipe --messages --gen 5 --lanes 16 --width 32 --root-port -
 
 ### 本地上报和下游错误转发
 
+自 v0.200.0 起，`--errors` 先在 Gen1 Configuration 的一组带编号 TS1 上把逻辑通道 0 的 RxStatus 置为 111。测试平台只在预定的错误拍接受这个可纠正错误。完成建链后，检查 Lane Error Status 的物理通道位图和 Device Status 的可纠正错误位，分别写 1 清除再读回。EP 通过配置 TLP 访问，RP 通过本地寄存器口访问。此时错误消息上报尚未开启。
+
+七组用例均读到预期的 00012810h，清除后为 00002810h。Gen3 ×2 反接对应物理引脚 1，Gen5 ×16 反接对应引脚 15，Gen5 ×8 的 RP 使用 ×16 端口的引脚 3 至 10，记录在引脚 3。七组随后合计检查 168 种错误控制组合、51 次消息或系统通知和 36 次 NAK 恢复。
+
+```sh
+python sim/peer.py --pipe --gen 1 --lanes 1 --errors
+python sim/peer.py --pipe --gen 1 --lanes 2 --root-port --errors --poll-variation
+python sim/peer.py --pipe --gen 3 --lanes 2 --width 16 --errors --poll-variation --reverse --invert
+python sim/peer.py --pipe --gen 2 --lanes 1 --width 8 --errors --dlf skip
+python sim/peer.py --pipe --gen 4 --lanes 4 --width 32 --errors --dynamic --invert
+python sim/peer.py --pipe --gen 5 --lanes 16 --width 32 --errors --dynamic --invert --precode both --poll-variation --reverse
+python sim/peer.py --pipe --gen 5 --port-lanes 16 --lanes 8 --first-pin 3 --width 32 --root-port --errors --dynamic --precode tx --poll-variation
+```
+
 `--errors` 按 Base 5.0 §6.2.6、图 6-3 和 §6.2.8.1 分开检查端口自己检出的错误和主机从下游收到的错误消息。测试关闭某一类别时开启另外两类，检查门控是否串扰。每轮先清除并读回相关状态，再注入一次事件。
 
 - 在内存写的 LCRC 中翻转一位。检查单次 NAK、序号保持、坏包计数和重传后只写一次。可纠正错误只受对应类别开关控制。

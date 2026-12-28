@@ -31,16 +31,24 @@ module pcie_lane_map #(
     assign src=RX ? sh[S] : symbols;
     assign dst=RX ? mapped : sh[S];
 
-    always @* begin : permute
+    // The negotiated widths select mutually exclusive permutations.
+    function automatic logic [9*LANES*B-1:0] permute(input int w);
         int a, mirror, d;
-        mapped='0; a=0; mirror=0; d=0;
-        for (int w=1;w<=LANES;w=w*2)
-            if (link_width==w[4:0]) for (int i=0;i<w;i++)
-                for (int j=0;j<B;j++) begin
-                    a=RX ? i*B+j : j*w+i;
-                    mirror=RX ? (w-1-i)*B+j : j*w+w-1-i;
-                    d=RX ? j*w+i : i*B+j;
-                    mapped[9*d+:9]=reversed ? src[9*mirror+:9] : src[9*a+:9];
-                end
-    end
+        permute='0;
+        if (w<=LANES)
+            for (int i=0;i<w;i++) for (int j=0;j<B;j++) begin
+                a=RX ? i*B+j : j*w+i;
+                mirror=RX ? (w-1-i)*B+j : j*w+w-1-i;
+                d=RX ? j*w+i : i*B+j;
+                permute[9*d+:9]=reversed ? src[9*mirror+:9] : src[9*a+:9];
+            end
+    endfunction
+    always_comb case (link_width)
+        1: mapped=permute(1);
+        2: mapped=permute(2);
+        4: mapped=permute(4);
+        8: mapped=permute(8);
+        16: mapped=permute(16);
+        default: mapped='0;
+    endcase
 endmodule

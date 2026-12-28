@@ -793,6 +793,34 @@ python sim/peer.py --pipe --gen 5 --lanes 16 --power --dynamic --invert --precod
 python sim/peer.py --pipe --gen 5 --lanes 8 --power --root-port --direct edge --invert --precode tx
 ```
 
+### 有待发请求时主动退出 L1
+
+`--queued-wake` 按 Base 5.0 §5.3.1.4.1、§5.3.2.1–2 检查电源协商期间到达的业务。参考端先看到受测端进入 P1，然后始终保持接收电气空闲输入，不给本地唤醒脉冲。只有看到受测端先恢复发送，参考端才参与训练。两端保持原速率与数据链路连接。
+
+| 受测端 | 如何制造等待 | 进入 L1 后核对的行为 |
+| --- | --- | --- |
+| Root Port | 配置写将对端切到 D3hot，保留唯一的 NP 包头额度。重复 PM_Request_Ack 后，应用提交 PMCSR 读 | 即使没有 NPH 也主动退出 L1。回到 L0 后仍等待，正确的 UpdateFC 到达后发出这一笔读。应用收到 0000000Bh，主机再把设备切回 D0 |
+| Endpoint | 先写入 4 B，扣住唯一的 Posted 包头额度后切到 D3hot。配置仍可读，新的内存写被拒绝。补回额度后接收 ERR_NONFATAL，再于 PM_Enter_L1 期间发来一笔内存读 | 先完成 L1 协商，然后自行唤醒发出保留的 UR 完成包。返回 D0 后换用新 Tag 读原地址，检查写入数据保持、应用只写一次，以及错误状态的写 1 清除 |
+
+```sh
+python sim/peer.py --pipe --queued-wake --gen 1 --width 32 --lanes 1 --root-port
+python sim/peer.py --pipe --queued-wake --gen 2 --lanes 2 --width 16 --reverse --invert --dlf plain
+python sim/peer.py --pipe --queued-wake --gen 3 --lanes 2 --width 16 --dynamic --root-port --invert
+python sim/peer.py --pipe --queued-wake --gen 4 --lanes 8 --width 32 --invert --reverse --dynamic
+python sim/peer.py --pipe --queued-wake --gen 5 --lanes 16 --width 32 --direct full --root-port --invert --precode rx
+python sim/peer.py --pipe --queued-wake --gen 5 --lanes 16 --width 32 --direct full --reverse --precode both
+```
+
+十条链路都由被测控制器先恢复发送。Gen1 和 Gen2 在重复电源管理包之间观测到的最长空闲间隔为零个符号时间，Gen3 至 Gen5 最长为六个。回到 L0 后，P、NP 两类 UpdateFC 最迟在第八个符号时间开始。Gen5 ×16 两种角色均在第 0、4 个符号时间发出 P、NP 的首个符号。
+
+| 速率 | EP 链宽和每通道位宽 | RP 链宽和每通道位宽 |
+| --- | --- | --- |
+| Gen1 | ×1，32 位 | ×1，32 位 |
+| Gen2 | ×2，16 位 | ×4，8 位 |
+| Gen3 | ×4，32 位 | ×2，16 位 |
+| Gen4 | ×8，32 位 | ×8，32 位 |
+| Gen5 | ×16，32 位 | ×16，32 位 |
+
 ### 独立对端发起休眠和唤醒
 
 `--power` 单独执行 PCI-PM 流程。先写 PMCSR 请求 D3hot。受测端为 EP 时，参考端扣住配置写完成包的 ACK 约 2.5 μs，检查 EP 仍保持工作，再用 NAK 要求重发。受测端为 RP 时，参考端在收到三次 PM_Request_Ack 后继续保持逻辑空闲，逐个符号时间检查 RP 是否持续确认，随后才发 EIOS。

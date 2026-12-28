@@ -180,6 +180,22 @@ verilator --binary --timing -Wno-fatal --top-module tb_controller --Mdir build/m
 ./build/margin/Vtb_controller
 ```
 
+### 降速后撤回裕量命令
+
+Base 5.0 §4.2.13 要求速率改变时结束测量，§4.2.13.3 要求软件写回 No Command，避免升速时重新生效。表 7-81 对 Margining Ready 清零时的写入结果未作定义。为让软件在降速后仍能完成清理，本控制器从 v0.203.0 起采用以下做法。
+
+- 链路从 Gen4 或 Gen5 降到 Gen1 至 Gen3，PHY 停采。原控制字保留，`Margining Ready` 读回 0。
+- 数据链路有效时，软件一次写两个控制字节 `9C38h` 即可撤回。单字节写和其他命令保持原控制字。此时应读回低 16 位核实。低速链路上没有 Control SKP 回报。
+- 重新升到 Gen4 或 Gen5 时，RP 的 Control SKP 传送 No Command。此时软件可以重新读取状态。若链路已进入 DL_Down，控制字会自动复位。
+
+旧版本在 Gen4 ×1 降到 Gen1 后，EP 对配置写返回成功，读回的命令仍为 `061Eh`。在 [双端控制器](../sim/tb_controller.sv) 上用 `MANAGE=4` 重现。新场景先让 RP 进入电压偏移、EP 进入时间偏移，降到 Gen1 后分别经本地 CSR 和配置写撤回，检查升速时两向 Control SKP 的载荷和控制字。两级 Retimer 模型还会在重新协商前保留上次检测结果，符合 Link Status 2 对最近一次协商的定义。
+
+Gen4 ×4 使用 32 位 PIPE，Gen5 ×8 使用 16 位 PIPE，两组均反接。两端分别监视与 RP 最后一条逻辑通道相连的接收引脚。从开始升速起，每组有效命令都须是 `9C38h`，在目标速率还要检查 SDS 前的上一组有序集正是有效的 Control SKP。前者随后切断电源并重新枚举，后者由 EP 物理引脚 7 发出 Beacon 唤醒 RP。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{G=5; N=8; W=16; REVERSE=1; RP_INVERT=85; EP_INVERT=170; F1=500000; F2=500000; F3=1000000; F4=1000000; ALL_RATES=1; MANAGE=4; POWER=1; REMOTE_WAKE=1; STRESS=1; WRITE_COUNT=257; POSTED_BYPASS=1; STREAM_MSI=1}
+```
+
 ### 重新进入 L0 后的误码门限
 
 按 Base 5.0 §4.2.13.2，进入 L0 后若未收到 Set Error Count Limit，后续步进使用默认门限 4。v0.164.0 修正了 L1 前的门限会沿用到新一步的问题。每条通道增加一个标志，记录本次 L0 是否收到过有效设限命令。同速 Recovery 期间继续使用独立采样器，已在执行的步骤保留原门限。

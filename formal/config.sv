@@ -19,16 +19,21 @@ module proof_config(
     wire access_ok=rst_n && !hot_reset && dl_active && gen>=4;
     for (genvar i=0;i<16;i++) always_ff @(posedge clk) begin
         if (!rst_n || hot_reset || !dl_active) saved[i]<=16'h9c38;
-        else if (gen>=4 && write && word_addr=='h1e8+4*i) begin
-            if (be[0]) saved[i][7:0]<={1'b0,wdata[6:0]};
-            if (be[1]) saved[i][15:8]<=wdata[15:8];
+        else if (write && word_addr=='h1e8+4*i) begin
+            if (gen>=4) begin
+                if (be[0]) saved[i][7:0]<={1'b0,wdata[6:0]};
+                if (be[1]) saved[i][15:8]<=wdata[15:8];
+            end else if (be[1:0]==3 && wdata[6:0]=='h38 && wdata[15:8]=='h9c)
+                saved[i]<=16'h9c38;
         end
     end
     wire last_write=access_ok && write && word_addr=='h224;
-    logic low, both;
+    logic low, both, withdrawn;
     always_ff @(posedge clk) begin
         low<=last_write && be==1;
         both<=low && last_write && be==2;
+        withdrawn<=started && rst_n && !hot_reset && dl_active && gen==3 &&
+                   saved[15]==16'h061a && write && word_addr=='h224;
     end
 
     for (genvar l=0;l<=4;l++) begin : width
@@ -80,8 +85,10 @@ module proof_config(
                             assert(control[i*16+:16]==saved[i]);
                             assert(!control[i*16+7]);
                             if (selected) assert(data=={status[i*16+:16],saved[i]});
-                            if (N==16 && g==5 && i==15)
+                            if (N==16 && g==5 && i==15) begin
                                 cover(both && selected && !write && data[15:0]==16'ha512);
+                                cover(withdrawn && selected && !write && gen==4 && data[15:0]==16'h9c38);
+                            end
                         end
                     end else always_comb if (selected) assert(data==0);
                 end

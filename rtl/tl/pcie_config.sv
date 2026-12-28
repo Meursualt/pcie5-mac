@@ -122,6 +122,9 @@ module pcie_config #(
     wire [1:0] clear_bandwidth=offset==12'h070 ? clear_bits[31:30] : 0;
     wire clear_change=offset==12'h078 && clear_bits[24];
     wire clear_pme=offset==12'h080 && clear_bits[16];
+    // Software must withdraw a command even after downshifting below
+    // 16 GT/s. Accept only an atomic No Command there (4.2.13.3).
+    wire clear_margin=&be[1:0] && (wdata[15:0] & 16'hff7f)==16'h9c38;
     // One vector, independent edges. Clearing a queued PME can expose
     // the next requester without a low cycle on the status bit.
     wire [6:0] causes={eq_requests & {3{eq_irq_enable}},link_bw & link_ctl[11:10],
@@ -351,7 +354,7 @@ module pcie_config #(
                     12'h078: if (ROOT_PORT) notify_change<=merged[12];
                     12'h088: if (!ROOT_PORT) timeout_disable<=merged[4];
                     12'h124: if (ROOT_PORT && MAX_GEN>=3) {eq_irq_enable,force_eq}<=merged[1:0];
-                    default: if (MAX_GEN>=4 && gen>=4 && dl_active)
+                    default: if (MAX_GEN>=4 && dl_active && (gen>=4 || clear_margin))
                         for (int i=0;i<LANES;i++)
                             if (offset==12'h1e8+12'(4*i)) margin_control[16*i+:16]<=merged[15:0] & 16'hff7f;
                 endcase

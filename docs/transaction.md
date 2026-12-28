@@ -127,15 +127,15 @@ python -B $checker -s bitwuzla --noprogress -c -t 10 build/completer.smt2
 | Gen5 均衡预设 | 1C0h | 8 位 | `MAX_GEN` 为 5 |
 | 裕量控制和状态 | 1E8h | 低 16 位控制，高 16 位状态 | `MAX_GEN` 至少为 4 |
 
-按 Base 5.0 表 7-58、7-69、7-78、7-81 至 7-83，[配置空间证明](../formal/config.sv)逐项比较两种端口角色、五个代际上限和五种宽度的 50 个实例。地址、通道预设、裕量状态、写入值和字节使能都可独立变化。模型在首拍复位，分别记录每条通道的低字节和高字节。数据链路有效且当前为 Gen4 或 Gen5 时才接收裕量命令。第 7 位保持 0。复位、热复位或 `dl_active` 变为 0 后，控制字恢复到 `9C38h`。
+按 Base 5.0 表 7-58、7-69、7-78、7-81 至 7-83，[配置空间证明](../formal/config.sv)逐项比较两种端口角色、五个代际上限和五种宽度的 50 个实例。地址、通道预设、裕量状态、写入值和字节使能都可独立变化。模型在首拍复位，分别记录每条通道的低字节和高字节。数据链路有效且当前为 Gen4 或 Gen5 时接收裕量命令。低于 Gen4 时，仅接受[两个字节一起写入的撤回命令](phy.md#降速后撤回裕量命令)。第 7 位保持 0。复位、热复位或 `dl_active` 变为 0 后，控制字恢复到 `9C38h`。
 
-基础检查、时序归纳和覆盖检查均已通过。两个覆盖场景分别在 EP 和 RP 的第 15 号通道先写低字节、再写高字节，随后从 224h 读回 `A512h`。在仓库根目录运行以下命令。
+基础检查、时序归纳和覆盖检查均已通过。EP 和 RP 都覆盖了第 15 号通道的两种操作。先写低字节、再写高字节，从 224h 读回 `A512h`。另一次从已有 `061Ah` 开始，在 Gen3 写回 No Command，回到 Gen4 时读回 `9C38h`。在仓库根目录运行以下命令。
 
 ```sh
 yosys -s formal/config.ys
-yosys-smtbmc -s bitwuzla -t 3 build/config.smt2
-yosys-smtbmc -s bitwuzla -i -t 3 build/config.smt2
-yosys-smtbmc -s bitwuzla -c -t 6 build/config.smt2
+yosys-smtbmc -s bitwuzla -t 4 build/config.smt2
+yosys-smtbmc -s bitwuzla -i -t 4 build/config.smt2
+yosys-smtbmc -s bitwuzla -c -t 7 build/config.smt2
 ```
 
 单独对 Gen5 ×16 的配置模块做 Yosys 通用综合。在相同的 `read_slang`、`proc`、`flatten`、`opt`、`memory -nomap` 和 `opt` 流程下，EP 的最长组合路径从 67 级降到 13 级，RP 从 67 级降到 15 级。通用逻辑单元分别从 378 降到 311、从 513 降到 443。这里只比较模块内的组合逻辑结构。

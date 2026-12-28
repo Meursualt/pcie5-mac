@@ -89,15 +89,16 @@ class BlockCodec:
         self.parity = 0
         return self.sds_pattern
 
-    def word(self, data, receive=False):
+    def word(self, data, receive=False, symbols=4):
         if not self.position:
             self.previous = 1
-        self.position = (self.position+1) % 4
-        mask = int.from_bytes(self.mask(4), "little")
-        scrambled = self.line(data, 32, True) if receive else data ^ mask
+        self.position = (self.position+symbols) % 16
+        mask = int.from_bytes(self.mask(symbols), "little")
+        width = 8*symbols
+        scrambled = self.line(data, width, True) if receive else data ^ mask
         self.parity ^= scrambled.bit_count() & 1
         self.data = True
-        return scrambled ^ mask if receive else self.line(scrambled, 32, False)
+        return scrambled ^ mask if receive else self.line(scrambled, width, False)
 
     def skip(self, control=False, margin=0x9c38):
         upper = self.parity if self.data else 1 ^ (self.register >> 22)

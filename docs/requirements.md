@@ -67,7 +67,7 @@
 | §7.7.3.4、§7.7.5.9、§7.7.6.9、§7.7.7.3–5 | 四组通道表的读回次序、尾部补零、控制字分字节写入与断链复位 | [config](../rtl/tl/pcie_config.sv) | [五十组配置证明](../formal/config.sv)、[脚本](../formal/config.ys)、[方法与结果](transaction.md#逐通道配置寄存器) |
 | §7.7.3、§7.7.5–6 | 逐通道预设、均衡请求、两级 Retimer 奇偶错误、带宽事件 | [config](../rtl/tl/pcie_config.sv)、[phy](../rtl/phy/pcie_phy.sv) | [lane_status](../sim/tb_lane_status.sv)、[eq_cache](../sim/tb_eq_cache.sv)、[controller](../sim/tb_controller.sv) |
 
-另有[独立参考端](peer.md)，执行 `python sim/peer.py` 从逻辑物理层与数据链路层的接口送入和接收线上字节。添加 `--pipe` 从 Gen1 的 Detect 开始，配合 `--lanes` 指定宽度、`--gen` 指定最终速率，添加 `--root-port` 将受测端切到主机角色。Python 端控制流量、产生错误并核对结果。
+另有[独立参考端](peer.md)，执行 `python sim/peer.py` 从逻辑物理层与数据链路层的接口送入和接收线上字节。添加 `--pipe` 从 Gen1 的 Detect 开始，配合 `--lanes` 指定宽度、`--gen` 指定最终速率，`--width` 指定每通道 8、16 或 32 位，添加 `--root-port` 将受测端切到主机角色。Python 端控制流量、产生错误并核对结果。
 
 ## 应用范围
 

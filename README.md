@@ -11,7 +11,7 @@
 | 连接上层应用 | [事务接口和寄存器行为](docs/transaction.md)、[接收缓冲和重发](docs/data-link.md) |
 | 连接 PIPE PHY | [端口映射、切频、均衡与假设](docs/phy.md) |
 | 核对协议 | [规范条款、RTL 与功能测试](docs/requirements.md) |
-| 接入独立仿真对端 | [Python 参考端、逐通道核对和 Gen5 ×16 用例](docs/peer.md) |
+| 接入独立仿真对端 | [Python 参考端、逐通道核对和 Gen5 ×16 用例](docs/peer.md)、[8、16 和 32 位 PIPE](docs/peer.md#每条通道的位宽) |
 | 由主机程序枚举双端控制器 | [外部主机](docs/peer.md#外部主机枚举双端控制器)、[枚举脚本](sim/host_probe.py) |
 | 查看版本 | [逐版变更与验证记录](CHANGELOG.md) |
 

@@ -77,14 +77,14 @@ module pcie_phy_rx #(
         end
         assign os_valid[i]=raw_valid && (legacy || !recovery || aligned_ts ||
                            (kind!=OS_TS1 && kind!=OS_TS2));
+        wire decode_error=step && rx_status[3*i+2];
         pcie_os_rx #(.PIPE_WIDTH(PIPE_WIDTH)) parser(
-            .clk,.rst_n,.idle,.step,.gen,.start_block(rx_start_block[i]),
+            .clk,.rst_n,.idle,.step,.symbol_error(decode_error),.gen,.start_block(rx_start_block[i]),
             .header(rx_header[2*i+:2]), .data_in(data[i*PIPE_WIDTH+:PIPE_WIDTH]),
             .raw(rx_data[i*PIPE_WIDTH+:PIPE_WIDTH]),.data_k(keys),.keep(keep[B*i+:B]),.os_valid(raw_valid),
             .os_kind(os_kind[4*i+:4]), .os_tail(os_tail[4*i+:4]),
             .ts, .pad_link(pl), .pad_lane(pn), .inverted(inverted[i]),
             .margin(margin[15*i+:15]), .margin_valid(margin_valid[i]));
-        wire decode_error=step && rx_status[3*i+2];
         pcie_loop_exit #(.PIPE_WIDTH(PIPE_WIDTH)) loop_monitor(
             .clk,.rst_n,.enable(state==LB_ACTIVE && active[i]),.step,.gen,
             .start_block(rx_start_block[i]),.header(rx_header[2*i+:2]),
@@ -104,12 +104,14 @@ module pcie_phy_rx #(
                        (os_valid[i] && (kind==OS_BAD || tail==OS_BAD))));
         assign lane_error[i]=active[i] && (bad[i] ||
             (os_valid[i] && os_kind[4*i+:4]==OS_CTL && !margin_valid[i]));
-        // A trailing EIOS breaks a TS run after the leading TS has
-        // been visible to training for one clock.
+        // Match PIPE errors to the parser's registered event. A fault
+        // on the next word must not hide a preceding good TS. A trailing
+        // EIOS also breaks the run after that TS has become visible.
         logic break_run;
-        always_ff @(posedge clk) break_run<=rst_n && os_valid[i] && (tail==OS_EIOS || tail==OS_BAD);
+        always_ff @(posedge clk)
+            break_run<=rst_n && (decode_error || (os_valid[i] && (tail==OS_EIOS || tail==OS_BAD)));
         pcie_ts_watch #(.PIPE_WIDTH(PIPE_WIDTH)) watch(
-            .clk,.rst_n,.clear(|{clear_runs,idle,decode_error,break_run}),.legacy,.state,
+            .clk,.rst_n,.clear(|{clear_runs,idle,break_run}),.legacy,.state,
             .os_valid(os_valid[i]), .inverted(inverted[i]), .pad_link(pl), .pad_lane(pn),
             .os_kind(os_kind[4*i+:4]), .ts, .keep(keep[B*i+:B]), .run(run[4*i+:4]),
             .check_retimers(DETECT_RETIMERS && gen==1), .disable_pair(disable_pair[i]),

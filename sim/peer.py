@@ -655,7 +655,7 @@ class PipeLink(Link):
             self.tx.reset()
             self.sent -= 319
 
-    def ordered(self, block, keys):
+    def ordered(self, block, keys, disparity=-1):
         for i in range(0, 16, 4):
             symbols = int.from_bytes(block[i:i+4], "little")
             if self.invert and not self.corrected and i:
@@ -674,7 +674,13 @@ class PipeLink(Link):
                 if self.tail and not self.enhanced:
                     for lane in range(self.lanes-1):
                         words[lane] |= 0x40 << 8
-            self.wire(0, words)
+            # Polling.Active needs all lanes, Polling.Configuration
+            # needs any one. Preserve the data on each marked beat.
+            fault = 0
+            if i == disparity:
+                for j in range(self.lanes if block[7] == self.TS2 else 1):
+                    fault |= 3 << (171+36*self.lanes+5*j)
+            self.wire(fault, words)
         self.tx.reset(15)
         self.sent += 4
 
@@ -685,7 +691,7 @@ class PipeLink(Link):
             value |= 0x40
         return value
 
-    def ts(self, identifier, link, lane, change, retimers=0, disable=False, control=0):
+    def ts(self, identifier, link, lane, change, retimers=0, disable=False, control=0, disparity=-1):
         self.skip()
         keys = 1 | (link == self.PAD) << 1 | (lane == self.PAD) << 2
         rates = self.rates(identifier, change)
@@ -696,7 +702,7 @@ class PipeLink(Link):
             preset = 0x80 | self.initial << 3 | self.pre_tx
         ctrl = (0 if self.recovery else self.enhanced << 6) | retimers << 4 | control
         block = bytes([0xbc, link, lane, 32, rates, ctrl | disable << 3, preset] + [identifier]*9)
-        self.ordered(block, keys)
+        self.ordered(block, keys, disparity)
 
     def respond(self, outbound, expected, count=2):
         for _ in range(128):
@@ -726,12 +732,23 @@ class PipeLink(Link):
             for i in range(1056):
                 PipeLink.ts(self, *poll, control=0x10 if i % 8 == 7 else 0)
             assert self.counts[poll] >= 1024 and poll2 not in self.counts
+
+            def damaged_sets(training):
+                # Never give the receiver eight clean sets. End on a
+                # fault so the next alternating run starts from zero.
+                for i in range(25):
+                    at = (0, 8, 12, 4)[i//8] if i % 8 == 0 else -1
+                    PipeLink.ts(self, *training, disparity=at)
+                assert self.last == training, "Polling accepted a damaged training sequence"
+
+            damaged_sets(poll)
             # Every subsequent TS1 qualifies, even as Loopback varies.
             for i in range(32):
                 PipeLink.ts(self, *poll, control=(i % 2) << 2)
                 if self.last == poll2:
                     break
             assert self.last == poll2, "qualifying TS1s did not advance Polling.Active"
+            damaged_sets(poll2)
         else:
             for _ in range(1024):
                 self.ts(*poll)
@@ -3258,7 +3275,7 @@ if __name__ == "__main__":
     parser.add_argument("--delay-idle", action="store_true", help="Keep sending TS2 during DUT Idle")
     parser.add_argument("--renumber", action="store_true", help="Reverse an EP Lane assignment during Configuration")
     parser.add_argument("--poll-variation", action="store_true",
-                        help="Vary Loopback and Compliance Receive during Gen1 Polling")
+                        help="Vary controls and inject disparity errors during Gen1 Polling")
     parser.add_argument("--invert", action="store_true", help="Swap the incoming pair during PIPE training")
     parser.add_argument("--direct", nargs="?", const="full", choices=("full", "no-eq", "short", "edge"),
                         help="Offer Gen5 bypass, No Equalization Needed, or seven/eight bypass TS2s")

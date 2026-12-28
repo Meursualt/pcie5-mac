@@ -94,6 +94,9 @@ yosys-smtbmc -s bitwuzla -c -t 20 build/deskew.smt2
 yosys -s formal/idle_entry.ys
 yosys-smtbmc -s bitwuzla -t 16 build/idle_entry.smt2
 yosys-smtbmc -s bitwuzla -c -t 16 build/idle_entry.smt2
+yosys -s formal/ts_fault.ys
+yosys-smtbmc -s bitwuzla -t 36 build/ts_fault.smt2
+yosys-smtbmc -s bitwuzla -c -t 36 build/ts_fault.smt2
 yosys -s formal/loop_exit.ys
 yosys-smtbmc -s bitwuzla -t 3 build/loop_exit.smt2
 yosys-smtbmc -s bitwuzla -i -t 3 build/loop_exit.smt2

@@ -226,19 +226,33 @@ python sim/peer.py --pipe --root-port --invert
 
 ### Polling 的连续训练序列
 
-按 §4.2.4.1、§4.2.6.2.1 和 §4.2.6.2.3，参考端反复发 7 个普通 TS1 和一个要求进入合规模式的 TS1。发满 1056 组，确认对方仍处于 Polling.Active。再保持 Compliance Receive 为 0，并逐组切换 Loopback，每组 TS1 都符合训练条件。随后发 16 个双 PAD 的 TS2，同样交替改变 Loopback，完成建链和双向事务。
+按 §4.2.4.1、§4.2.6.2.1 和 §4.2.6.2.3，参考端反复发 7 个普通 TS1 和一个要求进入合规模式的 TS1。发满 1056 组，确认对方仍处于 Polling.Active。之后让 Compliance Receive 保持 0，逐组切换 Loopback，确认八组有效 TS1 可以推进训练。随后对双 PAD 的 TS2 也交替改变 Loopback。
+
+从 v0.199.0 起，在 TS1 和 TS2 两个阶段开始交替改变 Loopback 之前，各加入 25 组训练序列，每 8 组的第一组带有 PIPE 接收错误，最后一组也带错。字节保持正确，仅在对应拍置 RxStatus 为 111。TS1 只改逻辑通道 0，TS2 覆盖全部活动通道，分别核对 Polling.Active 的全通道要求和 Polling.Configuration 的任一通道要求。每段最多只有七组连续有效序列，确认设备保持在原阶段。见[接收端处理](phy.md#带有接收错误的训练序列)。
 
 ```sh
 python sim/peer.py --pipe --poll-variation
 python sim/peer.py --pipe --poll-variation --root-port --gen 5 --lanes 2 --invert --direct edge --precode tx
 ```
 
-Gen1 ×1 EP 和 Gen5 ×2 RP 在 Polling 阶段分别发出 1064 和 1062 个 TS1，各发出 19 个 TS2。RP 直升 Gen5，在极性反转、单向预编码下完成配置与双向重发。[形式验证](../formal/polling.sv)用独立的 8 位记录核对两类 TS1 和两个 Polling 阶段的 TS2。首拍复位，Symbol 6 的比较目标任意，控制位、间隔和中断可变。基础检查与时序归纳通过，四个连续 8 组的场景均在第 9 步到达。
+加入上述错误注入前，Gen1 ×1 EP 和 Gen5 ×2 RP 在 Polling 阶段分别发出 1064 和 1062 个 TS1，各发出 19 个 TS2。RP 直升 Gen5，在极性反转、单向预编码下完成配置与双向重发。[形式验证](../formal/polling.sv)用独立的 8 位记录核对两类 TS1 和两个 Polling 阶段的 TS2。首拍复位，Symbol 6 的比较目标任意，控制位、间隔和中断可变。基础检查与时序归纳通过，四个连续 8 组的场景均在第 9 步到达。
 
 以下反向接线的 Gen5 ×16 EP 场景先逐级完成 Gen3、Gen4、Gen5 均衡，然后发出 5 个 L1 和 5 个 L2/L3 Ready 请求，两段中的最长空闲均为 3 个符号时间。参考端观察到逻辑通道 0 发出 Beacon，PHY 从 P2 返回 P0。
 
 ```sh
 python sim/peer.py --pipe --gen 5 --lanes 16 --reverse --dynamic --poll-variation --direct short --precode both --power
+```
+
+新版检查覆盖下列 7 组独立建链。每组都收到 35 个 Polling TS2。Gen5 ×16 EP 反接改号后，双向各写 96 笔，ACK 最长等待 48 个符号时间，上限为 144。另一次 ×16 检查确认识别到一级 Retimer。Gen5 ×8 RP 在零包头额度下完成 4 次重放。
+
+```sh
+python sim/peer.py --pipe --gen 1 --width 32 --lanes 1 --poll-variation --dlf skip --sequence
+python sim/peer.py --pipe --gen 2 --lanes 2 --width 16 --root-port --poll-variation --invert --dlf plain --traffic
+python sim/peer.py --pipe --gen 3 --lanes 2 --width 8 --reverse --poll-variation --renumber --phase1-only --credit-window
+python sim/peer.py --pipe --gen 4 --lanes 4 --width 16 --root-port --dynamic --poll-variation --messages --invert
+python sim/peer.py --pipe --gen 5 --lanes 16 --width 32 --invert --poll-variation --renumber --dynamic --reverse --precode both --traffic
+python sim/peer.py --pipe --gen 5 --lanes 8 --width 32 --root-port --dynamic --poll-variation --precode rx --reject --all-rates --credit-window
+python sim/peer.py --pipe --gen 5 --lanes 16 --width 32 --invert --poll-variation --renumber --dynamic --reverse --precode both --retimers
 ```
 
 ### 训练期间更改编号顺序

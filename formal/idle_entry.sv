@@ -1,7 +1,7 @@
 // Two 8b/10b EIOSs with independent substitution of one of three
 // IDLs. Vary the K bit as well as the value and start position.
 module proof_idle_entry (
-    input logic clk, step, gen2, add_skip,
+    input logic clk, step, gen2, add_skip, symbol_error,
     input logic [1:0] offset, first, second,
     input logic [8:0] a, b
 );
@@ -40,7 +40,7 @@ module proof_idle_entry (
                 assert(keep[i]==(advance && (pos+i<start || pos+i>=length)));
         end
         pcie_os_rx #(.PIPE_WIDTH(B*8)) dut(
-            .clk,.rst_n,.idle,.step(advance),.gen(high ? 3'd2 : 3'd1),
+            .clk,.rst_n,.idle,.step(advance),.symbol_error,.gen(high ? 3'd2 : 3'd1),
             .start_block(1'b0),.header(2'd0),.raw(word),.data_in(word),.data_k(keys),
             .keep,.os_valid(valid),.os_kind(kind),.os_tail(tail));
         wire [2:0] total=count+3'(valid && kind==OS_EIOS)+3'(valid && tail==OS_EIOS);

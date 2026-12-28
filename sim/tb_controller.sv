@@ -18,9 +18,11 @@ module tb_controller #(
     localparam int FASTEST=RP_MAX<EP_MAX ? RP_MAX : EP_MAX;
     localparam int COMMON=BOOT_SPEED!=0 && BOOT_SPEED<FASTEST ? BOOT_SPEED : FASTEST;
     localparam bit RESET_TEST=MANAGE==2 || MANAGE==10;
-    localparam bit RETIMER_TEST=RESET_TEST && FASTEST>=4;
+    localparam bit DROP_MARGIN=MANAGE==4 && COMMON>=4;
+    localparam bit RETIMER_TEST=(RESET_TEST && FASTEST>=4) || DROP_MARGIN;
     localparam int PINS=RP_LANES>EP_LANES ? RP_LANES : EP_LANES;
     localparam int RM=12'h1e8+4*(CONNECTED-1);
+    localparam int EM=12'h1e8+4*(REVERSE ? EP_LANES-1 : 0);
     localparam int EP_PIN=REVERSE ? EP_LANES-CONNECTED : CONNECTED-1;
     localparam int D=PINS*W, B=D/8;
     localparam int POLICY_DW=PAYLOAD>128 ? 64 : 1;
@@ -111,6 +113,7 @@ module tb_controller #(
     function automatic logic [APP_W-1:0] write_data(input int sender, index);
         for (int i=0;i<PAYLOAD/4;i++) write_data[32*i+:32]={sender[0],index[20:0],i[9:0]};
     endfunction
+    wire [1:0] retimer_count=stage==10 ? 1 : stage==11 ? 0 : 3;
     always #5 if (!stopped) clk=!clk;
     for (genvar p=0;p<2;p++) begin : port
         localparam int R=1-p, L=p==0 ? RP_LANES : EP_LANES;
@@ -192,7 +195,7 @@ module tb_controller #(
             localparam int POS=PIN*W+(5%K)*8+4;
             wire control=state[R]==CFG_COMPLETE && gen[R]==1 && port[R].dut.phy.sent==OS_TS2 &&
                          port[R].dut.phy.block_offset==5/K*K;
-            wire [1:0] flags=stage==10 ? 1 : stage==11 && port[R].dut.phy.training.count>=7 ? 0 : 3;
+            wire [1:0] flags=stage==11 && port[R].dut.phy.training.count<7 ? 3 : retimer_count;
             wire [3:0] offset=port[R].dut.phy.block_offset;
             bit [31:0] response;
             // Retimer Y returns Receiver 4 after seeing the broadcast.
@@ -425,11 +428,24 @@ module tb_controller #(
             .irq_valid(irq && p==1),.irq_ready(irq_ready[p]),.root_irq(root_irq[p]),.turn_off(turn_off && p==0),
             .root_msi_write,.root_msi_address,.root_msi_data,
             .turn_off_ack(ack[p]),.bdf(bdf[p]),.bar0(bar0[p]),.errors(errors[p]));
-        bit peer_idle;
+        bit peer_idle, prior_control, saw_idle_margin;
+        bit [1:0] last_retimers;
+        localparam int MARGIN_PIN=p==0 ? CONNECTED-1 : EP_PIN;
         int sent_idle, detect_wait;
         always @(posedge clk) begin
+            // Include the Control SKP immediately before SDS in Recovery.Idle.
+            if (DROP_MARGIN && stage==12 && dut.phy.os_valid[MARGIN_PIN]) begin
+                if (dut.rx_margin_valid[MARGIN_PIN] &&
+                    dut.rx_margin_cmd[15*MARGIN_PIN+:15]!=={8'h9c,7'h38})
+                    $fatal(1,"p%0d stale Control SKP on upshift",p);
+                prior_control<=dut.rx_margin_valid[MARGIN_PIN] && gen[p]==COMMON;
+                if (gen[p]==COMMON && dut.phy.os_kind[4*MARGIN_PIN+:4]==OS_SDS)
+                    saw_idle_margin<=prior_control;
+            end
+            if (!rst_n) last_retimers<=0;
+            else if (state[p]==CFG_IDLE && gen[p]==1) last_retimers<=retimer_count;
             if (RETIMER_TEST && rst_n && (state[p]==DET_QUIET || state[p]==CFG_COMPLETE) &&
-                dut.retimers!==(stage==10 ? 3 : stage==11 ? 1 : 0))
+                dut.retimers!==last_retimers)
                 $fatal(1,"p%0d changed Retimer status before negotiation",p);
             if (cycles>1 && !rst_n && term!=='0) $fatal(1,"p%0d reset termination",p);
             if (rst_n && (state[p]==DET_ACTIVE || state[p]==DISABLED || state[p]==L2_IDLE) && term!=='1)
@@ -687,7 +703,6 @@ module tb_controller #(
     // Base 5.0 section 4.2.13.3. Acknowledge each command before
     // changing the type or payload. No Command separates the steps.
     task automatic margin_pair(input logic [15:0] rp, ep, rp_status, ep_status);
-        localparam int EM=12'h1e8+4*(REVERSE ? EP_LANES-1 : 0);
         csr(RM,rp);
         cfg(1,EM,ep);
         repeat(MARGIN_DWELL ? expected_khz(COMMON)/100 : 44) @(negedge clk);
@@ -744,17 +759,15 @@ module tb_controller #(
         cfg(1,12'h010,BASE[31:0]); cfg(1,12'h014,BASE[63:32]); cfg(1,4,6);
         if (bar0[1]!==BASE || bdf[1]!==16'h0100) $fatal(1,"BAR or BDF");
         if (RETIMER_TEST) begin
-            logic [1:0] expected;
-            expected=stage==10 ? 1 : stage==11 ? 0 : 3;
             csr_addr=12'h090; #1;
-            if (csr_rdata[0][23:22]!==expected) $fatal(1,"RP Retimer status %h",csr_rdata[0]);
+            if (csr_rdata[0][23:22]!==retimer_count) $fatal(1,"RP Retimer status %h",csr_rdata[0]);
             @(negedge clk);
             issue(0,CFG_RD,12'h090,1,0);
             wait(rsp_valid[0]); @(negedge clk);
-            if (rsp_status[0]!=0 || rsp_len[0]!=1 || rsp_data[0][23:22]!==expected)
+            if (rsp_status[0]!=0 || rsp_len[0]!=1 || rsp_data[0][23:22]!==retimer_count)
                 $fatal(1,"EP Retimer status %h",rsp_data[0][31:0]);
             rsp_ready[0]=1; @(negedge clk); rsp_ready[0]=0;
-            $display("PASS Retimer flags %b in both Link Status 2 registers",expected);
+            $display("PASS Retimer flags %b in both Link Status 2 registers",retimer_count);
         end
     endtask
     task automatic lane_hints;
@@ -1582,6 +1595,12 @@ module tb_controller #(
             issue(0,MRD,BASE+128,32,0); receive_data(0,32,1,pattern);
             if (COMMON>1 && MANAGE!=10) begin
                 stage=9;
+                if (DROP_MARGIN) begin
+                    cfg(1,12'h090,EP_MAX|32);
+                    csr(12'h090,COMMON|32);
+                    margin_idle();
+                    margin_pair(16'h0521,16'h061e,16'h8021,16'h801e);
+                end
                 csr(12'h090,MANAGE==4 ? 33 : 1);
                 if (MANAGE==4) begin
                     repeat(20) @(negedge clk);
@@ -1590,6 +1609,15 @@ module tb_controller #(
                 csr(12'h070,32'h20);
                 wait(&l0 && gen[0]==1 && gen[1]==1); @(negedge clk);
                 cfg(0,12'h010,BASE[31:0] | 12);
+                if (DROP_MARGIN) begin
+                    // Section 4.2.13.3 requires cleanup even after the rate drops.
+                    cfg(0,12'h1e4,0);
+                    cfg(0,EM,32'h0000061e);
+                    csr_addr=RM; #1;
+                    if (csr_rdata[0]!==32'h00000521) $fatal(1,"RP command lost on downshift");
+                    @(negedge clk);
+                    margin_pair(16'h9c38,16'h9c38,0,0);
+                end
             end
             if (RESET_TEST) begin
                 stage=10;
@@ -1648,6 +1676,15 @@ module tb_controller #(
                 wait(&l0 && gen[0]==COMMON && gen[1]==COMMON); repeat(8) @(negedge clk);
                 if (eq_entries[0]!=before_return || eq_entries[1]!=before_return)
                     $fatal(1,"discarded cached settings");
+                if (DROP_MARGIN) begin
+                    if (!port[0].saw_idle_margin || !port[1].saw_idle_margin)
+                        $fatal(1,"missing Control SKP before SDS");
+                    csr_addr=RM;
+                    cfg(0,EM,32'h9c389c38);
+                    if (csr_rdata[0]!==32'h9c389c38) $fatal(1,"RP command after upshift");
+                    cfg(1,12'h090,EP_MAX);
+                    $display("PASS margin cancellation at Gen1, Gen%0d Control SKP and both controls idle",COMMON);
+                end
                 issue(0,MRD,BASE+128,32,0); receive_data(0,32,1,pattern);
             end
         end

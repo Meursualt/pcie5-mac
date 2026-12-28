@@ -1,6 +1,7 @@
-module cfg_scenario #(parameter bit ROOT=0, parameter int N=16, MAX_GEN=5)
+module cfg_scenario #(parameter bit ROOT=0, parameter int N=16, MAX_GEN=5, MPS_CODE=1)
     (input logic clk, output logic done);
     import pcie_pkg::*;
+    localparam bit NOTIFY=ROOT && (N>1 || MAX_GEN>1);
     bit rst_n, write, hot_reset, dl_active=1, dl_up=1;
     bit [1:0] bw_event;
     wire bw_irq, root_msi_write;
@@ -17,7 +18,7 @@ module cfg_scenario #(parameter bit ROOT=0, parameter int N=16, MAX_GEN=5)
     wire [31:0] mem_window;
     wire bus_master, memory_enable, msi_enable, d3hot, retrain, bridge_reset;
     wire [N*16-1:0] margin_control;
-    pcie_config #(.ROOT_PORT(ROOT),.LANES(N),.MAX_GEN(MAX_GEN),.MAX_PAYLOAD(256)) cfg(
+    pcie_config #(.ROOT_PORT(ROOT),.LANES(N),.MAX_GEN(MAX_GEN),.MAX_PAYLOAD(128<<MPS_CODE)) cfg(
         .clk,.rst_n,.state,.write,.addr,.be,.wdata,.hot_reset,.target_id(16'h4200),.rdata,
         .gen(3'(MAX_GEN)),.link_width(5'(N)),.link_up(1'b1),.dl_up,.dl_active,
         .tx_precode(1'b0),.eq_status(12'hfff),.retimers(2'b11),.lane_error({N{1'b0}}),
@@ -63,17 +64,24 @@ module cfg_scenario #(parameter bit ROOT=0, parameter int N=16, MAX_GEN=5)
             pos=rdata[15:8]; total++;
         end
         if (pos || total!=3) $fatal(1,"%m broken capability list");
-        pos=256; total=0;
-        while (pos!=0 && total<8) begin
-            addr=pos; #1;
-            if (!rdata[15:0] || rdata[19:16]!=1) $fatal(1,"%m extended header");
-            pos=rdata[31:20]; total++;
-        end
-        if (pos || total!=(MAX_GEN==5 ? 5 : MAX_GEN==4 ? 4 : MAX_GEN==3 ? 2 : 1))
-            $fatal(1,"%m broken extended capabilities");
-        read_check(12'h06c,MAX_GEN+(N<<4),32'h3ff);
-        read_check(12'h070,((MAX_GEN+(N<<4))<<16) | (ROOT ? 32'h20000000 : 0),32'h23ff0000);
+        // Verify both the IDs and the links past unsupported generations.
+        read_check(12'h100,MAX_GEN>=3 ? 32'h12010025 : 32'h00010025,'1);
+        read_check(12'h120,MAX_GEN>=4 ? 32'h16010019 : MAX_GEN==3 ? 32'h00010019 : 0,'1);
+        read_check(12'h160,MAX_GEN==5 ? 32'h1a010026 : MAX_GEN==4 ? 32'h1e010026 : 0,'1);
+        read_check(12'h1a0,MAX_GEN==5 ? 32'h1e01002a : 0,'1);
+        read_check(12'h1e0,MAX_GEN>=4 ? 32'h00010027 : 0,'1);
+        read_check(12'h060,ROOT ? 32'h00420010 : 32'h00020010,'1);
+        read_check(12'h064,MPS_CODE,7);
+        read_check(12'h06c,32'h00400000 | (ROOT ? 32'h100000 : 0) |
+                   (NOTIFY ? 32'h200000 : 0) | (N<<4) | MAX_GEN,'1);
+        read_check(12'h070,((MAX_GEN+(N<<4))<<16) | (ROOT ? 32'h30000008 : 32'h10000000),'1);
+        read_check(12'h084,ROOT ? 32'h00110000 : 32'h00110010,'1);
         read_check(12'h08c,((2<<MAX_GEN)-2) | (MAX_GEN>=4 ? 32'h1800000 : 0),'1);
+        read_check(12'h090,MAX_GEN,15);
+        for (int target=1;target<=MAX_GEN;target++) begin
+            wr(12'h090,target,1);
+            read_check(12'h090,target | (ROOT && MAX_GEN>1 ? 64 : 0),255);
+        end
         if (ROOT) begin
             wr(12'h018,32'h004b4200,7);
             wr(12'h020,32'h9fff8fff,15);
@@ -83,17 +91,18 @@ module cfg_scenario #(parameter bit ROOT=0, parameter int N=16, MAX_GEN=5)
             if (!bridge_reset) $fatal(1,"%m secondary reset");
             wr(12'h03c,0,4);
             wr(12'h070,32'hc00,2);
+            read_check(12'h070,NOTIFY ? 32'hc00 : 0,32'hc00);
             dl_up=0; dl_active=0; bw_event=3; @(negedge clk);
             dl_up=1; dl_active=1; bw_event=0;
             read_check(12'h070,0,32'hc0000000);
             if (bw_irq) $fatal(1,"initial speed change reported");
             bw_event=2; @(negedge clk); bw_event=0;
-            read_check(12'h070,32'h80000000,32'hc0000000);
-            if (!bw_irq) $fatal(1,"missing autonomous IRQ");
+            read_check(12'h070,NOTIFY ? 32'h80000000 : 0,32'hc0000000);
+            if (bw_irq!==NOTIFY) $fatal(1,"%m autonomous IRQ");
             wr(12'h070,32'h80000000,8);
             if (bw_irq) $fatal(1,"autonomous IRQ remained");
             bw_event=1; @(negedge clk); bw_event=0;
-            read_check(12'h070,32'h40000000,32'hc0000000);
+            read_check(12'h070,NOTIFY ? 32'h40000000 : 0,32'hc0000000);
             wr(12'h070,32'h40000000,8);
             if (bw_irq) $fatal(1,"managed IRQ remained");
         end else begin
@@ -110,11 +119,13 @@ module cfg_scenario #(parameter bit ROOT=0, parameter int N=16, MAX_GEN=5)
         if (!msi_enable || msi_address!==64'h00000002fee00000 || msi_data!=16'h1245)
             $fatal(1,"%m MSI");
         read_check(12'h050,32'h00816005,'1);
-        wr(12'h068,32'h3020,3);
-        if (mps!=1 || mrrs!=3) $fatal(1,"%m MPS/MRRS");
+        for (int code=0;code<=MPS_CODE;code++) begin
+            wr(12'h068,32'h3000 | (code<<5),3);
+            if (mps!==3'(code) || mrrs!==3) $fatal(1,"%m MPS/MRRS");
+        end
         errors=4'hf; @(negedge clk); errors=0;
         wr(12'h068,32'h00050000,4);
-        read_check(12'h068,32'h000a3020,32'h000fffff);
+        read_check(12'h068,32'h000a3000 | (MPS_CODE<<5),32'h000fffff);
         wr(12'h044,3,1);
         if (!d3hot || bus_master || memory_enable) $fatal(1,"%m D3hot");
         wr(12'h044,0,1);
@@ -155,8 +166,8 @@ module cfg_scenario #(parameter bit ROOT=0, parameter int N=16, MAX_GEN=5)
         state=CFG_IDLE;
         read_check(12'h070,ROOT ? 32'h08000000 : 0,32'hc8000020);
         @(negedge clk); state=L0;
-        read_check(12'h070,ROOT ? 32'h40000000 : 0,32'hc8000020);
-        if (root_msi_write!==ROOT || retrain) $fatal(1,"management MSI at L0");
+        read_check(12'h070,NOTIFY ? 32'h40000000 : 0,32'hc8000020);
+        if (root_msi_write!==NOTIFY || retrain) $fatal(1,"management MSI at L0");
         @(negedge clk);
         if (root_msi_write) $fatal(1,"duplicate management MSI");
         wr(12'h070,32'h40000000,8);
@@ -177,11 +188,17 @@ endmodule
 module tb_config;
     bit clk;
     always #10 clk=!clk;
-    wire [4:0] done;
-    for (genvar i=0;i<5;i++) cfg_scenario #(i%2,1<<i,i+1) test(clk,done[i]);
+    wire [2*5*5*6-1:0] done;
+    for (genvar role=0;role<2;role++)
+        for (genvar gen=1;gen<=5;gen++)
+            for (genvar width=0;width<5;width++)
+                for (genvar mps=0;mps<6;mps++) begin : profile
+                    localparam int I=((role*5+gen-1)*5+width)*6+mps;
+                    cfg_scenario #(.ROOT(role==1),.N(1<<width),.MAX_GEN(gen),.MPS_CODE(mps)) test(clk,done[I]);
+                end
     initial begin
         wait(&done);
-        $display("PASS configuration: type 0/1, BAR, MSI, capability traversal, byte enables, W1C and reset");
+        $display("PASS 300 configurations: roles, speeds, widths, MPS, capability links, MSI, W1C and reset");
         $finish;
     end
     initial #5000 $fatal(1,"configuration timeout");

@@ -590,9 +590,11 @@ class PipeLink(Link):
             return
         words = self.os_word
         keys, data = words[0] >> 32, words[0] & 0xffffffff
-        numbered = not self.partial_ts and data >> 16 & 255 == 0
+        first = data >> 16 & 255
+        descending = self.renumber and not self.partial_ts and first == self.lanes-1
         for i, value in enumerate(words):
-            assert value == words[0] | (i << 16 if numbered else 0), (i, words)
+            offset = -i if descending else i if not self.partial_ts and not first else 0
+            assert value == words[0]+(offset << 16), (i, words)
         if keys == 15 and data == self.SKP:
             assert not self.buf and not self.partial_ts
             self.rx.reset()
@@ -659,8 +661,13 @@ class PipeLink(Link):
             if self.invert and not self.corrected and i:
                 symbols ^= 0xffff0000 if i == 4 else 0xffffffff
             first = symbols | ((keys >> i) & 15) << 32
-            numbered = i == 0 and block[2] == 0
-            words = [first | (j << 16 if numbered else 0) for j in range(self.lanes)]
+            step = 0
+            if i == 0:
+                if block[2] == 0:
+                    step = 1
+                elif self.renumber and block[2] == self.lanes-1:
+                    step = -1
+            words = [first+(j*step << 16) for j in range(self.lanes)]
             if i == 4 and block[7] == self.TS2 and block[2] == 0 and not self.recovery:
                 if self.disable == "partial":
                     words[-1] &= ~(8 << 8)
@@ -744,7 +751,15 @@ class PipeLink(Link):
             self.respond(lane, confirm)
         else:
             self.respond(offer, offer)
+            if self.renumber:
+                # Hold a first TS1 assignment until the EP returns two
+                # copies, then change the numbering on the same wires.
+                initial = self.TS1, self.number, self.lanes-1, 0
+                self.respond(initial, initial)
             self.respond(lane, lane)
+            if self.renumber:
+                print(f"PIPE renumber x{self.lanes}: reversed assignment then ascending TS1 confirmed")
+                self.renumber = False
             if self.retimers:
                 # Only the last run qualifies. Include the first TS2 the
                 # receiver sees while waiting for its Lane assignments.
@@ -3241,6 +3256,7 @@ if __name__ == "__main__":
     parser.add_argument("--idle-guard", action="store_true", help="Offer disjoint Gen1/2 Idle or zero Data Blocks before SDS")
     parser.add_argument("--idle-timeout", action="store_true", help="Wait 2 ms for Gen3 Recovery.Idle retry")
     parser.add_argument("--delay-idle", action="store_true", help="Keep sending TS2 during DUT Idle")
+    parser.add_argument("--renumber", action="store_true", help="Reverse an EP Lane assignment during Configuration")
     parser.add_argument("--poll-variation", action="store_true",
                         help="Vary Loopback and Compliance Receive during Gen1 Polling")
     parser.add_argument("--invert", action="store_true", help="Swap the incoming pair during PIPE training")
@@ -3312,8 +3328,8 @@ if __name__ == "__main__":
         if khz and khz not in [native*n for n in allowed[i]]:
             parser.error(f"Unsupported Gen{i+1} PCLK {khz} kHz at {args.width} bits")
         ratios[i] = (khz or native)//native
-    if args.reverse and (args.root_port or not args.pipe or args.lanes == 1):
-        parser.error("--reverse requires a multi-lane PIPE Endpoint")
+    if (args.reverse or args.renumber) and (args.root_port or not args.pipe or args.lanes == 1):
+        parser.error("--reverse and --renumber require a multi-lane PIPE Endpoint")
     lanes, reverse = args.lanes, int(args.reverse)
     pins = args.port_lanes or lanes
     if args.first_pin < 0 or args.first_pin+lanes > pins or (pins != lanes and not args.pipe):
@@ -3373,7 +3389,7 @@ if __name__ == "__main__":
                 link.phase1_only, link.disable = args.phase1_only, args.disable
                 link.wait_idle, link.test_idle_retry = args.delay_idle, args.idle_timeout
                 link.idle_guard = args.idle_guard
-                link.poll_variation = args.poll_variation
+                link.poll_variation, link.renumber = args.poll_variation, args.renumber
                 link.initial = 15 if args.reserved else 4
                 link.train(root, args.invert, args.direct, pre_tx, pre_rx, lanes)
                 for goal in range(5 if link.direct else 3, gen+1):

@@ -98,6 +98,13 @@ yosys -s formal/polling.ys
 yosys-smtbmc -s bitwuzla -t 4 build/polling.smt2
 yosys-smtbmc -s bitwuzla -i -t 4 build/polling.smt2
 yosys-smtbmc -s bitwuzla -c -t 12 build/polling.smt2
+yosys -s formal/width.ys
+for lanes in 1 2 4 8 16
+do
+  yosys-smtbmc -s bitwuzla -t 2 build/width_$lanes.smt2
+  yosys-smtbmc -s bitwuzla -i -t 2 build/width_$lanes.smt2
+  yosys-smtbmc -s bitwuzla -c -t 3 build/width_$lanes.smt2
+done
 yosys -s formal/training.ys
 yosys-smtbmc -s bitwuzla -t 3 build/training.smt2
 yosys-smtbmc -s bitwuzla -i -t 3 build/training.smt2

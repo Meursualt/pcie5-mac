@@ -300,10 +300,16 @@ module pcie_ltssm #(
               widest(offer | (present & ~pair_ts1),offer,31) :
               widest(eligible,zero_lane | high,largest);
     end
-    wire [3:0] base=first(group);
-    wire [4:0] width=$countones(group);
-    wire [3:0] last_lane=base+4'(width)-1'b1;
-    wire descending=last_ts[80*base+16+:5]>last_ts[80*last_lane+16+:5];
+    // The selected pins form one run. Isolate its ends to compare
+    // Lane numbers without adding a population count to the selector.
+    wire [LANES-1:0] low_pin=group & ~(group<<1);
+    wire [LANES-1:0] high_pin=group & ~(group>>1);
+    wire [4:0] low_num, high_num;
+    for (genvar j=0;j<5;j++) begin : ends
+        assign low_num[j]=|(low_pin & lane_bit[j]);
+        assign high_num[j]=|(high_pin & lane_bit[j]);
+    end
+    wire next_reversed=!ROOT_PORT && low_pin!=high_pin && low_num>high_num;
     wire all_pad= &((link_pad & lane_pad & pair_ts1) | ~present);
     wire changed=|changed_number && |(pair_ts1 & ~link_pad);
     wire numbers_ready=changed || (ROOT_PORT ? &(confirmed | ~active) : |pair_ts2);
@@ -692,7 +698,9 @@ module pcie_ltssm #(
             CFG_LANE_ACCEPT: begin
                 if (all_pad) next=DET_QUIET;
                 else if (sent_ts && &(confirmed | ~active)) next=CFG_COMPLETE;
-                else if (sent_ts && settled && |group && group!=active) next=CFG_LANE_WAIT;
+                // The partner can reassign the same pins in the other order.
+                else if (sent_ts && settled && |group && (group!=active || next_reversed!=reversed))
+                    next=CFG_LANE_WAIT;
                 else if (ticks>=125000) next=DET_QUIET;
             end
             CFG_COMPLETE: begin
@@ -1028,7 +1036,7 @@ module pcie_ltssm #(
             end
             if (state!=CFG_LANE_WAIT && next==CFG_LANE_WAIT) begin
                 active<=group;
-                reversed<=!ROOT_PORT && width>1 && descending;
+                reversed<=next_reversed;
             end
             if (state==CFG_COMPLETE && next==CFG_IDLE) begin
                 link_up<=1;

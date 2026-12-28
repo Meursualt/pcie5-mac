@@ -241,6 +241,21 @@ Gen1 ×1 EP 和 Gen5 ×2 RP 在 Polling 阶段分别发出 1064 和 1062 个 TS1
 python sim/peer.py --pipe --gen 5 --lanes 16 --reverse --dynamic --poll-variation --direct short --precode both --power
 ```
 
+### 训练期间更改编号顺序
+
+`--renumber` 用于多通道 EP。主机先给出降序编号，等到 EP 回送两组匹配的 TS1，再在原来的通道上改为升序，等两组新 TS1 后才发送 TS2。配合 `--reverse` 可交换 EP 引脚上看到的两次方向。修正前，Gen1 ×2 用例在改号后还收到了 130 组旧顺序的 TS1，等待新编号超时。
+
+以下六组用例均已完成改号和建链。后续分别检查包序号、连续收发、消息路由、流控停发与重放、休眠唤醒、逐通道裕量测量。最后一组由 Gen1 直接升至 Gen5，双向开启预编码，在第 15 号物理引脚注入控制块校验错误。
+
+```sh
+python sim/peer.py --pipe --gen 1 --lanes 2 --width 16 --renumber --reverse --invert --sequence
+python sim/peer.py --pipe --gen 2 --lanes 8 --width 32 --renumber --reverse --traffic --dlf skip
+python sim/peer.py --pipe --gen 3 --lanes 2 --width 8 --renumber --poll-variation --phase1-only --messages
+python sim/peer.py --pipe --gen 4 --lanes 8 --width 32 --renumber --reserved --credit-window
+python sim/peer.py --pipe --gen 5 --lanes 4 --width 16 --renumber --reverse --dynamic --precode tx --power
+python sim/peer.py --pipe --gen 5 --lanes 16 --width 32 --renumber --invert --reverse --dynamic --direct full --precode both --margin
+```
+
 ### 宽端口只接部分通道
 
 `--port-lanes` 指定控制器实现的物理通道总数，缺省与 `--lanes` 相同。`--lanes` 指定接通的连续通道数，`--first-pin` 指定其中编号最低的引脚，默认从 0 开始。加 `--reverse` 时，独立主机把编号顺序反接到受测 EP。`--invert` 单独模拟差分极性反转。

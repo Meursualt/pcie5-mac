@@ -586,6 +586,27 @@ python sim/peer.py --pipe --gen 5 --lanes 1 --direct full --precode both --poiso
 
 Gen1 ×2、Gen3 ×8、Gen5 ×1 在主机端运行，Gen2 ×2、Gen4 ×4、Gen5 ×1、Gen5 ×16 在设备端运行。共核对 80 个毒化请求，覆盖 8、16 和 32 位接口。
 
+### 确认窗口与重放范围
+
+`--ack-window` 用四笔 32 B 读取保留四份连续的未确认完成包，记为 A、B、C、D。序号按 4096 回绕。独立对端从 PIPE 上收取每个包，保存原序号和完整包内容。依据为 Base 5.0 §3.5、§3.6.2.2、§4.2.1.2 和 §4.2.2.3.2。
+
+1. 无待确认包时重复上一次有效 ACK，夹入 NOP 和未知类型。测试还故意把保留字段写 1，再按实际内容计算 CRC，检查接收端忽略这些位。
+2. 收齐四包后损坏 ACK D 的 CRC，检查一次 Bad DLLP 且无 NAK。随后分别发送越过 D 的 ACK 和早于窗口起点的 NAK，各产生一次 Data Link Protocol Error。
+3. 连发八份 DLLP。前四份是上一次有效 ACK、ACK A、保留类型、重复 ACK A。后四份是 ACK B、ACK A、ACK B、NAK B。中途退回 A 产生第三次协议错误。每个符号时间至多发一个 SDP，×16 用 PAD 或 IDL 填完剩余通道。32 位 PIPE 每拍承载四个符号时间，后四份在同一拍到达。
+4. 逐字节核对仅有 C、D 重传。重复两次 ACK D，再用新 Tag 读回全部 128 B。下一份完成包必须使用 D 之后的新序号。分别写 1 清除可纠正和致命错误状态，并核对应用侧实际只写一次。
+
+```sh
+python sim/peer.py --pipe --gen 1 --lanes 1 --width 8 --root-port --invert --ack-window
+python sim/peer.py --pipe --gen 2 --lanes 16 --width 16 --root-port --invert --ack-window
+python sim/peer.py --pipe --gen 3 --lanes 4 --width 32 --root-port --dynamic --ack-window --dlf skip
+python sim/peer.py --pipe --gen 4 --lanes 8 --width 32 --reverse --invert --dynamic --reject --ack-window --dlf plain
+python sim/peer.py --pipe --gen 5 --lanes 2 --width 8 --invert --reverse --precode rx --direct full --ack-window
+python sim/peer.py --pipe --gen 5 --lanes 16 --width 32 --root-port --direct full --invert --dynamic --precode both --ack-window
+python sim/peer.py --pipe --gen 5 --lanes 16 --width 32 --reverse --direct full --dlf plain --dynamic --precode tx --ack-window
+```
+
+实测 RP 的 Gen1 ×1、Gen2 ×16、Gen3 ×4、Gen5 ×16 和 EP 的 Gen1 ×16、Gen2 ×2、Gen4 ×8、Gen5 ×2、Gen5 ×16。九组一共捕获 9 次 Bad DLLP、27 次链路协议错误、18 份重放完成包和 9 份新读结果。
+
 ### 重复序号与缺包的判定
 
 `--sequence` 依据 Base 5.0 §3.6.3.1 在 PIPE 上发送有正确 LCRC 的错序包、合法作废包和损坏的包。参考端在每个检查点用“期望值减收到值”对 4096 取余。取余结果为 2048 时仍按重复包确认，2049 时按缺包请求重传。两者的 ACK 或 NAK 都要携带上一个已经接收的序号。与[接收序号的形式模型](data-link.md#接收序号的形式验证)相减的方向相反，半圈的归类一致。

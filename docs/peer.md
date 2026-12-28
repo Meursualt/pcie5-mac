@@ -693,7 +693,25 @@ python sim/peer.py --pipe --gen 2 --lanes 16 --reverse --invert --traffic
 
 Gen2 ×16 的 EP 在反接并反相的情况下完成每向 96 笔连续写入与读回，观察到 23 个累计 ACK 和 33 个 UpdateFC-P，最长 ACK 等待为 36 个符号时间，表列上限为 99。
 
-在 EP 上，`--traffic` 还会在初始 Posted 额度用尽时排入 DMA 写，8 拍后同时请求 MSI。参考主机一次只归还一份包头和一份数据额度，交替接收 16 笔 32 位地址 DMA 写与 16 笔 64 位地址 MSI 写。每笔核对请求者、格式、地址、数据和应用侧的握手数。Gen1 ×1 及反接、反相的 Gen5 ×8 设备均已验证。
+在 EP 上，`--traffic` 还会耗尽 Posted 包头与数据额度，排入 DMA 写，8 拍后再提交 MSI。参考主机送入一份 CRC 错误的 ACK，随后每次只归还一个包头。首份包头必须用于 ERR_COR，两路应用的接受计数仍为零。消息没有数据，归还消息的包头时无需再增加数据额度。之后交替收到 16 笔 32 位地址 DMA 写和 16 笔 64 位地址 MSI 写。逐笔核对请求者、格式、地址、数据和应用侧握手数，最后读回可纠正错误状态。
+
+| 加入消息竞争的 EP 用例 | 每通道位宽 | 累计 ACK | UpdateFC-P | 双向连续写期间最长 ACK 等待 / 上限，单位为符号时间 |
+| --- | ---: | ---: | ---: | ---: |
+| Gen1 ×1 | 32 | 79 | 71 | 45 / 237 |
+| Gen2 ×2 | 16 | 60 | 61 | 35 / 179 |
+| Gen3 ×4 | 8 | 60 | 60 | 41 / 169 |
+| Gen4 ×8 | 32 | 43 | 54 | 48 / 163 |
+| Gen5 ×16 | 32 | 21 | 39 | 48 / 144 |
+| Gen5 ×8 | 16 | 70 | 71 | 42 / 163 |
+
+```sh
+python sim/peer.py --pipe --traffic --gen 1 --lanes 1 --width 32 --invert --dlf skip
+python sim/peer.py --pipe --traffic --gen 2 --lanes 2 --width 16 --reverse --poll-variation
+python sim/peer.py --pipe --traffic --gen 3 --lanes 4 --width 8 --dynamic --invert --reverse --dlf plain
+python sim/peer.py --pipe --traffic --gen 4 --lanes 8 --width 32 --reverse --invert --reject --dynamic
+python sim/peer.py --pipe --traffic --gen 5 --lanes 16 --width 32 --direct full --precode both --reverse --dynamic --invert
+python sim/peer.py --pipe --traffic --gen 5 --lanes 8 --width 16 --direct full --precode both --dynamic --reverse --invert
+```
 
 ### 在完成包传输中重发整页读的开头
 

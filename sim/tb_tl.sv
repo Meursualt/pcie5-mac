@@ -5,6 +5,8 @@ module tl_events #(parameter bit ROOT=0)(input logic clk,output logic done);
     bit [1:0] correctable, fatal_error;
     bit [2:0] operation=MWR;
     bit [63:0] address=64'h10000;
+    bit [10:0] words=1;
+    bit [3:0] first_be=15, last_be;
     bit [11:0] csr_addr;
     bit [3:0] csr_be;
     bit [31:0] csr_wdata;
@@ -42,7 +44,7 @@ module tl_events #(parameter bit ROOT=0)(input logic clk,output logic done);
         .correctable,.fatal_error,.tx_valid,.tx_ready,.tx_tlp,.rx_tlp_valid,.rx_ready,
         .rx_tlp,.rx_dwords,.csr_write,.csr_addr,.csr_be,.csr_wdata,.csr_rdata,
         .req_valid,.req_op(operation),.req_addr(address),.req_target(16'h0100),
-        .req_cookie(16'd0),.req_len(11'd1),.req_first_be(4'hf),.req_last_be(4'h0),
+        .req_cookie(16'd0),.req_len(words),.req_first_be(first_be),.req_last_be(last_be),
         .req_data(1024'hfeedface),.req_ready,.req_error,.rsp_ready(1'b1),.mem_p_ready(1'b1),.mem_np_ready(1'b1),
         .rsp_valid,.rsp_data,.rsp_status,.rsp_poisoned,.errors,
         .root_msi_write,.root_msi_address,.root_msi_data,
@@ -198,6 +200,74 @@ module tl_events #(parameter bit ROOT=0)(input logic clk,output logic done);
         end
         req_valid=0; irq_valid=0; tx_ready=7;
         if (interrupts!=12 || written!=12) $fatal(1,"unfair Posted service");
+    endtask
+    task automatic message_priority;
+        config_access(12'h068,1,32'h000f0001);
+        tx_ready[0]=0; irq_valid=1;
+        @(negedge clk); req_valid=1; correctable=1;
+        @(negedge clk); correctable=0;
+        // The stalled MSI owns the next ordinary Posted slot. A control
+        // Message may go first without acknowledging either application.
+        for (int i=0;i<3;i++) begin
+            tx_ready[0]=i==2; #1;
+            if (tx_valid!==1 || {irq_ready,req_ready}!==0 ||
+                tx_tlp[127:0]!==message_header(bdf,0,8'h30)) $fatal(1,"Message priority");
+            @(negedge clk);
+        end
+        if ({irq_ready,req_ready}!==2'b10 || address_of(tx_tlp[127:0])!==64'hfee01000)
+            $fatal(1,"lost stalled MSI");
+        @(negedge clk); irq_valid=0; #1;
+        if (!req_ready || address_of(tx_tlp[127:0])!==address) $fatal(1,"lost waiting DMA");
+        @(negedge clk); req_valid=0;
+        config_access(12'h068,1,32'h000f0000);
+    endtask
+    task automatic posted_masks;
+        bit legal;
+        int written;
+        // Each transfer ends with an accepted MSI, so the next valid
+        // DMA wins the first opportunity. Invalid DMA must not take it.
+        @(negedge clk);
+        irq_valid=1;
+        for (int kind=0;kind<9;kind++) begin
+            address=64'h10000;
+            case (kind)
+                0: words=1;
+                1: words=2;
+                2: begin words=2; address+=4; end
+                3: words=3;
+                4: words=32;
+                5: words=33;
+                6: begin words=2; address+=4092; end
+                7: begin words=1; address++; end
+                8: words=0;
+            endcase
+            for (int be=0;be<256;be++) begin
+                {last_be,first_be}=8'(be);
+                case (kind)
+                    0: legal=last_be==0;
+                    1: legal=first_be!=0 && last_be!=0;
+                    2,3,4: legal=(first_be==8 || first_be==12 || first_be==14 || first_be==15) &&
+                                 (last_be==1 || last_be==3 || last_be==7 || last_be==15);
+                    default: legal=0;
+                endcase
+                req_valid=1; #1;
+                if (!req_ready || req_error!==!legal || irq_ready!==!legal || tx_valid!==1)
+                    $fatal(1,"Posted arbitration case=%0d BE=%h",kind,8'(be));
+                if (legal) begin
+                    if (address_of(tx_tlp[127:0])!==address || tx_tlp[63:56]!==8'(be) ||
+                        tx_tlp[31:24]!==words[7:0] || tx_tlp[127:96]!==32'hfeedface)
+                        $fatal(1,"DMA header case=%0d BE=%h",kind,8'(be));
+                    written++;
+                    @(negedge clk); req_valid=0; #1;
+                end
+                if (!irq_ready || tx_valid!==1 || address_of(tx_tlp[127:0])!==64'hfee01000 ||
+                    tx_tlp[63:56]!==8'h0f || tx_tlp[127:96]!==32'h1234) $fatal(1,"MSI displaced");
+                @(negedge clk);
+            end
+        end
+        req_valid=0; irq_valid=0; words=1; first_be=15; last_be=0;
+        if (written!=289) $fatal(1,"legal DMA count %0d",written);
+        $display("PASS 2304 Posted offers with MSI: 289 legal and 2015 rejected DMA writes");
     endtask
     task automatic rp_errors;
         logic [127:0] sent;
@@ -383,6 +453,8 @@ module tl_events #(parameter bit ROOT=0)(input logic clk,output logic done);
             config_access(12'h05c,1,32'h1234);
             config_access(12'h050,1,32'h10000);
             dma_and_msi();
+            message_priority();
+            posted_masks();
             irq_valid=1; #1;
             if (!irq_ready || !tx_valid[0] || tx_tlp[127:96]!=32'h1234 ||
                 address_of(tx_tlp[127:0])!=64'hfee01000) $fatal(1,"MSI format");
@@ -412,5 +484,5 @@ module tb_tl;
         $display("PASS TL events: PCI parity on discarded Completions, advisory errors, simultaneous faults, poison, MSI, INTx, PME, SERR, ISA and TurnOff");
         $finish;
     end
-    initial #3000 $fatal(1,"TL event timeout");
+    initial #32000 $fatal(1,"TL event timeout");
 endmodule

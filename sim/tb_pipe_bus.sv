@@ -76,6 +76,18 @@ module tb_pipe_bus;
         cycle(0,0); elastic_reset=0;
         cycle(0,0); cycle(0,8'h20); cycle(0,8); cycle(0,3);
         cycle(8'h50,0);
+        // Coincident reset and alignment change share a single commit.
+        align_blocks=0; elastic_reset=1;
+        cycle(0,0); elastic_reset=0;
+        cycle(0,8'h20); cycle(0,8); cycle(0,2);
+        // Delay the acknowledgement and request a new reset while busy.
+        elastic_reset=1;
+        cycle(0,0); elastic_reset=0;
+        repeat (4) cycle(0,0);
+        cycle(8'h50,0);
+        cycle(0,0); cycle(0,8'h20); cycle(0,8); cycle(0,2);
+        cycle(8'h50,0);
+        repeat (4) cycle(0,0);
         margin_control=12'h051;
         cycle(0,0); cycle(0,8'h10); cycle(0,1); cycle(0,5);
         cycle(0,8'h20); cycle(0,0); cycle(0,1); cycle(8'h50,0);

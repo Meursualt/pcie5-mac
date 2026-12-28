@@ -93,6 +93,9 @@ module tb_controller #(
     int full_writes[2];
     int first_cycle[2], last_cycle[2], delivered[2];
     int interruptions;
+    bit [1:0] inject_buffer;
+    bit [2:0] buffer_code;
+    int buffer_events[2], buffer_resets[2];
     int root_vectors;
     bit [1:0] saw_control, doorbell;
     int eq_entries[2];
@@ -138,6 +141,19 @@ module tb_controller #(
         logic clock_switched;
         always @(posedge clk) clock_switched<=clock_request;
         wire [PINS*3-1:0] rx_status;
+        localparam int EB_PIN=p==1 && REVERSE ? L-1-BAD_LANE : BAD_LANE;
+        bit [2:0] resetting;
+        wire inject=inject_buffer[p] && rx_valid[S+EB_PIN] && rx_data_valid[S+EB_PIN];
+        wire eb_event=inject || resetting!=0;
+        wire [L-1:0] feedback=resetting!=0 ? L'(1)<<EB_PIN : 0;
+        wire [L-1:0] valid_data=rx_data_valid[S+:L] | feedback;
+        wire [3*L-1:0] port_status;
+        for (genvar j=0;j<L;j++) begin
+            // Poison unused slots and inactive lanes while testing L0.
+            wire ignored=MANAGE==16 && l0[p] && (!LOCAL_PRESENT[j] || !valid_data[j]);
+            assign port_status[3*j+:3]=j==EB_PIN && eb_event ? buffer_code :
+                                       ignored ? 3'b101 : rx_status[3*(S+j)+:3];
+        end
         wire [D-1:0] rx_data;
         wire [L*W-1:0] corrected;
         wire [B-1:0] rx_k;
@@ -290,6 +306,21 @@ module tb_controller #(
             pipe_sideband #(.REJECT_EVALS(FAILS)) bus(
                 .clk,.rst_n,.link_up(link[p]),.gen(gen[p]),.m2p(m2p[j*8+:8]),
                 .p2m(p2m[j*8+:8]),.polarity);
+            if (MANAGE==16) begin : buffer_test
+                wire request=bus.phase==2 && bus.commit && bus.addr==8 && m2p[8*j+1];
+                if (j==EB_PIN) begin
+                    // Report the same 1xx status for five clocks during
+                    // the PHY reset. It must not initiate another reset.
+                    always @(posedge clk) begin
+                        if (request) begin
+                            if (stage!=38+p || buffer_code==4 || buffer_resets[p]>=buffer_events[p])
+                                $fatal(1,"unexpected elastic reset p%0d",p);
+                            buffer_resets[p]<=buffer_resets[p]+1;
+                            resetting<=5;
+                        end else if (resetting!=0) resetting<=resetting-1'b1;
+                    end
+                end else always @(posedge clk) if (request) $fatal(1,"elastic reset on lane %0d",j);
+            end
             if (MANAGE==11 && LOCAL_PRESENT[j]) begin : requalification
                 // The first Gen5 visit precedes both intermediate rates.
                 // Require a fresh PHY evaluation on every subsequent visit.
@@ -363,12 +394,12 @@ module tb_controller #(
             .ROOT_PORT(p==0),.ROOT_ID(HOST_ENUM ? 16'h0008 : 0),.TAGS(POSTED_BYPASS ? 16 : 8),
             .CPL_DEPTH(p==0 ? RP_CPL : 64),.REQUEST_PRECODE(p==0 ? RP_PRECODE : EP_PRECODE)) dut(
             .clk,.rst_n,.enable(1'b1),.wake(restore_link && p==REMOTE_WAKE),
-            .phy_status(phy_status[S+:L]),.rx_valid(rx_valid[S+:L]),.rx_data_valid(rx_data_valid[S+:L]),
+            .phy_status(phy_status[S+:L]),.rx_valid(rx_valid[S+:L] | feedback),.rx_data_valid(valid_data),
             .rx_start_block(rx_start[S+:L]),.rx_elec_idle(rx_idle[S+:L] & ~activity),.rx_termination(term),
             .pclk_rate,.pclk_change_ok(pclk_change_ok[S+:L]),.pclk_change_ack(clock_ack),
             .clock_request,.clock_switched,.pclk_stop_ok(stop_ok[p]),.pclk_wake_req(wake_req[p]),
             .rx_header(rx_header[2*S+:2*L]),.rx_data(corrected),.rx_k(rx_k[S*K+:L*K]),
-            .rx_status(rx_status[3*S+:3*L]),.tx_data(data),.tx_k(keys),
+            .rx_status(port_status),.tx_data(data),.tx_k(keys),
             .tx_header(header),.tx_detect_rx(det),.tx_elec_idle(idle),
             .tx_data_valid(send),.tx_start_block(start),.power_down(power[p]),.rate(rate[p]),
             .m2p,.p2m,.state(state[p]),.gen(gen[p]),.link_width(width[p]),.link_up(link[p]),
@@ -540,7 +571,12 @@ module tb_controller #(
                 if (p==1 && dut.dl.duplicate) duplicates++;
             end
             if (stage==19 && (!dl[p] || !link[p])) $fatal(1,"lost DL during width recovery p%0d",p);
-            if (stage==14 && p==1 && dut.bad_tlp && errors[p]==1) bad_packets++;
+            if (eb_event && (inject || |errors[p])) begin
+                if (errors[p]!==1 || !dut.rx_error || dut.bad_tlp || dut.bad_dllp ||
+                    dut.replay_timeout || dut.replay_rollover || dut.framing_error)
+                    $fatal(1,"incorrect PIPE receiver error p%0d",p);
+                if (inject) buffer_events[p]<=buffer_events[p]+1;
+            end else if (stage==14 && p==1 && dut.bad_tlp && errors[p]==1) bad_packets++;
             else if (stage==15 && p==0 && dut.bad_dllp && errors[p]==1) bad_controls++;
             else if (stage==15 && p==0 && (dut.replay_timeout || dut.replay_rollover) && errors[p]==1) begin
                 if (dut.replay_timeout) timeouts++;
@@ -1137,7 +1173,27 @@ module tb_controller #(
             issue(1,MRD,64'h42001000,32,0); receive_data(1,32,1,pattern[1023:0]);
             $display("PASS unidirectional lane loss: DL retained, Gen%0d x%0d, data preserved",gen[0],width[0]);
         end
-        if (MANAGE==13) begin
+        if (MANAGE==16) begin
+            wait(!port[0].dut.outstanding && !port[1].dut.outstanding);
+            for (int k=0;k<3;k++) for (int p=0;p<2;p++) begin
+                repeat(32) @(negedge clk);
+                stage=38+p;
+                buffer_code=k==0 ? 5 : k==1 ? 6 : 4;
+                inject_buffer[p]=1;
+                wait(buffer_events[p]==k+1); @(negedge clk);
+                inject_buffer[p]=0;
+                wait(!l0[p]); wait(&l0);
+                repeat(16) @(negedge clk);
+                if (!(&dl) || gen[p]!=COMMON || width[p]!=CONNECTED ||
+                    buffer_resets[p]!=(k==0 ? 1 : 2)) $fatal(1,"p%0d RxStatus %0d",p,buffer_code);
+            end
+            stage=4;
+            issue(0,MWR,BASE+512,32,pattern);
+            issue(0,MRD,BASE+512,32,0); receive_data(0,32,1,pattern);
+            issue(1,MWR,64'h42001200,32,~pattern);
+            issue(1,MRD,64'h42001200,32,0); receive_data(1,32,1,~pattern);
+            $display("PASS PIPE buffer resets: overflow, underflow, decode-only, Recovery and bidirectional data");
+        end else if (MANAGE==13) begin
             // Both ports have acknowledged all writes. Only the RP keeps
             // its accepted upstream traffic across Link Disable.
             stage=35;

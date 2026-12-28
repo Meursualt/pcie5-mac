@@ -178,7 +178,8 @@ module pcie_pipe_bus #(
     always @* begin
         dest=0; data=0; length=1;
         if (prev_align!=align_blocks || reset_pending) begin
-            dest=12'h008; data[1:0]={reset_pending,align_blocks};
+            // Merge a new pulse with a simultaneous alignment write.
+            dest=12'h008; data[1:0]={reset_pending || elastic_reset,align_blocks};
         end else if (prev_polarity!=polarity) begin
             dest=12'h003; data[1]=polarity;
         end else if (query && posted==NONE) begin

@@ -521,6 +521,22 @@ python sim/peer.py --pipe --gen 5 --lanes 8 --invert --reverse --direct full --r
 python sim/peer.py --pipe --gen 5 --lanes 16 --root-port --dynamic --reads --precode both --direct full
 ```
 
+### 毒化写入与错误报告
+
+`--poison` 在源端置位 TLP 的 EP 标志，再计算链路校验。参考 Base 5.0 §2.7.2.2、§6.2、§7.5.3.5 及 PCI-SIG [5.0 协议测试介绍中的毒化配置写示例](https://pcisig.com/sites/default/files/files/PCI-SIG%20PCIe%205.0%20Compliance%20Webinar_1.25.23_FINAL.pdf#page=18)。本项目独立构造请求，按已实现的基础错误报告能力检查行为。
+
+```sh
+python sim/peer.py --pipe --gen 5 --lanes 1 --direct full --precode both --poison
+python sim/peer.py --pipe --gen 5 --lanes 1 --direct full --precode both --poison --root-port
+```
+
+- 先向目标地址正常写入 4 B，随后发送指向相同地址的毒化写入。每次检查应用侧写计数，最后从链路读回初始数据。毒化的配置写另外核对 Cache Line Size 保持原值。I/O 写期间暂停应用侧请求接收，检查请求留在控制器内处理。
+- 每个请求核对一次本地非致命错误、设备和 PCI 状态的置位与写 1 清除。带毒化标志的非发布请求收到 UR 完成包。校验正确的毒化包仍被链路层确认，整个过程检查没有 NAK 或坏包事件。
+- EP 交叉选择内存写或配置写、命令寄存器 SERR# Enable、设备控制寄存器 Non-Fatal Error Reporting Enable，共 8 种。当两个开关中任一个置位时，逐字节核对发往 RC 的 ERR_NONFATAL。完成包与错误消息可以按任意次序返回。
+- RP 交叉选择内存写或 I/O 写、上述两个开关和 Root Control 中的非致命系统错误使能，共 16 种。分别检查 Secondary Status 的奇偶错误、主状态的 Signaled System Error 和主机 `system_error` 输出。
+
+Gen1 ×2、Gen3 ×8、Gen5 ×1 在主机端运行，Gen2 ×2、Gen4 ×4、Gen5 ×1、Gen5 ×16 在设备端运行。共核对 80 个毒化请求，覆盖 8、16 和 32 位接口。
+
 ### 序号和流控额度同时回绕
 
 `--wrap` 在两个方向同时写入，参考端和控制器的最大载荷均为 128 B。参考端按 Base 5.0 §2.6 表 2-44 给出八份 Posted 包头额度和八份数据额度。控制器接收方向初始提供八个包头和 64 份数据额度。用每笔 1 DW 的写入，让 8 位头部额度、12 位数据额度、12 位包序号分别越过零。初始通告的零表示无限额度，后续 UpdateFC 的零按回绕计数处理。参考端只向前累计，检查每次归还都在已实际接收的包数以内。

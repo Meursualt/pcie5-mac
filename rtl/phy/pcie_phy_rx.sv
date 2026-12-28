@@ -34,12 +34,18 @@ module pcie_phy_rx #(
     import pcie_pkg::*;
     localparam int B=PIPE_WIDTH/8;
     wire [LANES*PIPE_WIDTH-1:0] data;
-    wire [LANES*B-1:0] keep, aligned;
+    wire [LANES*B-1:0] keep, aligned, aligned_k;
     wire [LANES-1:0] bad, ordered, data_stream;
     wire deskew_error;
     wire legacy=gen<3;
     wire recovery=state==RC_EXIT || (state>=RC_LOCK && state<=EQ3);
-    wire lane_fault=|(bad & active);
+    // Retire the illegal Ordered Set in stream order. Clearing deskew on
+    // its first physical symbol would also discard the preceding EDS beat.
+    logic bad_order;
+    always_ff @(posedge clk)
+        bad_order<=rst_n && !legacy && os_boundary && |stream_k;
+    // The framer already reports a marker received without EDS.
+    wire lane_fault=|(bad & active) || (bad_order && !framing_error);
     wire discard=!legacy && (lane_fault || framing_error);
     for (genvar i=0;i<LANES;i++) begin : lane
         wire idle=(gen==1 && rx_elec_idle[i]) || !rx_valid[i];
@@ -96,14 +102,22 @@ module pcie_phy_rx #(
             .decoded(data[i*PIPE_WIDTH+:PIPE_WIDTH]),.data_k(keys),.keep(keep[B*i+:B]),
             .status(pattern_status[8*i+:8]));
         wire [7:0] id=rx_data[i*PIPE_WIDTH+:8];
-        wire invalid_order=ordered[i] && id!=skp_id(gen) && id!=EIEOS && id!=EIOS;
+        wire invalid_order=capture_data && ordered[i] && id!=skp_id(gen) && id!=EIEOS && id!=EIOS;
+        // Gen3+ has no K codes. Carry the fault on the queued marker.
+        assign aligned_k[B*i+:B]=legacy ? keys : B'(invalid_order);
+        // A leading lane may finish decoding this same set as OS_BAD
+        // before the other lanes reach its marker, or after it retires.
+        logic rejected;
+        always_ff @(posedge clk)
+            if (!rst_n || idle || !capture_data || legacy) rejected<=0;
+            else if (invalid_order || raw_valid) rejected<=invalid_order;
         wire config_decode=legacy && state>=CFG_WIDTH_START && state<=CFG_IDLE && decode_error;
         // Initial lock may expose an incomplete training set. Check
         // framing while processing a stream or after arrival in L0.
         wire checking=capture_data && (data_stream[i] || state==L0);
-        assign bad[i]=config_decode || (checking && (decode_error || invalid_order ||
-                       (os_valid[i] && (kind==OS_BAD || tail==OS_BAD))));
-        assign lane_error[i]=active[i] && (bad[i] ||
+        assign bad[i]=config_decode || (checking && (decode_error ||
+                       (os_valid[i] && !rejected && (kind==OS_BAD || tail==OS_BAD))));
+        assign lane_error[i]=active[i] && (bad[i] || invalid_order ||
             (os_valid[i] && os_kind[4*i+:4]==OS_CTL && !margin_valid[i]));
         // Match PIPE errors to the parser's registered event. A fault
         // on the next word must not hide a preceding good TS. A trailing
@@ -151,7 +165,7 @@ module pcie_phy_rx #(
 
     pcie_deskew #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH)) deskew(
         .clk,.rst_n,.clear(!capture_data || discard),.active, .start_block(rx_start_block & {LANES{!legacy}}),
-        .link_width,.lane_base,.reversed,.data_in(data),.data_k(legacy ? rx_k : {LANES*B{1'b0}}),
+        .link_width,.lane_base,.reversed,.data_in(data),.data_k(aligned_k),
         .keep(aligned),.ordered,.os_boundary,.idle_symbols,
         .valid(stream_valid),.block_start,.error(deskew_error),
         .data_out(stream_data),.k_out(stream_k));

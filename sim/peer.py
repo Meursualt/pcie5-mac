@@ -100,7 +100,7 @@ class Link:
         if int(result, 16):
             self.results.append(int(result, 16))
         self.bad += (self.flags >> 3) & 1
-        fault = (self.flags >> 27) & 255
+        fault = ((self.flags >> 27) & 255) | ((self.flags >> 40) & 1) << 8
         if fault:
             assert fault == self.expected_fault, (fault, self.expected_fault)
             self.expected_fault = 0
@@ -2199,7 +2199,7 @@ class PipeLink(Link):
                     break
             else:
                 raise TimeoutError("no transmitter after L1 wake")
-        elif self.speed >= 3:
+        elif self.speed >= 3 and self.tx_stream:
             self.end_stream()
             self.tx_stream = False
         assert (self.flags >> 17) & 15 == 0
@@ -2755,6 +2755,45 @@ class BlockLink(PipeLink):
         assert self.sent % 4 == 0
         for i in range(0, 16, 4):
             self.transmit([int.from_bytes(data[i:i+4], "little") for data in blocks], 1)
+
+    def eds_order(self):
+        address = self.memory_window()+0x500
+        self.power_check = True
+        write = Tlp()
+        write.requester_id, write.fmt_type = ROOT, T.MEM_WRITE_64
+        data = bytearray()
+        for start, end in ((0, 16), (16, 28)):
+            write.set_addr_be_data(address+start, bytes(range(start, end)))
+            self.charge(write)
+            data.extend(frame(write.pack(), self.seq, False))
+            self.seq = (self.seq+1) % 4096
+        data.extend(self.EDS.to_bytes(4, "little"))
+        # Align EDS to the final DW. Pick a boundary without a PIPE pause
+        # so the illegal FTS reaches the DUT before the last beat retires.
+        pad = -(self.sent*self.size+len(data)) % (4*self.size)
+        if not (self.sent+(pad+len(data))//self.size) % (16*self.symbols):
+            pad += 4*self.size
+        data = bytes(pad)+data
+        for i in range(0, len(data), self.size):
+            self.data_word(data[i:i+self.size])
+        self.tx_stream = False
+        self.expected_fault = 256
+        self.block([bytes.fromhex("55474ec7ccc6c9256eec887f808d8b8e")]*self.lanes)
+        assert not self.expected_fault and not self.flags & (1 << 26)
+        self.resume(sleeping=False)
+        assert self.writes == 2, self.writes
+        assert self.flags & (1 << 26) and not any(d.type == D.NAK for d in self.dllps)
+        write.set_addr_be_data(address+28, bytes(range(28, 32)))
+        self.request(write)
+        read = Tlp()
+        read.requester_id, read.fmt_type = ROOT, T.MEM_READ_64
+        read.set_addr_be(address, 32)
+        self.request(read)
+        cpl = self.receive()
+        assert cpl.status == CplStatus.SC and cpl.data == bytes(range(32))
+        assert self.writes == 3 and not self.bad
+        self.until(lambda: self.limits == self.expected)
+        print("PIPE EDS + FTS: two writes delivered once, Recovery to L0, new write and 32 B readback")
 
     def end_stream(self):
         while self.sent % 4 != 3:
@@ -3333,6 +3372,7 @@ if __name__ == "__main__":
     parser.add_argument("--reject", action="store_true", help="Reject the P7 request on logical lane zero")
     parser.add_argument("--reserved", action="store_true",
                         help="Send a reserved initial preset and a rejected adjustment to the Endpoint")
+    modes.add_argument("--eds-order", action="store_true", help="Illegal Ordered Set after two writes and EDS")
     args = parser.parse_args()
     if not args.pipe and (args.traffic or args.credit_window or args.wrap or args.page or args.timing or args.power or args.queued_wake or
                           args.reads or args.poison or args.errors or args.messages or args.sequence or args.ack_window or args.elastic or args.digest):
@@ -3368,6 +3408,8 @@ if __name__ == "__main__":
     if args.first_pin < 0 or args.first_pin+lanes > pins or (pins != lanes and not args.pipe):
         parser.error("The connected group must fit inside the specified PIPE port")
     gen, root, pipe = args.gen or (1 if args.pipe else 5), int(args.root_port), int(args.pipe)
+    if args.eds_order and (not pipe or root or gen < 3):
+        parser.error("--eds-order requires a Gen3 or higher PIPE Endpoint")
     if args.idle_guard and (not pipe or (gen < 3 and lanes == 1)):
         parser.error("--idle-guard needs a multi-lane Gen1/2 link or Gen3+ with --pipe")
     if args.idle_timeout and (not pipe or gen != 3 or args.delay_idle):
@@ -3469,6 +3511,8 @@ if __name__ == "__main__":
                 link.poisoned_writes()
             elif args.enumerate:
                 asyncio.run(PipeHost(link).run())
+            elif args.eds_order:
+                link.eds_order()
             elif args.timing == "silence":
                 link.silence()
             elif args.timing == "overlap":
@@ -3524,6 +3568,7 @@ if __name__ == "__main__":
                 proc.kill()
     summary = ("poison handling and error reporting" if args.poison else
                "host enumeration, BAR0 and MSI" if args.enumerate else
+               "illegal Ordered Set after EDS and same-speed Recovery" if args.eds_order else
                "DLLP inactivity and same-speed Recovery" if args.timing == "silence" else
                "4 KiB Completion overlap and replay" if args.timing == "overlap" else
                "configuration and per-lane margining" if args.margin else

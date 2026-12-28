@@ -466,6 +466,28 @@ EP 记录在均衡阶段 2 接受的预设，再与 Recovery.RcvrLock 收到的 
 
 Gen3 数据奇偶错误以及裕量校验错误记录在 Lane Error Status。Gen4 和 Gen5 在每个 Control SKP 分别比较本地与前两级 Retimer 的奇偶位，结果记录在 170h、174h 和 178h。状态按物理通道编号，软件写 1 清除。热复位保留，基本复位清零。`tb_lane_status` 在反接 ×4 链路上分别注入四类错误，逐一核对 8、16、32 位接口上的结果。
 
+### EDS 后的非法有序集
+
+按 Base 5.0 §4.2.2.3.3–4（第 265–267 页），EDS 后只允许 SKP、EIOS 或 EIEOS。接收端先交付出错位置之前已经收齐的包，随后报告接收错误并停止处理当前数据流。正常作废的包按 §3.6.3.1（第 239 页）丢弃。
+
+在 Gen3 至 Gen5，接收器用有序集标记的空闲 K 位携带类型错误。各通道先按原始物理位置记录出错通道。等各通道的标记对齐，接收器再清空后续数据。这样即使下一块已到达，队列中的前一个数据块仍可完整交付。
+
+若标记已携带类型错误，收齐 16 字节后产生的同一组解码错误由该标记统一上报。若前一块缺少 EDS，由接收定界器报告一次帧错误。这样在通道 0 领先五拍时，较早完成的解码也会等到前一块交付。同一标记同时违反两条规则时仅上报一次。
+
+运行 `./sim/run.ps1 eds_order`。[接收通路测试](../sim/tb_eds_order.sv)在 Gen5、32 位 PIPE 的 ×16 实例上分别选择 ×16、×8、×4、×2 和 ×1。×16 时最后一拍结束两份正常 TLP、一份由 EDB 作废的 TLP 和一份 ACK DLLP，末尾放 EDS 或故意改为空闲。原实现在 EDS 后紧跟 FTS 时丢失两份正常 TLP 和 ACK，并误发一次 NAK。
+
+42 组输入均交付两份正常 TLP 和一份 ACK，NAK 为零。5 组合法 EIEOS 无报错，37 组违规输入各报告一次错误。用例包括紧跟 FTS、首字节损坏且整组无法解码、遗漏 EDS、单独在首条或末条通道注错、停拍及两拍或五拍偏斜。测试同时核对 EDS 次数和物理通道位置。
+
+下列五种附加配置各覆盖上述 42 组输入，共 210 组，逐拍检查高代际有效数据的 K 位为零。各场景在复位后固定协商宽度。数据流恢复到 L0 的检查另见[独立 PIPE 对端](peer.md#eds-后非法有序集与完整恢复)。
+
+```powershell
+./sim/run.ps1 eds_order -Parameters @{W=8; G=3; REVERSE=1}
+./sim/run.ps1 eds_order -Parameters @{W=16; G=4; REVERSE=0}
+./sim/run.ps1 eds_order -Parameters @{W=8; G=5; PRECODE=1}
+./sim/run.ps1 eds_order -Parameters @{W=16; G=5; PRECODE=1; REVERSE=1}
+./sim/run.ps1 eds_order -Parameters @{W=32; G=5; PRECODE=1; REVERSE=1}
+```
+
 ### 截断 SKP 后的奇偶检查
 
 按 Base 5.0 §4.2.7.2，接收的 SKP 由 1 至 5 组 SKP 符号和 4 字节尾部组成，每组 4 个符号。8 位 PIPE 收到 SKP_END 或 SKP_END_CTL 后，下一拍才带有奇偶位，还要等两个字节才收齐尾部。16 位 PIPE 的标志和奇偶位在同一拍，完整尾部占两拍。32 位 PIPE 用一拍收完尾部。

@@ -22,7 +22,7 @@ module tb_peer #(
     wire [31:0] csr_rdata;
     wire [PIPE_WIDTH*PINS-1:0] tx_data;
     wire [B*PINS-1:0] tx_k;
-    wire repeat_detect, config_fault;
+    wire repeat_detect, config_fault, rx_fault;
     wire [2:0] mps, tx_valid, tx_ready, rx_tlp_valid, rx_ready;
     wire [3*T-1:0] tx_tlp, rx_tlp;
     wire [32:0] tx_dwords, rx_dwords;
@@ -252,7 +252,9 @@ module tb_peer #(
         assign replay_timeout=dut.replay_timeout;
         assign recovery_req=dut.recovery_req;
         assign fc_timeout=dut.dl.fc_timeout;
+        assign rx_fault=dut.rx_error && !config_fault;
     end else begin : stream
+        assign rx_fault=0;
         assign repeat_detect=0;
         assign config_fault=0;
         assign output_lanes={tx_k,tx_data};
@@ -303,7 +305,7 @@ module tb_peer #(
     always @(posedge clk) if (rst_n) begin
         offset<=offset+4;
         // The host matches every fatal or non-fatal event to an injected packet.
-        if (recovery_req!==fc_timeout || req_error || errors[0]!==(bad_tlp || bad_dllp || replay_timeout || config_fault))
+        if (recovery_req!==fc_timeout || req_error || errors[0]!==(bad_tlp || bad_dllp || replay_timeout || config_fault || rx_fault))
             $fatal(1,"unexpected error %b",errors);
         if (mem_rsp_ready) mem_rsp_valid<=0;
         if (mem_p_valid) begin
@@ -340,7 +342,7 @@ module tb_peer #(
             end
             #1;
             $display("%h %h %0d %0h %h",output_lanes,
-                {root_irq,intx,errors[3],fc_error,protocol_error,bad_dllp,fc_timeout,errors[2],system_error,errors[1],in_l0,pclk_wake_req,parity_mismatch,mem_np_valid,turn_off_ack,pclk_stop_ok,power_down,replay_timeout,tx_start_block,tx_header,
+                {rx_fault,root_irq,intx,errors[3],fc_error,protocol_error,bad_dllp,fc_timeout,errors[2],system_error,errors[1],in_l0,pclk_wake_req,parity_mismatch,mem_np_valid,turn_off_ack,pclk_stop_ok,power_down,replay_timeout,tx_start_block,tx_header,
                  switch_now,rate[2:0],polarity,tx_idle,tx_step,detect,link_up,bad_tlp,
                  req_ready,irq_ready,dl_active},writes,result,csr_rdata);
             $fflush();

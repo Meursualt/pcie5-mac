@@ -1054,6 +1054,26 @@ python sim/peer.py --pipe --gen 5 --root-port --direct --margin --precode tx
 python sim/peer.py --pipe --gen 5 --lanes 16 --root-port --direct --margin --dynamic --precode both --invert
 ```
 
+### EDS 后非法有序集与完整恢复
+
+按 Base 5.0 §4.2.2.3.3–4（第 265–267 页）和 §4.2.6.4，独立对端向完整 EP 连续发送两笔内存写，依次写入 16 B 和 12 B。第二笔写入的 LCRC 之后紧接 EDS，恰好占据数据块最后一个 DW。对端选择没有 PIPE 停拍的边界，随即在所有通道发送此处禁止的 FTS。
+
+```powershell
+python sim/peer.py --pipe --gen 3 --lanes 1 --width 8 --all-rates --invert --eds-order
+python sim/peer.py --pipe --gen 5 --lanes 2 --width 16 --direct no-eq --eds-order
+```
+
+Gen5 ×2、16 位 PIPE、双向预编码下，接收端保留前一块的两笔写。端点报告一次接收错误并离开 L0，全程保持 LinkUp 和 DL_Active，未发出 NAK。对端完成同速恢复，回到 L0 后两类 UpdateFC 在最初 4 个符号时间内开始发送。随后在后续地址写入 4 B，再读回连续的 32 B。逐字节结果为 00h 至 1Fh，应用总共收到三笔写入。
+
+Gen3 ×1、8 位 PIPE 在反相的接收线上也完成了上述收发和同速恢复。Posted 与 Non-Posted 的 UpdateFC 分别在第 9 和第 1 个符号时间开始发送。
+
+反接 Gen5 ×16、32 位 PIPE 下分别验证两种预编码设置。第一种直接升到 Gen5 并开启双向预编码。第二种由对端通告 No Equalization Needed，本端仍执行 Gen5 均衡，重新编号后只在 EP 接收方向开启预编码。两次均保留两笔原始写入，恢复后收到第三笔写入，32 字节读回一致，Posted 和 Non-Posted 的 UpdateFC 分别在第 0、4 个符号时间开始发送。
+
+```powershell
+python sim/peer.py --pipe --lanes 16 --gen 5 --width 32 --all-rates --eds-order --reverse --precode both --invert --direct full
+python sim/peer.py --pipe --lanes 16 --gen 5 --width 32 --all-rates --eds-order --reverse --precode rx --direct no-eq --renumber
+```
+
 ### 静默与同速恢复
 
 `--timing silence` 先写入 128 B，等额度返回，再发送最后一份 UpdateFC-P。此后对端维持正常的 Idle 数据、同步头补偿与 SKP，故意停止所有 DLLP。参考端从最后一个控制包的尾符号计时。控制器发起 Recovery 后，双方按原速率重训，核对 LinkUp、DL_Active、两类额度更新、原地址数据、写入次数、序号和最终余额。

@@ -537,6 +537,24 @@ python sim/peer.py --pipe --gen 5 --lanes 8 --invert --reverse --direct full --r
 python sim/peer.py --pipe --gen 5 --lanes 16 --root-port --dynamic --reads --precode both --direct full
 ```
 
+### 本地上报和下游错误转发
+
+`--errors` 按 Base 5.0 §6.2.6、图 6-3 和 §6.2.8.1 分开检查端口自己检出的错误和主机从下游收到的错误消息。测试关闭某一类别时开启另外两类，检查门控是否串扰。每轮先清除并读回相关状态，再注入一次事件。
+
+- 在内存写的 LCRC 中翻转一位。检查单次 NAK、序号保持、坏包计数和重传后只写一次。可纠正错误只受对应类别开关控制。
+- 另一笔写设置 TD 但缺少摘要，外层 LCRC 正确。链路层应确认，事务层应阻止写入并记录致命错误。SERR 使能也能打开这一类报告。
+- 设备端按实际发出的 TLP 核对 ERR_COR 或 ERR_FATAL 的消息码、请求方、路由和完整包头。主机端按系统错误引脚核对 Root Control 对应位。
+- 对主机端另从下游送入 ERR_COR、ERR_NONFATAL 和 ERR_FATAL，分别组合桥转发、主端口 SERR、错误类别报告和系统错误开关。检查 Primary Status、Secondary Status、Device Status 及系统错误脉冲。收到的消息保持本地 Device Status 原值。
+
+```sh
+python sim/peer.py --pipe --errors --gen 1 --lanes 1
+python sim/peer.py --pipe --errors --gen 4 --lanes 8 --root-port --dynamic --invert --dlf plain
+python sim/peer.py --pipe --errors --gen 5 --lanes 4 --width 8 --root-port --precode rx --direct full --dynamic --dlf skip
+python sim/peer.py --pipe --errors --gen 5 --lanes 16 --reverse --invert --direct full --precode both --dynamic
+```
+
+设备端的 Gen1 ×1、Gen2 ×2、Gen5 ×16 各检查 8 种组合，收到 5 份预期消息。主机端的 Gen3 ×2、Gen4 ×8、Gen5 ×4 各检查 64 种组合，观察到 13 次预期系统错误。合计 216 种组合、54 次通知和 36 次 NAK 恢复。所有用例最终核对额度归还。
+
 ### 带摘要的请求和完成包
 
 `--digest BYTES` 同步设置最大载荷能力和生效值，覆盖 128、256、512、1024、2048、4096 B。参考端按 Base 5.0 §2.7.1 置位参与计算的可变字段，生成带摘要的写请求。随后在读请求和完成包中翻转一个 ECRC 位，并按实际内容重新计算外层 LCRC。对端未声明 ECRC 检查，仍须完整返回原始数据。短完成之后的输出高位也要为零。

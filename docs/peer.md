@@ -81,6 +81,34 @@ v0.154.0 的 ×8 场景选用每通道 16 位，最低 PCLK 500 MHz。Gen5 的 P
 -GHOST_ENUM=1 -GG=5 -GN=8 -GW=16 -GFLOOR=500000 -GREVERSE=1 -GRP_INVERT=180 -GEP_INVERT=59 -GPOSTED_BYPASS=1 -GSTRESS=1 -GPOWER=1 -GWRITE_COUNT=512
 ```
 
+### 断电后由主机重新枚举
+
+`HOST_ENUM=1` 配合 `POWER=1`，可让同一主机在基本复位后重新发现 RP 和 EP。每次 `HOST_SCAN` 都新建主机桥，重新分配总线号、桥窗口、4 KiB BAR0、总线主控权限和中断向量。配置通道按字节使能读写，一条全零记录结束当轮扫描。原先第一次枚举就关闭输入，第二次上电在核对 BDF 和 BAR0 时会失败。
+
+主机保留 MSI 分配器。第一次给 EP 分配的数据为 20h，第二次变为 60h，地址仍为 `0xfee00000`。复位后的首个中断须命中新向量，随后在两个方向分别写入和读回 128 B。表中访问次数按每轮独立统计，两轮相同。中断次数累计两轮，含复位后的首个 EP 中断。
+
+| 链路和每通道位宽 | 断电条件 | 每轮 RP 本地访问 / EP 配置访问 | EP / RP 中断 |
+| --- | --- | ---: | ---: |
+| Gen1 ×1，32 位 | 正常应答，L2 时停钟 | 67 / 73 | 2 / 0 |
+| Gen1 → Gen3 → Gen1 ×4，8 位 | 调速后正常应答 | 68 / 74 | 259 / 2 |
+| Gen5 ×2，16 位 | 阻塞关机应答 1 ms | 71 / 77 | 131 / 0 |
+| Gen5 ×16，32 位 | 降速撤回裕量命令，升速后正常应答 | 71 / 77 | 1,027 / 0 |
+
+后三组为反接。`POWER_CYCLE=1` 等待正常应答和 L2/L3 Ready，再停 PCLK 并施加基本复位。`POWER_CYCLE=2` 在 EP 端堵住一笔写入，后续 PME_Turn_Off 已到达，但主机尚未收到 PME_TO_Ack。Gen5 ×2 以 2 GHz 计满 2,000,000 拍再复位。以上四组保留协议过程，缩短了主机常规等待时间。完整计时见[控制器接入](integration.md#l1-中的-100-ms-计时)。
+
+```powershell
+./sim/run.ps1 controller -CompileOnly -Parameters @{HOST_ENUM=1; POWER=1; POWER_CYCLE=1; G=1; N=1; W=32}
+python sim/host_probe.py
+```
+
+在前面的 Verilator 命令里，以下参数可替换从 `-GHOST_ENUM` 到 `-GPOSTED_BYPASS` 的整段，分别复现表中后三组。
+
+```text
+-GHOST_ENUM=1 -GPOWER=1 -GPOWER_CYCLE=1 -GG=3 -GN=4 -GW=8 -GREVERSE=1 -GBOOT_SPEED=1 -GMANAGE=6 -GF1=1000000 -GF2=1000000 -GALL_RATES=1 -GSTRESS=1 -GWRITE_COUNT=257 -GSTREAM_MSI=1
+-GHOST_ENUM=1 -GPOWER=1 -GPOWER_CYCLE=2 -GG=5 -GN=2 -GW=16 -GREVERSE=1 -GEP_INVERT=1 -GRP_INVERT=2 -GPM_RESTART=1 -GSTRESS=1 -GWRITE_COUNT=129 -GSTREAM_MSI=1
+-GHOST_ENUM=1 -GPOWER=1 -GPOWER_CYCLE=1 -GG=5 -GN=16 -GW=32 -GREVERSE=1 -GEP_INVERT=43690 -GRP_INVERT=21845 -GMANAGE=4 -GF1=250000 -GF2=250000 -GF3=500000 -GF4=500000 -GALL_RATES=1 -GSTRESS=1 -GWRITE_COUNT=1025 -GSTREAM_MSI=1 -GPOSTED_BYPASS=1 -GRETRY_EQ=1
+```
+
 ### 全宽链路等待一亿拍后枚举
 
 v0.161.0 的 Gen5 ×16 双端仿真使用 32 位 PIPE 和反向接线。每次变速都握手，Gen1、Gen2、Gen3、Gen4、Gen5 的 PCLK 分别为 250、250、500、500、1000 MHz。按[完整的主机等待时间](integration.md#gen5-全宽端口的完整等待)执行后，得到以下结果。

@@ -20,7 +20,6 @@ class Host:
         self.msi = MsiRegion(self)
         self.mem_address_space.register_region(self.msi, 0xfee00000)
         self.msi_alloc_vectors = self.msi.alloc_vectors
-        self.accesses = [0, 0]
 
     def transfer(self, dev, addr, size, data=None):
         offset = addr & 3
@@ -58,6 +57,7 @@ class Host:
         self.transfer(dev, addr, len(data), data)
 
     async def probe(self, bus=0):
+        self.accesses = [0, 0]
         bridge = PciHostBridge(self)
         bridge.bus.bus_num = bus
         bridge.io_limit = 0x1000
@@ -107,12 +107,15 @@ class Host:
         return ep
 
     async def run(self):
-        ep = await self.probe()
-        self.port.stdin.close()
-        vectors = [ep.msi_vectors[0], ep.upstream_bridge().msi_vectors[0]]
-        assert vectors[0].data != vectors[1].data
         received, expected = [0, 0], None
         for line in self.port.stdout:
+            if line == "HOST_SCAN\n":
+                ep = await self.probe()
+                vectors = [ep.msi_vectors[0], ep.upstream_bridge().msi_vectors[0]]
+                assert vectors[0].data != vectors[1].data
+                self.port.stdin.write("0\n")
+                self.port.stdin.flush()
+                continue
             print(line, end="")
             if line.startswith("MSI_COUNT "):
                 expected = [int(v) for v in line.split()[1:]]

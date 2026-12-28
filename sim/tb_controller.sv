@@ -15,6 +15,7 @@ module tb_controller #(
     import pcie_pkg::*;
     import pcie_tlp_pkg::*;
     localparam int EXPECTED_MSI=1+(STREAM_MSI ? WRITE_COUNT : 0);
+    localparam int TOTAL_MSI=EXPECTED_MSI+int'(HOST_ENUM && POWER && POWER_CYCLE!=0);
     localparam int FASTEST=RP_MAX<EP_MAX ? RP_MAX : EP_MAX;
     localparam int COMMON=BOOT_SPEED!=0 && BOOT_SPEED<FASTEST ? BOOT_SPEED : FASTEST;
     localparam bit RESET_TEST=MANAGE==2 || MANAGE==10;
@@ -791,6 +792,10 @@ module tb_controller #(
             cfg(0,12'h12c+2*i,expected);
         end
     endtask
+    task automatic check_ep_msi(input int count);
+        irq=1; do @(posedge clk); while (!irq_ready[1]);
+        @(negedge clk); irq=0; wait(msi_seen==count); @(negedge clk);
+    endtask
     // The host enumerator addresses the RP on bus 0 through its CSR
     // port. All other accesses traverse the trained link as real TLPs.
     task automatic host_probe;
@@ -798,7 +803,10 @@ module tb_controller #(
         logic [11:0] addr;
         logic [31:0] value;
         bit writing;
-        while ($fscanf(32'h80000000,"%h",cmd)==1) begin
+        $display("HOST_SCAN");
+        $fflush();
+        // An all-zero record ends one scan. No transfer has zero byte enables.
+        while ($fscanf(32'h80000000,"%h",cmd)==1 && cmd!=0) begin
             {writing,cfg_target,addr,cfg_be,value}=cmd;
             if (cfg_target==16'h0008) begin
                 if (writing) csr(addr,value);
@@ -1042,8 +1050,7 @@ module tb_controller #(
         if (!HOST_ENUM) begin
             cfg(1,12'h054,32'hfee00000); cfg(1,12'h05c,32'ha55a); cfg(1,12'h050,32'h10000);
         end
-        irq=1; do @(posedge clk); while (!irq_ready[1]);
-        @(negedge clk); irq=0; wait(msi_seen==1); @(negedge clk);
+        check_ep_msi(1);
         stage=4;
         if (COMMON>=4) begin
             logic [15:0] speed;
@@ -1789,6 +1796,7 @@ module tb_controller #(
                     $fatal(1,"asynchronous reset at power removal");
                 stopped=0;
                 start_ports();
+                if (HOST_ENUM) check_ep_msi(TOTAL_MSI);
                 issue(0,MWR,BASE+512,32,~pattern);
                 issue(0,MRD,BASE+512,32,0); receive_data(0,32,1,~pattern);
                 issue(1,MWR,64'h42001000,32,pattern);
@@ -1850,8 +1858,8 @@ module tb_controller #(
             end
             $display("PASS L2 wake RP Lane 0 at pin %0d and EP %0d pins",RP_ZERO,EP_LANES);
         end
-        if (msi_seen!=EXPECTED_MSI || root_vectors!=expected_vectors) $fatal(1,"MSI count");
-        if (HOST_ENUM) $display("MSI_COUNT %0d %0d",EXPECTED_MSI,expected_vectors);
+        if (msi_seen!=TOTAL_MSI || root_vectors!=expected_vectors) $fatal(1,"MSI count");
+        if (HOST_ENUM) $display("MSI_COUNT %0d %0d",TOTAL_MSI,expected_vectors);
         $display("PASS controller Gen%0d x%0d W%0d reverse=%b: enumeration, BAR, RCB, DMA, MSI, margin=%b, PM=%b stress=%b management=%0d",
                  COMMON,CONNECTED,W,REVERSE,COMMON>=4,POWER,STRESS,MANAGE);
         $finish;

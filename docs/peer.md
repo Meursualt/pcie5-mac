@@ -296,6 +296,30 @@ python sim/peer.py --pipe --gen 5 --lanes 2 --port-lanes 8 --first-pin 3 --rever
 python sim/peer.py --pipe --gen 5 --port-lanes 16 --lanes 4 --first-pin 12 --width 32 --reverse --invert --dynamic --direct full --precode both --traffic
 ```
 
+#### 只连接部分通道的 40 组收发结果
+
+独立参考端对 EP 和 RP 各做 20 次从 Detect 开始的建链。每种接线分别运行 Gen1 至 Gen5，均完成两次检测、中间的 12 ms 等待、宽度读回和双向收发。下表的数值为连续写入时最长的 ACK 等待时间 / 参考端基准上限，单位为符号时间。计时从这一组里最早尚未确认的包尾开始。每条通道 32 位，MPS 为 128 字节。
+
+| 角色和实际宽度 | 物理引脚 | 连接 | Gen1 | Gen2 | Gen3 | Gen4 | Gen5 |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| EP ×1 | 15 | 正接 | 43/237 | 52/288 | 69/333 | 66/333 | 69/333 |
+| EP ×2 | 7 至 8 | 反接 | 32/128 | 44/179 | 57/224 | 57/224 | 57/224 |
+| EP ×4 | 3 至 6 | 反接并改号 | 28/73 | 36/124 | 50/169 | 50/169 | 50/169 |
+| EP ×8 | 8 至 15 | 正接并改号 | 24/67 | 36/118 | 47/163 | 47/163 | 48/163 |
+| RP ×1 | 7 | 正接 | 44/237 | 56/288 | 69/333 | 63/333 | 66/333 |
+| RP ×2 | 14 至 15 | 正接 | 32/128 | 44/179 | 56/224 | 55/224 | 57/224 |
+| RP ×4 | 9 至 12 | 正接 | 28/73 | 37/124 | 51/169 | 53/169 | 51/169 |
+| RP ×8 | 3 至 10 | 正接 | 28/67 | 36/118 | 49/163 | 46/163 | 49/163 |
+
+两个方向各发送 3,840 个单 DW 写请求。参考端按顺序检查控制器发出的地址和数据，另外发出 120 个 128 字节读请求，逐字节核对写入内容。连续写入期间合计收到 2,024 个累计 ACK 和 2,115 个 UpdateFC-P。20 组 EP 用例还在一次只给一个 Posted 头部额度的条件下，各验证一条错误通知、16 笔 DMA 写和 16 笔 MSI 写的交错发送。
+
+全部用例使用 `--pipe --traffic --port-lanes 16 --width 32 --invert`，按表添加 `--lanes`、`--first-pin` 以及对应的 `--root-port`、`--reverse` 或 `--renumber`。Gen1 加 `--dlf skip`，Gen2 加 `--dlf plain`，Gen5 加 `--precode tx`。EP ×2 和 RP ×8 使用 v0.195.0。EP ×4、×8 使用 v0.196.0 开发期间的改号逻辑，首尾编号用直接索引读取。其余四种接线使用 v0.196.0 的首尾掩码实现。以下命令分别重现 EP 改号和 RP 跳过特性交换的接线。
+
+```sh
+python sim/peer.py --pipe --width 32 --traffic --port-lanes 16 --lanes 4 --first-pin 3 --invert --reverse --gen 5 --precode tx --renumber
+python sim/peer.py --pipe --width 32 --traffic --port-lanes 16 --lanes 8 --first-pin 3 --invert --root-port --gen 1 --dlf skip
+```
+
 ### 每条通道的位宽
 
 `--width` 选择每拍每条通道传输的数据位，`--lanes` 选择通道数。默认按[原生 PCLK](../README.md#pipe-参数)逐拍交换信号。每个有效拍承载 1、2 或 4 个符号，单次应用请求只在一个时钟沿提交。×1 和 ×2 的单个 DW 可以跨多拍，参考端按线上顺序保存符号及各自的 K 标志。Gen3 起每 64 个有效拍留出一次数据传输的时间补偿同步头，按各方向的块起点独立计数。

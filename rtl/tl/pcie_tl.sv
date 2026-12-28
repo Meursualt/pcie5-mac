@@ -160,11 +160,15 @@ module pcie_tl #(
     assign root_msi_data=ROOT_PORT ? {16'b0,msi_data} : 0;
     assign csr_rdata=ROOT_PORT ? cfg_rdata : 0;
 
+    // Base 5.0 Table 4-20. Configuration can report a Receiver Error
+    // before the physical link comes up and VC0 finishes initialization.
+    wire configuring=state>=CFG_WIDTH_START && state<=CFG_IDLE;
+    wire reset_config=!ROOT_PORT && !dl_up && !link_up && !configuring;
     pcie_config #(.ROOT_PORT(ROOT_PORT),.LANES(LANES),.MAX_GEN(MAX_GEN),
         .MAX_PAYLOAD(MAX_PAYLOAD),.BAR0_BYTES(BAR0_BYTES),.VENDOR_ID(VENDOR_ID),
         .DEVICE_ID(DEVICE_ID),.CLASS_CODE(CLASS_CODE),.ROOT_ID(ROOT_ID),
         .REQUEST_PRECODE(REQUEST_PRECODE)) registers(
-        .*,.hot_reset(!ROOT_PORT && !dl_up),
+        .*,.hot_reset(reset_config),
         .write(ROOT_PORT ? csr_write : cfg_write),.addr(ROOT_PORT ? csr_addr : cfg_addr),
         .be(ROOT_PORT ? csr_be : cfg_be),.wdata(ROOT_PORT ? csr_wdata : cfg_wdata),
         .target_id(cfg_target),.rdata(cfg_rdata),.signaled_ca(aborted));

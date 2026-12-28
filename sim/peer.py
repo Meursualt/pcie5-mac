@@ -765,9 +765,14 @@ class PipeLink(Link):
         if root:
             self.respond(poll, offer)
             self.respond(offer, lane)
-            self.respond(lane, confirm)
         else:
             self.respond(offer, offer)
+        if self.training_error:
+            # Both ports have reached Configuration. Mark only Lane 0.
+            PipeLink.ts(self, *lane, disparity=8)
+        if root:
+            self.respond(lane, confirm)
+        else:
             if self.renumber:
                 # Hold a first TS1 assignment until the EP returns two
                 # copies, then change the numbering on the same wires.
@@ -1138,9 +1143,19 @@ class PipeLink(Link):
         print(f"PIPE Messages: {count} packets, routes, TC, error status and returned credits")
 
     def error_reports(self):
+        # During Configuration a disparity fault must be recorded even
+        # before error Messages are enabled (Tables 4-20 and 7-21).
+        access = self.register
+        pin = self.first_pin + (self.lanes-1 if self.reverse else 0)
+        lane_status, device = access(0x128), access(0x68)
+        assert (lane_status, device) == (1 << pin, 0x12810), (pin, hex(lane_status), hex(device))
+        access(0x128, 1 << pin)
+        access(0x68, device)
+        assert access(0x128) == 0 and access(0x68) == 0x2810
+        print(f"PIPE Configuration: Receiver Error on pin {pin}, both status bits cleared")
+
         # Base 5.0 Figure 6-3 and section 6.2.8.1. Local errors and
         # forwarded Messages take different paths through a Root Port.
-        access = self.register
         write = Tlp()
         write.fmt_type = T.MEM_WRITE if self.root else T.MEM_WRITE_64
         write.requester_id = EP if self.root else ROOT
@@ -3407,6 +3422,7 @@ if __name__ == "__main__":
                 link.wait_idle, link.test_idle_retry = args.delay_idle, args.idle_timeout
                 link.idle_guard = args.idle_guard
                 link.poll_variation, link.renumber = args.poll_variation, args.renumber
+                link.training_error = args.errors
                 link.initial = 15 if args.reserved else 4
                 link.train(root, args.invert, args.direct, pre_tx, pre_rx, lanes)
                 for goal in range(5 if link.direct else 3, gen+1):

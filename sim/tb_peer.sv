@@ -22,7 +22,7 @@ module tb_peer #(
     wire [31:0] csr_rdata;
     wire [PIPE_WIDTH*PINS-1:0] tx_data;
     wire [B*PINS-1:0] tx_k;
-    wire repeat_detect;
+    wire repeat_detect, config_fault;
     wire [2:0] mps, tx_valid, tx_ready, rx_tlp_valid, rx_ready;
     wire [3*T-1:0] tx_tlp, rx_tlp;
     wire [32:0] tx_dwords, rx_dwords;
@@ -226,6 +226,8 @@ module tb_peer #(
             .clock_switched,.clock_request,.pclk_change_ack(clock_ack),
             .m2p,.p2m,.gen(trained_gen),.link_up,.in_l0,.dl_active,.errors,`APP_PORTS);
         assign repeat_detect=dut.state==pcie_pkg::DET_WAIT;
+        assign config_fault=dut.state>=pcie_pkg::CFG_WIDTH_START && dut.state<=pcie_pkg::CFG_IDLE &&
+                            &stimulus[171+36*LANES+:2];
         always @(posedge clk) if (in_l0 &&
             (dut.link_width!==LANES || dut.active!==CONNECTED || termination!==(ROOT_PORT ? '1 : CONNECTED)))
             $fatal(1,"negotiated x%0d, active %h, terminated %h",dut.link_width,dut.active,termination);
@@ -252,6 +254,7 @@ module tb_peer #(
         assign fc_timeout=dut.dl.fc_timeout;
     end else begin : stream
         assign repeat_detect=0;
+        assign config_fault=0;
         assign output_lanes={tx_k,tx_data};
         assign tx_start_block=0;
         assign tx_header=0;
@@ -300,7 +303,7 @@ module tb_peer #(
     always @(posedge clk) if (rst_n) begin
         offset<=offset+4;
         // The host matches every fatal or non-fatal event to an injected packet.
-        if (recovery_req!==fc_timeout || req_error || errors[0]!== (bad_tlp || bad_dllp || replay_timeout))
+        if (recovery_req!==fc_timeout || req_error || errors[0]!==(bad_tlp || bad_dllp || replay_timeout || config_fault))
             $fatal(1,"unexpected error %b",errors);
         if (mem_rsp_ready) mem_rsp_valid<=0;
         if (mem_p_valid) begin

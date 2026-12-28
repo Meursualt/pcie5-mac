@@ -29,13 +29,14 @@ module tl_events #(parameter bit ROOT=0)(input logic clk,output logic done);
     wire [31:0] root_msi_data;
     bit [1:0] bw_event;
     bit [2:0] eq_event;
-    bit connected=1;
+    bit connected=1, phy_ready;
+    bit [5:0] training_state=pcie_pkg::DET_QUIET;
     bit aspm_reject;
     wire [pcie_tlp_pkg::POST_CFG_W-1:0] posted_cfg;
     pcie_tl #(.ROOT_PORT(ROOT),.LANES(1)) dut(
         .posted_cfg,.rx_posted_cfg(posted_cfg),.old_post(1'b0),
-        .clk,.rst_n,.aspm_reject,.tick_us(1'b0),.link_up(connected),.dl_active(connected),.dl_up(connected),.outstanding,
-        .state(connected ? pcie_pkg::L0 : pcie_pkg::DET_QUIET),
+        .clk,.rst_n,.aspm_reject,.tick_us(1'b0),.link_up(connected || phy_ready),.dl_active(connected),.dl_up(connected),.outstanding,
+        .state(connected ? pcie_pkg::L0 : training_state),
         .gen(3'd5),.link_width(5'd1),.tx_precode(1'b0),.feature_valid(1'b0),
         .eq_status(12'hfff),.retimers(2'b0),.remote_features(23'd0),.lane_error(1'b0),
         .eq_event,.enhanced_rx(2'd0),.bw_event,.gen2_deemphasis(1'b0),
@@ -328,6 +329,28 @@ module tl_events #(parameter bit ROOT=0)(input logic clk,output logic done);
         @(negedge clk);
         if (root_msi_write) $fatal(1,"level triggered MSI");
     endtask
+    task automatic ep_training_error;
+        // Abandon the first attempt. Each error is followed by a
+        // clean reconnection, once before and once after DL_Up.
+        config_access(4,1,6);
+        config_access(12'h068,1,32'h2811);
+        for (int pass=0;pass<4;pass++) begin
+            connected=0; phy_ready=0; training_state=pcie_pkg::DET_QUIET;
+            @(negedge clk);
+            training_state=pcie_pkg::CFG_WIDTH_START;
+            correctable=!pass[0];
+            @(negedge clk); correctable=0;
+            if (pass==0) continue;
+            training_state=pcie_pkg::CFG_IDLE; phy_ready=1;
+            @(negedge clk); training_state=pcie_pkg::L0;
+            repeat(3) @(negedge clk);
+            if (|tx_valid || |rx_ready || bdf!=0) $fatal(1,"EP traffic before DL_Up");
+            connected=1; phy_ready=0; #1;
+            if (tx_valid[0]) $fatal(1,"stale ERR_COR after link loss");
+            config_access(4,0,32'h00100000);
+            config_access(12'h068,0,pass==2 ? 32'h12810 : 32'h2810);
+        end
+    endtask
     task automatic rp_interrupts;
         post(message_header(16'h0100,0,8'h18));
         if (!root_irq || root_msi_write) $fatal(1,"missing port INTA");
@@ -368,6 +391,7 @@ module tl_events #(parameter bit ROOT=0)(input logic clk,output logic done);
     initial begin
         logic [127:0] h;
         done=0; repeat(2) @(negedge clk); rst_n=1;
+        if (!ROOT) ep_training_error();
         // Use Configuration TLPs on the EP and local CSR writes on the RP.
         for (int i=0;i<16;i++) begin
             config_access(12'h00c,1,32'hffffffff,1);

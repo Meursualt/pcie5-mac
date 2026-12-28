@@ -122,7 +122,7 @@ module pcie_phy #(
     pcie_ltssm #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.MAX_GEN(MAX_GEN),
         .ROOT_PORT(ROOT_PORT),.LINK_NUMBER(LINK_NUMBER)) training(
         .*,.pclk_rate(timer_pclk),.packet_start(data_valid && |packet_mark),
-        .recovery_req(recover_after_idle || recovery_req || rx_error || |(active & ~rx_valid & ~rx_elec_idle)));
+        .recovery_req(|{recover_after_idle,recovery_req,rx_error,active & ~rx_valid & ~rx_elec_idle}));
 
     for (genvar i=0;i<LANES;i++) begin : adapt
         // PIPE 5.1 8.10. The PHY generates Beacon in P2. Keep the

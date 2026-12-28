@@ -42,7 +42,8 @@ module pcie_deskew #(
         logic [A:0] level;
         wire [B-1:0] mask=keep[B*lane+:B];
         wire [A:0] n= $countones(mask);
-        wire [A:0] used=level+n-(pop ? (A+1)'(B) : 0);
+        wire [A:0] retained=level-(pop ? (A+1)'(B) : 0);
+        wire [A:0] used=retained+n;
         assign overflow[lane]=!clear && active[lane] && used>(A+1)'(DEPTH);
         assign available[lane]=level>=(A+1)'(B);
         assign head[lane]=mem[rp][9];

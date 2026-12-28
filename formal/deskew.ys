@@ -1,0 +1,7 @@
+read_slang --top proof_deskew -G W=32 -G N=2 -G DEPTH=64 rtl/phy/pcie_lane_map.sv rtl/phy/pcie_deskew.sv formal/deskew.sv
+prep -top proof_deskew -flatten
+chformal -lower
+async2sync
+opt_clean
+dffunmap
+write_smt2 build/deskew.smt2

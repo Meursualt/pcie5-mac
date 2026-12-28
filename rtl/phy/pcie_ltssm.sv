@@ -467,8 +467,8 @@ module pcie_ltssm #(
                       state==LB_CHANGE ? loop_rate : state==POLL_CHANGE ? test_gen :
                       state==RC_SPEED ? next_rate : gen;
     assign detect=state==DET_ACTIVE || state==DET_REPEAT;
-    assign clear_runs=state!=next && next!=CFG_LANE_ACCEPT && next!=CFG_COMPLETE &&
-                      next!=RC_CONFIG && next!=RC_IDLE && next!=CFG_IDLE;
+    assign clear_runs=~|{state==next,next==CFG_LANE_ACCEPT,next==CFG_COMPLETE,
+                         next==RC_CONFIG,next==RC_IDLE,next==CFG_IDLE};
     assign reset_interval=((state==RC_CONFIG || (!legacy && state==CFG_COMPLETE)) &&
                            active_ts2 && !received) ||
                           (state==(ROOT_PORT ? EQ2 : EQ3) && extend_training);

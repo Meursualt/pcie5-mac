@@ -632,6 +632,20 @@ Recovery.RcvrCfg 也按每条已配置通道记录 TS1 或 TS2。Gen1 和 Gen2 �
 
 在 `tb_controller` 中，`SEQUENTIAL=1 RETRY_EQ=1` 使模拟 PHY 在每个速率分别拒绝初次或前两次评估。测试核对进入各代 L0 时每条通道的评估次数和最终发送系数，覆盖 ×1 的 8 位接口、反接 ×2 的 16 位接口与反接 ×4 的 32 位接口。×4 同时进行单向预编码、包损坏和丢失 ACK 的故障注入。
 
+### 进入 RcvrCfg 后的第一组 TS2
+
+Base 5.0 §4.2.6.4.1、§4.2.6.4.4 允许 RcvrLock 在接收八组 TS2 后完成。随后判断电气空闲和切速回退时，只统计进入 RcvrCfg 后接收的 TS2。两阶段比较的速率字段也有区别。[训练状态机](../rtl/phy/pcie_ltssm.sv)在入口让[逐通道观察器](../rtl/phy/pcie_ts_watch.sv)重新计算连续序列。
+
+[模块功能场景](../sim/tb_recovery_entry.sv)连接这两个模块，采用 ×1、32 位 PIPE。RP 与 EP 都从 Gen1 升到 Gen2，由 TS2 完成锁定。新阶段立即收到 EIOS 或连续 32 拍未收到训练序列时，均退回 Gen1。先收到一组新的 TS2，下一拍再收到 EIOS，则均保留 Gen2。
+
+另按 §4.2.3 检查 Gen3 RP 的均衡请求。修正前，旧的 TS2 可在新阶段尚未接收任何一组时触发报告。修正后，在第 8 组新 TS2 到达后上报一次。离开 RcvrCfg 时收到 17 组，在本阶段的首组之后发出 16 组，最后进入 Gen3 L0。该场景用 `eq_accepted` 确认均衡进度。
+
+```powershell
+./sim/run.ps1 recovery_entry
+./sim/run.ps1 recovery_entry -Parameters @{ROOT=0}
+./sim/run.ps1 recovery_entry -Parameters @{EQ_REQUEST=1}
+```
+
 ### 同时收到不同的速率提议
 
 从 v0.176.0 起，每条通道在检查 TS2 时并行计算双方共同支持的最高速率。多条通道同拍满足条件时，有标准 TS2 则优先采用标准 TS2，同类取物理编号最低的通道。选定后保留速率通告，只有相同目标速率的新提议可以更新预设。这是本实现处理冲突通告的选择。连续接收、发送计数、预设等待和预编码条件分别依据 Base 5.0 §4.2.6.4.4 和 §4.2.2.5。

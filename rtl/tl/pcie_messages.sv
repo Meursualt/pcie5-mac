@@ -50,8 +50,12 @@ module pcie_messages #(parameter bit ROOT_PORT=0) (
 
     logic [2:0] pending;
     logic off_queued, ack_queued, turn_q;
-    wire [2:0] selected=pending[2] ? 4 : pending[1] ? 2 : pending[0] ? 1 : 0;
-    wire [7:0] error_code=pending[2] ? 8'h33 : pending[1] ? 8'h31 : 8'h30;
+    // Base 5.0 6.2.3.2. Serve every pending severity before repeating
+    // the highest one. Only the lower two can remain after the first grant.
+    logic [1:0] remaining;
+    wire [2:0] batch=|remaining ? {1'b0,remaining} : pending;
+    wire [2:0] selected=batch[2] ? 4 : batch[1] ? 2 : 1;
+    wire [7:0] error_code=batch[2] ? 8'h33 : batch[1] ? 8'h31 : 8'h30;
     wire send_ack=ack_queued && quiescent && pending==0;
     assign valid=dl_up && (aspm_reject || (off_queued && quiescent) || send_ack || |pending);
     assign packet=aspm_reject ? message_header(bdf,4,8'h14) :
@@ -60,7 +64,7 @@ module pcie_messages #(parameter bit ROOT_PORT=0) (
 
     always_ff @(posedge clk) begin
         if (!rst_n || !dl_up) begin
-            intx<=0; slot_power<=0; pending<=0; off_queued<=0; ack_queued<=0;
+            intx<=0; slot_power<=0; pending<=0; remaining<=0; off_queued<=0; ack_queued<=0;
             turn_off_seen<=0; turn_q<=rst_n && turn_off;
             turn_off_ack<=rst_n && ROOT_PORT && (turn_off || turn_off_seen || turn_off_ack);
         end else begin
@@ -76,7 +80,10 @@ module pcie_messages #(parameter bit ROOT_PORT=0) (
                 if (off_queued) off_queued<=0;
                 if (send_ack) begin ack_queued<=0; turn_off_ack<=1; end
             end
-            if (!ROOT_PORT) pending<=(pending & ~(ready && valid ? selected : 3'b0)) | report;
+            if (!ROOT_PORT) begin
+                if (ready && valid) remaining<=batch[1:0] & ~selected[1:0];
+                pending<=(pending & ~(ready && valid ? selected : 3'b0)) | report;
+            end
         end
     end
 endmodule

@@ -63,7 +63,10 @@ module pcie_completer #(
     wire [10:0] plen=length_dw(p[31:0]), nlen=length_dw(np[31:0]);
     wire [63:0] pa=address_of(p[127:0]), na=address_of(np[127:0]);
     wire [12:0] p_end={1'b0,pa[11:0]}+{plen,2'b0};
-    wire [12:0] np_end={1'b0,na[11:0]}+{nlen,2'b0};
+    // An unsupported Translation Request still needs a UR. Bits 11:2
+    // do not address data within a page (Base 5.0 section 10.2.2.4).
+    wire [11:0] offset=np[4:0]==0 && np[19:18]==1 ? 12'd0 : na[11:0];
+    wire [12:0] np_end={1'b0,offset}+{nlen,2'b0};
     posted_cfg_t saved;
     assign saved=rx_posted_cfg;
     wire [1:0] mem_hit;
@@ -98,14 +101,14 @@ module pcie_completer #(
     wire [3:0] nf=read_request && np[8] ? 4'hf : np[59:56];
     wire [3:0] nl=read_request && np[8] ? (nlen==1 ? 4'h0 : 4'hf) : np[63:60];
     wire [12:0] requested_bytes=read_request ? byte_count(nlen,nf,nl) : atomic ? operand : 13'd4;
-    wire [6:0] first_address=read_request ? {na[6:2],first_offset(nf)} : 0;
+    wire [6:0] first_address=read_request ? {offset[6:2],first_offset(nf)} : 0;
     wire [3:0] pf=p[59:56], pl=p[63:60];
     wire bad_p=malformed_packet(p[31:0],rx_len[10:0],ROOT_PORT ? saved.mps : mps) ||
         (store && (!legal_be(plen,pa[2],pf,pl) || p_end>4096));
     wire bad_np=malformed_packet(np[31:0],rx_len[21:11],mps) ||
         ((cfg || np[4:0]==5 || ioreq) && (nlen!=1 || nl!=0 || np[14:12]!=0 || np[21:20]!=0)) ||
         (atomic && bad_operand) ||
-        (read_request && (!legal_be(nlen,na[2],nf,nl) || np_end>4096));
+        (read_request && (!legal_be(nlen,offset[2],nf,nl) || np_end>4096));
     wire hit_p=store && p[19:18]==0 && mem_hit[0];
     wire hit_np=load && np[19:18]==0 && mem_hit[1];
     wire config_hit=cfg && !ROOT_PORT && cfg_target[2:0]==0;

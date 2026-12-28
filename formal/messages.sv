@@ -48,14 +48,17 @@ module proof_messages (
         wire [2:0] signals={key==16'h3033,key==16'h3031,key==16'h3030};
         logic [3:0] levels;
         logic [9:0] limit;
-        logic [2:0] pending;
-        wire [2:0] serve=pending>=4 ? 4 : pending>=2 ? 2 : pending;
+        // Freeze the remaining members at the first grant. New classes
+        // participate in the next selection after these have been served.
+        logic [2:0] pending, due;
+        wire [2:0] group=due!=0 ? due : pending;
+        wire [2:0] serve=group>=4 ? 4 : group>=2 ? 2 : group;
         wire [7:0] error_code=serve==4 ? 8'h33 : serve==2 ? 8'h31 : 8'h30;
         always_ff @(posedge clk) begin
             if (!rst_n || !dl_up) begin
                 levels<=0;
                 limit<=0;
-                pending<=0;
+                pending<=0; due<=0;
             end else if (rp) begin
                 for (int i=0;i<4;i++)
                     if (accept && !old_post) begin
@@ -64,7 +67,24 @@ module proof_messages (
                     end
             end else begin
                 if (accept && key==16'h7450) limit<=message[137:128];
+                if (ready) due<=group^serve;
                 pending<=(ready ? pending^serve : pending) | report;
+            end
+        end
+        // Count other error grants, not PCLKs. Each pending severity
+        // must be served within four grants even with continuous refills.
+        if (!rp) for (genvar i=0;i<3;i++) begin : latency
+            logic [2:0] skipped;
+            wire [2:0] budget=due[i] ? 3'($countones(due>>i)) :
+                                3'($countones(due)+3-i);
+            always_ff @(posedge clk) begin
+                if (!rst_n || !dl_up || !pending[i] || (ready && serve[i])) skipped<=0;
+                else if (ready) skipped<=skipped+1'b1;
+            end
+            always_comb if (started) begin
+                assert(pending[i] || skipped==0);
+                if (pending[i]) assert({1'b0,skipped}+budget<=4);
+                if (i==0) cover(dl_up && ready && skipped==3 && serve[i]);
             end
         end
         always_comb if (started) begin
@@ -75,7 +95,10 @@ module proof_messages (
             if (pme) assert(pme_id=={message[39:32],message[47:40]});
             assert(intx==levels && slot_power==limit);
             assert(dut.pending==pending);
-            if (!rp) assert(!dut.off_queued);
+            if (!rp) begin
+                assert(!dut.off_queued);
+                assert(due=={1'b0,dut.remaining} && (due & ~pending)==0);
+            end
             if (!rp && dl_up && pending!=0) begin
                 assert(valid);
                 assert(packet=={64'b0,error_code,8'b0,bdf[7:0],bdf[15:8],24'b0,8'h30});

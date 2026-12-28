@@ -215,6 +215,30 @@ yosys-smtbmc -s bitwuzla -i -t 3 build/posted.smt2
 yosys-smtbmc -s bitwuzla -c -t 5 build/posted.smt2
 ```
 
+### 低地址与高地址中断写入
+
+v0.205.0 在选择 Posted 包时先判断本拍是否轮到一个有效的 DMA，再与中断使能及中断请求一起决定数据来源。协议消息仍在最后一级选择。`irq_ready` 与该判断共用同一个条件。[仲裁证明](../formal/posted.sv)还检查 `irq_valid` 为 0 时的就绪信号。
+
+[双端仿真](../sim/tb_controller.sv)使用下列两种地址，按完整 64 位目标地址区分中断和普通 DMA，逐笔检查数据。包头长度随地址选择，数据都只有 1 DW。
+
+- 直接配置时，EP 目标为 `0x1_fee00000`，数据为 `A55Ah`，使用 4 DW 包头。RP 的本地 MSI 仍从专用端口送给平台。
+- 由外部主机分配时，目标为 `0xfee00000`，使用 3 DW 包头，向量由主机分配。复位后按[新枚举结果](peer.md#断电后由主机重新枚举)检查。
+
+| 传输时的链路 | PIPE 位宽 | 每笔 DMA | 每向写入笔数 | EP 穿插 MSI 笔数 | RP 到 EP 时钟数 | EP 到 RP 时钟数 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Gen1 ×1 | 32 | 128 B | 65 | 65 | 2,737 | 3,135 |
+| Gen3 ×4 反接，外部主机 | 16 | 128 B | 1,025 | 1,025 | 21,361 | 23,846 |
+| Gen5 ×8 反接 | 8 | 512 B | 1,031 | 1,031 | 72,229 | 75,056 |
+| Gen5 ×16 反接 | 32 | 128 B | 4,097 | 4,097 | 11,541 | 18,535 |
+
+表中 MSI 仅统计交错传输阶段。Gen3 ×4 之后调速到 Gen4 再降到 Gen1，并执行断电重建。两轮总计 1,027 次 EP 中断和 2 次 RP 中断。Gen5 ×16 在 1 GHz 模型时钟下，按 [DMA 载荷的计时口径](integration.md#双向持续写入)，两向分别为 45.44 GB/s、28.29 GB/s。EP 方向同时承担每笔 DMA 之后的 4 DW 包头中断写。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{G=2; N=1; W=32; BOOT_SPEED=1; MANAGE=6; POWER=0; STREAM_MSI=1; WRITE_COUNT=65; RP_INVERT=1}
+```
+
+在 Gen5 ×16、每通道 32 位、最大载荷 128 B、32 个 Tag、`L1_100MS_TIMEOUT=1` 的通用综合中，EP 从 66,581 个单元、63 级变为 66,584 个单元、62 级。RP 仍为 66,875 个单元、62 级。工作频率还取决于目标工艺与布局布线。
+
 ## 错误上报
 
 当前配置使用基础错误报告，未声明 AER。按 Base 5.0 §6.2.3.2.4 与图 6-2，Advisory Non-Fatal 在判断 AER 为否后结束。因此针对 Non-Posted 的 UR、CA 与意外完成包不会产生 ERR_COR 或更新 Device Status。表 7-21 对 UR 状态给出了通用描述，本实现按图 6-2 的专门分支处理。常规 PCI Status / Secondary Status 独立记录目标中止、主设备中止和奇偶错误。Posted UR 仍记录并按报告使能发送消息。

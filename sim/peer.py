@@ -1764,22 +1764,71 @@ class PipeLink(Link):
         print(f"PIPE {'L2/L3 Ready' if l2 else 'L1'}: P{power-1}, {self.pm_count} "
               f"{name}, max idle {self.max_gap} symbol times")
 
-    def resume(self):
-        # Wake a Root Port locally or let the peer leave electrical idle.
+    def silence(self):
+        # Keep sending Idle data and SKPs, but withhold every DLLP.
+        address = self.memory_window()+0x700
+        source, dest = (EP, ROOT) if self.root else (ROOT, EP)
+        write = Tlp()
+        write.requester_id = source
+        write.fmt_type = T.MEM_WRITE if self.root else T.MEM_WRITE_64
+        write.set_addr_be_data(address, bytes(range(128)))
+        self.request(write)
+        self.until(lambda: self.writes == 1 and self.limits == self.expected)
+        self.advertise(D.UPDATE_FC_P, self.grant[D.UPDATE_FC_P])
+        self.power_check = True
+        start, limit = self.peer_end, 240*(250 << (self.speed-1))
+        first_dllp, first_frame = len(self.dllps), len(self.intervals)
+        self.expected_fault = 8
+        while self.time-start <= limit+64 and self.expected_fault:
+            self.tick()
+        delay = self.time-start
+        assert not self.expected_fault and limit <= delay <= limit+64, (delay, limit)
+        # In the other direction each finite pool must still be refreshed.
+        updates = {kind: [start] for kind in self.limits}
+        for packet, (at, _) in zip(self.dllps[first_dllp:], self.intervals[first_frame:], strict=True):
+            updates[packet.type].append(at)
+        gaps = []
+        for times in updates.values():
+            times.append(self.time)
+            gaps.append(max(b-a for a, b in zip(times, times[1:])))
+        assert max(gaps) <= 45*(250 << (self.speed-1)), gaps
+        self.until(lambda: not self.flags & (1 << 26))
+        self.resume(sleeping=False)
+        if self.speed >= 3:
+            self.cross_skip()
+        read = Tlp()
+        read.requester_id, read.tag = source, 0x351
+        read.fmt_type = T.MEM_READ if self.root else T.MEM_READ_64
+        read.set_addr_be(address, 128)
+        self.request(read)
+        cpl = self.receive()
+        assert cpl.fmt_type == T.CPL_DATA and cpl.status == CplStatus.SC
+        assert cpl.requester_id == source and cpl.completer_id == dest and cpl.tag == read.tag
+        assert cpl.data == write.data and self.writes == 1 and not self.bad
+        self.until(lambda: self.limits == self.expected)
+        print(f"PIPE DLLP silence: Recovery after {delay}/{limit} symbol times, P/NP gaps {gaps}, 128 B preserved")
+
+    def resume(self, sleeping=True):
         self.recovery = self.waking = True
         self.wake_start, self.wake_updates = None, {}
         self.sending_cfg = False
-        self.sent = self.best_ts2 = self.after_first = self.exits = 0
+        self.best_ts2 = self.after_first = self.exits = 0
         lock = self.TS1, self.number, 0, 0
         self.expected_cfg = cfg = self.TS2, self.number, 0, 0
-        if self.speed >= 3:
-            self.reset_blocks()
-        for _ in range(512):
-            self.wire(self.IDLE | (1 << (164+36*self.lanes)) if self.root else 1 << 161)
-            if not self.flags & 0x80:
-                break
-        else:
-            raise TimeoutError("no transmitter after L1 wake")
+        if sleeping:
+            # Wake a Root Port locally or let the peer leave electrical idle.
+            self.sent = 0
+            if self.speed >= 3:
+                self.reset_blocks()
+            for _ in range(512):
+                self.wire(self.IDLE | (1 << (164+36*self.lanes)) if self.root else 1 << 161)
+                if not self.flags & 0x80:
+                    break
+            else:
+                raise TimeoutError("no transmitter after L1 wake")
+        elif self.speed >= 3:
+            self.end_stream()
+            self.tx_stream = False
         assert (self.flags >> 17) & 15 == 0
         if self.speed >= 3:
             self.exit_sequence()
@@ -1797,6 +1846,7 @@ class PipeLink(Link):
         if self.speed >= 3:
             self.block([codec.sds() for codec in self.encoders])
             self.tx_stream = True
+            self.sent_skips = 0
         for _ in range(16):
             self.tick()
         assert self.flags & 0x11 == 0x11 and self.after_first >= 16
@@ -1809,7 +1859,8 @@ class PipeLink(Link):
             self.tick()
         delays = [self.wake_updates[k]-self.wake_start for k in (D.UPDATE_FC_P, D.UPDATE_FC_NP)]
         assert all(0 <= d <= limit for d in delays), delays
-        print(f"PIPE L1 exit: UpdateFC P/NP after {delays[0]}/{delays[1]} symbol times, 1 us = {limit}")
+        reason = "L1 exit" if sleeping else "Recovery"
+        print(f"PIPE {reason}: UpdateFC P/NP after {delays[0]}/{delays[1]} symbol times, 1 us = {limit}")
         self.recovery = self.waking = False
 
     def power_exchange(self):
@@ -2120,6 +2171,7 @@ class BlockLink(PipeLink):
             self.control_seen = False
             assert all(block == codec.sds() for codec, block in zip(self.decoders, blocks))
             self.stream = self.sds_seen = True
+            self.stream_skips = 0
             self.sds_at = self.time
         elif raw[0] == self.decoder.skp:
             control = self.speed >= 4 and (bool(self.stream_skips % 2) if self.stream else raw[12] == 0x78)
@@ -2748,8 +2800,8 @@ if __name__ == "__main__":
     modes.add_argument("--enumerate", action="store_true", help="Enumerate the PIPE Endpoint and deliver its MSI")
     modes.add_argument("--reads", action="store_true", help="32 outstanding reads with stalled response delivery")
     modes.add_argument("--page", action="store_true", help="Full-page read, in-flight NAK and masked write")
-    modes.add_argument("--timing", choices=("normal", "extended", "overlap"),
-                        help="Measure replay at PIPE, optionally acknowledging an older TLP during a 4 KiB Completion")
+    modes.add_argument("--timing", choices=("normal", "extended", "overlap", "silence"),
+                        help="Measure replay or Recovery after missing DLLPs on PIPE")
     modes.add_argument("--digest", type=int, choices=(128, 256, 512, 1024, 2048, 4096), metavar="BYTES",
                         help="Exercise TLP Digest handling at the selected maximum payload")
     modes.add_argument("--elastic", action="store_true", help="Vary SKP lengths and per-lane PIPE latency")
@@ -2839,7 +2891,7 @@ if __name__ == "__main__":
                         "-f", "rtl/files.f", "sim/pipe_sideband.sv", "sim/tb_peer.sv"], check=True)
     with subprocess.Popen(["vvp", "-i", "build/tb_peer.vvp", f"+gen={gen}"], text=True,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
-        timeout = 2700 if args.idle_timeout or args.wrap else 240 if args.margin or args.delay_idle or payload == 4096 else 60
+        timeout = 2700 if args.idle_timeout or args.wrap or args.timing == "silence" else 240 if args.margin or args.delay_idle or payload == 4096 else 60
         watchdog = Timer(timeout*lanes*(32//args.width)*max(ratios), proc.kill)
         watchdog.start()
         try:
@@ -2880,6 +2932,8 @@ if __name__ == "__main__":
                 link.poisoned_writes()
             elif args.enumerate:
                 asyncio.run(PipeHost(link).run())
+            elif args.timing == "silence":
+                link.silence()
             elif args.timing == "overlap":
                 link.overlap()
             elif args.margin:
@@ -2917,6 +2971,7 @@ if __name__ == "__main__":
                 proc.kill()
     summary = ("poison handling and error reporting" if args.poison else
                "host enumeration, BAR0 and MSI" if args.enumerate else
+               "DLLP inactivity and same-speed Recovery" if args.timing == "silence" else
                "4 KiB Completion overlap and replay" if args.timing == "overlap" else
                "configuration and per-lane margining" if args.margin else
                "32 Tags, response backpressure, split Completions and Tag reuse" if args.reads else

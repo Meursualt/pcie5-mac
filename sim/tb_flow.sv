@@ -6,7 +6,7 @@ module tb_flow;
     bit [95:0] dllp;
     bit [26:0] costs, returned;
     wire [2:0] credit_ok;
-    wire valid, dl_up, dl_active, scaled, feature_valid, fc_error, have_fc;
+    wire valid, dl_up, dl_active, scaled, feature_valid, fc_error, fc_timeout, have_fc;
     wire [22:0] remote_features;
     wire [31:0] packet;
     always #5 clk=!clk;
@@ -30,6 +30,41 @@ module tb_flow;
         @(negedge clk); link_up=1;
         @(negedge clk);
         if (packet!==32'h01000002 || feature_valid || dl_up) $fatal(1,"feature restart");
+    endtask
+    // Test each finite field alone, all six together and all infinite.
+    task automatic silence(input int rate, input logic [5:0] finite);
+        int deadline;
+        deadline=15000<<rate;
+        pclk_rate=5'(rate); link_up=0; feature_enable=0; in_l0=1;
+        @(negedge clk); link_up=1;
+        @(negedge clk);
+        for (int i=0;i<3;i++)
+            dllp[32*i+:32]=fc_packet(FC1,2'(i),12'(finite[2*i]),16'(finite[2*i+1]),0,0);
+        dllp_valid=7;
+        advance(8'h40); dllp_valid=0;
+        advance(8'h50); advance(8'h60);
+        dllp[7:0]=8'hc0; dllp_valid=1;
+        advance(8'hc0); dllp_valid=0;
+        advance(8'hd0); advance(8'he0);
+        if (!dl_active) $fatal(1,"FC startup");
+        repeat(deadline-1) begin
+            if (fc_timeout!==0) $fatal(1,"early timeout at rate %0d",rate);
+            @(negedge clk);
+        end
+        if (fc_timeout!==(finite!=0)) $fatal(1,"timeout rate=%0d fields=%b",rate,finite);
+        if (rate==0 && finite!=0) begin
+            // An ACK in the last slot cancels expiry and starts a fresh period.
+            dllp={ack_packet(0,12'hfff),64'b0}; dllp_valid=4;
+            #1; if (fc_timeout) $fatal(1,"ACK on deadline");
+            @(negedge clk); dllp_valid=0;
+            repeat(deadline-1) begin
+                if (fc_timeout) $fatal(1,"shortened period");
+                @(negedge clk);
+            end
+            if (!fc_timeout) $fatal(1,"missing timeout after ACK");
+        end
+        @(negedge clk);
+        if (fc_timeout || fc_error || !dl_active) $fatal(1,"timeout must only request Recovery");
     endtask
     initial begin
         repeat(2) @(negedge clk);
@@ -160,6 +195,10 @@ module tb_flow;
         in_l0=1; #1;
         advance(8'h90); advance(8'h80);
         if (valid) $fatal(1,"redundant return");
+        for (int r=0;r<6;r++) silence(r,6'b1<<r);
+        silence(6,6'h3f);
+        silence(0,0);
+        $display("PASS DLLP inactivity: 62.5 MHz through 4 GHz, deadline ACK and infinite credits");
         $display("PASS VC0: Link Disable, ordered discovery, adjacent FI1/FI2, finite and infinite pools, 30/120 us and Recovery");
         $finish;
     end

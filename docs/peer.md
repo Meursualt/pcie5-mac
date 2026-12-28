@@ -698,6 +698,32 @@ python sim/peer.py --pipe --gen 5 --root-port --direct --margin --precode tx
 python sim/peer.py --pipe --gen 5 --lanes 16 --root-port --direct --margin --dynamic --precode both --invert
 ```
 
+### 静默与同速恢复
+
+`--timing silence` 先写入 128 B，等额度返回，再发送最后一份 UpdateFC-P。此后对端维持正常的 Idle 数据、同步头补偿与 SKP，故意停止所有 DLLP。参考端从最后一个控制包的尾符号计时。控制器发起 Recovery 后，双方按原速率重训，核对 LinkUp、DL_Active、两类额度更新、原地址数据、写入次数、序号和最终余额。
+
+计时器从控制包到达链路层开始计数。表中按 PIPE 符号时间计量，包含接收流水线和对端按四个符号采样造成的差值。参考端要求实际值落在 240 μs 对应符号数至该值加 64 的区间。[流控模块](data-link.md#控制包静默后的自动恢复)另逐拍检查截止点。
+
+| 速率与角色 | 通道数与每路位宽 | 240 μs 对应符号数 | 实测恢复请求 |
+| --- | --- | ---: | ---: |
+| Gen1 EP | ×1，32 位 | 60,000 | 60,009 |
+| Gen1 RP | ×4，32 位 | 60,000 | 60,011 |
+| Gen2 EP | ×2，16 位 | 120,000 | 120,005 |
+| Gen3 RP | ×1，32 位 | 240,000 | 240,011 |
+| Gen3 EP | ×2，32 位 | 240,000 | 240,009 |
+| Gen4 RP | ×1，32 位 | 480,000 | 480,011 |
+| Gen5 EP | ×2，32 位 | 960,000 | 960,009 |
+
+独立对端在 Gen1 ×4 和 Gen3 ×2 还按收包起止位置测量反方向的控制包。在停止发送 DLLP 的时间内，两种额度的最大更新间隔都为 30 μs。Gen3 ×2 恢复后继续核对双向 SKP，Gen4、Gen5 恢复后核对普通和控制 SKP 交替。
+
+```sh
+python sim/peer.py --pipe --timing silence --gen 1 --lanes 4 --root-port --invert --dlf skip
+python sim/peer.py --pipe --timing silence --gen 2 --lanes 2 --width 16 --reverse --invert --all-rates
+python sim/peer.py --pipe --timing silence --gen 3 --lanes 2 --reverse --dynamic --invert --phase1-only
+python sim/peer.py --pipe --timing silence --gen 4 --lanes 1 --root-port --dynamic --dlf plain
+python sim/peer.py --pipe --timing silence --gen 5 --lanes 2 --reverse --invert --dynamic --direct full --precode both
+```
+
 ### 从 L1 返回后的额度更新时间
 
 `--power` 以受测端第一次置位 `in_l0` 的 PIPE 拍为起点。在数据流中找到 UpdateFC-P 和 UpdateFC-NP 的第一个符号，完成 DLLP 长度和 CRC 检查后记录各自第一次出现的时间。两端都使用每通道 32 位的原生时钟。此测量包含块编码每 16 个块的一拍补偿。

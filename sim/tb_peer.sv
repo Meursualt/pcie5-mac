@@ -27,7 +27,7 @@ module tb_peer #(
     wire [32:0] tx_dwords, rx_dwords;
     wire [22:0] remote_features;
     wire system_error, dl_up, dl_active, extended_sync, feature_valid, outstanding;
-    wire recovery_req, bad_tlp, bad_dllp, protocol_error, fc_error, overflow, malformed_tlp;
+    wire recovery_req, fc_timeout, bad_tlp, bad_dllp, protocol_error, fc_error, overflow, malformed_tlp;
     wire replay_timeout, framing_error, replay_rollover;
     wire [3:0] errors;
     wire mem_p_valid, mem_np_valid, mem_rsp_ready, req_ready, req_error, irq_ready, rsp_valid, rsp_last;
@@ -223,6 +223,7 @@ module tb_peer #(
         assign bad_tlp=dut.bad_tlp;
         assign replay_timeout=dut.replay_timeout;
         assign recovery_req=dut.recovery_req;
+        assign fc_timeout=dut.dl.fc_timeout;
     end else begin : stream
         assign output_lanes={tx_k,tx_data};
         assign tx_start_block=0;
@@ -231,6 +232,7 @@ module tb_peer #(
         assign rate=0;
         assign power_down=0;
         assign parity_mismatch=0;
+        assign fc_timeout=0;
         assign pclk_stop_ok=0;
         assign pclk_wake_req=0;
         assign switch_now=0;
@@ -271,7 +273,7 @@ module tb_peer #(
     always @(posedge clk) if (rst_n) begin
         offset<=offset+4;
         // The host matches every fatal or non-fatal event to an injected packet.
-        if (recovery_req || req_error || errors[3]!==0 || errors[0]!== (bad_tlp || replay_timeout))
+        if (recovery_req!==fc_timeout || req_error || errors[3]!==0 || errors[0]!== (bad_tlp || replay_timeout))
             $fatal(1,"unexpected error %b",errors);
         if (mem_rsp_ready) mem_rsp_valid<=0;
         if (mem_p_valid) begin
@@ -294,7 +296,7 @@ module tb_peer #(
         while ($fscanf(32'h80000000,"%h",stimulus)==1) begin
             #1;
             $display("%h %h %0d %0h %h",output_lanes,
-                {errors[2],system_error,errors[1],in_l0,pclk_wake_req,parity_mismatch,mem_np_valid,turn_off_ack,pclk_stop_ok,power_down,replay_timeout,tx_start_block,tx_header,
+                {fc_timeout,errors[2],system_error,errors[1],in_l0,pclk_wake_req,parity_mismatch,mem_np_valid,turn_off_ack,pclk_stop_ok,power_down,replay_timeout,tx_start_block,tx_header,
                  switch_now,rate[2:0],polarity,tx_idle,tx_step,detect,link_up,bad_tlp,
                  req_ready,irq_ready,dl_active},writes,result,csr_rdata);
             $fflush();

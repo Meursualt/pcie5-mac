@@ -12,6 +12,8 @@ module tb_controller #(
     parameter bit MARGIN_DWELL=0,
     parameter int L1_TIMER_PORT=-1
 );
+    timeunit 1ps;
+    timeprecision 1ps;
     import pcie_pkg::*;
     import pcie_tlp_pkg::*;
     localparam int EXPECTED_MSI=1+(STREAM_MSI ? WRITE_COUNT : 0);
@@ -118,7 +120,17 @@ module tb_controller #(
         for (int i=0;i<PAYLOAD/4;i++) write_data[32*i+:32]={sender[0],index[20:0],i[9:0]};
     endfunction
     wire [1:0] retimer_count=stage==10 ? 1 : stage==11 ? 0 : 3;
-    always #5 if (!stopped) clk=!clk;
+    // The synchronous channel has one time base. Follow the Root
+    // Port's committed rate, including the old clock during a request.
+    always begin : drive_pclk
+        int half_period;
+        half_period=rst_n ? 8000>>port[0].dut.timer_pclk : 8000/SCALE;
+        #(half_period);
+        if (!stopped) clk=1;
+        #(half_period); clk=0;
+    end
+    time last_edge;
+    always @(posedge clk) last_edge<=$time;
     for (genvar p=0;p<2;p++) begin : port
         localparam int R=1-p, L=p==0 ? RP_LANES : EP_LANES;
         // The channel is sized to the larger port. Reversed cabling
@@ -521,6 +533,8 @@ module tb_controller #(
                 if ((62500<<pclk_rate)!=expected_khz(gen[p]) || dut.timer_pclk!=pclk_rate)
                     $fatal(1,"p%0d Gen%0d PCLK %0d kHz timer %0d kHz",p,gen[p],
                            62500<<pclk_rate,62500<<dut.timer_pclk);
+                if (($time-last_edge)*expected_khz(gen[p])!=1_000_000_000)
+                    $fatal(1,"p%0d Gen%0d PCLK period %0d ps",p,gen[p],$time-last_edge);
             end
             if (stage==23 && p==1 && dut.dl.accept[0] &&
                 dut.dl.packets[7:0]==8'h33 && dut.dl.packets[63:56]==8'h19) received_off=1;
@@ -643,21 +657,24 @@ module tb_controller #(
         end
         always @(state[p] or dl[p]) begin
             last_progress=cycles;
-            if (TRACE) $display("cycle %0d p%0d state=%0d Gen%0d DL=%b PCLK=%0d kHz",
-                                cycles,p,state[p],gen[p],dl[p],62500<<pclk_rate);
+            if (TRACE) $display("cycle %0d p%0d state=%0d Gen%0d DL=%b PCLK=%0d kHz t=%0d ps",
+                                cycles,p,state[p],gen[p],dl[p],62500<<pclk_rate,$time);
         end
     end
-    // Base 5.0 6.6.1 and Table 5-13. Keep both endpoints running for
-    // every host wait cycle, including SKP and credit maintenance.
     task automatic check_root_irq(input bit msi);
         if (msi) expected_vectors++;
         if (root_irq[0]!==!msi || root_vectors!=expected_vectors)
             $fatal(1,"Root Port interrupt stage=%0d INTx=%b MSI=%0d/%0d",stage,root_irq[0],root_vectors,expected_vectors);
     endtask
+    // Base 5.0 6.6.1 and Table 5-13. Keep both endpoints running for
+    // every host wait cycle, including SKP and credit maintenance.
     task automatic host_delay(input int ms, input logic [5:0] expected_state, input bit run_timer=HOST_TIMING);
         int clocks;
+        time started;
         logic [4:0] rate_code;
         if (run_timer) begin
+            if (clk) @(negedge clk);
+            started=$time;
             rate_code=port[0].pclk_rate;
             clocks=(62500*ms)<<rate_code;
             host_cycles+=clocks;
@@ -668,8 +685,9 @@ module tb_controller #(
                     $fatal(1,"link changed during %0d ms host wait",ms);
                 last_progress=cycles;
             end
-            $display("PASS host wait %0d ms in state %0d at %0d kHz, %0d clocks",
-                     ms,expected_state,62500<<rate_code,clocks);
+            if ($time-started!=ms*64'd1_000_000_000) $fatal(1,"host wait %0d ps",$time-started);
+            $display("PASS host wait %0d ms in state %0d at %0d kHz, %0d clocks, %0d ps",
+                     ms,expected_state,62500<<rate_code,clocks,$time-started);
         end
     endtask
     task automatic csr(input logic [11:0] addr, input logic [31:0] value);
@@ -1704,10 +1722,11 @@ module tb_controller #(
             cfg(1,12'h044,3);
             if ((L1_TIMER_PORT==0 || L1_TIMER_PORT==1) && gen[0]>=3) begin
                 int start_cycle, delay;
+                time started;
                 logic [2:0] speed;
                 speed=gen[0];
                 wait(state[L1_TIMER_PORT[0]]==L1_IDLE); @(negedge clk);
-                start_cycle=cycles;
+                start_cycle=cycles; started=$time;
                 delay=6250000<<port[0].pclk_rate;
                 host_cycles+=delay;
                 repeat(delay) begin
@@ -1716,6 +1735,7 @@ module tb_controller #(
                         $fatal(1,"early L1 exit at %0d clocks",cycles-start_cycle);
                     last_progress=cycles;
                 end
+                if ($time-started!=100ms) $fatal(1,"L1 wait %0d ps",$time-started);
                 @(negedge clk);
                 if (state[L1_TIMER_PORT[0]]!=RC_LOCK || !(&dl)) $fatal(1,"missed timed L1 exit");
                 wait(&l0); @(negedge clk);
@@ -1787,7 +1807,7 @@ module tb_controller #(
                     if (state[0]!=L2_IDLE || state[1]!=L2_IDLE) $fatal(1,"lost L2/L3 Ready");
                 end
                 wait(&stop_ok); @(negedge clk); stopped=1;
-                #103;
+                #1us;
                 if (!(&link) || !(&dl) || !(&ack) || bar0[1]!==BASE || |wake_req ||
                     power[0]!=3 || power[1]!=3 || !(&tx_idle[0]) || !(&tx_idle[1]))
                     $fatal(1,"P2 retention link=%b dl=%b ack=%b BAR=%h power=%d/%d wake=%b",

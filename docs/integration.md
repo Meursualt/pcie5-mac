@@ -54,11 +54,28 @@ v0.192.0 还验证了支持 Gen5 的 RP 以 Gen1 ×4 启动。上电和 L2 唤�
 python sim/host_probe.py
 ```
 
+### 双端仿真的时钟周期
+
+从 v0.208.0 起，[双端模型](../sim/tb_controller.sv)按 RP 已生效的 PCLK 档位产生共享时钟。请求切换频率时继续使用原档位，确认后才切换。每次进入 L0 后，RP 和 EP 分别核对实测上升沿间距和本端频率参数。打开 `TRACE=1` 可查看状态变化时的皮秒时间戳。主机整段等待和 L1 定时退出还会分别核对周期总数及经过的仿真时间。两端共用同步数字通道，独立时钟、抖动和硬件时序需在目标 PHY 平台验证。
+
+| 速率与宽度 | 每通道 PIPE | 检查结果 |
+| --- | --- | --- |
+| Gen1 ×1 | 32 位 | 62.5 MHz 下每拍 16,000 ps。两轮枚举各等 100 ms，进入和离开 D3hot 各等 10 ms。两次读到相同的 4 KiB BAR，EP 共送达 35 次 MSI |
+| Gen2 ×1 | 16 位 | 从 125 MHz 切至 500 MHz，完成降速、恢复和 L2 远端唤醒 |
+| 反接 Gen3 ×4 | 16 位 | 1 GHz 下两段 1 ms 各经过 1,000,000 拍。RP 和 EP 每端的 Posted 和 Non-Posted 更新各 33 次，启用 Extended Synch 后各 8 次 |
+| 反接 Gen5 ×2 | 8 位 | 从 Gen1 的 500 MHz 至 Gen5 的 4 GHz，核对速率切换、双向写入、损坏包恢复及 L2 远端唤醒 |
+
+```powershell
+./sim/run.ps1 controller -CompileOnly -Parameters @{G=1; N=1; W=32; POWER=1; POWER_CYCLE=1; HOST_ENUM=1; HOST_TIMING=1; PM_RESTART=1; WRITE_COUNT=33; STREAM_MSI=1; TRACE=1}
+python sim/host_probe.py
+./sim/run.ps1 controller -Parameters @{G=3; N=4; W=16; F1=125000; F2=500000; F3=1000000; POWER=0; ALL_RATES=1; REVERSE=1; MANAGE=17; TRACE=1; RP_INVERT=5; EP_INVERT=10}
+```
+
 ### Gen5 全宽端口的完整等待
 
 对 v0.161.0 的反接 Gen5 ×16 控制器，外部主机在首次下游配置前等满 100 ms。在 1 GHz 的 PCLK 设置下连续推进 100,000,000 拍，每拍都检查两端保持 L0、DL_Active 以及相同的 PCLK 档位。期间继续运行 SKP、流控及链路计时器。等待结束才开始[枚举与双向收发](peer.md#全宽链路等待一亿拍后枚举)。
 
-这里的 100 ms 由控制器时钟周期和速率编码确定。仿真器使用固定的抽象时钟，运行这组用例的实际耗时约 7 小时。测试用例关闭了后续电源管理流程。下方的 L1 计时和停钟测试使用独立场景。
+这里的 100 ms 由控制器时钟周期和速率编码确定。当时的仿真器使用固定的抽象时钟，运行这组用例的实际耗时约 7 小时。测试用例关闭了后续电源管理流程。下方的 L1 计时和停钟测试使用独立场景。
 
 ## 关机和重新上电
 

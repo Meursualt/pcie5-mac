@@ -17,7 +17,7 @@ module proof_queues #(parameter bit ROOT_PORT=0) (
     wire [3*T-1:0] data;
     wire [32:0] dwords;
     wire [26:0] returned;
-    wire overflow, malformed_tlp, old_post, posted_full;
+    wire overflow, malformed_tlp, rx_np_master, old_post, posted_full;
     pcie_rx_queues #(.TLP_W(T),.NT(4),.DEPTH(4),.CPL_DEPTH(4),.POST_CFG_W(133),.ROOT_PORT(ROOT_PORT)) dut(.*);
 
     logic started=0, excess, reject;
@@ -48,12 +48,15 @@ module proof_queues #(parameter bit ROOT_PORT=0) (
                 if (distance==0 && available) begin
                     assert({dwords[11*c+:11],data[T*c+:T]}==saved);
                     if (c==POSTED) assert(rx_posted_cfg==policy);
+                    if (ROOT_PORT && c==NONPOSTED) assert(rx_np_master==policy[0]);
                     assert(returned[9*c+:9]==data_credits(saved[31:0]));
                 end
             end
         end
         if (c==POSTED) always_comb if (started && occupied)
             assert(dut.queue[c].mem[watched][T+11+:133]==policy);
+        if (ROOT_PORT && c==NONPOSTED) always_comb if (started && occupied)
+            assert(dut.queue[c].mem[watched][T+11]==policy[0]);
         if (c!=POSTED) for (genvar j=0;j<4;j++) begin : position
             wire [1:0] slot=head[c]+2'(j);
             always_comb if (started && j<used[c]) begin

@@ -35,7 +35,7 @@ module pcie_tl #(
     output logic [32:0] tx_dwords,
     output logic [pcie_tlp_pkg::POST_CFG_W-1:0] posted_cfg,
     input  logic [pcie_tlp_pkg::POST_CFG_W-1:0] rx_posted_cfg,
-    input  logic old_post,
+    input  logic rx_np_master, old_post,
     input  logic [2:0] rx_tlp_valid,
     output logic [2:0] rx_ready,
     input  logic [3*TLP_W-1:0] rx_tlp,
@@ -112,8 +112,8 @@ module pcie_tl #(
     wire [2:0] remote_errors;
     wire [15:0] pme_id;
     wire pme, legacy_irq, completer_busy, rq_can_take;
-    assign posted_cfg=ROOT_PORT ? {mps,bus_master,memory_enable,mem_window,pref_window,
-                                  pref_upper_base,pref_upper_limit} : '0;
+    assign posted_cfg=ROOT_PORT ? {mps,memory_enable,mem_window,pref_window,
+                                  pref_upper_base,pref_upper_limit,bus_master} : '0;
     wire stop_app=turn_off_seen || (ROOT_PORT && turn_off);
     assign req_ready=rq_can_take && !stop_app;
     wire [11:0] cfg_addr;
@@ -181,7 +181,7 @@ module pcie_tl #(
         .cpl(rx_tlp[2*TLP_W+:TLP_W]),.cpl_len(rx_dwords[32:22]));
     pcie_completer #(.ROOT_PORT(ROOT_PORT),.MAX_PAYLOAD(MAX_PAYLOAD),
         .BAR0_BYTES(BAR0_BYTES)) completer(
-        .*,.rx_valid(rx_tlp_valid[1:0]),.rx_ready(rx_ready[1:0]),
+        .*,.bus_master(rx_np_master),.rx_valid(rx_tlp_valid[1:0]),.rx_ready(rx_ready[1:0]),
         .rx_tlp(rx_tlp[2*TLP_W-1:0]),.rx_len(rx_dwords[21:0]),
         .cpl_valid(tx_valid[2]),.cpl_ready(tx_ready[2]),.cpl(tx_tlp[2*TLP_W+:TLP_W]),
         .cpl_len(tx_dwords[32:22]));

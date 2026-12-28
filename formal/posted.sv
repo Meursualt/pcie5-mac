@@ -16,7 +16,7 @@ module proof_posted (
     wire [32:0] tx_dwords;
     wire req_ready, req_error, irq_ready;
     pcie_tl #(.ROOT_PORT(0),.LANES(1),.TAGS(2)) dut(
-        .clk,.rst_n,.tick_us('0),.link_up(dl_up),.dl_up,.dl_active,.outstanding,.aspm_reject('0),
+        .clk,.rst_n,.tick_us('0),.link_up(dl_up),.dl_up,.dl_active,.outstanding,.aspm_reject('0),.rx_np_master(1'b0),
         .state(pcie_pkg::L0),.gen(3'd5),.link_width(5'd1),.tx_precode('0),.feature_valid('0),
         .eq_status('0),.eq_event('0),.enhanced_rx('0),.bw_event('0),.gen2_deemphasis('0),
         .retimers('0),.remote_features('0),.lane_error('0),.parity_error('0),.first_parity_error('0),

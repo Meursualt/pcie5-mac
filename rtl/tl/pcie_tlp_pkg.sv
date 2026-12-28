@@ -7,8 +7,9 @@ package pcie_tlp_pkg;
     // Snapshot the RP's routing policy when a Posted packet arrives.
     typedef struct packed {
         logic [2:0] mps;
-        logic master, memory_enable;
+        logic memory_enable;
         logic [31:0] mem_window, pref_window, pref_upper_base, pref_upper_limit;
+        logic master; // Bit 0 is shared with the Non-Posted receive queue.
     } posted_cfg_t;
     localparam int POST_CFG_W=$bits(posted_cfg_t);
     function automatic logic [15:0] swap16(input logic [15:0] x);

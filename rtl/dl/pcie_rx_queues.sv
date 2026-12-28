@@ -16,7 +16,7 @@ module pcie_rx_queues #(
     output logic [3*TLP_W-1:0] data,
     output logic [32:0] dwords,
     output logic [26:0] returned,
-    output logic old_post, posted_full, overflow, malformed_tlp
+    output logic rx_np_master, old_post, posted_full, overflow, malformed_tlp
 );
     import pcie_dl_pkg::*;
     localparam int PA=$clog2(DEPTH);
@@ -52,10 +52,12 @@ module pcie_rx_queues #(
         wire live=link_up || KEEP;
         logic [A:0] count;
         logic [A-1:0] read_ptr, write_ptr;
-        localparam int WORD=TLP_W+11+(c==POSTED ? POST_CFG_W : 0);
+        localparam int WORD=TLP_W+11+(c==POSTED ? POST_CFG_W : int'(ROOT_PORT && c==NONPOSTED));
         logic [WORD-1:0] mem[0:N-1];
         logic [PA:0] prior[0:N-1];
-        // Only Posted slots carry the routing policy in their high bits.
+        // Base 5.0 Table 7-3. Keep the RP master enable at arrival
+        // even if an older Posted request delays the NP head.
+        if (c==NONPOSTED) assign rx_np_master=ROOT_PORT && mem[read_ptr][WORD-1];
         if (c==POSTED) begin : posted
             logic [PA:0] prior_link;
             assign posted_level=(PA+1)'(count);

@@ -78,9 +78,14 @@ module tb_margin_bus;
         outgoing(24'h100100); outgoing(24'h200000); drive(8'h50); report(0,1);
         repeat(2) @(negedge clk);
         if (!margin_idle || status!==16'h0f11) $fatal(1,"normal settings");
+        // Re-enter L0 with the data link still active. The previous
+        // limit of seven expires, so the fifth error must issue Stop.
+        control=16'hc711; @(negedge clk);
+        if (status!==control) $fatal(1,"limit command");
+        control=16'h9c38; @(negedge clk);
+        in_l0=0; repeat(3) @(negedge clk); in_l0=1;
         // PIPE 5.1 Table 8-5. The count can continue advancing while
         // the PHY moves back to the default sampling position.
-        control=16'h9c38; @(negedge clk);
         control=16'h3f19; // 63 steps right
         outgoing(24'h1001bf); outgoing(24'h20000f); drive(8'h50); report(0,1);
         report(2,4); repeat(2) @(negedge clk);
@@ -96,7 +101,7 @@ module tb_margin_bus;
         control=16'h9c38; @(negedge clk);
         control=16'h8f09; @(negedge clk);
         if (status!==16'h7f09) $fatal(1,"saturated sample count %h",status);
-        $display("PASS integrated margin: time +/-63, voltage -127, cancelled launch, late Start vs Stop, ordered clear, final error and sample counts");
+        $display("PASS integrated margin: time +/-63, voltage -127, cancelled launch, late Start vs Stop, ordered clear, L0 limit, final counts");
         $finish;
     end
     initial #4000 $fatal(1,"timeout control=%h status=%h PHY=%h",control,status,phy_control);

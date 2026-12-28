@@ -67,7 +67,7 @@ module pcie_margin #(
     logic [1:0] phase, execution;
     logic [5:0] limit, snapshot;
     logic [8:0] last_step;
-    logic have_step, clearing, cleared, ended;
+    logic have_step, clearing, cleared, ended, limit_set;
     logic [2:0] start_gen;
     logic [16:0] elapsed;
     wire changed=!have_step || last_step!={timing,offset};
@@ -88,15 +88,18 @@ module pcie_margin #(
         if (!rst_n || !dl_active) begin
             phase<=!rst_n || margin_idle ? IDLE : STOP;
             execution<=SETUP; have_step<=0; clearing<=0; cleared<=0;
-            start_gen<=0; ended<=0;
+            start_gen<=0; ended<=0; limit_set<=0;
             phy_control<=0; status<=0; limit<=4; elapsed<=0; snapshot<=0; last_step<=0;
         end else if (terminate) begin
             // A retained control register must not restart the previous
             // step after a sleep transition or a change of line rate.
             phy_control<=0; status<=0; have_step<=0; ended<=step && !changed;
-            clearing<=0; cleared<=0; limit<=4;
+            clearing<=0; cleared<=0; limit_set<=0;
             phase<=STOP;
         end else begin
+            // A step retained through Recovery keeps its limit. A new
+            // step uses four unless a limit was set in this L0 (4.2.13.2).
+            if (!in_l0) limit_set<=0;
             if (!step || last_step!={timing,offset}) ended<=0;
             phy_control[3:2]<=0;
             if (!clear || !addressed) cleared<=0;
@@ -110,7 +113,7 @@ module pcie_margin #(
             else if (local_cmd) begin
                 if (kind==1 && arg>=8'h88 && arg<=8'h90) status<={info,response};
                 if (kind==2 && arg[7:6]==3) begin
-                    limit<=arg[5:0]; status<={arg,response};
+                    limit<=arg[5:0]; limit_set<=1; status<={arg,response};
                 end
                 if ((normal && phase==IDLE) || (clear && cleared)) status<={arg,response};
                 if (new_step) status<={8'h40,response};
@@ -119,6 +122,7 @@ module pcie_margin #(
             // requested offset even if software reads another report.
             if (setting && tick_us) elapsed<=elapsed+1'b1;
             if (new_step) begin
+                if (!limit_set) limit<=4;
                 last_step<={timing,offset}; have_step<=1; start_gen<=gen;
                 execution<=too_far ? NAK : SETUP; elapsed<=0;
             end

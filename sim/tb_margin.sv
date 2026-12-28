@@ -35,6 +35,42 @@ module tb_margin;
         check(16'h8a09,16'h3f09);
         check(16'h8b09,16'h3209);
         check(16'h8c09,16'h2d09);
+        // A limit belongs to future steps in this L0 interval. Preserve
+        // a running measurement across same-speed Recovery, then apply
+        // the default to the first new step after L1 or Recovery.
+        for (int i=0;i<3;i++) begin
+            bit live, held;
+            live=i==1; held=i==2;
+            if (live) check(16'hc711,16'hc711);
+            else check(16'hc111,16'hc111);
+            if (!held) check(16'h9c38,16'h9c38);
+            if (live) begin
+                check(16'h0219,16'h4019); ack(0);
+                check(16'h9c38,16'h9c38);
+            end
+            in_l0=0; in_recovery=live || held;
+            repeat(3) @(negedge clk);
+            in_l0=1; in_recovery=0;
+            if (live) begin
+                errors=5; check(16'h0219,16'h8519);
+                if (!phy_control[0]) $fatal(1,"running step lost limit");
+                errors=0;
+            end
+            // A Set command still present in the register is valid
+            // on return to L0. It supplies one instead of four.
+            if (held) check(16'hc111,16'hc111);
+            check(16'h9c38,16'h9c38);
+            check(16'h0319,16'h4019); ack(0);
+            errors=held ? 1 : 4; check(16'h0319,{2'b10,errors,8'h19});
+            if (!phy_control[0]) $fatal(1,"stopped at limit case %0d",i);
+            errors++; check(16'h0319,{2'b10,errors,8'h19});
+            if (phy_control[0]) $fatal(1,"missed limit case %0d",i);
+            ack(0);
+            check(16'h0319,{2'b00,errors,8'h19}); errors=0;
+            check(16'h9c38,16'h9c38);
+            check(16'h0f11,16'h0f11);
+            check(16'h9c38,16'h9c38);
+        end
         check(16'hc311,16'hc311);
         check(16'h0519,16'h4019);
         if (phy_control!==12'h85f) $fatal(1,"right step");
@@ -134,7 +170,7 @@ module tb_margin;
         check(16'h0321,16'hc021);
         dl_active=0; @(negedge clk);
         if (status!==0 || phy_control!==0) $fatal(1,"DL_Down");
-        $display("PASS margining: Gen4 timing only, Gen5 time and voltage, samples, error limit, clear, NAK and retimer");
+        $display("PASS margining: Gen4 timing only, Gen5 time and voltage, samples, limits across L1 and Recovery, clear, NAK and retimer");
         $finish;
     end
 endmodule

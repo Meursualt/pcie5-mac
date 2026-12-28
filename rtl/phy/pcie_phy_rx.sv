@@ -109,7 +109,7 @@ module pcie_phy_rx #(
         logic break_run;
         always_ff @(posedge clk) break_run<=rst_n && os_valid[i] && (tail==OS_EIOS || tail==OS_BAD);
         pcie_ts_watch #(.PIPE_WIDTH(PIPE_WIDTH)) watch(
-            .clk,.rst_n,.clear(clear_runs || idle || decode_error || break_run),.legacy,.state,
+            .clk,.rst_n,.clear(|{clear_runs,idle,decode_error,break_run}),.legacy,.state,
             .os_valid(os_valid[i]), .inverted(inverted[i]), .pad_link(pl), .pad_lane(pn),
             .os_kind(os_kind[4*i+:4]), .ts, .keep(keep[B*i+:B]), .run(run[4*i+:4]),
             .check_retimers(DETECT_RETIMERS && gen==1), .disable_pair(disable_pair[i]),

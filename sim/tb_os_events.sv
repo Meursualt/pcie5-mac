@@ -4,7 +4,7 @@
 module os_event_lane #(parameter int W=32) (output bit done);
     import pcie_pkg::*;
     localparam int B=W/8;
-    bit clk, rst_n, idle, step, start_block;
+    bit clk, rst_n, idle, step, start_block, symbol_error;
     bit [2:0] gen;
     bit [1:0] header;
     bit [W-1:0] data_in;
@@ -47,7 +47,7 @@ module os_event_lane #(parameter int W=32) (output bit done);
         idle=1; step=0; start_block=0; payload=0; clock_event(0);
         count=0; size=0; idle=0;
     endtask
-    task automatic send_symbols(input int lead, input bit pause);
+    task automatic send_symbols(input int lead, input bit pause, input int fault=-1);
         bit [B-1:0] mask;
         int last;
         last=size;
@@ -59,10 +59,26 @@ module os_event_lane #(parameter int W=32) (output bit done);
                 mask[i]=pos+i<lead || pos+i>=last;
             end
             payload=mask;
+            symbol_error=fault>=pos && fault<pos+B;
             clock_event(mask);
+            symbol_error=0;
             if (pause) begin step=0; data_in='1; clock_event(0); end
         end
         idle=1; step=0; clock_event(0);
+    endtask
+    // A bad beat that straddles two sets invalidates both. The next
+    // clean set must survive even when a COM falls inside a word.
+    task automatic faulty_ts(input int lead, fault);
+        reset_lane();
+        repeat(lead) put(0);
+        for (int i=0;i<2;i++) begin
+            put(COM,1); put(8'h53); put(0); put(32); put(6); put(0);
+            repeat(10) put(i==0 ? TS1_ID : TS2_ID);
+        end
+        send_symbols(lead,1,lead+fault);
+        if (count!=int'((lead+fault)/B<(lead+16)/B) || (count!=0 && observed[0]!=OS_TS2))
+            $fatal(1,"W%0d offset %0d bad symbol %0d count %0d",W,lead,fault,count);
+        scenarios++;
     endtask
     task automatic legacy_sets(input int lead, skips, input bit pause);
         reset_lane();
@@ -183,6 +199,8 @@ module os_event_lane #(parameter int W=32) (output bit done);
         for (int g=1;g<=2;g++) begin
             gen=g;
             long_skips();
+            for (int pos=0;pos<B;pos++)
+                for (int n=0;n<16;n++) faulty_ts(pos,n);
             for (int pos=0;pos<B;pos++)
                 for (int bad=0;bad<3;bad++) for (int skip=0;skip<2;skip++) begin
                     damaged_entry(pos,bad,COM,skip[0]);

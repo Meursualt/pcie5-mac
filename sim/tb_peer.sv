@@ -171,7 +171,8 @@ module tb_peer #(
             localparam int J=REVERSE ? FIRST_PIN+LANES-1-i : i-FIRST_PIN;
             if (CONNECTED[i]) begin : attached
                 wire [4:0] adjust=stimulus[168+36*LANES+5*J+:5];
-                assign status[3*i+:3]=rx_status | {1'b0,adjust[4:3]};
+                // 01/10 insert/remove SKP, 11 injects a disparity error.
+                assign status[3*i+:3]=rx_status | {&adjust[4:3],adjust[4:3]};
                 assign rx_header[2*i+:2]=stimulus[163:162] | adjust[2:1];
                 assign rx_start_block[i]=|rx_header[2*i+:2];
                 assign rx_data_valid[i]=!stimulus[161] && !adjust[0];

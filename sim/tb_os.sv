@@ -19,7 +19,7 @@ module os_scenario #(parameter int W=32) (input logic clk, output logic done);
     wire [3:0] os_kind, os_tail;
     wire [79:0] ts;
     wire [14:0] margin;
-    pcie_os_rx #(.PIPE_WIDTH(W)) rx(.*,.raw(data_in));
+    pcie_os_rx #(.PIPE_WIDTH(W)) rx(.*,.raw(data_in),.symbol_error(1'b0));
 
     task automatic feed(input logic [191:0] bytes, input logic [23:0] keys,
                         input int size, input logic [3:0] expected);

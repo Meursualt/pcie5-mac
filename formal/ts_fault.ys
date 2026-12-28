@@ -1,0 +1,8 @@
+read_slang -Wno-unconnected-output-port --top proof_ts_fault rtl/pcie_pkg.sv rtl/phy/pcie_os_rx.sv formal/ts_fault.sv
+prep -top proof_ts_fault -flatten
+chformal -lower
+async2sync
+opt_clean
+check -assert
+dffunmap
+write_smt2 build/ts_fault.smt2

@@ -3,7 +3,7 @@
 module pcie_os_rx #(
     parameter int PIPE_WIDTH = 32
 ) (
-    input  logic clk, rst_n, idle, step,
+    input  logic clk, rst_n, idle, step, symbol_error,
     input  logic [2:0] gen,
     input  logic start_block,
     input  logic [1:0] header,
@@ -32,7 +32,7 @@ module pcie_os_rx #(
     wire [PIPE_WIDTH+23:0] control_bytes={raw,history[127:104]};
     wire [127:0] latest=window[8*B+:128];
     wire [31:0] last_dw=latest[127:96];
-    logic event_d, inverted_d, pad_link_d, pad_lane_d, margin_ok;
+    logic event_d, inverted_d, pad_link_d, pad_lane_d, margin_ok, damaged;
     logic [3:0] kind_d, tail_d;
     logic [79:0] ts_d;
     logic [14:0] margin_d;
@@ -169,7 +169,7 @@ module pcie_os_rx #(
         end
         // At most one sixteen-symbol set ends in a beat. Decode it
         // once, regardless of the byte offset of its last symbol.
-        if (full) begin
+        if (full && !damaged && !symbol_error) begin
             if (event_d) tail_d=kind_d;
             event_d=1; kind_d=OS_BAD;
             ts_d=collected[79:0];
@@ -200,7 +200,7 @@ module pcie_os_rx #(
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            mode<=WAIT_HDR; count<=0; idl_needed<=0; history<=0; history_k<=0;
+            mode<=WAIT_HDR; count<=0; idl_needed<=0; damaged<=0; history<=0; history_k<=0;
             os_valid<=0; os_kind<=OS_BAD; ts<=0; os_tail<=OS_DATA;
             pad_link<=0; pad_lane<=0; inverted<=0; margin<=0; margin_valid<=0;
         end else begin
@@ -210,8 +210,11 @@ module pcie_os_rx #(
             margin_valid<=0;
             if (idle) begin
                 mode<=legacy ? STREAM : WAIT_HDR;
-                count<=0; idl_needed<=0;
+                count<=0; idl_needed<=0; damaged<=0;
             end else if (step) begin
+                // A PHY may report bad disparity while returning the original
+                // bytes. Carry the fault only while collecting the same set.
+                damaged<=mode_d==COLLECT && (symbol_error || (damaged && count_d>5'(B)));
                 mode<=mode_d; count<=count_d; idl_needed<=idl_needed_d;
                 history<=latest; history_k<=window_k[B+:16];
                 if (event_d) begin

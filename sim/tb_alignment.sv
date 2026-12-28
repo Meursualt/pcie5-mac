@@ -8,6 +8,7 @@ module tb_alignment #(parameter int W=32);
     bit [5:0] state;
     bit [3:0] kind[2];
     bit [1:0] broken;
+    bit [5:0] status;
     int index, received, reported;
     wire [3:0] headers;
     wire [2*W-1:0] data, decoded;
@@ -31,7 +32,7 @@ module tb_alignment #(parameter int W=32);
     pcie_phy_rx #(.LANES(2),.PIPE_WIDTH(W)) rx(.clk,.rst_n,.state,.gen,.disable_scramble(1'b0),
         .precode(gen==5),.check_pattern(1'b0),.seed_index({3'd1,3'd0}),.rx_valid(2'b11),
         .rx_data_valid({2{step}}),.rx_start_block({2{start}}),.rx_elec_idle(2'd0),.rx_header(headers),
-        .rx_status(6'd0),.rx_data(data),.rx_k({2*B{1'b0}}),.active(2'b11),.link_width(5'd2),
+        .rx_status(status),.rx_data(data),.rx_k({2*B{1'b0}}),.active(2'b11),.link_width(5'd2),
         .lane_base(4'd0),.reversed(1'b0),.clear_runs(1'b0),.capture_data(1'b1),.framing_error(1'b0),.run,
         .lane_error,.block_align_control(align_control),.stream_valid(valid),
         .block_start,.rx_error,.stream_data(decoded));
@@ -46,14 +47,18 @@ module tb_alignment #(parameter int W=32);
             received++;
         end
     end
-    task automatic send_block(input logic [3:0] left, right, input logic [1:0] corrupt=0);
+    task automatic send_block(input logic [3:0] left, right, input logic [1:0] corrupt=0,
+                              input int fault=-1, input bit gap=1);
         kind[0]=left; kind[1]=right; broken=corrupt;
         for (int j=0;j<BEATS;j++) begin
             start=j==0; step=1; index=j;
+            status=j==fault ? 6'b100_000 : 0;
             @(negedge clk);
+            if (j==0 && fault==0 && run!==8'h88)
+                $fatal(1,"Gen%0d next error masked a completed TS1, run=%h",gen,run);
         end
-        start=0; step=0; broken=0;
-        @(negedge clk);
+        start=0; step=0; broken=0; status=0;
+        if (gap) @(negedge clk);
     endtask
     task automatic train;
         repeat(gen==5 ? 2 : 1) send_block(OS_EIEOS,OS_EIEOS);
@@ -75,6 +80,17 @@ module tb_alignment #(parameter int W=32);
             repeat(gen==5 ? 2 : 1) send_block(OS_EIEOS,OS_FTS);
             repeat(8) send_block(OS_TS1,OS_TS1);
             if (run!==8'h08) $fatal(1,"Gen%0d TS before lane EIEOS %h",gen,run);
+            // Fault only the second lane. The next clean TS must
+            // restart its run while the first lane stays qualified.
+            repeat(gen==5 ? 2 : 1) send_block(OS_EIEOS,OS_EIEOS);
+            repeat(7) send_block(OS_TS1,OS_TS1);
+            send_block(OS_TS1,OS_TS1,0,-1,0);
+            for (int beat=0;beat<BEATS;beat++) begin
+                send_block(OS_TS1,OS_TS1,0,beat);
+                if (run!==8'h08) $fatal(1,"Gen%0d bad TS1 counted at beat %0d",gen,beat);
+                send_block(OS_TS1,OS_TS1);
+                if (run!==8'h18) $fatal(1,"first clean TS1 after fault");
+            end
             train();
             if (received!=BEATS) $fatal(1,"initial stream");
             send_block(OS_DATA,OS_DATA,2);

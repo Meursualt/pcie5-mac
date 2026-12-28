@@ -178,6 +178,8 @@ module tb_peer #(
             wire [17:0] expected_taps=bus.preset(PHASE1_ONLY ? 4 : 6,
                                                  DYNAMIC ? bus.fs : 40,DYNAMIC ? bus.lf : 12);
             always @(posedge clk) if (rst_n) begin
+                if (bus.phase==2 && bus.commit && bus.addr==8 && m2p[8*i+1])
+                    $fatal(1,"unexpected elastic buffer reset on lane %0d",J);
                 if (power_down==3 && !tx_idle) begin
                     if (ROOT_PORT || idle[i]!=(J!=0) || start[i] || detecting[i])
                         $fatal(1,"Beacon on wrong lane %0d",J);

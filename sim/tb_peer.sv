@@ -24,7 +24,7 @@ module tb_peer #(
     wire [3*T-1:0] tx_tlp, rx_tlp;
     wire [32:0] tx_dwords, rx_dwords;
     wire [22:0] remote_features;
-    wire dl_up, dl_active, extended_sync, feature_valid, outstanding;
+    wire system_error, dl_up, dl_active, extended_sync, feature_valid, outstanding;
     wire recovery_req, bad_tlp, bad_dllp, protocol_error, fc_error, overflow, malformed_tlp;
     wire replay_timeout, framing_error, replay_rollover;
     wire [3:0] errors;
@@ -70,7 +70,7 @@ module tb_peer #(
         #(500000000/khz(active_rate)) clk=0;
     end
 `define APP_PORTS \
-        .csr_rdata,.csr_write(stimulus[41]),.csr_addr(stimulus[59:48]),.csr_be(4'hf),.csr_wdata(stimulus[143:112]), \
+        .system_error,.csr_rdata,.csr_write(stimulus[41]),.csr_addr(stimulus[59:48]),.csr_be(4'hf),.csr_wdata(stimulus[143:112]), \
         .req_valid(stimulus[33]),.req_ready,.req_error,.req_op(stimulus[40:38]), \
         .req_addr(stimulus[111:48]),.req_target(stimulus[159:144]),.req_cookie(stimulus[63:48]),.req_len, \
         .req_first_be(4'hf),.req_last_be(req_len==1 ? 4'h0 : 4'hf),.req_data(W'(stimulus[143:112])), \
@@ -260,7 +260,8 @@ module tb_peer #(
 
     always @(posedge clk) if (rst_n) begin
         offset<=offset+4;
-        if (recovery_req || req_error || errors!=={3'b0,bad_tlp || replay_timeout})
+        // The host matches every non-fatal event to an injected packet.
+        if (recovery_req || req_error || {errors[3:2],errors[0]}!=={2'b0,bad_tlp || replay_timeout})
             $fatal(1,"unexpected error %b",errors);
         if (mem_rsp_ready) mem_rsp_valid<=0;
         if (mem_p_valid) begin
@@ -283,7 +284,7 @@ module tb_peer #(
         while ($fscanf(32'h80000000,"%h",stimulus)==1) begin
             #1;
             $display("%h %h %0d %0h %h",output_lanes,
-                {in_l0,pclk_wake_req,parity_mismatch,mem_np_valid,turn_off_ack,pclk_stop_ok,power_down,replay_timeout,tx_start_block,tx_header,
+                {system_error,errors[1],in_l0,pclk_wake_req,parity_mismatch,mem_np_valid,turn_off_ack,pclk_stop_ok,power_down,replay_timeout,tx_start_block,tx_header,
                  switch_now,rate[2:0],polarity,tx_idle,tx_step,detect,link_up,bad_tlp,
                  req_ready,irq_ready,dl_active},writes,result,csr_rdata);
             $fflush();

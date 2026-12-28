@@ -43,18 +43,21 @@ def command(op, address, data=0, target=EP, words=1):
             data << 112 | int(target) << 144)
 
 
-class ShutdownMessage(Tlp):
-    """PME_Turn_Off and PME_TO_Ack use 4-DW headers (Base 5.0 §2.2.8.2)."""
-    def __init__(self, ack):
+class Message(Tlp):
+    """Expected no-data messages, keyed by Fmt/Type (Base 5.0 §2.2.8)."""
+    headers = {0x30: (T.MSG_TO_RC, EP, 0x31),   # ERR_NONFATAL
+               0x33: (T.MSG_BCAST, ROOT, 0x19), # PME_Turn_Off
+               0x35: (T.MSG_GATHER, EP, 0x1b)}  # PME_TO_Ack
+
+    def __init__(self, route):
         super().__init__()
-        self.fmt_type = T.MSG_GATHER if ack else T.MSG_BCAST
-        self.requester_id = EP if ack else ROOT
+        self.route = route
+        self.fmt_type, self.requester_id, self.code = self.headers[route]
 
     def pack(self):
         # The external TLP codec has no Message header serializer.
-        route, code = (0x35, 0x1b) if self.fmt_type == T.MSG_GATHER else (0x33, 0x19)
-        return (bytes([route, 0, 0, 0]) + int(self.requester_id).to_bytes(2, "big") +
-                bytes([0, code]) + bytes(8))
+        return (bytes([self.route, 0, 0, 0]) + int(self.requester_id).to_bytes(2, "big") +
+                bytes([0, self.code]) + bytes(8))
 
 
 class Link:
@@ -71,7 +74,7 @@ class Link:
         self.buf = bytearray()
         self.dllps = []
         self.tlps = deque()
-        self.bad = self.writes = 0
+        self.bad = self.writes = self.expected_fault = 0
         self.results = deque()
         self.flags = 0
         self.timeouts, self.waiting_timeout = 0, False
@@ -93,6 +96,9 @@ class Link:
         if int(result, 16):
             self.results.append(int(result, 16))
         self.bad += (self.flags >> 3) & 1
+        if self.flags >> 27:
+            assert self.flags >> 27 == self.expected_fault, (self.flags >> 27, self.expected_fault)
+            self.expected_fault = 0
         if self.flags & 0x10000:
             assert self.waiting_timeout, "unexpected replay timeout"
             self.timeouts += 1
@@ -139,7 +145,7 @@ class Link:
             self.dllps.append(d)
         else:
             assert self.buf == frame(body, seq, self.legacy), "STP or LCRC"
-            packet = ShutdownMessage(body[0] == 0x35) if body[0] in (0x33, 0x35) else Tlp.unpack(body)
+            packet = Message(body[0]) if body[0] in Message.headers else Tlp.unpack(body)
             assert packet.check() and packet.pack() == body, packet
             self.tlps.append((seq, packet))
         self.buf.clear()
@@ -922,6 +928,88 @@ class PipeLink(Link):
             self.cfg(4, 6)
         return 0x41000000 if self.root else BASE
 
+    def poisoned_writes(self):
+        # Base 5.0 sections 2.7.2, 6.2 and 7.5.3.5. The affected
+        # registers are read back independently of the error indication.
+        def access(offset, data=None):
+            if not self.root:
+                return self.cfg(offset, data)
+            self.tick((int(data is not None) << 41) | command(0, offset, data or 0))
+            return int(self.csr, 16)
+
+        address = self.memory_window()+0x400
+        source, dest = (EP, ROOT) if self.root else (ROOT, EP)
+        write = Tlp()
+        write.fmt_type = T.MEM_WRITE if self.root else T.MEM_WRITE_64
+        write.requester_id = source
+        write.set_addr_be_data(address, b"good")
+        self.request(write)
+        self.until(lambda: self.writes == 1)
+        if not self.root:
+            access(0x0c, 16)
+        # Block the application read/I/O port. A poisoned I/O write
+        # must complete as UR without ever waiting for this port.
+        self.stall = 1 << (167+36*self.lanes)
+        cases = ((False, False), (True, False))
+        if self.root:
+            cases += ((False, True), (True, True))
+        for nonposted, system in cases:
+            if self.root:
+                access(0x7c, int(system) << 1)
+            for serr, nonfatal in ((0, 0), (0, 1), (1, 0), (1, 1)):
+                cmd = 6 | serr << 8
+                ctl = 0x2810 | nonfatal << 1
+                access(4, cmd | 0xc0000000)
+                if self.root:
+                    access(0x1c, 0x80000000 | (access(0x1c) & 0xffff))
+                access(0x68, ctl | 0x000f0000)
+                assert not access(4) & 0xc0000000 and not access(0x68) & 0xf0000
+                if self.root:
+                    assert not access(0x1c) & 0x80000000
+
+                req = Tlp()
+                req.requester_id, req.ep = source, True
+                if nonposted:
+                    req.fmt_type = T.IO_WRITE if self.root else T.CFG_WRITE_0
+                    req.completer_id, req.tag = dest, 0x313
+                    req.set_addr_be_data(0x1040 if self.root else 0x0c, b"bad!")
+                else:
+                    req.fmt_type = write.fmt_type
+                    req.set_addr_be_data(address, b"bad!")
+                report = bool(serr or nonfatal)
+                self.expected_fault = 1 | int(system and report) << 1
+                self.request(req)
+                self.until(lambda: not self.expected_fault)
+                # A Completion and an error Message can arrive in either order.
+                notify = report and not self.root
+                replies = [self.receive() for _ in range(int(nonposted)+int(notify))]
+                if notify:
+                    msg, = (t for t in replies if t.fmt_type == T.MSG_TO_RC)
+                    self.release(msg)
+                if nonposted:
+                    cpl, = (t for t in replies if t.is_completion())
+                    check_ur(cpl, req, dest, 0, 4)
+                    if not self.root:
+                        assert access(0x0c) == 16
+                assert access(0x68) == ctl | 0x20000
+                assert access(4) == (0x100000 | cmd | serr << 30 | int(not self.root) << 31)
+                if self.root:
+                    assert access(0x1c) >> 16 == 0x8000
+                assert self.writes == 1 and not self.tlps and not self.flags & (1 << 23)
+
+        self.stall = 0
+        read = Tlp()
+        read.fmt_type = T.MEM_READ if self.root else T.MEM_READ_64
+        read.requester_id, read.tag = source, 0x30f
+        read.set_addr_be(address, 4)
+        self.request(read)
+        rsp = self.receive()
+        assert rsp.fmt_type == T.CPL_DATA and rsp.status == CplStatus.SC and rsp.tag == read.tag
+        assert rsp.completer_id == dest and rsp.requester_id == source and rsp.data == b"good"
+        self.until(lambda: self.limits == self.expected)
+        assert not self.bad and not any(d.type == D.NAK for d in self.dllps)
+        print(f"PIPE poison: {4*len(cases)} isolated non-fatal events, status, reporting and original data verified")
+
     def wrap(self):
         # Both sequence spaces start at zero, with one Completion per
         # setup access. Stop just before rollover in each direction.
@@ -1440,9 +1528,9 @@ class PipeLink(Link):
             msg = self.receive()
             assert msg.fmt_type == T.MSG_BCAST
             self.release(msg)
-            self.request(ShutdownMessage(True))
+            self.request(Message(0x35))
         else:
-            self.request(ShutdownMessage(False))
+            self.request(Message(0x33))
             msg = self.receive()
             assert msg.fmt_type == T.MSG_GATHER
             self.release(msg)
@@ -2350,6 +2438,7 @@ if __name__ == "__main__":
                         help="Advertise Scaled FC, exchange no features, or start directly with InitFC1")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--retimers", action="store_true", help="Qualify Retimer presence at the Endpoint")
+    modes.add_argument("--poison", action="store_true", help="Check poisoned writes and error reporting")
     modes.add_argument("--enumerate", action="store_true", help="Enumerate the PIPE Endpoint and deliver its MSI")
     modes.add_argument("--reads", action="store_true", help="32 outstanding reads with stalled response delivery")
     modes.add_argument("--page", action="store_true", help="Full-page read, in-flight NAK and masked write")
@@ -2371,8 +2460,8 @@ if __name__ == "__main__":
     parser.add_argument("--reserved", action="store_true",
                         help="Send a reserved initial preset and a rejected adjustment to the Endpoint")
     args = parser.parse_args()
-    if (args.traffic or args.wrap or args.page or args.timing or args.power or args.reads) and not args.pipe:
-        parser.error("--traffic, --wrap, --page, --timing, --power and --reads require --pipe")
+    if (args.traffic or args.wrap or args.page or args.timing or args.power or args.reads or args.poison) and not args.pipe:
+        parser.error("--traffic, --wrap, --page, --timing, --power, --reads and --poison require --pipe")
     if args.enumerate and (not args.pipe or args.root_port):
         parser.error("--enumerate requires a PIPE Endpoint")
     if args.rcb_128 and (not args.reads or args.root_port):
@@ -2474,7 +2563,9 @@ if __name__ == "__main__":
                     status = link.cfg(0x108)
                 assert status == (0 if args.dlf == "skip" else 1 << 31), hex(status)
                 print(f"DLF {args.dlf}: remote status {status:08x}, unscaled P/NP {list(link.limits.values())}")
-            if args.enumerate:
+            if args.poison:
+                link.poisoned_writes()
+            elif args.enumerate:
                 asyncio.run(PipeHost(link).run())
             elif args.timing == "overlap":
                 link.overlap()
@@ -2505,7 +2596,8 @@ if __name__ == "__main__":
             watchdog.cancel()
             if proc.poll() is None:
                 proc.kill()
-    summary = ("host enumeration, BAR0 and MSI" if args.enumerate else
+    summary = ("poison handling and error reporting" if args.poison else
+               "host enumeration, BAR0 and MSI" if args.enumerate else
                "4 KiB Completion overlap and replay" if args.timing == "overlap" else
                "configuration and per-lane margining" if args.margin else
                "32 Tags, response backpressure, split Completions and Tag reuse" if args.reads else

@@ -88,6 +88,43 @@ Gen1 ×1、32 位 PIPE 的完整等待用例在 62.5 MHz 下运行。上电训�
 2. `pclk_wake_req` 是异步电平。P2 期间，本地 `wake`、撤销 `enable` 或指定通道的 RxElecIdle 下降会触发请求。RP 监听逻辑 0 号通道，在线缩宽后对应保留的最低物理引脚。EP 监听全部可能成为 0 号通道的引脚，包括当前闲置的通道。依据为 Base 5.0 §4.2.6.8.1 和 PIPE 5.1 §8.12。外部常开逻辑负责捕获唤醒并恢复稳定时钟。请求优先于停钟许可，复位期间也要恢复 PCLK。
 3. 保持本地 `wake` 到停钟许可撤销。RP 收到本地请求或 Beacon 后回到 Detect。EP 收到电气空闲退出才回到 Detect。两端各自在进入 Detect 时清除链路状态，按 P2 → P0 → 切回 Gen1（如需）→ P1 的顺序执行命令。常开域应维持时钟至控制器撤销停钟许可，并保证进入 Detect 前主电源稳定。
 
+### L1 中的 100 ms 计时
+
+先查实际 PHY 在 L1 时的接收端直流阻抗。按 Base 5.0 §4.2.6.7.2，若满足 2.5 GT/s 的 ZRX-DC 要求，推荐保持 `L1_100MS_TIMEOUT=0`，可以一直等到有业务或对端唤醒。若达不到这个要求，设为 1。此时只在实际运行于 Gen3、Gen4 或 Gen5 的链路上启动定时恢复。各端按自己的 PHY 单独设置。
+
+训练状态机复用已有的 16 ns 计数。启用该参数且最高代际至少为 Gen3 时，计数器从 22 位加到 23 位。每次进入 L1.Idle 重新计时，6,250,000 个计数周期为 100 ms。达到门限时，PHY 已就绪则在下一次 PCLK 边沿进入 Recovery.RcvrLock。PHY 仍忙时保留到期状态。等待期间若有其他唤醒源，仍按正常的 L1 退出条件提前恢复。
+
+| 模块场景 | PCLK | L1.Idle 观察周期 | 退出条件 |
+| --- | ---: | ---: | --- |
+| Gen1，启用 | 62.5 MHz | 9,375,000 | 150 ms 后主动请求 |
+| Gen2，启用 | 125 MHz | 18,750,000 | 150 ms 后主动请求 |
+| Gen4，启用 | 500 MHz | 50,000,000 | 100 ms 到期 |
+| Gen5，启用 | 1 GHz | 100,000,000 | 100 ms 到期 |
+| Gen5，关闭 | 1 GHz | 150,000,000 | 150 ms 后主动请求 |
+
+```powershell
+./sim/run.ps1 recovery -Parameters @{L1_GEN=2; L1_TIMER=1}
+./sim/run.ps1 recovery -Parameters @{L1_GEN=5; L1_TIMER=1}
+./sim/run.ps1 recovery -Parameters @{L1_GEN=5; L1_TIMER=0}
+```
+
+双端控制器用 `L1_TIMER_PORT=0` 单独打开 RP 的计时，设为 1 时单独打开 EP，默认 -1 时都关闭。在 Gen3 ×1 上，EP 于第 19,866 拍进入 L1.Idle，第 25,019,867 拍进入 Recovery.RcvrLock，RP 六拍后跟进。两端保留 DL_Active 和速率，EP 的 D3hot 状态保持，回到 L0 后 12 ns 内启动两类 UpdateFC。随后验证配置读唤醒、D0 返回和 L2 唤醒后的重新枚举、BAR 和 DMA。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{N=1; G=3; W=32; TRACE=1; POWER=1; REMOTE_WAKE=1; STRESS=1; L1_TIMER_PORT=1; WRITE_COUNT=128; RP_INVERT=1}
+```
+
+[局部时序证明](../formal/l1.sv)以 0.25 ns 为单位，在任意初始状态和计数位置上同时检查启用和关闭两种设置。覆盖七档 PCLK 的计数推进、进入时清零、到期时等待 PHY、主动唤醒以及过期后保持。由形式求解器从局部状态检查相邻两拍的关系，完整的 100 ms 或 150 ms 停留由上述训练功能仿真验证。
+
+```sh
+yosys -s formal/l1.ys
+yosys-smtbmc -s bitwuzla -t 3 build/l1.smt2
+yosys-smtbmc -s bitwuzla -i -t 3 build/l1.smt2
+yosys-smtbmc -s bitwuzla -c -t 5 build/l1.smt2
+```
+
+在 Gen5 ×16、每通道 32 位、最大载荷 128 B、32 个 Tag 的 RP 通用综合中，启用计时后中间单元从 66,959 增至 66,961，最长组合路径仍为 63 级。
+
 ### 设备端发起唤醒
 
 采用支持 Beacon 发送的 PIPE PHY 时，EP 在 P2 收到本地 `wake` 会进入 L2.TransmitWake。在本次协商的逻辑通道 0 拉低 TxElecIdle，数字发送器保持空闲，由 PHY 产生线上 Beacon。即便撤销 `wake`，EP 也会继续发送，直到接收器检测到对端退出电气空闲。EP 先恢复 TxElecIdle，下一拍才发起 P2 → P0。依据为 Base 5.0 §4.2.6.8.2 与 PIPE 5.1 §8.10、§8.12。

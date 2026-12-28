@@ -8,7 +8,8 @@ module tb_controller #(
     parameter int F1=0, F2=0, F3=0, F4=0, EQ_RTT=500,
     parameter bit ALL_RATES=0, EQ_REPAIR=0, SEQUENTIAL=0, FAULT=0, WIRE_ERRORS=0,
     parameter bit REVERSE=0, TRACE=0, POWER=1, HOST_TIMING=0, HOST_ENUM=0, STRESS=0, EQ_CHANGE=0,
-    parameter bit POSTED_BYPASS=0, RP_PRECODE=!EQ_CHANGE, EP_PRECODE=!EQ_CHANGE, RETRY_EQ=0, LANE_LOSS=0
+    parameter bit POSTED_BYPASS=0, RP_PRECODE=!EQ_CHANGE, EP_PRECODE=!EQ_CHANGE, RETRY_EQ=0, LANE_LOSS=0,
+    parameter int L1_TIMER_PORT=-1
 );
     import pcie_pkg::*;
     import pcie_tlp_pkg::*;
@@ -386,7 +387,7 @@ module tb_controller #(
                         p,j,gen[p],bus.evaluations[gen[p]],bus.taps,expected_taps);
             end
         end
-        pcie_controller #(.LANES(L),.PIPE_WIDTH(W),.MAX_GEN(p==0 ? RP_MAX : EP_MAX),.PCLK_MIN_KHZ(FLOOR),
+        pcie_controller #(.L1_100MS_TIMEOUT(p==L1_TIMER_PORT),.LANES(L),.PIPE_WIDTH(W),.MAX_GEN(p==0 ? RP_MAX : EP_MAX),.PCLK_MIN_KHZ(FLOOR),
             .EQ_ROUND_TRIP_NS(EQ_RTT),.GEN3_RX_HINTS(p==0 && CHECK_HINTS ? HINTS[3*L-1:0] : {3*L{1'b0}}),
             .PCLK_GEN1_KHZ(F1),.PCLK_GEN2_KHZ(F2),.PCLK_GEN3_KHZ(F3),.PCLK_GEN4_KHZ(F4),
             .HANDSHAKE_ALL_RATES(ALL_RATES),.MAX_PAYLOAD(PAYLOAD),
@@ -1576,6 +1577,27 @@ module tb_controller #(
         if (POWER) begin
             stage=5;
             cfg(1,12'h044,3);
+            if ((L1_TIMER_PORT==0 || L1_TIMER_PORT==1) && gen[0]>=3) begin
+                int start_cycle, delay;
+                logic [2:0] speed;
+                speed=gen[0];
+                wait(state[L1_TIMER_PORT[0]]==L1_IDLE); @(negedge clk);
+                start_cycle=cycles;
+                delay=6250000<<port[0].pclk_rate;
+                host_cycles+=delay;
+                repeat(delay) begin
+                    @(negedge clk);
+                    if (state[L1_TIMER_PORT[0]]!=L1_IDLE || !(&dl) || !d3[1])
+                        $fatal(1,"early L1 exit at %0d clocks",cycles-start_cycle);
+                    last_progress=cycles;
+                end
+                @(negedge clk);
+                if (state[L1_TIMER_PORT[0]]!=RC_LOCK || !(&dl)) $fatal(1,"missed timed L1 exit");
+                wait(&l0); @(negedge clk);
+                if (!(&dl) || !d3[1] || gen[0]!=speed || gen[1]!=speed)
+                    $fatal(1,"timed Recovery changed rate or D3hot");
+                $display("PASS Gen%0d p%0d L1 timer: %0d clocks, same speed and D3hot",speed,L1_TIMER_PORT,delay);
+            end
             if (PM_RESTART) begin
                 bit reached_l1;
                 wait(port[0].dut.pm.request_in); @(negedge clk);

@@ -14,6 +14,7 @@ module pcie_controller #(
     parameter int EQ_ROUND_TRIP_NS=500,
     parameter int GEN4_TIME_STEPS=32, GEN4_TIME_RANGE=20, GEN4_VOLT_STEPS=32, GEN4_VOLT_RANGE=5,
     parameter int GEN5_TIME_STEPS=32, GEN5_TIME_RANGE=20, GEN5_VOLT_STEPS=32, GEN5_VOLT_RANGE=5,
+    parameter bit L1_100MS_TIMEOUT=0,
     localparam int W=MAX_PAYLOAD*8, TLP_W=W+160, D=LANES*PIPE_WIDTH
 ) (
     input  logic clk, rst_n, enable, wake,
@@ -162,7 +163,7 @@ module pcie_controller #(
         .EQ_ROUND_TRIP_NS(EQ_ROUND_TRIP_NS),.GEN3_RX_HINTS(GEN3_RX_HINTS),.DYNAMIC_PRESETS(DYNAMIC_PRESETS),
         .PCLK_GEN1_KHZ(PCLK_GEN1_KHZ),.PCLK_GEN2_KHZ(PCLK_GEN2_KHZ),
         .PCLK_GEN3_KHZ(PCLK_GEN3_KHZ),.PCLK_GEN4_KHZ(PCLK_GEN4_KHZ),
-        .HANDSHAKE_ALL_RATES(HANDSHAKE_ALL_RATES),
+        .HANDSHAKE_ALL_RATES(HANDSHAKE_ALL_RATES),.L1_100MS_TIMEOUT(L1_100MS_TIMEOUT),
         .PCLK_MIN_KHZ(PCLK_MIN_KHZ),.ROOT_PORT(ROOT_PORT),.REQUEST_PRECODE(REQUEST_PRECODE)) phy(
         .*,.rx_elec_idle(idle_sync),.hot_reset(bridge_reset),.tx_last(),.eq_done());
 

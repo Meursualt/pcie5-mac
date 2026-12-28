@@ -150,6 +150,10 @@ yosys -s formal/completer.ys
 yosys-smtbmc -s bitwuzla -t 6 build/completer.smt2
 yosys-smtbmc -s bitwuzla -i -t 6 build/completer.smt2
 yosys-smtbmc -s bitwuzla -c -t 10 build/completer.smt2
+yosys -s formal/messages.ys
+yosys-smtbmc -s bitwuzla -t 4 build/messages.smt2
+yosys-smtbmc -s bitwuzla -i -t 4 build/messages.smt2
+yosys-smtbmc -s bitwuzla -c -t 8 build/messages.smt2
 yosys -s formal/posted.ys
 yosys-smtbmc -s bitwuzla -t 3 build/posted.smt2
 yosys-smtbmc -s bitwuzla -i -t 3 build/posted.smt2

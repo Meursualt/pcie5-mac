@@ -589,6 +589,31 @@ python sim/peer.py --pipe --gen 5 --lanes 8 --invert --reverse --direct full --r
 python sim/peer.py --pipe --gen 5 --lanes 16 --root-port --dynamic --reads --precode both --direct full
 ```
 
+### 消息路由和中断引脚
+
+`--messages` 让独立对端单独设置消息码、路由、数据格式、TC、毒化位和载荷。每笔消息要求正确的链路 ACK、Posted 包头及数据额度回收，核对 Device Status、写 1 清除和实际通知。另检查应用内存写入计数保持为零。依据为 Base 5.0 §2.2.8、§2.3.1、§5.3.3.3.1 和 §6.1。
+
+- 两种端口都收到表 2-31 中的七个忽略消息、带数据和无数据的 Vendor Defined Type 1 消息，再检查 Type 0、未定义码和错误路由。每条链路独立完成训练与流控初始化。
+- 每个 EP 接收 22 条消息。向槽功率限制写入 `0xcdabfe5a`，只有低 10 位 `0x25a` 进入 Device Capabilities 的位 27 至 18。毒化、错误 TC、错误长度、格式或路由均保持原值，正常写零后恢复。另检查 Unlock 和 PM_Active_State_Nak。
+- 每个 RP 接收 33 条消息。本地 INTx 被屏蔽时仍能逐个置位、重复和撤销下游 INTA 至 INTD。错误 TC、错误路由和带数据的撤销请求保持四根引脚原值。随后在屏蔽期间送入三个来源的 PM_PME，核对两个记录位置、溢出时的额度、解除屏蔽后的中断以及清除后再次收到第三个来源。
+
+十条链路共处理 275 条待测消息。以下命令给出各自的宽度、代际、接线与预编码设置。
+
+```sh
+python sim/peer.py --pipe --messages --gen 1 --lanes 1 --width 32 --invert --dlf plain
+python sim/peer.py --pipe --messages --gen 1 --lanes 1 --width 16 --invert --root-port --dlf skip
+python sim/peer.py --pipe --messages --gen 2 --lanes 2 --width 16 --reverse --invert --poll-variation
+python sim/peer.py --pipe --messages --gen 2 --lanes 2 --width 8 --root-port --invert --dlf plain
+python sim/peer.py --pipe --messages --gen 3 --lanes 4 --width 8 --reverse --dynamic --invert --dlf skip
+python sim/peer.py --pipe --messages --gen 3 --lanes 4 --width 32 --root-port --dynamic
+python sim/peer.py --pipe --messages --gen 4 --lanes 8 --width 32 --invert --dynamic --reject
+python sim/peer.py --pipe --messages --gen 4 --lanes 8 --width 16 --root-port --all-rates --invert
+python sim/peer.py --pipe --messages --gen 5 --lanes 16 --width 32 --direct full --precode both --reverse --dynamic --invert
+python sim/peer.py --pipe --messages --gen 5 --lanes 16 --width 32 --root-port --precode tx --dynamic --invert
+```
+
+[消息模块的形式验证](../formal/messages.sv)在首拍复位后同时检查两种角色。参考表按完整消息码和包头首字节列出组合。输入路由、TC、载荷、旧连接标记和接收许可可逐拍变化。检查错误类别、INTx 引脚、PME 来源、槽功率、远端错误、EP 待发级别和发出的 16 字节错误包头。基础检查和时序归纳通过。四个覆盖点包括旧连接的撤销消息、旧 PME、最大功率字段后的畸形请求，以及三种错误同时排队且最高级别在发送时再次出现。包长与链路校验由前级负责。
+
 ### 本地上报和下游错误转发
 
 `--errors` 按 Base 5.0 §6.2.6、图 6-3 和 §6.2.8.1 分开检查端口自己检出的错误和主机从下游收到的错误消息。测试关闭某一类别时开启另外两类，检查门控是否串扰。每轮先清除并读回相关状态，再注入一次事件。

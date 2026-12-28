@@ -157,9 +157,17 @@ module tb_token_edges;
                 end
             end
         end
-        // An uncertain IDL preceding a spanning TLP must not create
-        // a clean LCRC result. A fresh stream must still be receivable.
         if (1'bx !== 1'b0) begin
+            // A single uncertain IDL bit in the preceding DW must not
+            // hide a valid STP on Lane 0 of the next symbol time.
+            for (int n=4;n<=16;n*=2) for (int z=0;z<2;z++) for (int b=0;b<8;b++) begin
+                link_width=n; span=4*n;
+                prepare(0); last=2*n;
+                bytes[last-4][b]=z ? 1'bz : 1'bx;
+                frame(0,12); emit(0); consume(-1,1);
+                if (bad!==0) $fatal(1,"uncertain byte affected next packet");
+            end
+            // An unknown in the rest of that DW can affect frame validity.
             link_width=4; span=16;
             for (int z=0;z<2;z++) begin
                 prepare(0); last=4;

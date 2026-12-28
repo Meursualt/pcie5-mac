@@ -192,12 +192,12 @@ module pcie_rx_framer #(
                     // A partial STP, SDP or EDB can span beats at x1/x2.
                     if (block_mode==DLLP_BODY)
                         finish_dl=13'(pos+stride)==boundary;
-                    bad=bit'((block_mode==DLLP_BODY && 13'(pos+7)==boundary && ch!=SDP_TOKEN[15:8]) ||
+                    bad=bit'(&{block_mode==DLLP_BODY,13'(pos+7)==boundary,ch!=SDP_TOKEN[15:8]} ||
                              (block_mode==EDB_BODY && ch!=8'hc0));
                 end else begin
                     // A new token can also commit the preceding TLP.
                     complete=block_mode==TLP_BODY && 13'(pos)==boundary;
-                    nullify=complete && ch==8'hc0;
+                    nullify=&{block_mode==TLP_BODY,13'(pos)==boundary,ch==8'hc0};
                     if (nullify) begin
                         for (int k=1;k<4;k++) bad_bytes[k]=wide && group[8*k+:8]!=8'hc0;
                         bad=|bad_bytes;

@@ -1,0 +1,8 @@
+read_slang -Wno-unconnected-output-port --top proof_speed_window rtl/pcie_pkg.sv rtl/phy/pcie_compliance.sv rtl/phy/pcie_ltssm.sv formal/speed_window.sv
+prep -top proof_speed_window -flatten
+async2sync
+chformal -lower
+opt_clean
+check -assert
+dffunmap
+write_smt2 build/speed_window.smt2

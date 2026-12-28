@@ -28,9 +28,12 @@ module pcie_ts_watch #(
     wire control_ok=state==POLL_ACTIVE ? os_kind==OS_TS2 ||
                     (last[44] && !last[42])==(ts[44] && !ts[42]) :
                     state==POLL_CONFIG || ~|((last[47:40]^ts[47:40]) & ctrl_fields);
-    // Loopback.Entry ignores Link and Lane numbers, including PAD.
+    // Direct requests qualify by control on a physical lane (4.2.6.3.1,
+    // 4.2.6.4.5). Once in Hot Reset the acknowledgement needs both numbers.
+    wire directed=os_kind==OS_TS1 && ((state==CFG_WIDTH_START && |ts[42:41]) ||
+                   (state==RC_IDLE && (|ts[42:40] || (lane_pad && pad_lane))));
     wire numbers=pad_link==link_pad && pad_lane==lane_pad && last[23:8]==ts[23:8];
-    wire same_ts = ts2==(os_kind==OS_TS2) && (state==LB_ENTRY || numbers) &&
+    wire same_ts = ts2==(os_kind==OS_TS2) && (state==LB_ENTRY || directed || numbers) &&
                    last[55:48]==ts[55:48] &&
                    (legacy || last[79:56]==ts[79:56]);
     wire same = same_ts && control_ok && ~|((last[39:32]^ts[39:32]) & rate_fields);

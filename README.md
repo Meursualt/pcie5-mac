@@ -80,6 +80,10 @@ yosys -s formal/pipe.ys
 yosys-smtbmc -s bitwuzla -t 4 build/pipe.smt2
 yosys-smtbmc -s bitwuzla -i -t 4 build/pipe.smt2
 yosys-smtbmc -s bitwuzla -c -t 80 build/pipe.smt2
+yosys -s formal/speed_window.ys
+yosys-smtbmc -s bitwuzla --presat -t 4 build/speed_window.smt2
+yosys-smtbmc -s bitwuzla -i -t 4 build/speed_window.smt2
+yosys-smtbmc -s bitwuzla -c -t 3 build/speed_window.smt2
 yosys -s formal/pipe_bus.ys
 yosys-smtbmc -s bitwuzla -t 4 build/pipe_bus.smt2
 yosys-smtbmc -s bitwuzla -i -t 4 build/pipe_bus.smt2

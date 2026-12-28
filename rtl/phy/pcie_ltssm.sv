@@ -501,7 +501,10 @@ module pcie_ltssm #(
                            active_ts2 && !received) ||
                           (state==(ROOT_PORT ? EQ2 : EQ3) && extend_training);
 
-    wire disable_sent=count>=(gen==2 ? 18 : 17);
+    // A Linkwidth.Start TS1 can finish after entry to Disabled. Allow
+    // its tail in count and still send 16 full Disable TS1s (4.2.6.9).
+    localparam logic [10:0] DISABLE_SETS=11'd17;
+    wire disable_sent=count>=DISABLE_SETS+(gen==2 ? 11'd2 : 11'd1);
     wire ts2_sent=finished && sent==OS_TS2;
     wire config_complete=all_trained && tx_after_rx && post_count>=15;
     wire can_try_idle=!legacy && idle_retries!=8'hff;
@@ -885,7 +888,7 @@ module pcie_ltssm #(
             HOT_RESET: control[0]=1;
             DISABLED: begin
                 control[1]=1;
-                if (count>=16) request=OS_EIOS;
+                if (count>=DISABLE_SETS) request=OS_EIOS;
                 if (disable_sent) tx_enable='0;
             end
             POLL_COMPLIANCE: begin request=OS_PATTERN; tx_enable=present; end

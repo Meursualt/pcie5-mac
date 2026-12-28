@@ -106,6 +106,12 @@ python formal/pipe_matrix.py
 ./sim/run.ps1 pipe_speed_idle -Parameters @{W=8; F1=4000000; F3=4000000; ALL_RATES=1; HOLD_NS=33}
 ```
 
+[切速计时证明](../formal/speed_window.sv)按 0.25 ns 为单位，在三个 PIPE 位宽上分别任选起始、目标代际和合法 PCLK。将 140 套完整时钟计划按这四项去重，得到 314 种配对（8、16、32 位分别有 185、71、58 种），其中 PCLK 升高 112 种、降低 112 种、保持 90 种。目标代际可以先改变，换钟确认前的计时仍采用旧 PCLK。
+
+令前后周期为 P、Q，交接间隔为 H，状态机计时比实际进入空闲提前 L。一次交接且 H 介于 P 和 Q 之间时，恢复发送的首个采样点距实际空闲起点为 `计时值 + 2Q + H − P − L`。按 [PIPE 发送节拍](../formal/pipe.sv)计入 128b/130b 头部引起的补偿槽，8、16、32 位时 L 分别最多为 3.75、6、12 ns。额外的 16 ns 足以覆盖这个偏差。上限判断按最长交接间隔且 L 为零预留时间，来不及时即使 PHY 刚给出确认也返回 Detect。
+
+[验证脚本](../formal/speed_window.ys)对两条物理通道的训练状态机完成 4 拍基础检查和时序归纳，三档位宽共 18 个局部覆盖点在 3 步内到达。模型从任意计时状态核对进入、累加和退出条件，允许一次连续时钟交接，并按首个有效新时钟沿确认建模。实际引脚从训练到首次发数的测量见上表。
+
 ### 由 PHY 提供均衡参数
 
 按 §4.2.6.4.2，EP 在阶段 2、RP 在阶段 3 发出预设请求。每条通道从首个携带该请求的 TS1 发到 PIPE 的那一拍开始计时。等待时间取 1 μs 和 500 ns 加上 `EQ_ROUND_TRIP_NS` 两者中的较大值，按 16 ns 向上取整，再按实际 PCLK 计拍。随后收到连续两组匹配的新 TS1，才根据 Reject 位决定是否启动接收质量评估。每个候选的评估窗口为 100 μs，往返延迟参数上限为实现选择，给稳定后的 TS1 和 PHY 回报预留时间。
@@ -641,11 +647,34 @@ v0.196.0 从选中区间的首尾引脚取编号，按同一个比较结果决�
 
 [形式验证](../formal/width.sv)从任意训练历史出发，分别为 EP 和 RP 枚举连续区间，独立计算选中的引脚、方向和宽度。检查两种 Accept 状态的通道选择、Lanenum.Accept 重新进入 Wait 的条件及下一拍的编号。代际可取 Gen1 至 Gen5，固定 PclkRate，检查范围限于这些局部转换。五种宽度都通过基础检查和时序归纳。×1 命中 2 个覆盖点，其他宽度各命中 6 个，包含上半组降宽和 EP 在同组引脚上双向改号。完整复位到建链的过程见[独立对端用例](peer.md#训练期间更改编号顺序)。
 
+## 同一通道上的连续控制请求
+
+依据 Base 5.0 §4.2.4.1、§4.2.6.3.1、§4.2.6.4.5，接收端在同一条物理通道上检查相邻两组 TS1。8b/10b 比较符号 6，128b/130b 比较符号 6 至 9。中间插入 SKP 可保留上一组信息。
+
+在 Configuration.Linkwidth.Start 收到两次禁用或环回请求，或在 Recovery.Idle 收到两次热复位、禁用、环回请求或连续两组 Lane PAD 时，按各自的条件进入下一状态。两组的 Link 或 Lane 编号可以变化。普通通道分配仍检查编号。进入 Hot Reset 后，§4.2.6.11 要求应答和计时刷新时两组编号都与已分配的编号相符。
+
+[接收测试](../sim/tb_ts_direct.sv)从有序集驱动训练监视器与状态机。Gen1、Gen3 分别覆盖改变编号、改变控制位、损坏连续符号、插入 SKP 和 Hot Reset 状态内的应答。Gen1 另检查初次分配时的禁用、环回与普通提议。
+
+```powershell
+./sim/run.ps1 ts_direct
+./sim/run.ps1 ts_direct -Parameters @{G=3}
+```
+
 ## 禁用后重新检测
 
 按 Base 5.0 §4.2.6.9，进入 Disabled 后，本端先发送 16 到 32 组带 Disable Link 的 TS1，随后发送 EIOSQ，最后切到电气空闲。RP 等待软件解除禁用。EP 在任一活动通道上收到 EIOS 后，单独检测每条活动通道退出电气空闲的边沿。该边沿可以在本端仍发送 TS1 时出现。若到 2 ms 时仍未收到 EIOS，EP 回到 Detect。末拍的有效 EIOS 也会被接收。
 
-[tb_lane_numbers](../sim/tb_lane_numbers.sv) 各场景均从 Gen1 Detect 开始，完成编号、L0 和 Recovery，检查 16 组带禁用标志的 TS1 和 1 组 EIOS。多通道场景交换通道顺序。
+如果禁用命令在 Linkwidth.Start 的一组 TS1 中途生效，原组的最后一拍可能落在 Disabled。原组的 Disable Link 位仍为零。计数门限现在为 17，容纳这一组尾拍后，线上仍有 16 或 17 组完整的禁用 TS1。
+
+[发送测试](../sim/tb_disable_boundary.sv)在 Gen1 ×1 上遍历禁用命令到达的每个 PIPE 拍，从串行化后的符号 5 读取控制位。32、16、8 位各有 4、8、16 个触发位置。原先会出现仅 15 组有效请求的情况。修改后的 28 个位置中，25 个发送 16 组，3 个发送 17 组，随后均有一组 EIOS。
+
+```powershell
+./sim/run.ps1 disable_boundary
+./sim/run.ps1 disable_boundary -Parameters @{W=16}
+./sim/run.ps1 disable_boundary -Parameters @{W=8}
+```
+
+[tb_lane_numbers](../sim/tb_lane_numbers.sv) 各场景均从 Gen1 Detect 开始，完成编号、L0 和 Recovery，检查 16 至 32 组带禁用标志的 TS1 和 1 组 EIOS。多通道场景交换通道顺序。
 
 | `DISABLE_TEST` | 通道数 | 对端行为 | 结果 |
 | ---: | ---: | --- | --- |

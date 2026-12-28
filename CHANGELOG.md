@@ -1,0 +1,175 @@
+# 版本记录
+
+每个版本对应同名 Git 标签。功能项链接指向当前分支中的场景，复核历史版本时以相应标签中的代码和说明为准。
+
+| 版本 | 已交付功能 | 对应的模块功能测试或说明 |
+| --- | --- | --- |
+| v0.165.0 | 简化接收包头定位和跨拍定界，在 15 种通道与位宽组合核对解析结果，补充不确定空闲符号后的收包检查 | [接收定界](docs/data-link.md#一拍内多个包的提交)、[边界场景](sim/tb_token_edges.sv) |
+| v0.164.0 | 修复重新进入 L0 后新裕量测量沿用旧门限的问题。保留同速 Recovery 的运行门限，检查新步进的默认值、停止条件和准备时限 | [门限规则](docs/phy.md#重新进入-l0-后的误码门限)、[形式验证](formal/margin.sv) |
+| v0.163.0 | 修复迟到的毒化完成包漏记 PCI 奇偶错误。EP、RP 分别检查状态使能和写一清除，独立 PIPE 对端用满 32 个 Tag，逐份核对 66 个分片的毒化标记 | [奇偶错误](docs/transaction.md#毒化完成包和奇偶错误)、[在途读](docs/peer.md#32-笔在途读和返回背压) |
+| v0.162.0 | 合并控制包仲裁条件，简化发送定界。三种位宽验证发送顺序，15 种接口组合证明定界器等价，Gen5 ×16 双向各完成 1 MiB 写入与故障恢复 | [发送顺序](docs/data-link.md#控制包和数据包的发送顺序)、[双端传输](docs/integration.md#双向持续写入) |
+| v0.161.0 | 参考端可直接发送 InitFC1 或交换零特性，核对有效位、普通额度上限和逐份归还。覆盖五代链路、两种角色、整页重发、双向写和休眠唤醒 | [普通流控](docs/peer.md#与普通流控对端互通)、[对端](sim/peer.py) |
+| v0.160.0 | 连续破坏四次确认，验证重试计数回绕、恢复期间缓存保留、恢复后按原序号重发且只写一次。三种 PIPE 位宽独立证明重试计数和发送暂停 | [线路注错](docs/data-link.md#在-pipe-数据线上注错)、[证明](formal/replay.sv) |
+| v0.159.0 | 独立 PIPE 对端双向跨过序号和两类 Posted 额度回绕。在 4095 处注错、双向重发并用满八份额度，Gen2 ×1 RP 与 Gen5 ×4 EP 整页读回一致 | [双向回绕](docs/peer.md#序号和流控额度同时回绕)、[对端](sim/peer.py) |
+| v0.158.0 | 重放证明使用独立时间戳，核对 8、16、32 位接口发包、确认、暂停、重试和同步模式切换下的计时与超时 | [重放证明](docs/data-link.md#发送重放的形式验证)、[时间戳参考](formal/replay.sv) |
+| v0.157.0 | 加快接收定界器的整包检查，逐字节核对有效区并一次检查所有尾部填充位，在 4 KiB 配置下核对 882 组流与 3,654 个 TLP | [接收测试](docs/data-link.md#已执行的模块功能测试)、[定界与截断](sim/tb_framer_cut.sv) |
+| v0.156.0 | 独立 PIPE 对端在 4 KiB 完成包中途确认上一包，核对整页内容、TC3 与 TC7、重放间隔、跨 DW 写掩码和四倍额度余数 | [逐包计时](docs/peer.md#在长完成包中途确认上一包)、[独立对端](sim/peer.py) |
+| v0.155.0 | 修正上一笔 ACK 落在新长包开头或中间时过早重发，区分同拍旧尾与新包完成，测量 4 KiB 写入首次重传的首符号 | [重放计时](docs/data-link.md#长包和确认重叠时的重放计时)、[定时功能测试](sim/tb_replay_timing.sv)、[时序归纳](formal/replay.sv) |
+| v0.154.0 | 简化额度与发送空闲判断，外部主机驱动 Gen5 ×8、16 位 PIPE 完成资源分配、额度用尽时写入、双向读写、MSI 和休眠唤醒 | [发送仲裁](docs/data-link.md#发送仲裁)、[主机枚举](docs/peer.md#外部主机枚举双端控制器) |
+| v0.153.0 | 明确未握手请求的切换规则，双端用尽 Non-Posted 包头额度后分别让写入通过受阻的配置写和内存读，核对 Cookie 和返回空间 | [应用接口](docs/transaction.md#发起端的写入优先通行)、[双端场景](docs/integration.md#后到写入先完成) |
+| v0.152.0 | 训练末期收到软件禁用时保持 DL_Inactive，前往禁用或热复位时暂停自动提速，核对两种时钟下的热复位等待和重连后的逐代均衡 | [禁用和热复位](docs/integration.md#训练末期的软件禁用和热复位)、[状态证明](formal/flow.sv) |
+| v0.151.0 | 并行判断接收侧跨拍 SDP 与 EDB 错误，核对 15 种宽度组合的下一状态、解析结果和异常通道 | [接收定界器](docs/data-link.md#一拍内多个包的提交)、[异常位置](sim/tb_token_edges.sv) |
+| v0.150.0 | 并行判断请求路由和公共字段，复用本地 UR 与在途请求的字节信息，核对断链后 64 个应答槽写满与同拍复用 | [请求端](docs/transaction.md#链路断开)、[断链与队满](sim/tb_disconnect.sv) |
+| v0.149.0 | 用真实队列和流控电路证明 RP 带旧包反复重连时的容量与归还额度，覆盖 128 B 和 4096 B 最大载荷、丢失流控包和任意接收暂停 | [重连额度证明](docs/data-link.md#带旧包重连的额度证明)、[形式模型](formal/restart.sv) |
+| v0.148.0 | 32 位训练符号修正与饱和计数并行，逐位核对三种位宽，独立对端验证 Gen5 ×8 双向预编码和连续写入 | [发送编码](docs/phy.md#训练序列直流平衡的形式验证)、[直流平衡证明](formal/balance.sv) |
+| v0.147.0 | 返回 L0 时优先更新 Posted 和 Non-Posted 额度，核对外部接口首符号和排队的 4 KiB 写入 | [发送调度](docs/data-link.md#返回-l0-后的额度更新)、[独立对端计时](docs/peer.md#从-l1-返回后的额度更新时间) |
+| v0.146.0 | RP 保留已接收的上行写，连续两次断链后按序交付九笔，重建额度并区分旧消息 | [双端重连](docs/integration.md#连续两次断链)、[接收队列证明](formal/queues.sv)、[流控窗口](sim/tb_fc_window.sv) |
+| v0.145.0 | RP 按写入到达时的权限、地址窗口和最大载荷交付，避免主机改配置时丢写或误放行 | [接收时的配置](docs/transaction.md#接收时的配置)、[接收队列证明](formal/queues.sv) |
+| v0.144.0 | 由外部主机扫描双端 RTL、配置桥和 BAR、逐字节读写 MSI 地址并接收真实中断写包 | [枚举程序](sim/host_probe.py)、[五代主机枚举](docs/peer.md#外部主机枚举双端控制器) |
+| v0.143.0 | 并行识别 STP 包头和上一包结尾，保留首字节未知时后续空闲字节的诊断 | [接收定界器](rtl/dl/pcie_rx_framer.sv)、[同拍包提交](docs/data-link.md#一拍内多个包的提交) |
+| v0.142.0 | 在接收锁定阶段直接判断均衡重做，区分保留 P5/P6 的普通重训练和从 P4 重做 | [重新均衡](docs/phy.md#同速重训练和重新均衡)、[双端仿真](sim/tb_controller.sv) |
+| v0.141.0 | 设备端禁用后识别单通道退出电气空闲，处理首个 EIOS 与退出沿或 2 ms 超时重合 | [禁用后重新检测](docs/phy.md#禁用后重新检测)、[通道状态机](sim/tb_lane_numbers.sv) |
+| v0.140.0 | 按对齐后的共同 Idle 判断 L0，排除各通道交错空闲和 SDS 前的零数据块 | [五代独立对端](docs/peer.md#共同空闲与数据流起点)、[Gen5 ×16 双端](docs/integration.md#逐代均衡和共同空闲) |
+| v0.139.0 | 合并并行接收槽位，保留首个定界错误前的完整包，缩短 EDS 和包起点判断路径 | [接收定界器](rtl/dl/pcie_rx_framer.sv)、[十五组位宽比对](docs/data-link.md#一拍内多个包的提交) |
+| v0.138.0 | 简化最高共同速率选择，覆盖第 7 号通道撤回实时请求后保留的 32 种速率通告 | [公用函数](rtl/pcie_pkg.sv)、[测试模式](sim/tb_compliance.sv) |
+| v0.137.0 | 缩短逐通道均衡和裕量寄存器的读路径，证明两种角色、五种宽度和五个代际上限的字段与写入行为 | [通道表](docs/transaction.md#逐通道配置寄存器)、[配置空间证明](formal/config.sv) |
+| v0.136.0 | 保留已安排的 SKP，Idle 等待超时后用 EDS 结束数据流，再用 EIEOS 重启训练 | [调度冲突](docs/peer.md#skp-与数据流结束重合)、[超时重试](docs/peer.md#空闲超时后的数据流结束) |
+| v0.135.0 | 等待对端 Idle 期间保持时钟补偿，区分周期 Control SKP 和起始序列，等待完整空闲块后进入 L0 | [独立对端记录](docs/peer.md#等待对端空闲时的时钟补偿)、[链路训练](rtl/phy/pcie_ltssm.sv) |
+| v0.134.0 | 等待升速的请求在当前训练结束，保留软件一次命令按计划经过多个均衡档位的能力 | [状态机](rtl/phy/pcie_ltssm.sv)、[双端逐通道核对](docs/integration.md#双端重训练) |
+| v0.133.0 | 普通升速失败后按实际失败速率限制重试，跨换频等待 200 ms，支持对端重新通告与均衡豁免 | [变速计时](rtl/phy/pcie_ltssm.sv)、[训练对端](sim/tb_recovery.sv)、[各场景记录](docs/integration.md#升速失败后的等待) |
+| v0.132.0 | 直升 Gen5 后由软件关闭旁路、回到 Gen1，逐代重新均衡并核对每条活动通道的评估次数和双向读写 | [双端控制器](sim/tb_controller.sv)、[重训练步骤与记录](docs/phy.md#直升后逐代重新均衡) |
+| v0.131.0 | 用独立的余额模型证明 VC0 六类额度的扣减、更新、回绕以及低功耗前的发包门槛 | [发送额度证明](formal/credits.sv)、[方法与结果](docs/data-link.md#发送额度与低功耗门槛) |
+| v0.130.0 | 共用计时器逐通道观察 L0 的 SKP 和 Recovery.RcvrCfg 的 TS1、TS2，保留变速时等待全部通道空闲的规则 | [通道静默及在线缩宽](sim/tb_rewidth.sv)、[双端故障](sim/tb_link.sv)、[边界条件](docs/phy.md#接收静默与切速回退) |
+| v0.129.0 | 逐一证明五种通道数、140 种时钟组合和两种切速握手，核对控制器 Gen1 升至 Gen2 时的降频及计时 | [全部配置](formal/pipe_matrix.py)、[外部输入模型](formal/pipe.sv)、[双端控制器](sim/tb_controller.sv) |
+| v0.128.0 | Loopback.Entry 忽略相邻训练序列的链路号与通道号变化，保持受测通道的物理扰码种子 | [环回功能](sim/tb_loopback.sv)、[入口](docs/phy.md#环回从端) |
+| v0.127.0 | 核对 RP 热复位的应答和 2 ms 超时，在 Gen5 原速率触发双端热复位与禁用，验证重新枚举和读写 | [分通道应答](sim/tb_lane_numbers.sv)、[确认保持](sim/tb_recovery.sv)、[双端控制器](sim/tb_controller.sv) |
+| v0.126.0 | 在普通接收路径保留损坏成 COM 或 SKP 的 EIOS 候选，按剩余两枚 IDL 判断，提前对齐跨拍训练序列 | [接收场景](sim/tb_os_events.sv)、[有界检查](formal/idle_entry.sv)、[低功耗握手](docs/peer.md#独立对端发起休眠和唤醒) |
+| v0.125.0 | 逐符号识别 Gen1 和 Gen2 环回退出序列，保留紧邻多余 COM 的有效 EIOS 起点 | [环回功能](sim/tb_loopback.sv)、[滑动窗口证明](formal/loop_exit.sv) |
+| v0.124.0 | 在同一通道收齐两组增强环回 TS1 才启动 Gen5 单通道均衡，覆盖非零物理通道 | [loopback](sim/tb_loopback.sv)、[进入条件](docs/phy.md#环回从端) |
+| v0.123.0 | 按合规请求条件区分 Polling.Active 的两类 TS1，允许有效 TS1 和 TS2 的无关控制位变化 | [计数归纳证明](formal/polling.sv)、[独立 PIPE 对端](docs/peer.md#polling-的连续训练序列) |
+| v0.122.0 | 以独立输入模型证明三种 PIPE 位宽下 ×16 命令、换钟、供电、逐通道检测、块起点与补偿拍 | [PIPE 时序归纳](formal/pipe.sv)、[可达场景](docs/phy.md#时钟与有效数据拍) |
+| v0.121.0 | 分开记录对端最新通告和当前连接的历史能力，软件重训练时即便最终保持原速也按目标发起协商 | [tb_recovery](sim/tb_recovery.sv)、[tb_controller](sim/tb_controller.sv) |
+| v0.120.0 | 主机端合并训练期间的重复重训练请求，首次返回 L0 就报告管理状态与中断，保留独立自主带宽事件 | [tb_config](sim/tb_config.sv)、[tb_controller](sim/tb_controller.sv) |
+| v0.119.0 | 同一次 Recovery 内切速后保持发送电压设置，下一次从 L0 或 L1 进入时重新采样，并逐通道核对 PIPE 提交时限 | [tb_controller](sim/tb_controller.sv)、[电压设置](docs/phy.md#发送电压设置) |
+| v0.118.0 | 逐通道检查直升 Gen5 所需的连续八组 TS2，区分最后七组和八组支持声明，并单独记录最新增强控制字段 | [独立对端](sim/peer.py)、[功能测试说明](docs/peer.md#直升-gen5-的协商) |
+| v0.117.0 | 端点的热复位计时器只由对应通道新收到的匹配 TS1 对重启，避免其他通道的训练把旧请求延长 | [tb_lane_numbers](sim/tb_lane_numbers.sv)、[tb_controller](sim/tb_controller.sv) |
+| v0.116.0 | EP 在 L2 用逻辑通道 0 发出 Beacon，等主机响应并停止 Beacon 后离开 P2，验证重新枚举和双向读写 | [tb_controller](sim/tb_controller.sv)、[独立对端](sim/peer.py)、[接入说明](docs/integration.md#设备端发起唤醒) |
+| v0.115.0 | 主机端在发送接口提前给出 ready 时保留配置重试，按实际发送的 Tag 核对 32 笔读写的重发与取消 | [tb_requester](sim/tb_requester.sv)、[形式验证](formal/requester.sv) |
+| v0.114.0 | 分开检查两组关闭加扰请求与八组建链条件。逐通道保留编号匹配的有效请求，按速率和检测能力核对 Retimer 标志 | [独立对端](sim/peer.py)、[形式验证](formal/training.sv) |
+| v0.113.0 | EP 按软件设置的读完成边界分配返回空间。按 Tag 锁存 64 或 128 B 边界，默认深度下支持两笔按 128 B 分段的整页读 | [tb_requester](sim/tb_requester.sv)、[tb_controller](sim/tb_controller.sv)、[独立对端](sim/peer.py)、[形式验证](formal/requester.sv) |
+| v0.112.0 | 将仅有低地址或字节数不符的内存读完成包作为意外包丢弃，保留原请求。检查分段后每个 Tag 的剩余字节数 | [tb_requester](sim/tb_requester.sv)、[tb_tl](sim/tb_tl.sv)、[peer.py](sim/peer.py)、[形式验证](formal/requester.sv) |
+| v0.111.0 | 修正端点均衡第三阶段的退出次数，保留第一阶段提前结束的 8 组判据。独立对端核对两条路径的设置和状态 | [tb_loopback](sim/tb_loopback.sv)、[peer.py](sim/peer.py)、[tb_peer](sim/tb_peer.sv) |
+| v0.110.0 | 加扰控制与帧数据并行处理，分代更新均衡状态，提前读取块起点并隔离首个帧错误之后的位置 | [tb_codec_words](sim/tb_codec_words.sv)、[tb_framer_cut](sim/tb_framer_cut.sv)、[tb_loopback](sim/tb_loopback.sv)、[tb_controller](sim/tb_controller.sv) |
+| v0.109.0 | Gen4 和 Gen5 分别设定 PHY 接收端的时间与电压测量范围、步数。Gen4 支持只测时间，越界步进返回 NAK | [tb_margin](sim/tb_margin.sv)、[tb_margin_bus](sim/tb_margin_bus.sv)、[tb_controller](sim/tb_controller.sv) |
+| v0.108.0 | 按同拍先后顺序结束特性交换和锁存额度，保留随后收到的 InitFC2。核对两种更新周期和 8 个位置的并行接收 | [tb_flow](sim/tb_flow.sv)、[tb_dl_priority](sim/tb_dl_priority.sv)、[形式验证](formal/flow.sv) |
+| v0.107.0 | 并行选择链路控制包，简化三类 TLP 的轮询和暂停路径。检查非法字节使能和跨页请求，覆盖最长发送帧 | [tb_dl](sim/tb_dl.sv)、[tb_dl_priority](sim/tb_dl_priority.sv)、[tb_tx_stream](sim/tb_tx_stream.sv)、[形式验证](formal/completer.sv) |
+| v0.106.0 | 对合法页内读的分段、字节使能、完成包头与 CA 做时序归纳，核实零字节读、整页和中止路径可达 | [证明](formal/completer.sv)、[Yosys 脚本](formal/completer.ys) |
+| v0.105.0 | 全零字节使能的 I/O 读写在控制器内直接完成，避免触发外设副作用。检查 I/O、内存和 UR 完成信息 | [tb_windows](sim/tb_windows.sv)、[peer.py](sim/peer.py) |
+| v0.104.0 | 对端拒绝均衡预设时按 PIPE 时序置 InvalidRequest，再评估上次有效预设。独立对端逐通道核对请求顺序和持续时间 | [tb_equalizer](sim/tb_equalizer.sv)、[tb_pipe_bus](sim/tb_pipe_bus.sv)、[tb_dynamic](sim/tb_dynamic.sv)、[peer.py](sim/peer.py) |
+| v0.103.0 | 从首个实际发出的 TS1 开始均衡计时，等两组新的有效回报再评估。开放往返延迟预算 | [tb_equalizer](sim/tb_equalizer.sv)、[tb_dynamic](sim/tb_dynamic.sv)、[tb_controller](sim/tb_controller.sv)、[peer.py](sim/peer.py) |
+| v0.102.0 | 在 Recovery.Idle 接收 SDS 前中继器发出的有效裕量回报，保留 Usage Model，DL_Down 优先复位 | [tb_margin](sim/tb_margin.sv)、[tb_controller](sim/tb_controller.sv) |
+| v0.101.0 | 在两种配置头实现 0Ch 的 Cache Line Size，核对字节使能、D3hot 保留和复位范围 | [tb_config](sim/tb_config.sv)、[tb_tl](sim/tb_tl.sv)、[tb_controller](sim/tb_controller.sv) |
+| v0.100.0 | 独立对端按多项式核对每条通道的 Control SKP，检查裕量命令、错误隔离和物理通道编号 | [peer.py](sim/peer.py)、[pipe_blocks.py](sim/pipe_blocks.py)、[tb_peer](sim/tb_peer.sv) |
+| v0.99.0 | 超过误码门限后等 PHY 提交最终读数，再报告结束。准备时限包含上一次停止的等待时间，同速 Recovery 期间继续更新状态 | [tb_margin](sim/tb_margin.sv)、[tb_margin_bus](sim/tb_margin_bus.sv)、[tb_controller](sim/tb_controller.sv) |
+| v0.98.0 | 接收控制字符与数据解扰并行，按逐位参考模型证明 Gen1 和 Gen2 在任意字节位置的加扰、解扰和状态推进 | [形式验证](formal/legacy.sv)、[tb_os_events](sim/tb_os_events.sv)、[tb_controller](sim/tb_controller.sv)、[peer.py](sim/peer.py) |
+| v0.97.0 | 将训练字的直流平衡计数移出发送数据路径，按符号核对三种位宽的饱和和修正阈值 | [tb_codec_words](sim/tb_codec_words.sv)、[形式验证](formal/balance.sv)、[物理层](docs/phy.md) |
+| v0.96.0 | 修复 L1 期间数据奇偶值提前清零，核对唤醒后的 Control SKP 和 Recovery.Speed 的初始化 | [tb_codec](sim/tb_codec.sv)、[独立对端](docs/peer.md)、[物理层](docs/phy.md) |
+| v0.95.0 | 同一个 IDL 或 EDB 中记录全部出错通道，核对反接后的配置读回、逐位清除和独立的奇偶校验记录 | [tb_token_edges](sim/tb_token_edges.sv)、[tb_controller](sim/tb_controller.sv) |
+| v0.94.0 | 提前计算各位置的定界条件，优化包头定位，检查密集收包与首错前的交付顺序 | [tb_framer_cut](sim/tb_framer_cut.sv)、[数据链路层](docs/data-link.md) |
+| v0.93.0 | 并行解码同拍电源管理 DLLP，保持最早请求的目标状态，独立记录确认和 ASPM 请求 | [tb_dl_priority](sim/tb_dl_priority.sv)、[数据链路层](docs/data-link.md) |
+| v0.92.0 | 并行选取空闲、重试和超时的 Tag，覆盖五种容量、交错复用和满表同时到期 | [tb_requester](sim/tb_requester.sv)、[形式验证](formal/requester.sv)、[独立对端](docs/peer.md) |
+| v0.91.0 | 修正 DMA 写和 MSI 竞争发送额度时的抢占与长期等待，检查背压保持和单份额度下的连续交替发送 | [tb_tl](sim/tb_tl.sv)、[peer](sim/peer.py)、[事务接口](docs/transaction.md) |
+| v0.90.0 | 分开应用侧 Posted 写与读和 I/O 的握手，修复读阻塞导致后到写被卡住的问题，支持同拍接收两路请求 | [接口变更](docs/transaction.md)、[tb_completer](sim/tb_completer.sv)、[tb_windows](sim/tb_windows.sv)、[peer](sim/peer.py) |
+| v0.89.0 | 对 EP 和 RP 的请求端做时序归纳，核对 32 个 Tag 的预留、释放和 64 个返回槽的总占用 | [requester.sv](formal/requester.sv)、[requester.ys](formal/requester.ys) |
+| v0.88.0 | 双端模拟 L2/L3 Ready 后关机和 PME_Turn_Off 超时，验证停钟复位、二次上电、重新枚举及双向读写 | [tb_controller](sim/tb_controller.sv)、[接入说明](docs/integration.md) |
+| v0.87.0 | 以实际协商的速率保存均衡预设，按最新合格的 Gen5 EQ TS2 更新预编码请求，隔离其他速率的迟到提议 | [tb_speed](sim/tb_speed.sv)、[peer](sim/peer.py)、[物理层](docs/phy.md) |
+| v0.86.0 | 请求端即时使用本拍释放的完成槽，核对 32 个在途 Tag、64 份暂存结果、跨请求乱序分片和断链原位应答 | [tb_requester](sim/tb_requester.sv)、[peer](sim/peer.py)、[tb_peer](sim/tb_peer.sv) |
+| v0.85.0 | 用逐包对照模型证明四个并行输入的接收顺序、满队列处理与任意槽数据保持 | [queues.sv](formal/queues.sv)、[queues.ys](formal/queues.ys) |
+| v0.84.0 | 修正 v0.34.0 的过度过滤。VC0 接收合法 TC0 至 TC7 内存请求，保留 TC 和扩展 Tag，按消息码检查 TC0 约束 | [tb_traffic](sim/tb_traffic.sv)、[tb_rx_limits](sim/tb_rx_limits.sv)、[tb_tl](sim/tb_tl.sv)、[peer](sim/peer.py) |
+| v0.83.0 | 双端模型保留主机枚举与 D3hot 的完整等待时间，按每代实际 PCLK 计数，核对复位、低功耗和唤醒 | [tb_controller](sim/tb_controller.sv)、[接入说明](docs/integration.md) |
+| v0.82.0 | 跨训练状态检查连续 TS2，保留最近完成的 Retimer 检测结果，在重新协商和广播裕量命令中核对状态 | [tb_controller](sim/tb_controller.sv)、[peer](sim/peer.py) |
+| v0.81.0 | 新增 PIPE 逐通道 RXTermination，按角色和协商状态控制端接，统一 L2 停钟时与恢复时的物理通道选择 | [tb_lane_numbers](sim/tb_lane_numbers.sv)、[tb_controller](sim/tb_controller.sv) |
+| v0.80.0 | 通道分配区分静默、旧 TS2 和有效编号，处理反接、重新编号及撤回，按收到首个方案的时间容纳迟到通道 | [tb_lane_numbers](sim/tb_lane_numbers.sv)、[tb_rewidth](sim/tb_rewidth.sv)、[tb_controller](sim/tb_controller.sv)、[peer](sim/peer.py) |
+| v0.79.0 | 将重放时序归纳扩展到每拍 8 份输入，验证任意 LCRC 下的缓存内容保持 | [形式验证](formal/replay.sv)、[模型生成](formal/replay.ys)、[执行步骤](docs/data-link.md) |
+| v0.78.0 | 分开处理接收停顿和有序集边界，区分未完成 TLP 被打断与普通帧错误 | [stream_rules](sim/tb_stream_rules.sv)、[数据链路层](docs/data-link.md) |
+| v0.77.0 | 并行合并 ACK 和 NAK，检测同拍的越界、倒退与跨序号回绕 | [replay](sim/tb_replay.sv)、[数据链路层](docs/data-link.md) |
+| v0.76.0 | 独立 PIPE 对端验证读完成包在途时的两字节改写与重放、10 位 Tag、非整 DW 读回 | [peer.py](sim/peer.py)、[使用和结果](docs/peer.md) |
+| v0.75.0 | 以选定的 Gen1 PCLK 核对部分通道的 12 ms 等待，验证 ×2 对 ×1 及 ×8 对 ×16 的二次检测与变速 | [controller](sim/tb_controller.sv)、[周期与结果](docs/integration.md) |
+| v0.74.0 | 有序集按当前符号位置识别，超长 SKP 保持报错，核对 EIOS 的全部 K 标记组合 | [os_events](sim/tb_os_events.sv)、[逻辑物理层](docs/phy.md) |
+| v0.73.0 | 整拍预编码和训练序列直流平衡，按活动通道汇总训练事件、速率与均衡请求 | [tb_codec_words](sim/tb_codec_words.sv)、[tb_controller](sim/tb_controller.sv) |
+| v0.72.0 | 发送端同拍衔接前后两帧，检查 EDS 和恢复，测量每向 1 MiB 的 Gen5 ×16 写入 | [tx_stream](sim/tb_tx_stream.sv)、[controller](sim/tb_controller.sv)、[独立对端](docs/peer.md)、[吞吐](docs/integration.md) |
+| v0.71.0 | 合并忙时累计确认和额度更新，保障持续接收期间 PM 请求的发送机会及空闲上限 | [dl_priority](sim/tb_dl_priority.sv)、[数据链路层](docs/data-link.md) |
+| v0.70.0 | 双端连续写入计时，覆盖 Gen5 ×1 至 ×16 和三种包长，独立 PIPE 对端核对双向写入时的累计确认 | [controller](sim/tb_controller.sv)、[peer.py](sim/peer.py)、[周期与吞吐](docs/integration.md)、[确认时限](docs/peer.md) |
+| v0.69.0 | 修正 4 KiB 接收窗口靠近末尾的短包提取，核对有效字节及未用高位 | [framer_cut](sim/tb_framer_cut.sv)、[数据链路层](docs/data-link.md) |
+| v0.68.0 | 用时序归纳证明 4 槽发送缓存的接纳、累计确认、重放次序和存储内容保持 | [形式验证](formal/replay.sv)、[运行入口](formal/replay.ys) |
+| v0.67.0 | Gen5 ×2 单向断线，完整等待锁定超时，退速降宽并恢复至 Gen5 ×1，保留原有数据 | [controller](sim/tb_controller.sv)、[运行与结果](docs/integration.md) |
+| v0.66.0 | 以实际周期核对 140 种时钟组合和两种握手，双端 Gen5 ×16 固定 4 GHz 参数完成逐代训练、传输与恢复 | [clock_plans](sim/tb_clock_plans.sv)、[逻辑物理层](docs/phy.md) |
+| v0.65.0 | 用时序归纳证明 1、2、4 个接收槽的序号、重复、损坏及累计 ACK/NAK 行为 | [形式验证](formal/sequence.sv)、[运行入口](formal/sequence.ys) |
+| v0.64.0 | 按定界符计算包边界，处理同拍好包与坏包、跨拍包头及提前作废 | [framer_cut](sim/tb_framer_cut.sv)、[数据链路层](docs/data-link.md)、[独立参考端](docs/peer.md) |
+| v0.63.0 | 独立 PIPE 对端验证两种角色的 D3hot、L1 及唤醒、反复确认间隔、关机消息和 L2/L3 Ready | [peer.py](sim/peer.py)、[tb_peer](sim/tb_peer.sv)、[使用说明](docs/peer.md) |
+| v0.62.0 | 收发共用通道映射，分开处理起始位置和反向接线，覆盖全部通道数和位宽组合 | [lane_map](sim/tb_lane_map.sv)、[逻辑物理层](docs/phy.md) |
+| v0.61.0 | Gen1、Gen2 按字节推进扰码，Gen3 以上按整拍计算扰码及下一状态，Gen5 并行预编码 | [codec_words](sim/tb_codec_words.sv)、[逻辑物理层](docs/phy.md) |
+| v0.60.0 | 将解偏斜输出与当拍写入数量分开，覆盖满缓冲连续收发、通道冲突和恢复 | [deskew_full](sim/tb_deskew_full.sv)、[逻辑物理层](docs/phy.md) |
+| v0.59.0 | 单向断线后从 ×2 恢复为 ×1，保持数据链路，检查已有数据、带宽中断和远程唤醒 | [controller](sim/tb_controller.sv)、[控制器接入](docs/integration.md) |
+| v0.58.0 | 合并有序集接收窗口，顺序报告同拍结束的训练及短有序集，报告缺尾的 SKP | [os_events](sim/tb_os_events.sv)、[独立参考端](docs/peer.md) |
+| v0.57.0 | 并行处理序号和 DLLP 校验，明确复位均衡拒绝反馈，覆盖全部序号及双向 4 KiB 传输 | [sequence_space](sim/tb_sequence_space.sv)、[controller](sim/tb_controller.sv) |
+| v0.56.0 | 保留初始预设编号并采用 P4，拒绝反馈保持到新请求连续匹配两次 | [dynamic](sim/tb_dynamic.sv)、[独立参考端](docs/peer.md) |
+| v0.55.0 | PIPE 动态预设表、每通道 FS 和 LF、可配 FOM 阈值与变速后生效等待 | [dynamic](sim/tb_dynamic.sv)、[独立参考端](docs/peer.md) |
+| v0.54.0 | 按实际通道数选择逐字节或逐 DW 定界，定位跨拍包头与提前作废后的非法符号 | [token_edges](sim/tb_token_edges.sv)、[spans](sim/tb_spans.sv) |
+| v0.53.0 | 每拍按包并行计算 LCRC 与 DLLP CRC，保留跨拍余数和作废包语义 | [spans](sim/tb_spans.sv)、[数据链路层](docs/data-link.md) |
+| v0.52.0 | 从 PIPE 帧首尾测量 ACK 及重放时限，核对重复 ACK 与扩展同步 | [peer.py](sim/peer.py)、[tb_peer](sim/tb_peer.sv) |
+| v0.51.0 | ×8、×16 连续帧、合法作废包、错误作废包、累计确认和紧随写入的读回 | [peer.py](sim/peer.py)、[tb_peer](sim/tb_peer.sv) |
+| v0.50.0 | 独立多通道 PIPE 对端，逐通道编号、反接、条带化与加扰器，含 Gen5 ×16 EP | [peer.py](sim/peer.py)、[pipe_blocks.py](sim/pipe_blocks.py)、[tb_peer](sim/tb_peer.sv) |
+| v0.49.0 | 独立 Gen5 ×1 PIPE 对端，直升和逐级均衡、四种收发预编码组合、成对 EIEOS | [peer.py](sim/peer.py)、[pipe_blocks.py](sim/pipe_blocks.py)、[tb_peer](sim/tb_peer.sv) |
+| v0.48.0 | 独立 Gen4 ×1 分级升速、标准和控制 SKP、带 PCLK 换钟的空闲时间 | [peer.py](sim/peer.py)、[pipe_blocks.py](sim/pipe_blocks.py)、[tb_peer](sim/tb_peer.sv) |
+| v0.47.0 | 独立 Gen3 ×1 PIPE 对端，P6 均衡、加扰、SKP、配置动态编号及双向传输 | [peer.py](sim/peer.py)、[pipe_blocks.py](sim/pipe_blocks.py)、[tb_peer](sim/tb_peer.sv) |
+| v0.46.0 | 独立 Gen2 ×1 PIPE 对端，核对升速、空闲时长与训练序列 | [peer.py](sim/peer.py)、[tb_peer](sim/tb_peer.sv) |
+| v0.45.0 | 独立 Gen1 ×1 PIPE 对端，双角色从 Detect 训练到枚举和双向数据 | [peer.py](sim/peer.py)、[tb_peer](sim/tb_peer.sv) |
+| v0.44.0 | 参考端作为设备，核对主机配置路由、CRS 重试、I/O、乱序返回和 DMA | [peer.py](sim/peer.py)、[tb_peer](sim/tb_peer.sv) |
+| v0.43.0 | 用外部 TLP 和 DLLP 模型驱动设备端，检查两类定界、配置、双向重发和流控 | [peer.py](sim/peer.py)、[tb_peer](sim/tb_peer.sv) |
+| v0.42.0 | 按已配置的 MPS 合并读应答，支持单包 4 KiB 完成和 128 字节自然边界分段 | [tb_segments](sim/tb_segments.sv)、[tb_controller](sim/tb_controller.sv) |
+| v0.41.0 | 在双端控制器上同时发送两笔最大长度写包，核对 3 DW 和 4 DW 包头及完整读回 | [tb_controller](sim/tb_controller.sv) |
+| v0.40.0 | 共用主机内存窗口译码，设备回指本端口时隔离主机内存，配置改变后立即重新判断 | [tb_windows](sim/tb_windows.sv)、[tb_completer](sim/tb_completer.sv)、[tb_controller](sim/tb_controller.sv) |
+| v0.39.0 | 对齐裕量测量的启动、停止和清零应答，两端同时改变测量位置 | [tb_margin](sim/tb_margin.sv)、[tb_margin_bus](sim/tb_margin_bus.sv)、[tb_controller](sim/tb_controller.sv) |
+| v0.38.1 | 规范与实现对照、主机访问时序、×16 激励按符号时间排布及 4 DW 地址边界 | [核对表](docs/requirements.md)、[接入说明](docs/integration.md)、[tb_burst](sim/tb_burst.sv)、[tb_aspm](sim/tb_aspm.sv) |
+| v0.38.0 | 主机拒绝未启用的 ASPM L1 请求，保留同拍合法的电源管理消息 | [tb_aspm](sim/tb_aspm.sv)、[tb_pm](sim/tb_pm.sv)、[tb_tl](sim/tb_tl.sv) |
+| v0.37.0 | 接收队列满时保留已交付包的进度，按线序接收剩余容量内的包 | [tb_traffic](sim/tb_traffic.sv)、[tb_burst](sim/tb_burst.sv) |
+| v0.36.0 | 低功耗确认同拍停止发新包，重训练后恢复协商并放行延迟请求 | [tb_pm](sim/tb_pm.sv)、[tb_controller](sim/tb_controller.sv) |
+| v0.35.0 | 低功耗双向电气空闲握手、P2 停钟与恢复、保留关机准备阶段的链路状态 | [tb_pipe](sim/tb_pipe.sv)、[tb_recovery](sim/tb_recovery.sv)、[tb_controller](sim/tb_controller.sv) |
+| v0.34.0 | 丢弃没有映射的流量类别，同拍保留 TC0 数据和顺序 | [tb_traffic](sim/tb_traffic.sv)、[tb_rx_limits](sim/tb_rx_limits.sv) |
+| v0.33.0 | 桥接读应答的 BCM 字节数处理、配置重试期间的过期应答隔离 | [tb_requester](sim/tb_requester.sv) |
+| v0.32.0 | Gen3 接收预设提示、分通道捕获与配置读回、区分 Gen5 直升 | [tb_controller](sim/tb_controller.sv)、[tb_eq_cache](sim/tb_eq_cache.sv) |
+| v0.31.0 | PME 溢出时继续交付配置读应答、同拍释放和接收待处理事件 | [tb_pme](sim/tb_pme.sv)、[tb_tl](sim/tb_tl.sv) |
+| v0.30.0 | 恢复前逐通道确认块对齐、错误封锁、传输中同步头损坏与数据重发 | [tb_alignment](sim/tb_alignment.sv)、[tb_stream_rules](sim/tb_stream_rules.sv)、[tb_controller](sim/tb_controller.sv) |
+| v0.29.0 | 逐通道接收极性纠正、TS2 才显现的反接、两端完成纠正时间不同 | [tb_controller](sim/tb_controller.sv) |
+| v0.28.0 | 均衡期间延长训练码流、限制最大间隔、保持电气空闲序列完整 | [tb_training_interval](sim/tb_training_interval.sv)、[tb_link](sim/tb_link.sv)、[tb_recovery](sim/tb_recovery.sv) |
+| v0.27.0 | 部分通道完成速率协商，按通道计数 TS2、选择预设与切速参数 | [tb_speed](sim/tb_speed.sv)、[tb_eq_cache](sim/tb_eq_cache.sv)、[tb_controller](sim/tb_controller.sv) |
+| v0.26.0 | L0 静默恢复、切速失败回退、接收锁定超时与通道号核对 | [tb_link](sim/tb_link.sv)、[tb_recovery](sim/tb_recovery.sv)、[tb_rewidth](sim/tb_rewidth.sv) |
+| v0.25.0 | 主机端口独立的 MSI 和传统中断、PME 排队、带宽与均衡事件通知 | [tb_tl](sim/tb_tl.sv)、[tb_controller](sim/tb_controller.sv) |
+| v0.24.0 | 按端口角色预留读响应、双向整页读取和小型 BAR 边界检查 | [tb_requester](sim/tb_requester.sv)、[tb_completer](sim/tb_completer.sv)、[tb_controller](sim/tb_controller.sv) |
+| v0.23.0 | 启动速率限制、带宽变化原因与通知、在线缩宽时保留通道种子 | [tb_rewidth](sim/tb_rewidth.sv)、[tb_config](sim/tb_config.sv)、[tb_recovery](sim/tb_recovery.sv)、[tb_controller](sim/tb_controller.sv) |
+| v0.22.0 | 长包后的连续时钟补偿、各通道独立增减补偿符号及接收对齐 | [tb_skip_schedule](sim/tb_skip_schedule.sv)、[tb_skew](sim/tb_skew.sv) |
+| v0.21.0 | 两端不同的速率、通道与预编码设置，均衡评估取消、重启和重新选取预设 | [tb_controller](sim/tb_controller.sv)、[tb_pipe_bus](sim/tb_pipe_bus.sv) |
+| v0.20.0 | 双向流控额度缩放、普通额度回落、完整 4 KiB 写包的发送与接收 | [tb_fc_window](sim/tb_fc_window.sv)、[tb_flow](sim/tb_flow.sv)、[tb_max_packet](sim/tb_max_packet.sv) |
+| v0.19.0 | 重发期间的 ACK / NAK 处理、传统编码的传输中断、从 L1 恢复时的锁定检查 | [tb_replay](sim/tb_replay.sv)、[tb_stream_rules](sim/tb_stream_rules.sv)、[tb_controller](sim/tb_controller.sv) |
+| v0.18.0 | 按角色报告错误、同拍多类错误、毒化数据与消息类型检查 | [tb_tl](sim/tb_tl.sv) |
+| v0.17.0 | 锁定读、原子请求的异常完成、配置探测值与分段完成匹配 | [tb_completer](sim/tb_completer.sv)、[tb_requester](sim/tb_requester.sv) |
+| v0.16.0 | 识别非法包类型与超长包，按完整性、序号和事务格式分层处理 | [tb_rx_limits](sim/tb_rx_limits.sv) |
+| v0.15.0 | 有序集与数据流的边界、错误通道定位、链路恢复后的读写 | [tb_stream_rules](sim/tb_stream_rules.sv)、[tb_frame](sim/tb_frame.sv)、[tb_controller](sim/tb_controller.sv) |
+| v0.14.0 | 自主均衡完成后启动链路层、按速率保存设置、自动清除均衡请求 | [tb_eq_cache](sim/tb_eq_cache.sv)、[tb_controller](sim/tb_controller.sv) |
+| v0.13.0 | 按速率选择独立的 PIPE 时钟、同频切速握手 | [tb_controller](sim/tb_controller.sv) |
+| v0.12.1 | 调整环回判断信号的声明顺序，解决 v0.12.0 在 Icarus 与 slang 的编译问题 | 顶层展开与后续版本的双端功能测试 |
+| v0.12.0 | 逐通道错误与两级 Retimer 状态、均衡请求、Gen2 去加重、Root 错误报告 | [tb_lane_status](sim/tb_lane_status.sv)、[tb_controller](sim/tb_controller.sv)、[tb_tl](sim/tb_tl.sv) |
+| v0.11.0 | 断链时的请求收尾、状态通知、EP 配置复位与完成超时控制 | [tb_disconnect](sim/tb_disconnect.sv) |
+| v0.10.0 | Loopback Slave、Gen5 单通道均衡、相邻通道测试码型和环回退出 | [tb_loopback](sim/tb_loopback.sv) |
+| v0.9.0 | Polling.Compliance、两代基本与修改型码流、抖动码型、锁定和误码状态 | [tb_pattern](sim/tb_pattern.sv)、[tb_compliance](sim/tb_compliance.sv) |
+| v0.8.1 | 同速重训练、重新协商速率、热复位、禁用与重新建链、异常重试上限 | [tb_recovery](sim/tb_recovery.sv)、[tb_controller](sim/tb_controller.sv) |
+| v0.8.0 | 四层集成、逐通道裕量测量、PCI-PM、双端枚举和内存读写 | [tb_margin](sim/tb_margin.sv)、[tb_pm](sim/tb_pm.sv)、[tb_controller](sim/tb_controller.sv) |
+| v0.7.0 | 请求、完成、分段读、超时、消息、配置和应用接口 | [tb_requester](sim/tb_requester.sv)、[tb_completer](sim/tb_completer.sv)、[tb_tl](sim/tb_tl.sv) |
+| v0.6.0 | Type 0/1 配置寄存器、64 位 BAR、MSI、扩展能力、直接协商 Gen5 均衡 | [tb_config](sim/tb_config.sv)、[tb_link](sim/tb_link.sv) |
+| v0.5.0 | VC0 流控、序号、确认与重发、按类别分队列、两端数据链路互连 | [tb_replay](sim/tb_replay.sv)、[tb_flow](sim/tb_flow.sv)、[tb_dl](sim/tb_dl.sv) |
+| v0.4.0 | 两代编码的 TLP/DLLP 成帧、同拍多包接收、校验、撤销包和数据流结束 | [tb_frame](sim/tb_frame.sv) |
+| v0.3.1 | 按 PIPE 5.1 §2 修正 Gen5 时钟方向，加入多通道切频握手和逐通道消息总线模块 | [tb_pipe](sim/tb_pipe.sv)、[tb_pipe_bus](sim/tb_pipe_bus.sv)、[tb_link](sim/tb_link.sv) |
+| v0.3.0 | 端口间训练、通道反转与对齐、升降速、均衡 | [tb_link](sim/tb_link.sv)、[tb_detect](sim/tb_detect.sv)、[tb_equalizer](sim/tb_equalizer.sv) |
+| v0.2.0 | 逐通道加扰、解扰、Gen5 预编码、直流平衡、训练序列、时钟补偿序列编解码 | [tb_codec](sim/tb_codec.sv)、[tb_os](sim/tb_os.sv) |
+| v0.1.0 | PIPE 接收检测、功耗和速率切换、并行接口节拍 | [tb_pipe](sim/tb_pipe.sv) |

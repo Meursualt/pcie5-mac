@@ -1,0 +1,261 @@
+// One little-endian 32-bit PIPE word per lane and per PCLK.
+// The alternative x1 test starts at the post-descrambler boundary.
+module tb_peer #(
+    parameter bit ROOT_PORT=0, PIPE=0, PRECODE=0, REVERSE=0, DYNAMIC=0, REJECT=0, PHASE1_ONLY=0,
+    parameter int LANES=1, TAGS=8, PAYLOAD=512
+);
+    timeunit 1ps;
+    timeprecision 1ps;
+    import pcie_pkg::*;
+    localparam int W=8*PAYLOAD, T=W+160;
+    bit clk, rst_n;
+    bit [3:0] offset;
+    // Data and K flags share the command word with an application
+    // request. This keeps the packet clock entirely controlled by the peer.
+    bit [167+36*LANES:0] stimulus;
+    wire [36*LANES-1:0] output_lanes;
+    bit [2:0] gen;
+    wire [31:0] csr_rdata;
+    wire [32*LANES-1:0] tx_data;
+    wire [4*LANES-1:0] tx_k;
+    wire [2:0] mps, tx_valid, tx_ready, rx_tlp_valid, rx_ready;
+    wire [3*T-1:0] tx_tlp, rx_tlp;
+    wire [32:0] tx_dwords, rx_dwords;
+    wire [22:0] remote_features;
+    wire dl_up, dl_active, extended_sync, feature_valid, outstanding;
+    wire recovery_req, bad_tlp, bad_dllp, protocol_error, fc_error, overflow, malformed_tlp;
+    wire replay_timeout, framing_error, replay_rollover;
+    wire [3:0] errors;
+    wire mem_p_valid, mem_np_valid, mem_rsp_ready, req_ready, req_error, irq_ready, rsp_valid, rsp_last;
+    wire [63:0] mem_p_addr, mem_np_addr;
+    wire [10:0] mem_p_len, mem_np_len, rsp_len;
+    wire [10:0] req_len=11'(stimulus[47:42])+1'b1;
+    wire [12:0] rsp_byte_count;
+    wire [6:0] rsp_lower;
+    wire [15:0] rsp_cookie;
+    wire [3:0] mem_p_first_be, mem_p_last_be;
+    wire [W-1:0] mem_p_data, rsp_data;
+    wire [2:0] rsp_status;
+    wire rsp_poisoned;
+    bit [W-1:0] mem_rdata;
+    bit mem_rsp_valid;
+    bit [31:0] ram[0:1023];
+    int writes;
+    wire rsp_ready=!stimulus[166+36*LANES];
+    wire mem_np_ready=!stimulus[167+36*LANES];
+    wire [W+63:0] result=rsp_valid && rsp_ready ?
+        {rsp_cookie,3'd0,rsp_poisoned,rsp_last,rsp_status,5'd0,rsp_len,3'd0,rsp_byte_count,1'b0,rsp_lower,rsp_data} : 0;
+    wire tx_idle, tx_step, detect, link_up, in_l0, polarity;
+    wire tx_start_block;
+    wire [1:0] tx_header;
+    wire [3:0] rate, power_down;
+    wire pclk_stop_ok, pclk_wake_req, turn_off_ack, parity_mismatch;
+    wire switch_now;
+    bit [2:0] clock_code;
+    always begin
+        #(8000 >> clock_code) clk=1;
+        if (switch_now) clock_code=rate[2:0];
+        #(8000 >> clock_code) clk=0;
+    end
+`define APP_PORTS \
+        .csr_rdata,.csr_write(stimulus[41]),.csr_addr(stimulus[59:48]),.csr_be(4'hf),.csr_wdata(stimulus[143:112]), \
+        .req_valid(stimulus[33]),.req_ready,.req_error,.req_op(stimulus[40:38]), \
+        .req_addr(stimulus[111:48]),.req_target(stimulus[159:144]),.req_cookie(stimulus[63:48]),.req_len, \
+        .req_first_be(4'hf),.req_last_be(req_len==1 ? 4'h0 : 4'hf),.req_data(W'(stimulus[143:112])), \
+        .rsp_cookie,.rsp_byte_count,.rsp_lower, \
+        .rsp_ready,.rsp_valid,.rsp_status,.rsp_last,.rsp_poisoned,.rsp_len,.rsp_data, \
+        .mem_p_valid,.mem_p_ready(1'b1),.mem_p_addr,.mem_p_len,.mem_p_data,.mem_p_first_be,.mem_p_last_be, \
+        .mem_np_valid,.mem_np_ready,.mem_np_addr,.mem_np_len, \
+        .mem_rsp_valid,.mem_rsp_ready,.mem_rdata,.mem_abort(1'b0), \
+        .irq_valid(stimulus[32]),.irq_ready,.turn_off(stimulus[165+36*LANES]),.turn_off_ack
+
+    if (PIPE) begin : physical
+        wire [4:0] pclk_rate;
+        wire clock_request, pclk_change_ack;
+        bit pclk_change_ok, clock_switched;
+        assign switch_now=clock_request && clock_switched;
+        wire [8*LANES-1:0] m2p, p2m;
+        wire [32*LANES-1:0] rx_data;
+        wire [4*LANES-1:0] rx_k;
+        wire [2*LANES-1:0] headers;
+        wire [LANES-1:0] idle, step, start, detecting, invert, clock_ack, limits_ready;
+        assign tx_header=headers[1:0];
+        assign tx_idle=&idle;
+        assign tx_step=step[0];
+        assign tx_start_block=start[0];
+        assign detect=detecting[0];
+        assign polarity=invert[0];
+        assign pclk_change_ack=clock_ack[0];
+        wire [2:0] trained_gen;
+        bit [3:0] previous_power, previous_rate, idle_rate;
+        bit prev_detect, phy_status;
+        bit [2:0] rx_status;
+        time idle_start=0;
+        // A Gen3+ receiver recognizes electrical idle from symbols 0..3
+        // of EIOS, even while the remaining symbols are still arriving.
+        bit eios_seen;
+        wire receiver_idle=stimulus[160] || eios_seen;
+        // The PHY replies to power and detection on the next beat. Rate
+        // changes include a distinct clock request and acknowledgement.
+        always @(posedge clk) begin
+            if (!rst_n || stimulus[160]) eios_seen<=0;
+            else if (rate>=2 && |stimulus[163:162])
+                eios_seen<=stimulus[163:162]==1 && rx_data[31:0]==32'h66666666;
+            previous_power<=power_down;
+            previous_rate<=rate;
+            prev_detect<=detect;
+            clock_switched<=clock_request;
+            if (!rst_n || (phy_status && pclk_change_ack)) pclk_change_ok<=0;
+            else if (rate!=previous_rate) pclk_change_ok<=1;
+            phy_status<=!rst_n || previous_power!=power_down || (detect && !prev_detect) ||
+                        (pclk_change_ok && pclk_change_ack && !phy_status && &limits_ready);
+            rx_status<=detect ? 3'b011 : 0;
+            if (rst_n) begin
+                if (rate>=gen || pclk_rate!=rate || (detect && power_down!=2))
+                    $fatal(1,"PHY command, rate=%d PCLK=%d power=%d",rate,pclk_rate,power_down);
+                if (rate!=previous_rate && !(tx_idle && receiver_idle))
+                    $fatal(1,"rate change before electrical idle tx_idle=%b rx_idle=%b",tx_idle,receiver_idle);
+                if (clock_request && !pclk_change_ok) $fatal(1,"early clock request");
+                if (link_up && tx_idle && receiver_idle) begin
+                    if (!idle_start) begin idle_start=$time; idle_rate=previous_rate; end
+                end else if (idle_start) begin
+                    // L1 idle does not include a rate change.
+                    if (rate!=idle_rate && ($time-idle_start<800ns || $time-idle_start>1ms))
+                        $fatal(1,"Recovery.Speed idle %0d ps",$time-idle_start);
+                    idle_start=0;
+                end
+            end
+        end
+        for (genvar i=0;i<LANES;i++) begin : lane
+            localparam int J=REVERSE ? LANES-1-i : i;
+            assign {rx_k[4*i+:4],rx_data[32*i+:32]}=stimulus[164+36*J+:36];
+            assign output_lanes[36*J+:36]={tx_k[4*i+:4],tx_data[32*i+:32]};
+            localparam int LOW_SCORES=REJECT && J==0 ? 3 : 0;
+            pipe_sideband #(.PIN(i),.DYNAMIC_PRESETS(DYNAMIC),.REJECT_EVALS(LOW_SCORES)) bus(
+                .clk,.rst_n,.link_up,.gen(clock_code+3'd1),.limits_ready(limits_ready[i]),
+                .m2p(m2p[8*i+:8]),.p2m(p2m[8*i+:8]),.polarity(invert[i]));
+            wire [17:0] expected_taps=bus.preset(PHASE1_ONLY ? 4 : 6,
+                                                 DYNAMIC ? bus.fs : 40,DYNAMIC ? bus.lf : 12);
+            always @(posedge clk) if (rst_n) begin
+                if (power_down==3 && !tx_idle) begin
+                    if (ROOT_PORT || idle[i]!=(J!=0) || start[i] || detecting[i])
+                        $fatal(1,"Beacon on wrong lane %0d",J);
+                end else if ({idle[i],step[i],start[i],detecting[i],invert[i],clock_ack[i]}!==
+                    {tx_idle,tx_step,tx_start_block,detect,polarity,pclk_change_ack})
+                    $fatal(1,"inconsistent lane %0d PIPE signals",J);
+                if (tx_start_block && headers[2*i+:2]!==tx_header) $fatal(1,"lane %0d header",J);
+                if (DYNAMIC && !tx_idle && trained_gen>=3 && bus.queries!=11)
+                    $fatal(1,"lane %d incomplete PHY table",J);
+                if (dl_active && trained_gen>=3 &&
+                    (bus.taps!==expected_taps || bus.evaluations[trained_gen]!=(PHASE1_ONLY ? 0 : LOW_SCORES+1)))
+                    $fatal(1,"lane %0d taps=%h evaluations=%0d",J,bus.taps,bus.evaluations[trained_gen]);
+            end
+        end
+        pcie_controller #(.LANES(LANES),.MAX_PAYLOAD(PAYLOAD),.ROOT_PORT(ROOT_PORT),.TAGS(TAGS),
+            .DYNAMIC_PRESETS(DYNAMIC),.MIN_FOM(8'd160),.REQUEST_PRECODE(PRECODE),.ROOT_ID(16'h0008)) dut(
+            .clk,.rst_n,.enable(1'b1),.wake(stimulus[164+36*LANES]),.pclk_stop_ok,.pclk_wake_req,
+            .phy_status({LANES{phy_status}}),.rx_status({LANES{rx_status}}),
+            .rx_elec_idle({LANES{stimulus[160]}}),.rx_valid({LANES{!stimulus[160] && power_down==0}}),
+            .rx_data_valid({LANES{!stimulus[161]}}),.rx_start_block({LANES{|stimulus[163:162]}}),
+            .rx_header({LANES{stimulus[163:162]}}),.rx_data,.rx_k,
+            .tx_data,.tx_k,.tx_detect_rx(detecting),.tx_elec_idle(idle),.tx_data_valid(step),
+            .tx_start_block(start),.tx_header(headers),
+            .power_down,.rate,.pclk_rate,.pclk_change_ok({LANES{pclk_change_ok}}),
+            .clock_switched,.clock_request,.pclk_change_ack(clock_ack),
+            .m2p,.p2m,.gen(trained_gen),.link_up,.in_l0,.dl_active,.errors,`APP_PORTS);
+        // Count actual transfers after the first received Idle.
+        // Exclude SKPs, header gaps and the symbols occupied by EDS.
+        int idle_sent;
+        bit waiting;
+        wire at_idle=dut.state==pcie_pkg::CFG_IDLE || dut.state==pcie_pkg::RC_IDLE;
+        always @(posedge clk) begin
+            waiting<=at_idle;
+            if (!at_idle || !dut.phy.training.idle_seen) idle_sent<=0;
+            else if (dut.tx_take) idle_sent<=idle_sent+4-
+                ((rate>=2 && dut.stream_paused) ? (4+LANES-1)/LANES : 0);
+            if (waiting && in_l0 && idle_sent<16)
+                $fatal(1,"only %0d Idle symbols after first Idle at Gen%0d",idle_sent,trained_gen);
+        end
+        assign parity_mismatch=|(dut.parity_error | dut.first_parity_error | dut.second_parity_error);
+        assign bad_tlp=dut.bad_tlp;
+        assign replay_timeout=dut.replay_timeout;
+        assign recovery_req=dut.recovery_req;
+    end else begin : stream
+        assign output_lanes={tx_k,tx_data};
+        assign tx_start_block=0;
+        assign tx_header=0;
+        assign polarity=0;
+        assign rate=0;
+        assign power_down=0;
+        assign parity_mismatch=0;
+        assign pclk_stop_ok=0;
+        assign pclk_wake_req=0;
+        assign switch_now=0;
+        assign tx_idle=0;
+        assign tx_step=1;
+        assign detect=0;
+        assign link_up=rst_n;
+        assign in_l0=rst_n;
+        wire [pcie_tlp_pkg::POST_CFG_W-1:0] posted_cfg, rx_posted_cfg;
+        wire old_post;
+        pcie_dl #(.POST_CFG_W(pcie_tlp_pkg::POST_CFG_W),.ROOT_PORT(ROOT_PORT),.LANES(1),.MAX_PAYLOAD(PAYLOAD),.CPL_DEPTH(64)) dl(
+            .posted_cfg,.rx_posted_cfg,.old_post,
+            .clk,.rst_n,.link_up(rst_n),.in_l0(rst_n),.capture_data(rst_n),
+            .gen,.mps,.link_width(5'd1),.pclk_rate(5'(gen)-5'd1),.tx_k,
+            .symbol_step(rst_n),.tx_take(rst_n),.pause_req(1'b0),.block_offset(offset),.tx_data,
+            .rx_valid(rst_n),.block_start(offset==0),.os_boundary(1'b0),.rx_error(1'b0),
+            .rx_data(stimulus[31:0]),.rx_k(stimulus[37:34]),.link_disable(1'b0),.feature_enable(1'b1),.extended_sync,
+            .dl_up,.dl_active,.feature_valid,.remote_features,.tx_valid,.tx_ready,.tx_tlp,.tx_dwords,
+            .rx_tlp_valid,.rx_ready,.rx_tlp,.rx_dwords,.pm_valid(1'b0),.pm_type(8'd0),
+            .block_tlp(1'b0),.ack_only(1'b0),.aspm_reject(1'b0),.outstanding,.recovery_req,
+            .bad_tlp,.bad_dllp,.protocol_error,.fc_error,.overflow,.malformed_tlp,
+            .replay_timeout,.replay_rollover,.framing_error);
+        pcie_tl #(.LANES(1),.MAX_PAYLOAD(PAYLOAD),.ROOT_PORT(ROOT_PORT),.ROOT_ID(16'h0008)) dut(
+            .posted_cfg,.rx_posted_cfg,.old_post,
+            .clk,.rst_n,.tick_us(1'b0),.link_up(rst_n),.dl_up,.dl_active,.outstanding,.aspm_reject(1'b0),
+            .state(pcie_pkg::L0),.gen,.link_width(5'd1),.tx_precode(1'b0),
+            .feature_valid,.remote_features,.eq_status(12'hfff),.eq_event(3'b0),.enhanced_rx(2'b0),
+            .bw_event(2'b0),.gen2_deemphasis(1'b0),.retimers(2'b0),.lane_error(1'b0),
+            .parity_error(1'b0),.first_parity_error(1'b0),.second_parity_error(1'b0),
+            .trained_presets(15'h444),.margin_status(16'h9c38),.mps,.extended_sync,
+            .correctable(bad_tlp || bad_dllp || replay_timeout || replay_rollover || framing_error),
+            .fatal_error(protocol_error || fc_error || overflow || malformed_tlp),.errors,
+            .tx_valid,.tx_ready,.tx_tlp,.tx_dwords,.rx_tlp_valid,.rx_ready,.rx_tlp,.rx_dwords,
+            `APP_PORTS);
+    end
+`undef APP_PORTS
+
+    always @(posedge clk) if (rst_n) begin
+        offset<=offset+4;
+        if (recovery_req || req_error || errors!=={3'b0,bad_tlp || replay_timeout})
+            $fatal(1,"unexpected error %b",errors);
+        if (mem_rsp_ready) mem_rsp_valid<=0;
+        if (mem_p_valid) begin
+            writes++;
+            for (int i=0;i<mem_p_len;i++) begin
+                logic [3:0] be;
+                be=i==0 ? mem_p_first_be : i==mem_p_len-1 ? mem_p_last_be : 4'hf;
+                for (int j=0;j<4;j++) if (be[j])
+                    ram[mem_p_addr[11:2]+i][8*j+:8]<=mem_p_data[32*i+8*j+:8];
+            end
+        end
+        if (mem_np_valid && mem_np_ready) begin
+            mem_rsp_valid<=1;
+            for (int i=0;i<mem_np_len;i++) mem_rdata[32*i+:32]<=ram[mem_np_addr[11:2]+i];
+        end
+    end
+    initial begin
+        if (!$value$plusargs("gen=%d",gen)) gen=5;
+        repeat(4) @(negedge clk); rst_n=1;
+        while ($fscanf(32'h80000000,"%h",stimulus)==1) begin
+            #1;
+            $display("%h %h %0d %0h %h",output_lanes,
+                {in_l0,pclk_wake_req,parity_mismatch,mem_np_valid,turn_off_ack,pclk_stop_ok,power_down,replay_timeout,tx_start_block,tx_header,
+                 switch_now,rate[2:0],polarity,tx_idle,tx_step,detect,link_up,bad_tlp,
+                 req_ready,irq_ready,dl_active},writes,result,csr_rdata);
+            $fflush();
+            @(negedge clk);
+        end
+        $finish;
+    end
+endmodule

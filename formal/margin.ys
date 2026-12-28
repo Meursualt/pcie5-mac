@@ -1,0 +1,14 @@
+read_slang --top proof_margin -G ROOT=0 rtl/phy/pcie_margin.sv formal/margin.sv
+prep -top proof_margin -flatten
+chformal -lower
+opt_clean
+dffunmap
+write_smt2 build/margin_ep.smt2
+design -reset
+
+read_slang --top proof_margin -G ROOT=1 rtl/phy/pcie_margin.sv formal/margin.sv
+prep -top proof_margin -flatten
+chformal -lower
+opt_clean
+dffunmap
+write_smt2 build/margin_rp.smt2

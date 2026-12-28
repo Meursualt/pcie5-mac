@@ -1,0 +1,381 @@
+module tl_events #(parameter bit ROOT=0)(input logic clk,output logic done);
+    import pcie_tlp_pkg::*;
+    localparam int T=1184;
+    bit rst_n, csr_write, req_valid, irq_valid, turn_off, outstanding, correctable, fatal_error;
+    bit [2:0] operation=MWR;
+    bit [63:0] address=64'h10000;
+    bit [11:0] csr_addr;
+    bit [3:0] csr_be;
+    bit [31:0] csr_wdata;
+    bit [2:0] tx_ready=7, rx_tlp_valid;
+    bit [3*T-1:0] rx_tlp;
+    bit [32:0] rx_dwords;
+    wire [2:0] tx_valid, rx_ready;
+    wire [3*T-1:0] tx_tlp;
+    wire [31:0] csr_rdata;
+    wire req_ready, req_error, irq_ready, root_irq, system_error, turn_off_ack;
+    wire [3:0] intx;
+    wire [15:0] bdf;
+    wire [3:0] errors;
+    bit mem_rsp_valid, mem_abort;
+    wire rsp_valid, rsp_poisoned;
+    wire [1023:0] rsp_data;
+    wire [2:0] rsp_status;
+    wire root_msi_write;
+    wire [63:0] root_msi_address;
+    wire [31:0] root_msi_data;
+    bit [1:0] bw_event;
+    bit [2:0] eq_event;
+    bit connected=1;
+    bit aspm_reject;
+    wire [pcie_tlp_pkg::POST_CFG_W-1:0] posted_cfg;
+    pcie_tl #(.ROOT_PORT(ROOT),.LANES(1)) dut(
+        .posted_cfg,.rx_posted_cfg(posted_cfg),.old_post(1'b0),
+        .clk,.rst_n,.aspm_reject,.tick_us(1'b0),.link_up(connected),.dl_active(connected),.dl_up(connected),.outstanding,
+        .state(connected ? pcie_pkg::L0 : pcie_pkg::DET_QUIET),
+        .gen(3'd5),.link_width(5'd1),.tx_precode(1'b0),.feature_valid(1'b0),
+        .eq_status(12'hfff),.retimers(2'b0),.remote_features(23'd0),.lane_error(1'b0),
+        .eq_event,.enhanced_rx(2'd0),.bw_event,.gen2_deemphasis(1'b0),
+        .parity_error(1'b0),.first_parity_error(1'b0),.second_parity_error(1'b0),
+        .trained_presets(15'h0444),.margin_status(16'h9c38),
+        .correctable,.fatal_error,.tx_valid,.tx_ready,.tx_tlp,.rx_tlp_valid,.rx_ready,
+        .rx_tlp,.rx_dwords,.csr_write,.csr_addr,.csr_be,.csr_wdata,.csr_rdata,
+        .req_valid,.req_op(operation),.req_addr(address),.req_target(16'h0100),
+        .req_cookie(16'd0),.req_len(11'd1),.req_first_be(4'hf),.req_last_be(4'h0),
+        .req_data(1024'hfeedface),.req_ready,.req_error,.rsp_ready(1'b1),.mem_p_ready(1'b1),.mem_np_ready(1'b1),
+        .rsp_valid,.rsp_data,.rsp_status,.rsp_poisoned,.errors,
+        .root_msi_write,.root_msi_address,.root_msi_data,
+        .mem_rsp_valid,.mem_rdata(1024'd0),.mem_abort,.irq_valid,
+        .irq_ready,.root_irq,.system_error,.intx,.turn_off,.turn_off_ack,.bdf);
+
+    task automatic config_access(input logic [11:0] off,input logic wr, input logic [31:0] value,
+                                 input logic [3:0] enables=15);
+        logic [127:0] hdr;
+        if (ROOT) begin
+            csr_write=wr; csr_addr=off; csr_wdata=value; csr_be=enables; #1;
+            if (!wr && csr_rdata!==value) $fatal(1,"RP %h got %h expected %h",off,csr_rdata,value);
+            @(negedge clk); csr_write=0;
+        end else begin
+            hdr=request_header(wr ? CFG_WR : CFG_RD,off,16'h0100,0,0,0,1,enables,0);
+            rx_tlp[T+:128]={value,hdr[95:0]};
+            rx_dwords[21:11]=wr ? 4 : 3;
+            rx_tlp_valid=2;
+            @(negedge clk); rx_tlp_valid=0;
+            if (!tx_valid[2] || tx_tlp[2*T+53+:3]!=0 ||
+                (!wr && tx_tlp[2*T+96+:32]!==value)) $fatal(1,"EP %h got %h",off,tx_tlp[2*T+96+:32]);
+            @(negedge clk);
+        end
+    endtask
+    task automatic post(input logic [127:0] pkt);
+        rx_tlp[127:0]=pkt; rx_dwords[10:0]=4; rx_tlp_valid=1;
+        #1;
+        if (!rx_ready[0]) $fatal(1,"unexpected P stall");
+        @(negedge clk); rx_tlp_valid=0;
+    endtask
+    task automatic accept_rx(input logic [2:0] channels, input logic [3:0] expected);
+        rx_tlp_valid=channels; #1;
+        if ((channels & rx_ready)!==channels || errors!==expected)
+            $fatal(1,"%m ready %b errors %b expected %b",rx_ready,errors,expected);
+        @(negedge clk); rx_tlp_valid=0;
+    endtask
+    // A poisoned Completion with an unused Tag is discarded. PCI parity
+    // logging still sees the packet on the receiving side of the Port.
+    task automatic stray_poison;
+        logic [127:0] request;
+        logic [11:0] status;
+        logic [31:0] clean;
+        status=ROOT ? 12'h01c : 12'h004;
+        config_access(12'h068,1,15);
+        if (ROOT) config_access(12'h07c,1,7);
+        for (int parity=0;parity<2;parity++) begin
+            if (ROOT) config_access(12'h03c,1,parity<<16);
+            else config_access(4,1,6 | (parity<<6));
+            clean=ROOT ? 32'h01f1 : 32'h00100006 | (parity<<6);
+            request=request_header(MRD,0,0,bdf,0,8'h0d,1,15,0);
+            rx_tlp[2*T+:128]={32'h12345678,completion_header(request[63:0],16'h0200,SC,1,4,0)};
+            rx_dwords[32:22]=4;
+            accept_rx(4,0);
+            config_access(status,0,clean);
+            rx_tlp[2*T+22]=1;
+            accept_rx(4,0);
+            if (rsp_valid || tx_valid || system_error) $fatal(1,"unexpected poisoned Completion escaped");
+            config_access(status,0,clean | 32'h80000000 | (parity<<24));
+            config_access(status,1,32'h80000000,8);
+            config_access(status,0,clean | (parity<<24));
+            config_access(status,1,32'h01000000,8);
+            config_access(status,0,clean);
+        end
+        config_access(12'h068,0,15);
+        config_access(12'h068,1,0);
+    endtask
+    task automatic ep_errors;
+        config_access(12'h068,1,32'h000f000f);
+        rx_tlp[T+:128]=request_header(MRD,4096,0,0,0,0,1,15,0); rx_dwords[21:11]=3;
+        accept_rx(2,0);
+        if (tx_valid!==4 || tx_tlp[2*T+53+:3]!=UR) $fatal(1,"advisory UR");
+        rx_tlp[2*T+:96]=completion_header(0,0,SC,1,4,0); rx_dwords[32:22]=4;
+        accept_rx(4,0);
+        if (tx_valid) $fatal(1,"advisory unexpected Completion");
+        config_access(12'h068,0,15);
+        // A CA, a posted UR and a separate receiver error share one clock.
+        rx_tlp[T+:128]=request_header(MRD,0,0,0,0,0,1,15,0);
+        accept_rx(2,0); @(negedge clk);
+        mem_rsp_valid=1; mem_abort=1; correctable=1;
+        rx_tlp[127:0]=message_header(0,0,8'h7e); rx_dwords[10:0]=4;
+        accept_rx(1,4'hb); mem_rsp_valid=0; mem_abort=0; correctable=0;
+        if (tx_valid!==5 || tx_tlp[63:56]!=8'h31 || tx_tlp[2*T+53+:3]!=CA)
+            $fatal(1,"concurrent CA and posted UR");
+        @(negedge clk);
+        if (tx_valid!==1 || tx_tlp[63:56]!=8'h30) $fatal(1,"lost correctable report");
+        @(negedge clk);
+        config_access(12'h068,0,32'h000b000f);
+        // A masked posted UR cannot suppress a poisoned configuration write.
+        config_access(12'h068,1,32'h000f0002);
+        rx_tlp[127:0]=request_header(MWR,8192,0,0,0,0,1,15,0);
+        rx_tlp[T+:128]=request_header(CFG_WR,4,16'h0100,0,0,0,1,15,0);
+        rx_tlp[T+22]=1; rx_dwords[21:11]=4;
+        accept_rx(3,4'ha);
+        if (tx_valid!==5 || tx_tlp[63:56]!=8'h31 || tx_tlp[2*T+53+:3]!=UR)
+            $fatal(1,"poison hidden by UR mask");
+        @(negedge clk);
+        config_access(4,0,32'h88100046);
+        config_access(12'h068,1,32'h000f0000);
+    endtask
+    task automatic dma_and_msi;
+        bit expect_msi;
+        int written, interrupts;
+        // A late interrupt must not displace an already offered write.
+        tx_ready=0; req_valid=1;
+        @(negedge clk); irq_valid=1;
+        for (int i=0; i<40; i++) begin
+            tx_ready[0]=i%5>=2;
+            #1;
+            if (tx_valid!=1 || req_error || req_ready!==(tx_ready[0] && !expect_msi) ||
+                irq_ready!==(tx_ready[0] && expect_msi) ||
+                address_of(tx_tlp[127:0])!==(expect_msi ? 64'hfee01000 : address) ||
+                tx_tlp[127:96]!==(expect_msi ? 32'h1234 : 32'hfeedface))
+                $fatal(1,"DMA and MSI arbitration cycle %0d ready=%b",i,{req_ready,irq_ready});
+            if (tx_ready[0]) begin
+                if (expect_msi) interrupts++; else written++;
+                expect_msi=!expect_msi;
+            end
+            @(negedge clk);
+            address=64'h10000+4*written;
+        end
+        req_valid=0; irq_valid=0; tx_ready=7;
+        if (interrupts!=12 || written!=12) $fatal(1,"unfair Posted service");
+    endtask
+    task automatic rp_errors;
+        logic [127:0] sent;
+        config_access(12'h018,1,32'h00010100);
+        config_access(12'h020,1,0);
+        config_access(12'h068,1,32'h000f000f);
+        for (int i=0;i<2;i++) begin
+            operation=i ? MRD : CFG_RD; req_valid=1; address=0; #1;
+            if (!req_ready || req_error) $fatal(1,"request rejected");
+            sent=tx_tlp[T+:128]; @(negedge clk); req_valid=0;
+            if (i) begin
+                // A late Memory Read response matches the Tag but not
+                // the position. It must neither signal fatal nor retire.
+                rx_tlp[2*T+:128]={32'hdeadbeef,completion_header(sent[63:0],16'h0100,SC,1,4,4)};
+                rx_dwords[32:22]=4;
+                accept_rx(4,0);
+                if (rsp_valid || system_error || !dut.transactions_pending) $fatal(1,"late read retired");
+            end
+            rx_tlp[2*T+:128]={32'h13572468,completion_header(sent[63:0],16'h0100,i ? SC : CA,i,4,0)};
+            rx_tlp[2*T+22]=i; rx_dwords[32:22]=i+3;
+            accept_rx(4,0);
+            if (!rsp_valid || rsp_poisoned!==i[0] || rsp_status!==(i ? SC : CA) ||
+                rsp_data[31:0]!==(i ? 32'h13572468 : 32'hffffffff) || system_error)
+                $fatal(1,"RP CA or forwarded poison");
+            @(negedge clk);
+        end
+        config_access(12'h068,0,15);
+        config_access(12'h01c,0,32'h910001f1);
+        config_access(12'h068,1,0); operation=MWR;
+    endtask
+    task automatic ep_messages;
+        logic [127:0] pkt;
+        rx_dwords[10:0]=4;
+        for (int i=0;i<2;i++) begin
+            pkt=message_header(0,i ? 3 : 4,i ? 0 : 8'h14);
+            rx_tlp[127:0]=pkt; accept_rx(1,0);
+            rx_tlp[12]=1; accept_rx(1,4);
+        end
+        rx_tlp[127:0]=message_header(0,4,8'h48); rx_tlp[14:12]=7; accept_rx(1,0);
+        rx_tlp[127:0]=message_header(0,2,8'h7f); rx_tlp[14:12]=6; accept_rx(1,0);
+        rx_tlp[127:0]=message_header(0,5,8'h30); accept_rx(1,4'ha);
+        rx_tlp[14:12]=2; accept_rx(1,4);
+        rx_tlp[127:0]=message_header(0,4,8'h20); rx_tlp[14:12]=3; accept_rx(1,4);
+        rx_tlp[127:0]=message_header(0,0,8'h18); rx_tlp[14:12]=1; accept_rx(1,4);
+        pkt=message_header(0,4,8'h50); pkt[6]=1; pkt[31:24]=1;
+        rx_dwords[10:0]=5; rx_tlp[159:0]={32'hfffffe5a,pkt};
+        accept_rx(1,0);
+        if (dut.slot_power!==10'h25a) $fatal(1,"power limit");
+        rx_tlp[22]=1; rx_tlp[159:128]=0; accept_rx(1,2);
+        if (dut.slot_power!==10'h25a) $fatal(1,"poisoned slot power");
+        rx_tlp[22]=0; rx_tlp[12]=1; accept_rx(1,4);
+        if (dut.slot_power!==10'h25a) $fatal(1,"invalid TC slot power");
+    endtask
+    task automatic local_write;
+        if (!root_msi_write || root_irq || root_msi_address!==64'h1_fee01234 ||
+            root_msi_data!==32'h00000abc || tx_valid[0])
+            $fatal(1,"root MSI strobe, address or routing");
+        @(negedge clk);
+        if (root_msi_write) $fatal(1,"level triggered MSI");
+    endtask
+    task automatic rp_interrupts;
+        post(message_header(16'h0100,0,8'h18));
+        if (!root_irq || root_msi_write) $fatal(1,"missing port INTA");
+        config_access(4,1,32'h446);
+        if (root_irq) $fatal(1,"Interrupt Disable");
+        config_access(4,0,32'h00180446);
+        post(message_header(16'h0100,4,8'h20));
+        if (!root_irq || intx!=1) $fatal(1,"masked forwarded INTx");
+        post(message_header(16'h0100,4,8'h24));
+        config_access(12'h054,1,32'hfee01234); config_access(12'h058,1,1);
+        config_access(12'h05c,1,32'habc); config_access(12'h050,1,32'h10000);
+        local_write();
+        config_access(4,0,32'h00100446);
+        post(message_header(16'h0200,0,8'h18));
+        if (root_msi_write) $fatal(1,"premature queued PME");
+        config_access(12'h080,1,32'h10000); local_write();
+        config_access(12'h080,0,32'h10200);
+        // A new source must get its edge while PME remains active.
+        config_access(12'h070,1,32'hc00);
+        bw_event=1; @(negedge clk); bw_event=0; local_write();
+        bw_event=2; @(negedge clk); bw_event=0; local_write();
+        config_access(12'h124,1,2);
+        eq_event=1; @(negedge clk); eq_event=0; local_write();
+        eq_event=4; @(negedge clk); eq_event=0; local_write();
+        config_access(12'h078,1,32'h1000); local_write();
+        config_access(12'h078,1,32'h01001000);
+        connected=0; tx_ready=0;
+        @(negedge clk); local_write();
+        config_access(12'h078,1,32'h01001000);
+        connected=1; tx_ready=7;
+        @(negedge clk); local_write();
+        config_access(12'h078,1,32'h01000000);
+        config_access(12'h070,1,32'hc0000000);
+        config_access(12'h124,1,0); config_access(12'h080,1,32'h10000);
+        config_access(12'h050,1,0); config_access(4,1,32'h46);
+        if (root_msi_write || root_irq) $fatal(1,"root interrupt persisted");
+    endtask
+    initial begin
+        logic [127:0] h;
+        done=0; repeat(2) @(negedge clk); rst_n=1;
+        // Use Configuration TLPs on the EP and local CSR writes on the RP.
+        for (int i=0;i<16;i++) begin
+            config_access(12'h00c,1,32'hffffffff,1);
+            config_access(12'h00c,1,i,i[3:0]);
+            config_access(12'h00c,0,(ROOT ? 32'h10000 : 0) | (i[0] ? i : 255));
+        end
+        stray_poison();
+        config_access(4,1,32'h46);
+        h=request_header(MWR,0,0,0,0,0,1,15,0); h[22]=1;
+        post(h);
+        if (ROOT) begin
+            config_access(12'h01c,0,32'h800001f1);
+            config_access(12'h03c,1,32'h10000);
+            config_access(12'h03c,0,32'h10100);
+            config_access(12'h07c,1,15);
+            rp_interrupts();
+            rp_errors();
+            post(message_header(16'h0100,4,8'h22));
+            if (intx!==4 || !root_irq) $fatal(1,"assert INTC");
+            post(message_header(16'h0100,4,8'h26));
+            if (intx || root_irq) $fatal(1,"deassert INTC");
+            post(message_header(16'h100,0,8'h18));
+            post(message_header(16'h200,0,8'h18));
+            post(message_header(16'h400,0,8'h18));
+            if (!root_irq) $fatal(1,"PME overflow lost interrupt");
+            config_access(12'h080,0,32'h30100);
+            // A clear frees one slot on the same edge as the next PME.
+            rx_tlp[127:0]=message_header(16'h300,0,8'h18); rx_tlp_valid=1;
+            #1; if (!rx_ready[0]) $fatal(1,"blocked PME");
+            config_access(12'h080,1,32'h10000);
+            rx_tlp_valid=0;
+            config_access(12'h080,0,32'h30200);
+            config_access(12'h080,1,32'h10000);
+            config_access(12'h080,0,32'h10300);
+            config_access(12'h080,1,32'h10000);
+            if (root_irq) $fatal(1,"PME IRQ remained");
+            config_access(12'h040,0,32'h48135001);
+            config_access(12'h044,1,256); config_access(12'h044,0,264);
+            correctable=1;
+            #1; if (system_error) $fatal(1,"unmasked local report");
+            config_access(12'h068,1,1);
+            #1; if (!system_error) $fatal(1,"local report");
+            correctable=0;
+            config_access(12'h068,1,32'h000f0004);
+            rx_tlp[127:0]=message_header(16'h0100,0,8'h33); rx_tlp_valid=1;
+            #1; if (system_error) $fatal(1,"bridge forwarded without permission");
+            config_access(12'h03c,1,32'h30000);
+            #1; if (!system_error) $fatal(1,"fatal report");
+            config_access(12'h068,1,0);
+            #1; if (system_error) $fatal(1,"primary report gate");
+            config_access(4,1,32'h147);
+            #1; if (!system_error) $fatal(1,"SERR override");
+            @(negedge clk); rx_tlp_valid=0;
+            config_access(4,0,32'h40100147);
+            config_access(12'h068,0,0);
+            config_access(4,1,32'h40000147);
+            config_access(4,0,32'h00100147);
+            config_access(12'h01c,1,32'h00001010);
+            config_access(12'h03c,1,32'h70000);
+            tx_ready=0; operation=IO_RD; req_valid=1; address=64'h1100;
+            #1; if (!req_error || |tx_valid) $fatal(1,"ISA alias");
+            address=64'h1400;
+            #1; if (req_error || !tx_valid[1]) $fatal(1,"ISA forwarding");
+            operation=MWR; address=0; tx_ready=7; aspm_reject=1; #1;
+            if (req_ready || req_error || tx_valid!=1 || tx_tlp[127:0]!==message_header(0,4,8'h14))
+                $fatal(1,"ASPM rejection consumed pending write");
+            @(negedge clk); aspm_reject=0; #1;
+            if (!req_ready || req_error || tx_tlp[127:96]!==32'hfeedface) $fatal(1,"lost write");
+            @(negedge clk); req_valid=0;
+            outstanding=1; turn_off=1;
+            repeat(3) @(negedge clk);
+            if (|tx_valid) $fatal(1,"TurnOff sent before drain");
+            turn_off=0; outstanding=0; #1;
+            if (!tx_valid[0] || tx_tlp[127:0]!=message_header(0,3,8'h19)) $fatal(1,"TurnOff");
+            @(negedge clk);
+            post(message_header(16'h0100,5,8'h1b));
+        end else begin
+            config_access(4,0,32'h80100046);
+            ep_errors();
+            ep_messages();
+            config_access(12'h054,1,32'hfee01000);
+            config_access(12'h05c,1,32'h1234);
+            config_access(12'h050,1,32'h10000);
+            dma_and_msi();
+            irq_valid=1; #1;
+            if (!irq_ready || !tx_valid[0] || tx_tlp[127:96]!=32'h1234 ||
+                address_of(tx_tlp[127:0])!=64'hfee01000) $fatal(1,"MSI format");
+            @(negedge clk); irq_valid=0; req_valid=1; tx_ready=0;
+            post(message_header(0,3,8'h19));
+            irq_valid=1; tx_ready=7; #1;
+            if (req_ready || irq_ready || !tx_valid[0] ||
+                tx_tlp[127:0]!=message_header(bdf,5,8'h1b)) $fatal(1,"TurnOff Ack priority");
+            @(negedge clk);
+        end
+        if (!turn_off_ack) $fatal(1,"TurnOff Ack");
+        repeat(5) begin
+            @(negedge clk);
+            if (req_ready || irq_ready || |tx_valid) $fatal(1,"request after quiescence");
+        end
+        done=1;
+    end
+endmodule
+module tb_tl;
+    bit clk;
+    always #5 clk=!clk;
+    wire [1:0] done;
+    tl_events #(0) ep(clk,done[0]);
+    tl_events #(1) rp(clk,done[1]);
+    initial begin
+        wait(&done);
+        $display("PASS TL events: PCI parity on discarded Completions, advisory errors, simultaneous faults, poison, MSI, INTx, PME, SERR, ISA and TurnOff");
+        $finish;
+    end
+    initial #3000 $fatal(1,"TL event timeout");
+endmodule

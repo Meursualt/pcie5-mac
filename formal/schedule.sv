@@ -1,0 +1,89 @@
+// Base 5.0 sections 2.6.1.2, 3.6.3 and 5.3.2. Check the choice on
+// every available beat with arbitrary producer, timer and framer inputs.
+module proof_schedule #(parameter int WIDTH=32) (
+    input logic clk, rst_n, link_up, in_l0, symbol_step,
+    input logic [2:0] gen,
+    input logic pm_valid, ack_only,
+    input logic [7:0] pm_type
+);
+    import pcie_dl_pkg::*;
+    pcie_dl #(.LANES(1),.PIPE_WIDTH(WIDTH)) dut(
+        .clk,.rst_n,.link_up,.in_l0,.symbol_step,.gen,.pm_valid,.ack_only,.pm_type);
+
+    localparam logic [2:0] NONE=0, ACKNAK=1, CREDIT=2, POWER=3, DATA=4;
+    logic started=0, power_turn;
+    logic [5:0] ack, fc;
+    logic [1:0] wake;
+    // Count uninterrupted data beats while a normal Gen1 Ack waits.
+    localparam int BURST=12/(WIDTH/8);
+    logic [3:0] stream;
+    logic [2:0] choice;
+    wire [5:0] period=gen==1 ? 12 : gen==2 ? 24 : 32;
+    wire prompt=dut.ack_dllp[7:0]==NAK || dut.duplicate;
+    wire window=in_l0 && !(dut.replaying && dut.busy);
+    wire grant=window && dut.ready;
+    // Reference priority order for the next transmit slot.
+    always_comb begin
+        choice=NONE;
+        if (ack_only || (pm_valid && power_turn)) begin
+            if (pm_valid && dut.dl_active) choice=POWER;
+            else if (dut.pending_tlp) choice=DATA;
+        end else if (dut.ack_valid && (prompt || ack>=period)) choice=ACKNAK;
+        else if (dut.fc_valid && (wake!=0 || fc>=period || !dut.dl_active)) choice=CREDIT;
+        else if (pm_valid && dut.dl_active) choice=POWER;
+        else if (dut.pending_tlp) choice=DATA;
+        else if (!pm_valid && dut.fc_valid) choice=CREDIT;
+        else if (!pm_valid && dut.ack_valid) choice=ACKNAK;
+    end
+
+    always_ff @(posedge clk) begin
+        started<=1;
+        if (rst_n && link_up && dut.dl_active && gen==1 && dut.ack_valid && !prompt &&
+            !ack_only && symbol_step && grant && choice==DATA) stream<=stream+1'b1;
+        else stream<=0;
+        if (!rst_n || !link_up) begin
+            ack<=0; fc<=0; wake<=0; power_turn<=0;
+        end else begin
+            if (!pm_valid) power_turn<=0;
+            else if (grant) power_turn<=choice==ACKNAK || choice==CREDIT;
+            if (!in_l0) wake<=dut.dl_active ? 2 : 0;
+            else if (grant && choice==CREDIT && wake!=0) wake<=wake-1'b1;
+            if (!dut.ack_valid || (grant && choice==ACKNAK)) ack<=0;
+            else if (prompt) ack<=period;
+            else if (symbol_step && ack<period) ack<=ack+6'(WIDTH/8);
+            if (!dut.fc_valid || (grant && choice==CREDIT)) fc<=0;
+            else if (symbol_step && wake==0 && fc<period) fc<=fc+6'(WIDTH/8);
+        end
+    end
+    always_comb if (!started) assume(!rst_n);
+    always_comb if (started) begin
+        assert(dut.ack_age==ack && dut.fc_age==fc);
+        assert(stream<=BURST && stream*(WIDTH/8)<=ack);
+        assert(dut.pm_turn==power_turn && wake<=2);
+        assert(dut.resume_fc==(wake==2 ? 3 : wake));
+        assert(dut.ack_grant==(grant && choice==ACKNAK));
+        assert(dut.fc_grant==(grant && choice==CREDIT));
+        assert(dut.pm_ready==(grant && choice==POWER));
+        assert((dut.pending_tlp && dut.retry.grant)==(grant && choice==DATA));
+        assert(dut.frame.valid==(window && choice!=NONE));
+        if (window && choice!=NONE) begin
+            assert(dut.frame.is_dllp==(choice!=DATA));
+            case (choice)
+                ACKNAK: assert(dut.frame.packet[31:0]==dut.ack_dllp);
+                CREDIT: assert(dut.frame.packet[31:0]==dut.fc_dllp);
+                POWER:  assert(dut.frame.packet[31:0]=={24'b0,pm_type});
+                DATA:   assert(dut.frame.packet==dut.packet);
+                default: ;
+            endcase
+        end
+        if (rst_n && link_up && grant && pm_valid && dut.dl_active && dut.ack_valid && dut.fc_valid) begin
+            cover(choice==ACKNAK);
+            cover(choice==CREDIT && wake==1);
+            cover(choice==POWER && power_turn && !ack_only);
+            cover(choice==POWER && ack_only);
+        end
+        cover(rst_n && link_up && grant && choice==DATA && dut.ack_valid && dut.fc_valid);
+        cover(rst_n && link_up && gen==1 && grant && choice==ACKNAK &&
+              !prompt && stream==BURST && dut.pending_tlp);
+    end
+endmodule

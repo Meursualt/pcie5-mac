@@ -1,0 +1,6 @@
+read_slang --top proof_flow rtl/dl/pcie_dl_pkg.sv rtl/dl/pcie_flow.sv formal/flow.sv
+prep -top proof_flow -flatten
+chformal -lower
+opt_clean
+dffunmap
+write_smt2 build/flow.smt2

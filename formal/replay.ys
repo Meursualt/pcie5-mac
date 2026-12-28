@@ -1,0 +1,23 @@
+# Reuse the proof block below for each PIPE word size.
+read_slang --top proof_replay -G WIDTH=8 rtl/dl/pcie_dl_pkg.sv rtl/dl/pcie_crc.sv rtl/dl/pcie_lcrc.sv rtl/dl/pcie_replay.sv formal/replay.sv
+script formal/replay.ys proof
+write_smt2 build/replay_8.smt2
+design -reset
+
+read_slang --top proof_replay -G WIDTH=16 rtl/dl/pcie_dl_pkg.sv rtl/dl/pcie_crc.sv rtl/dl/pcie_lcrc.sv rtl/dl/pcie_replay.sv formal/replay.sv
+script formal/replay.ys proof
+write_smt2 build/replay_16.smt2
+design -reset
+
+read_slang --top proof_replay rtl/dl/pcie_dl_pkg.sv rtl/dl/pcie_crc.sv rtl/dl/pcie_lcrc.sv rtl/dl/pcie_replay.sv formal/replay.sv
+proof:
+prep -top proof_replay -flatten
+# The saved CRC must survive replay for any initial value.
+select -assert-count 1 */w:dut.new_crc
+cutpoint */w:dut.new_crc
+chformal -lower
+memory_map
+opt_clean
+dffunmap
+default_output:
+write_smt2 build/replay.smt2

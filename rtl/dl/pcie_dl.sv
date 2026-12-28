@@ -1,0 +1,170 @@
+module pcie_dl #(
+    parameter int LANES=4, PIPE_WIDTH=32, MAX_PAYLOAD=128,
+    parameter int RETRY_DEPTH=16, RX_DEPTH=8, CPL_DEPTH=32, POST_CFG_W=1,
+    parameter bit ROOT_PORT=0,
+    localparam int TLP_W=8*(MAX_PAYLOAD+20), BYTES=LANES*PIPE_WIDTH/8
+) (
+    input  logic clk, rst_n, link_up, in_l0, capture_data,
+    input  logic [2:0] gen, mps,
+    input  logic [4:0] link_width, pclk_rate,
+    input  logic symbol_step, tx_take, pause_req,
+    input  logic [3:0] block_offset,
+    output logic stream_paused,
+    output logic [8*BYTES-1:0] tx_data,
+    output logic [BYTES-1:0] tx_k,
+    input  logic rx_valid, block_start, os_boundary, rx_error,
+    input  logic [8*BYTES-1:0] rx_data,
+    input  logic [BYTES-1:0] rx_k,
+    input  logic link_disable, feature_enable, extended_sync,
+    output logic dl_up, dl_active, scaled, feature_valid, received_dllp,
+    output logic [22:0] remote_features,
+    input  logic [2:0] tx_valid,
+    input  logic [3*TLP_W-1:0] tx_tlp,
+    input  logic [32:0] tx_dwords,
+    output logic [2:0] tx_ready,
+    input  logic [POST_CFG_W-1:0] posted_cfg,
+    output logic [POST_CFG_W-1:0] rx_posted_cfg,
+    output logic old_post,
+    output logic [2:0] rx_tlp_valid,
+    output logic [3*TLP_W-1:0] rx_tlp,
+    output logic [32:0] rx_dwords,
+    input  logic [2:0] rx_ready,
+    input  logic pm_valid, block_tlp, ack_only, aspm_reject,
+    output logic have_fc,
+    input  logic [7:0] pm_type,
+    output logic pm_ready, rx_pm_l1, rx_pm_l23, rx_pm_ack, rx_pm_aspm,
+    output logic recovery_req, outstanding,
+    output logic bad_tlp, bad_dllp, replay_timeout, replay_rollover, protocol_error,
+    output logic fc_error, overflow, framing_error, malformed_tlp,
+    output logic [LANES-1:0] framing_lane
+);
+    import pcie_dl_pkg::*;
+    localparam int NT=(BYTES+19)/20, ND=(BYTES+7)/8;
+    wire legacy=gen<3;
+    wire [NT-1:0] tv, bad, accept;
+    wire [NT*TLP_W-1:0] packets;
+    wire [NT*11-1:0] sizes;
+    wire [NT*12-1:0] numbers;
+    wire [ND-1:0] dv;
+    assign received_dllp=|dv;
+    wire [32*ND-1:0] dllps;
+    wire receiving, interrupted_tlp, ack_valid, duplicate, fc_valid, pending_tlp, new_ready, sent_tlp, new_end, ready;
+    wire [31:0] ack_dllp, fc_dllp, lcrc;
+    wire [2:0] credit_ok;
+    wire [26:0] costs, returned;
+    wire posted_full;
+    wire [TLP_W-1:0] packet;
+    wire [10:0] length;
+    wire [11:0] seq;
+    // A pending ASPM rejection is the next new TLP, even if it must
+    // wait for a Posted credit. Retry and DLLP traffic still progress.
+    wire [2:0] eligible=credit_ok & tx_valid & (block_tlp ? 3'd0 : aspm_reject ? 3'd1 : 3'd7);
+    logic [1:0] rr, selected;
+    // With traffic in both directions, a single cumulative Ack or
+    // UpdateFC can cover several TLPs. Empty transmit slots still serve
+    // control immediately. The shortest Ack limit is 48 / 99 / 144
+    // symbol times respectively (Base 5.0 Tables 3-7 through 3-9).
+    logic [5:0] ack_age, fc_age;
+    logic [1:0] resume_fc;
+    wire [5:0] budget=gen==1 ? 6'd12 : gen==2 ? 6'd24 : 6'd32;
+    wire prompt=ack_dllp[7:0]==NAK || duplicate;
+    wire urgent=prompt || ack_age>=budget;
+    wire priority_fc=resume_fc[0] || fc_age>=budget;
+    // At x16 W32, each DLLP leaves three idle symbol times. Two
+    // intervening DLLPs would make the legacy PM gap 9 instead of <=8.
+    logic pm_turn;
+    wire pm_priority=ack_only || (pm_valid && pm_turn);
+    // Test eligibility in parallel. Resolve priority only for the
+    // selected payload and the grant returned to each producer.
+    wire spare=!(pending_tlp || pm_valid);
+    wire choose_ack=!pm_priority && ack_valid && (urgent || (!fc_valid && spare));
+    wire want_fc=!pm_priority && fc_valid && (priority_fc || !dl_active || spare);
+    wire want_pm=pm_valid && dl_active;
+    wire send_control=|{want_pm,choose_ack,want_fc};
+    wire [31:0] control=choose_ack ? ack_dllp : want_fc ? fc_dllp : {24'b0,pm_type};
+    wire replaying, busy;
+    // A replay pass starts at a fresh beat so the end of a preceding
+    // TLP cannot start its retry timer.
+    wire offer=in_l0 && (!replaying || !busy);
+    wire tx_grant=ready && offer;
+    wire ack_grant=tx_grant && choose_ack;
+    wire fc_grant=tx_grant && !choose_ack && want_fc;
+    assign pm_ready=tx_grant && !choose_ack && !want_fc && want_pm;
+    assign recovery_req=framing_error || replay_rollover;
+    assign tx_ready=new_ready ? (3'b001<<selected) & eligible : 0;
+    for (genvar i=0;i<3;i++)
+        assign costs[9*i+:9]=data_credits(tx_tlp[TLP_W*i+:32]);
+
+    // The arbiter never holds a blocked NP request ahead of Posted traffic
+    // or Completions. The accepted order is the transmission order.
+    always @* case (rr)
+        0: selected=eligible[0] ? 0 : eligible[1] ? 1 : 2;
+        1: selected=eligible[1] ? 1 : eligible[2] ? 2 : 0;
+        default: selected=eligible[2] ? 2 : eligible[0] ? 0 : 1;
+    endcase
+    always_ff @(posedge clk) begin
+        if (!rst_n || !link_up) begin rr<=0; fc_age<=0; ack_age<=0; pm_turn<=0; resume_fc<=0; end
+        else begin
+            if (|tx_ready) rr<=selected==2 ? 0 : selected+1'b1;
+            if (!pm_valid || tx_grant) pm_turn<=pm_valid && (choose_ack || want_fc);
+            // Flow schedules both finite pools while out of L0. Let the
+            // two updates precede a long queued TLP on return (5.3.2.2).
+            if (!in_l0) resume_fc<={2{dl_active}};
+            else if (fc_grant) resume_fc<={1'b0,resume_fc[1]};
+            if (!fc_valid || fc_grant) fc_age<=0;
+            else if (symbol_step && !priority_fc) fc_age<=fc_age+6'(PIPE_WIDTH/8);
+            if (!ack_valid || ack_grant) ack_age<=0;
+            else if (prompt) ack_age<=budget;
+            else if (symbol_step && !urgent) ack_age<=ack_age+6'(PIPE_WIDTH/8);
+        end
+    end
+    // Decode all positions in parallel. The first L1/L23 request wins
+    // in wire order. ACK and ASPM indications are independent events.
+    wire [ND-1:0] l1, l23, pm_ack, pm_aspm;
+    for (genvar i=0;i<ND;i++) begin : decode_pm
+        wire [7:0] kind=dllps[32*i+:8];
+        assign l1[i]=dv[i] && kind==PM_L1;
+        assign l23[i]=dv[i] && kind==PM_L23;
+        assign pm_ack[i]=dv[i] && kind==PM_ACK;
+        assign pm_aspm[i]=dv[i] && kind==PM_ASPM;
+    end
+    wire [ND-1:0] requests=l1 | l23;
+    wire [ND-1:0] oldest=requests & -requests;
+    assign rx_pm_l1=|(oldest & l1);
+    assign rx_pm_l23=|(oldest & l23);
+    assign rx_pm_ack=|pm_ack;
+    assign rx_pm_aspm=|pm_aspm;
+
+    pcie_rx_framer #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.MAX_PAYLOAD(MAX_PAYLOAD)) deframe(
+        .clk,.rst_n,.clear(!capture_data || rx_error),.legacy,.link_width,.valid(rx_valid),
+        .block_start,.os_boundary,.data(rx_data),.data_k(rx_k),.tlp_valid(tv),.bad_tlp(bad),
+        .tlp(packets),.dwords(sizes),.seq(numbers),.dllp_valid(dv),.dllp(dllps),
+        .bad_dllp,.framing_error,.framing_lane,.stream_end(),.receiving_tlp(receiving),.interrupted_tlp);
+    pcie_sequence_rx #(.NT(NT)) seq_check(
+        .clk,.rst_n,.link_up(dl_up),.receiver_error((rx_error && receiving) || interrupted_tlp),.ack_grant,
+        .valid(tv),.corrupt(bad),.seq(numbers),.accept,.ack_valid,.bad_tlp,.duplicate,.ack_dllp);
+    pcie_rx_queues #(.TLP_W(TLP_W),.NT(NT),.DEPTH(RX_DEPTH),.CPL_DEPTH(CPL_DEPTH),
+        .POST_CFG_W(POST_CFG_W),.ROOT_PORT(ROOT_PORT)) store(
+        .clk,.rst_n,.link_up(dl_up),.accept,.packets,.sizes,.posted_cfg,.rx_posted_cfg,.old_post,.posted_full,
+        .valid(rx_tlp_valid),
+        .ready(rx_ready),.data(rx_tlp),.dwords(rx_dwords),.returned,.overflow,.malformed_tlp);
+    pcie_flow #(.MAX_PAYLOAD(MAX_PAYLOAD),.RX_DEPTH(RX_DEPTH),.ND(ND)) flow(
+        .clk,.rst_n,.link_up,.link_disable,.in_l0,.feature_enable,.extended_sync,.pclk_rate,.mps,
+        .old_post,.posted_full,.dllp_valid(dv),.dllp(dllps),.received_tlp(|tv),.consume(tx_ready),
+        .released(rx_tlp_valid & rx_ready),.costs,.returned,.grant(fc_grant),
+        .credit_ok,.valid(fc_valid),.dl_up,.dl_active,.scaled,.feature_valid,.remote_features,
+        .fc_error,.have_fc,.packet(fc_dllp));
+    pcie_replay #(.TLP_W(TLP_W),.DEPTH(RETRY_DEPTH),.ND(ND),.PIPE_WIDTH(PIPE_WIDTH)) retry(
+        .clk,.rst_n,.link_up(dl_up),.in_l0,.extended_sync,.symbol_step,
+        .dllp_valid(dv),.dllp(dllps),.new_valid(|eligible),
+        .new_tlp(tx_tlp[selected*TLP_W+:TLP_W]),.new_len(tx_dwords[selected*11+:11]),
+        .new_ready,.grant(tx_grant && !send_control),.sent_tlp,.new_end,.valid(pending_tlp),
+        .packet,.dwords(length),.seq,.lcrc,.replaying,.outstanding,.protocol_error,
+        .timeout(replay_timeout),.retrain(replay_rollover));
+    pcie_tx_framer #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.MAX_PAYLOAD(MAX_PAYLOAD)) frame(
+        .clk,.rst_n,.link_up,.legacy,.link_width,
+        .busy,.valid(offer && (send_control || pending_tlp)),.is_dllp(send_control),
+        .packet(send_control ? TLP_W'(control) : packet),.dwords(length),.seq,.lcrc,
+        .ready,.sent_tlp,.new_end,.step(tx_take),.pause_req,.block_offset,.paused(stream_paused),
+        .data(tx_data),.data_k(tx_k));
+endmodule

@@ -1,0 +1,7 @@
+read_slang --top proof_idle_entry rtl/pcie_pkg.sv rtl/phy/pcie_os_rx.sv formal/idle_entry.sv
+prep -top proof_idle_entry -flatten
+chformal -lower
+async2sync
+opt_clean
+dffunmap
+write_smt2 build/idle_entry.smt2

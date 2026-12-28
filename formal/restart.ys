@@ -1,0 +1,28 @@
+read_slang --unroll-limit=50000 --top proof_restart -G PAYLOAD=128 rtl/dl/pcie_dl_pkg.sv rtl/dl/pcie_rx_queues.sv rtl/dl/pcie_flow.sv formal/restart.sv
+hierarchy -check -top proof_restart
+proc
+flatten
+opt -full
+chformal -lower
+memory -nomap
+opt_clean
+memory_map
+opt -full
+check -assert
+dffunmap
+write_smt2 build/restart_128.smt2
+
+design -reset
+read_slang --unroll-limit=50000 --top proof_restart -G PAYLOAD=4096 rtl/dl/pcie_dl_pkg.sv rtl/dl/pcie_rx_queues.sv rtl/dl/pcie_flow.sv formal/restart.sv
+hierarchy -check -top proof_restart
+proc
+flatten
+opt -full
+chformal -lower
+memory -nomap
+opt_clean
+memory_map
+opt -full
+check -assert
+dffunmap
+write_smt2 build/restart_4096.smt2

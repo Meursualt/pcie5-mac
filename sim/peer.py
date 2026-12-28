@@ -1,0 +1,2391 @@
+"""Exercise either controller role with an independent link partner."""
+from collections import deque
+from pathlib import Path
+from threading import Timer
+import argparse
+import os
+import subprocess
+import zlib
+
+from pipe_blocks import BlockCodec
+from cocotbext.pcie.core.dllp import Dllp, DllpType as D
+from cocotbext.pcie.core.tlp import Tlp, TlpType as T, PcieId, CplStatus
+
+ROOT = PcieId(0, 1, 0)
+EP = PcieId(2, 0, 0)
+BASE = 0x1_90000000
+SDP = b"\xf0\xac"
+
+
+def stp(length, seq):
+    # Base 5.0 section 4.2.2.3.1. Frame CRC covers the DW count.
+    crc = sum(((length & m).bit_count() & 1) << i
+              for i, m in enumerate((0x4D7, 0x6BC, 0x35E, 0x1AF)))
+    parity = (length & 0x765).bit_count() & 1
+    assert (length.bit_count() + crc.bit_count() + parity) % 2 == 0
+    return bytes([(length << 4 | 15) & 255, length >> 4 | parity << 7,
+                  crc << 4 | seq >> 8, seq & 255])
+
+
+def frame(packet, seq, legacy, nullify=False):
+    number = seq.to_bytes(2, "big")
+    crc = zlib.crc32(number + packet) ^ (0xffffffff if nullify else 0)
+    trailer = crc.to_bytes(4, "little")
+    if legacy:
+        return b"\xfb" + number + packet + trailer + (b"\xfe" if nullify else b"\xfd")
+    return stp(len(packet) // 4 + 2, seq) + packet + trailer + (b"\xc0"*4 if nullify else b"")
+
+
+def command(op, address, data=0, target=EP, words=1):
+    return (op << 38 | (words-1) << 42 | address << 48 |
+            data << 112 | int(target) << 144)
+
+
+class ShutdownMessage(Tlp):
+    """PME_Turn_Off and PME_TO_Ack use 4-DW headers (Base 5.0 §2.2.8.2)."""
+    def __init__(self, ack):
+        super().__init__()
+        self.fmt_type = T.MSG_GATHER if ack else T.MSG_BCAST
+        self.requester_id = EP if ack else ROOT
+
+    def pack(self):
+        # The external TLP codec has no Message header serializer.
+        route, code = (0x35, 0x1b) if self.fmt_type == T.MSG_GATHER else (0x33, 0x19)
+        return (bytes([route, 0, 0, 0]) + int(self.requester_id).to_bytes(2, "big") +
+                bytes([0, code]) + bytes(8))
+
+
+class Link:
+    def __init__(self, process, gen, payload, dlf):
+        self.payload = payload
+        self.dlf = dlf
+        self.scale_code = int(dlf == "scaled")
+        self.pd_scale = 4 if self.scale_code and payload == 4096 else 1
+        self.proc = process
+        self.legacy = gen < 3
+        self.offset = 0
+        self.seq = self.dut_seq = 0
+        self.captured_id = PcieId(0)
+        self.buf = bytearray()
+        self.dllps = []
+        self.tlps = deque()
+        self.bad = self.writes = 0
+        self.results = deque()
+        self.flags = 0
+        self.timeouts, self.waiting_timeout = 0, False
+        initial_pd = 8*payload//16
+        if not self.scale_code:
+            initial_pd = min(2047, initial_pd)
+        self.limits = {D.UPDATE_FC_P: (8, initial_pd), D.UPDATE_FC_NP: (8, 8)}
+        self.expected = self.limits.copy()
+        self.grant = {D.UPDATE_FC_P: (1, payload//16), D.UPDATE_FC_NP: (1, 1)}
+
+    def exchange(self, word):
+        self.proc.stdin.write(f"{word:x}\n")
+        self.proc.stdin.flush()
+        line = self.proc.stdout.readline()
+        if not line or line.startswith("FATAL"):
+            raise RuntimeError(line or "Icarus stopped during a packet")
+        raw, flags, writes, result, self.csr = line.split()
+        self.flags, self.writes = int(flags, 16), int(writes)
+        if int(result, 16):
+            self.results.append(int(result, 16))
+        self.bad += (self.flags >> 3) & 1
+        if self.flags & 0x10000:
+            assert self.waiting_timeout, "unexpected replay timeout"
+            self.timeouts += 1
+        return 0 if self.flags & 0x80 else int(raw, 16)
+
+    def tick(self, word=0):
+        self.accept(self.exchange(word))
+
+    def accept(self, raw):
+        if not self.buf and not raw:
+            return
+        keys = raw >> 32
+        self.buf.extend((raw & 0xffffffff).to_bytes(4, "little"))
+        if self.legacy:
+            if len(self.buf) == 4:
+                assert keys == 1 and self.buf[0] in (0xfb, 0x5c)
+                return
+            if not keys:
+                return
+            assert keys == 8 and self.buf[-1] == 0xfd
+            control = self.buf[0] == 0x5c
+            body = self.buf[1:-1] if control else self.buf[3:-5]
+            seq = int.from_bytes(self.buf[1:3], "big")
+        else:
+            assert not keys
+            control = self.buf[:2] == SDP
+            count = 2 if control else (int.from_bytes(self.buf[:2], "little") >> 4) & 2047
+            assert control or 5 <= count <= self.payload//4+7, self.buf.hex()
+            if len(self.buf) < count * 4:
+                return
+            body = self.buf[2:] if control else self.buf[4:-4]
+            seq = (self.buf[2] & 15) << 8 | self.buf[3]
+        if control:
+            d = Dllp.unpack_crc(body)
+            if d.type in self.limits:
+                returned = self.credit_limit(d, d.type == D.UPDATE_FC_P)
+                # UpdateFC zero is an ordinary wrapped counter, even
+                # though zero in the initial advertisement means infinite.
+                h, data = self.limits[d.type]
+                period = 4096*(self.pd_scale if d.type == D.UPDATE_FC_P else 1)
+                limit = h+(returned[0]-h)%256, data+(returned[1]-data)%period
+                assert all(value <= bound for value, bound in zip(limit, self.expected[d.type])), d
+                self.limits[d.type] = limit
+            self.dllps.append(d)
+        else:
+            assert self.buf == frame(body, seq, self.legacy), "STP or LCRC"
+            packet = ShutdownMessage(body[0] == 0x35) if body[0] in (0x33, 0x35) else Tlp.unpack(body)
+            assert packet.check() and packet.pack() == body, packet
+            self.tlps.append((seq, packet))
+        self.buf.clear()
+
+    def send(self, data, command=0):
+        # On x1 an idle may end at any byte of the four-symbol PIPE beat.
+        start = self.offset
+        self.offset = (start+1) % 4
+        data = bytes(start) + data + bytes((-start) % 4)
+        for i in range(0, len(data), 4):
+            keys = 0
+            if self.legacy:
+                if i == 0:
+                    keys = 1 << start
+                if i+4 == len(data):
+                    keys = 1 << ((start-1) % 4)
+            self.tick(keys << 34 | command | int.from_bytes(data[i:i+4], "little"))
+
+    def control(self, dllp, command=0):
+        packet = dllp.pack_crc()
+        self.send(b"\x5c" + packet + b"\xfd" if self.legacy else SDP + packet, command)
+
+    def until(self, condition):
+        for _ in range(1024):
+            if condition():
+                return
+            self.tick()
+        raise TimeoutError(f"Port stalled, flags={self.flags:x}, last DLLP={self.dllps[-1:]}")
+
+    def credit_limit(self, d, posted):
+        scale = self.pd_scale if posted else 1
+        assert (d.vc, d.hdr_scale, d.data_scale) == (0, self.scale_code, 2 if scale == 4 else self.scale_code), d
+        return d.hdr_fc, d.data_fc*scale
+
+    def advertise(self, kind, pair, command=0):
+        d = Dllp()
+        d.type, d.hdr_scale, d.data_scale = kind, self.scale_code, self.scale_code
+        d.hdr_fc, d.data_fc = pair
+        self.control(d, command)
+
+    def exchange_features(self, initiate):
+        feature = Dllp()
+        feature.type, feature.feature_support = D.DATA_LINK_FEATURE, self.scale_code
+        if initiate:
+            self.control(feature)
+        self.until(lambda: self.dllps)
+        first = self.dllps[0]
+        assert first.type == D.DATA_LINK_FEATURE and first.feature_support == 1
+        if not initiate:
+            self.control(feature)
+        self.until(lambda: any(d.feature_ack for d in self.dllps))
+        feature.feature_ack = True
+        self.control(feature)
+
+    def initialize(self, initiate=False):
+        if self.dlf != "skip":
+            self.exchange_features(initiate)
+        for kinds in ((D.INIT_FC1_P, D.INIT_FC1_NP, D.INIT_FC1_CPL),
+                      (D.INIT_FC2_P, D.INIT_FC2_NP, D.INIT_FC2_CPL)):
+            for index, kind in enumerate(kinds):
+                self.advertise(kind, (*self.grant.values(), (0, 0))[index])
+            self.until(lambda: any(d.type == kinds[-1] for d in self.dllps))
+            for kind, expected in zip(kinds, (*self.limits.values(), (0, 0))):
+                d = next(d for d in self.dllps if d.type == kind)
+                assert self.credit_limit(d, kind == kinds[0]) == expected, d
+        self.until(lambda: self.flags & 1)
+
+    def charge(self, packet):
+        # Only the original non-Completion TLP spends finite credits.
+        if not packet.is_completion():
+            pool = D.UPDATE_FC_P if packet.is_posted() else D.UPDATE_FC_NP
+            headers, data = self.expected[pool]
+            self.expected[pool] = headers+1, data+packet.get_data_credits()
+
+    def request(self, packet, inject=False):
+        assert packet.check()
+        wire = frame(packet.pack(), self.seq, self.legacy)
+        if inject:
+            damaged = bytearray(wire)
+            damaged[21] ^= 0x10
+            self.send(damaged)
+            self.until(lambda: self.dllps[-1].type == D.NAK)
+            assert self.dllps[-1].seq == (self.seq-1) % 4096 and self.bad == 1 and not self.writes
+        self.charge(packet)
+        for _ in range(2 if inject else 1):
+            start = len(self.dllps)
+            self.send(wire)
+            self.until(lambda: any(d.type == D.ACK and d.seq == self.seq for d in self.dllps[start:]))
+        self.seq = (self.seq+1) % 4096
+
+    def receive(self, retry=False):
+        self.until(lambda: self.tlps)
+        seq, pkt = self.tlps.popleft()
+        assert seq == self.dut_seq
+        if retry:
+            self.control(Dllp.create_nak((seq-1) % 4096))
+            self.until(lambda: self.tlps)
+            again, copy = self.tlps.popleft()
+            assert again == seq and copy.pack() == pkt.pack()
+        self.control(Dllp.create_ack(seq))
+        self.dut_seq = (seq+1) % 4096
+        return pkt
+
+    def release(self, packet, held=0):
+        # Recycle a single header, including any associated data credits.
+        pool = D.UPDATE_FC_P if packet.is_posted() else D.UPDATE_FC_NP
+        h, data = self.grant[pool]
+        self.grant[pool] = h+1, data+packet.get_data_credits()
+        self.advertise(pool, self.grant[pool], held)
+
+    def cfg(self, offset, value=None, first=False, target=EP, hold=0):
+        req = Tlp()
+        req.fmt_type = T.CFG_READ_0 if value is None else T.CFG_WRITE_0
+        req.requester_id, req.completer_id, req.tag = ROOT, target, 0x302
+        req.set_addr_be(offset, 4)
+        if value is not None:
+            req.set_data(value.to_bytes(4, "little"))
+            self.captured_id = target
+        self.request(req)
+        if hold:
+            # Leave the PMCSR Completion unacknowledged past the
+            # initiator's entry delay, then force a data-link replay.
+            self.until(lambda: self.tlps)
+            for _ in range(hold):
+                self.tick()
+            assert not any(d.type == D.PM_ENTER_L1 for d in self.dllps)
+        c = self.receive(retry=first)
+        assert c.fmt_type == (T.CPL_DATA if value is None else T.CPL)
+        assert c.status == CplStatus.SC and c.tag == req.tag and c.requester_id == ROOT
+        assert c.completer_id == self.captured_id, c
+        assert c.byte_count == 4 and c.lower_address == 0
+        return int.from_bytes(c.data, "little")
+
+    def trigger(self, bit, fields=0):
+        for _ in range(64):
+            self.tick(1 << (31+bit) | fields)
+            if self.flags & (1 << bit):
+                return self.receive()
+        raise TimeoutError("application request stalled")
+
+    def result(self, address, data, words, count=4, lower=0, status=CplStatus.SC, last=True, poisoned=False):
+        self.until(lambda: self.results)
+        actual = self.results.popleft()
+        header = ((address & 0xffff) << 48 | poisoned << 44 | last << 43 | int(status) << 40 |
+                  words << 24 | count << 8 | lower)
+        width = self.payload*8
+        assert actual == (header << width | data), f"response for {address:#x}, header {actual >> width:016x}"
+
+
+class Gen1Codec:
+    """Generate the next eight mask bits using the output recurrence of section 4.2.1.3."""
+    def __init__(self):
+        self.reset()
+
+    def reset(self, advanced=0):
+        self.bits = 0x17ff  # First 16 serial bits after COM, Appendix C.1
+        for _ in range(advanced):
+            self.next_byte()
+
+    def next_byte(self):
+        b = self.bits
+        following = (b ^ (b >> 3) ^ (b >> 4) ^ (b >> 5)) & 255
+        self.bits = b >> 8 | following << 8
+        return b & 255
+
+    def transform(self, words):
+        # All active Gen1/2 lanes share the same phase in this model.
+        result = words.copy()
+        for i in range(4):
+            mask = self.next_byte() << (8*i)
+            for lane, value in enumerate(words):
+                if not value & (1 << (32+i)):
+                    result[lane] ^= mask
+        return result
+
+
+class PipeLink(Link):
+    """Only PIPE symbols and electrical signals drive training."""
+    PAD, TS1, TS2 = 0xf7, 0x4a, 0x45
+    SKP, EIOS = 0x1c1c1cbc, 0x7c7c7cbc
+    EXIT2 = bytes([0xbc] + [0xfc]*14 + [0x4a])
+    IDLE = 1 << 160
+    BURST = 96
+
+    def __init__(self, proc, gen, payload, dlf):
+        super().__init__(proc, gen, payload, dlf)
+        self.target, self.goal, self.speed = gen, gen, 1
+        self.tx, self.rx = Gen1Codec(), Gen1Codec()
+        self.partial_ts = bytearray()
+        self.last, self.consecutive = None, 0
+        self.counts = {}
+        self.skips = self.sent = self.detects = self.idles = 0
+        self.eios = self.exits = 0
+        self.recovery = self.waking = self.power_check = False
+        self.pm_expected = None
+        self.time = 0
+        self.intervals = []
+        self.adjacent = 0
+        self.offering = self.irq_left = 0
+        self.hold_read = self.stall = 0
+        self.ack_times = None
+        self.idle_marks = None
+
+    def observe(self, ts):
+        self.idles = 0
+        assert ts[3] and ts[4] & 2 and ts[7] in (self.TS1, self.TS2), ts.hex()
+        assert ts[7:] == bytes([ts[7]])*9 and (ts[6] == ts[7] or ts[6] & 0x80)
+        if self.direct and not self.recovery:
+            assert ts[5] >> 6 == 1 and ts[4] & 32, ts.hex()
+        if self.recovery and ts[7] == self.TS2:
+            if self.goal == 3 and self.root:
+                assert ts[6] == 0xa0, ts.hex()
+            if self.goal == 5:
+                assert ts[6] == 0xa0 | self.pre_rx, ts.hex()
+        self.record(ts)
+        self.rx.reset(15)
+
+    def record(self, ts, other_lanes=b""):
+        key = ts[10], ts[1], ts[2], ts[4] >> 7
+        identity = ts[4:10] + other_lanes
+        same = self.last == key and self.identity == identity
+        self.consecutive = self.consecutive+1 if same else 1
+        self.identity = identity
+        self.counts[key] = self.counts.get(key, 0)+1
+        self.last = key
+        if key[0] == self.TS2 and self.recovery:
+            assert key == self.expected_cfg and ts[4] & (1 << self.goal), ts.hex()
+            self.best_ts2 = max(self.best_ts2, self.consecutive)
+            self.after_first += 1
+
+    def wire(self, word, payload=None):
+        # Four symbol times per native 32-bit PCLK, counting the time for
+        # sync header compensation as well as the data-bearing clocks.
+        self.time += 4
+        if payload is None:
+            value = word & 0xffffffff | (word >> 34 & 15) << 32
+            payload = [value]*self.lanes
+        packed = sum(value << (36*i) for i, value in enumerate(payload))
+        if self.offering:
+            word |= 1 << 33 | command(1, self.remote_base+4*self.offer, 0xd7000000+self.offer)
+        if self.irq_left:
+            word |= 1 << 32
+        raw = self.exchange(word | packed << 164 | self.hold_read | self.stall)
+        if self.irq_left and self.flags & 2:
+            self.irq_left -= 1
+        if self.hold_read and self.flags & 4:
+            self.freed = len(self.results)
+            assert not self.stall and self.freed >= 2, "accepted a read before two response slots were free"
+            self.hold_read = 0
+        if self.offering and self.flags & 4:
+            self.offer += 1
+            self.offering -= 1
+        if self.waking and self.wake_start is None and self.flags & (1 << 26):
+            self.wake_start = self.time-3
+        if self.power_check:
+            assert not self.flags & (1 << 24), "unexpected parity mismatch during PCI-PM"
+            assert self.flags & 0x11 == 0x11, "Link or DL dropped during PCI-PM"
+            assert not self.flags & (1 << 21) or (self.flags >> 17) & 15 == 3, "early PCLK stop"
+        if self.flags & 0x100:
+            assert self.invert, "unexpected polarity inversion"
+            self.corrected = True
+        else:
+            assert not self.corrected, "polarity correction lost"
+        self.detects += bool(self.flags & 0x20)
+        if self.flags & 0x80:
+            assert not self.partial_ts
+            if self.speed >= 3:
+                # Original 32-bit PIPE has no partial-symbol lane enables.
+                assert self.in_count % 4 == 0 and not any(self.rx_blocks), "idle inside a block"
+            assert self.speed != 5 or not self.exits % 2, "idle inside Gen5 EIEOSQ"
+            self.last = None
+            return
+        words = [(raw >> (36*i)) & 0xfffffffff for i in range(self.lanes)]
+        if self.speed >= 3:
+            self.receive_word(words)
+            return
+        assert self.flags & 0x40
+        keys, data = words[0] >> 32, words[0] & 0xffffffff
+        if self.partial_ts or keys & 1 and data & 255 == 0xbc:
+            numbered = not self.partial_ts and data >> 16 & 255 == 0
+            for i, value in enumerate(words):
+                assert value == words[0] | (i << 16 if numbered else 0), (i, words)
+        if keys == 15 and data == self.SKP:
+            assert not self.buf and not self.partial_ts
+            self.rx.reset()
+            self.note_skip()
+        elif keys == 15 and data == self.EIOS:
+            assert not self.buf and not self.partial_ts
+            self.eios += 1
+            self.last = None
+        elif self.partial_ts or (keys & 1 and (data & 255) == 0xbc):
+            if not self.partial_ts:
+                self.keys = 0
+            self.keys |= keys << len(self.partial_ts)
+            self.partial_ts.extend(data.to_bytes(4, "little"))
+            if len(self.partial_ts) == 16:
+                ts = self.partial_ts
+                if ts == self.EXIT2:
+                    assert self.keys == 0x7fff and self.speed == 2
+                    self.exits += 1
+                    self.after_first = 0
+                    self.rx.reset(15)
+                else:
+                    assert self.keys == (1 | (ts[1] == self.PAD) << 1 | (ts[2] == self.PAD) << 2)
+                    self.observe(ts)
+                self.partial_ts.clear()
+        else:
+            self.last = None
+            decoded = words if self.plain else self.rx.transform(words)
+            self.idles = self.idles+4 if not self.buf and not any(decoded) else 0
+            self.accept_beat(decoded)
+
+    def note_skip(self):
+        self.skips += 1
+        if self.idle_marks is not None:
+            self.idle_marks.append(self.time)
+
+    def delay_idle(self, cfg):
+        if not self.wait_idle or self.speed != self.target:
+            return
+        # Keep transmitting TS2 beyond the DUT's first Idle symbols.
+        # The link has no packets to postpone clock compensation here.
+        high = self.speed >= 3
+        # At Gen2 we have just sent 16 TS2s after the first reply.
+        before = len(self.intervals)
+        for i in range(1180 if high else 272):
+            if self.speed == 2 and i % 32 == 16:
+                self.ordered(self.EXIT2, 0x7fff)
+            self.ts(*cfg)
+            if i == 23:
+                assert (self.sds_seen if high else self.idles >= 8), "no Idle from DUT"
+                self.idle_marks = []
+            if i >= 23:
+                assert self.flags & 0x10 and len(self.intervals) == before, "traffic before partner Idle"
+        marks = self.idle_marks
+        self.idle_marks = None
+        gaps = [b-a for a, b in zip(marks, marks[1:])]
+        # 372 blocks plus one extra PCLK per 16 blocks for sync headers.
+        expected = (6044, 6048) if high else (1280,)
+        assert len(marks) >= 3 and all(x in expected for x in gaps), (self.speed, marks)
+        print(f"PIPE Gen{self.speed} delayed Idle: {len(marks)} SKPs, gaps {gaps} symbol times")
+
+    def skip(self):
+        if self.sent >= 320:
+            self.wire((15 << 34) | self.SKP)
+            self.tx.reset()
+            self.sent -= 319
+
+    def ordered(self, block, keys):
+        for i in range(0, 16, 4):
+            symbols = int.from_bytes(block[i:i+4], "little")
+            if self.invert and not self.corrected and i:
+                symbols ^= 0xffff0000 if i == 4 else 0xffffffff
+            first = symbols | ((keys >> i) & 15) << 32
+            numbered = i == 0 and block[2] == 0
+            words = [first | (j << 16 if numbered else 0) for j in range(self.lanes)]
+            if i == 4 and block[7] == self.TS2 and block[2] == 0 and not self.recovery:
+                if self.disable == "partial":
+                    words[-1] &= ~(8 << 8)
+                if self.tail and not self.enhanced:
+                    for lane in range(self.lanes-1):
+                        words[lane] |= 0x40 << 8
+            self.wire(0, words)
+        self.tx.reset(15)
+        self.sent += 4
+
+    def rates(self, identifier, change):
+        cap = self.goal if change and not self.root else self.target
+        value = ((2 << cap)-2) | (change << 7)
+        if self.recovery and self.root == (identifier == self.TS1):
+            value |= 0x40
+        return value
+
+    def ts(self, identifier, link, lane, change, retimers=0, disable=False, control=0):
+        self.skip()
+        keys = 1 | (link == self.PAD) << 1 | (lane == self.PAD) << 2
+        rates = self.rates(identifier, change)
+        preset = identifier
+        if change and self.goal >= 3 and not self.root:
+            preset = 0x80 | self.initial << 3
+        if change and self.goal == 5 and identifier == self.TS2:
+            preset = 0x80 | self.initial << 3 | self.pre_tx
+        ctrl = (0 if self.recovery else self.enhanced << 6) | retimers << 4 | control
+        block = bytes([0xbc, link, lane, 32, rates, ctrl | disable << 3, preset] + [identifier]*9)
+        self.ordered(block, keys)
+
+    def respond(self, outbound, expected, count=2):
+        for _ in range(128):
+            if self.last == expected and self.consecutive >= count:
+                return
+            self.ts(*outbound)
+        raise TimeoutError(f"expected TS {expected}, received {self.counts}")
+
+    def train(self, root, invert, direct, pre_tx, pre_rx, lanes):
+        self.lanes, self.size = lanes, 4*lanes
+        self.root, self.invert, self.corrected = root, invert, False
+        self.tail = {"short": 7, "edge": 8}.get(direct, 0)
+        self.direct = direct in ("full", "edge", "no-eq")
+        self.enhanced = 2 if direct == "no-eq" else int(direct == "full")
+        self.pre_tx, self.pre_rx = pre_tx, pre_rx
+        self.plain = self.disable in ("pair", "held", "mixed")
+        for _ in range(8):
+            self.wire(self.IDLE)
+        poll = self.TS1, self.PAD, self.PAD, 0
+        poll2 = self.TS2, self.PAD, self.PAD, 0
+        if self.poll_variation:
+            # Seven normal TS1s separated by one Compliance Receive TS1.
+            for i in range(1056):
+                PipeLink.ts(self, *poll, control=0x10 if i % 8 == 7 else 0)
+            assert self.counts[poll] >= 1024 and poll2 not in self.counts
+            # Every subsequent TS1 qualifies, even as Loopback varies.
+            for i in range(32):
+                PipeLink.ts(self, *poll, control=(i % 2) << 2)
+                if self.last == poll2:
+                    break
+            assert self.last == poll2, "qualifying TS1s did not advance Polling.Active"
+        else:
+            for _ in range(1024):
+                self.ts(*poll)
+            self.respond(poll, poll2, 1)
+        assert self.counts[poll] >= 1024 and self.detects
+        for i in range(16):
+            PipeLink.ts(self, *poll2, control=(self.poll_variation and i % 2) << 2)
+        assert self.corrected == self.invert
+        # A Downstream Port supplies the Link and Lane numbers.
+        self.number = 0 if root else 0x35
+        offer = self.TS1, self.number, self.PAD, 0
+        lane = self.TS1, self.number, 0, 0
+        confirm = self.TS2, self.number, 0, 0
+        if root:
+            self.respond(poll, offer)
+            self.respond(offer, lane)
+            self.respond(lane, confirm)
+        else:
+            self.respond(offer, offer)
+            self.respond(lane, lane)
+            if self.retimers:
+                # Only the last run qualifies. Include the first TS2 the
+                # receiver sees while waiting for its Lane assignments.
+                for flags in [0] + [1]*7 + [3]*7 + [1]*8:
+                    PipeLink.ts(self, *confirm, retimers=flags)
+                    assert not self.idles, "premature Idle during Retimer qualification"
+            else:
+                self.respond(confirm, confirm, 1)
+        if not self.retimers:
+            # A short request may finish well before the eighth matching set.
+            for i in range(16):
+                if i == 16-self.tail:
+                    self.enhanced = 1  # final Lane starts advertising after the others
+                disable = (self.disable == "held" or self.disable == "alternate" and i % 2 == 1
+                           or self.disable == "single" and i == 4
+                           or self.disable in ("pair", "partial", "foreign", "mixed") and i in (4, 5))
+                number = self.number ^ (self.disable == "foreign" and disable)
+                flag = int(self.disable == "mixed" and i == 4)
+                PipeLink.ts(self, self.TS2, number, 0, 0, retimers=flag, disable=disable)
+        self.delay_idle(confirm)
+        if self.idle_guard and self.target == 1:
+            self.disjoint_idle(confirm)
+        self.until(lambda: self.idles >= 8)
+        for _ in range(4):
+            self.tick()
+        assert self.flags & 0x10
+        assert self.counts[poll2] >= 16 and self.counts[confirm] >= 16 and self.skips >= 3
+        print(f"PIPE Gen1 trained: {self.counts[poll]} TS1, {self.counts[poll2]} TS2 in Polling, "
+              f"Link {self.number} x{self.lanes}, {self.skips} SKP, polarity={int(self.corrected)}")
+
+    def disjoint_idle(self, cfg):
+        for _ in range(8):
+            self.ts(*cfg)
+        assert self.idles >= 8, "expected DUT Idle"
+        # Every lane sees eight consecutive Idles, at different times.
+        for i in range(16):
+            stripe = bytes(int((lane == 0) == (i // 2 % 2)) for lane in range(self.lanes))
+            self.data_word(stripe*4)
+            assert not self.flags & (1 << 26), "L0 without eight common Idle times"
+        print(f"PIPE Gen{self.speed} x{self.lanes}: held Idle across 64 disjoint symbol times")
+
+    def exchange_ts2(self, cfg, required):
+        # Count full received sets after the last symbol of our first TS2.
+        self.sending_cfg = True
+        self.ts(*cfg)
+        self.after_first = 0
+        self.respond(cfg, cfg, 1)
+        wanted = self.pre_tx
+        for i in range(required):
+            if self.vary_precode and self.goal == 5 and cfg[3]:
+                # Supersede a qualified request, then send a short contrary tail.
+                self.pre_tx = wanted ^ (i < 12 or i >= required-7)
+            self.ts(*cfg)
+        self.pre_tx = wanted
+        assert self.best_ts2 >= 8
+        if not cfg[3] and not self.waking:
+            self.delay_idle(cfg)
+
+    def enter_speed(self):
+        self.recovery = True
+        self.sending_cfg = False
+        self.best_ts2 = self.after_first = self.eios = 0
+        lock = self.TS1, self.number, 0, 1
+        cfg = self.TS2, self.number, 0, 1
+        self.expected_cfg = cfg
+        if self.root:
+            self.until(lambda: self.last == lock)
+        if self.speed >= 3:
+            self.end_stream()
+            self.tx_stream = False
+            self.exit_sequence()
+        # Only the initiating Downstream Port sets speed_change at first.
+        # Its link partner may respond with either TS1 or TS2.
+        for _ in range(128):
+            if self.last in (lock, cfg) and self.consecutive >= 8:
+                break
+            self.ts(self.TS1, self.number, 0, int(not self.root))
+        else:
+            raise TimeoutError(f"speed agreement failed: {self.counts}")
+        required = 32 if self.speed < 3 else 128
+        self.exchange_ts2(cfg, required)
+        ns = 0
+        if self.speed < 3:
+            self.wire(15 << 34 | self.EIOS)
+        else:
+            # EIOS qualifies after the first four symbols (§4.2.4.3).
+            self.transmit([0x66666666]*self.lanes, 1)
+            for _ in range(3):
+                self.transmit([0x66666666]*self.lanes, 1)
+                if self.flags & 0x80:
+                    ns += 16 >> (self.speed-1)
+        for _ in range(128):
+            if self.eios:
+                break
+            self.wire(self.IDLE)
+        sent = self.after_first
+        assert sent >= required, sent
+        while ns <= 1_000_000:
+            self.wire(self.IDLE)
+            if not self.flags & 0x80:
+                break
+            if self.flags & 0x1000:
+                self.speed = 1 + ((self.flags >> 9) & 7)
+                if self.speed >= 3:
+                    self.reset_blocks()
+            ns += 16 >> (self.speed-1)
+        assert self.eios == 1 and self.speed == self.goal and 800 <= ns <= 1_000_000, (self.eios, self.speed, ns)
+        self.sent = 0
+        print(f"PIPE Gen{self.speed}: {sent} speed TS2 after partner TS2, {ns} ns idle")
+
+    def speed_change(self):
+        self.enter_speed()
+        self.ordered(self.EXIT2, 0x7fff)
+        assert self.exits == 1
+        lock = self.TS1, self.number, 0, 0
+        cfg = self.TS2, self.number, 0, 0
+        self.expected_cfg = cfg
+        self.best_ts2 = 0
+        for _ in range(31):
+            if self.last in (lock, cfg) and self.consecutive >= 8:
+                break
+            self.ts(*lock)
+        else:
+            raise TimeoutError(f"no Gen2 lock: {self.counts}")
+        self.exchange_ts2(cfg, 16)
+        if self.idle_guard:
+            self.disjoint_idle(cfg)
+        for _ in range(16):
+            self.tick()
+        self.recovery = False
+        assert self.flags & 0x11 == 0x11 and self.after_first >= 16, self.counts
+
+    def accept_beat(self, words):
+        # Interleave byte positions first, then split the reconstructed
+        # stream into the DWs consumed by the packet checker.
+        data = bytearray(self.size)
+        keys = 0
+        for lane, word in enumerate(words):
+            data[lane::self.lanes] = (word & 0xffffffff).to_bytes(4, "little")
+            if word >> 32:
+                for i in range(4):
+                    keys |= (word >> (32+i) & 1) << (lane+self.lanes*i)
+        previous = 0
+        end_offset = -1
+        pad = 0xff7f7f7f7
+        for i in range(0, self.size, 4):
+            value = int.from_bytes(data[i:i+4], "little") | (keys >> i & 15) << 32
+            start = value >> 32 == 1 and value & 255 in (0xfb, 0x5c)
+            if i % self.lanes and (previous == pad or previous >> 32 == 8 and not start):
+                assert value == pad, "missing PAD after END"
+            elif self.speed >= 3 and value == self.EDS and not self.buf:
+                assert self.in_count % 4 == 0 and i == self.size-4
+                self.ended = True
+            else:
+                if not self.buf and value:
+                    # A nonzero lane is legal only immediately after the previous frame.
+                    assert i % self.lanes == 0 or end_offset == i, "start after idle outside lane 0"
+                    if end_offset == i:
+                        self.adjacent += 1
+                    self.frame_start = self.time-3+i//self.lanes
+                packets, controls = len(self.tlps), len(self.dllps)
+                if self.pm_expected and self.pm_count and self.idle_limit and not self.buf and not value:
+                    # Count complete idle symbol times. A packet ending
+                    # mid-stripe at x8/x16 occupies that symbol time.
+                    if self.lanes <= 4 or not i % self.lanes:
+                        self.pm_gap += max(1, 4//self.lanes)
+                        assert self.pm_gap <= self.idle_limit, self.pm_gap
+                self.accept(value)
+                if self.pm_expected:
+                    assert len(self.tlps) == packets, "TLP during PM entry"
+                if self.pm_expected and len(self.dllps) > controls:
+                    if self.dllps[-1].type == self.pm_expected:
+                        self.pm_count += 1
+                        self.max_gap = max(self.max_gap, self.pm_gap)
+                        self.pm_gap = 0
+                    elif self.root and self.pm_count:
+                        raise AssertionError("non-PM DLLP during PM_Request_Ack sequence")
+                if len(self.tlps) > packets or len(self.dllps) > controls:
+                    end_offset = i+4
+                    end = self.time-3+(i+3)//self.lanes
+                    self.intervals.append((self.frame_start, end))
+                    if len(self.tlps) > packets:
+                        self.tlp_start, self.tlp_end = self.frame_start, end
+                    elif self.waking and self.dllps[-1].type in self.limits:
+                        self.wake_updates.setdefault(self.dllps[-1].type, self.frame_start)
+                    elif self.dllps[-1].type == D.ACK:
+                        self.ack_seq, self.ack_start = self.dllps[-1].seq, self.frame_start
+                        if self.ack_times is not None:
+                            self.ack_times.append((self.ack_seq, self.ack_start))
+            previous = value
+
+    def data_word(self, data, keys=0, command=0):
+        striped = []
+        for lane in range(self.lanes):
+            value = int.from_bytes(data[lane::self.lanes], "little")
+            if keys:
+                for i in range(4):
+                    value |= (keys >> (lane+self.lanes*i) & 1) << (32+i)
+            striped.append(value)
+        if self.speed < 3:
+            self.wire(command, striped if self.plain else self.tx.transform(striped))
+            self.sent += 1
+        else:
+            encoded = [codec.word(value) for codec, value in zip(self.encoders, striped)]
+            self.transmit(encoded, 2, command)
+
+    def tick(self, word=0):
+        self.skip()
+        self.data_word(bytes(self.size), command=word)
+
+    def send(self, data, command=0):
+        self.send_frames([data], command)
+
+    def send_frames(self, frames, command=0):
+        self.skip()
+        start = self.offset*self.lanes
+        self.offset = (self.offset+1) % 4
+        data = bytearray(start)
+        keys = 0
+        for packet in frames:
+            if self.legacy:
+                keys |= 1 << len(data) | 1 << (len(data)+len(packet)-1)
+            data.extend(packet)
+        end = len(data)
+        if self.legacy:
+            pad = -len(data) % self.lanes
+            keys |= ((1 << pad)-1) << len(data)
+            data.extend([self.PAD]*pad)
+        data.extend(bytes(-len(data) % self.size))
+        for i in range(0, len(data), self.size):
+            self.data_word(data[i:i+self.size], keys >> i, command)
+        self.peer_end = self.time-(len(data)-end)//self.lanes
+
+    def memory_window(self):
+        if self.root:
+            self.tick(1 << 41 | command(0, 0x20, 0x80008000))
+            self.tick(1 << 41 | command(0, 4, 6))
+        else:
+            self.cfg(0x10, BASE & 0xffffffff)
+            self.cfg(0x14, BASE >> 32)
+            self.cfg(4, 6)
+        return 0x41000000 if self.root else BASE
+
+    def wrap(self):
+        # Both sequence spaces start at zero, with one Completion per
+        # setup access. Stop just before rollover in each direction.
+        base = self.memory_window()
+        self.until(lambda: self.limits == self.expected)
+        assert self.seq == self.dut_seq
+        self.remote_base = 0x80000000 if self.root else 0x42001000
+        source, dest = (EP, ROOT) if self.root else (ROOT, EP)
+        write = Tlp()
+        write.fmt_type, write.requester_id = (T.MEM_WRITE if self.root else T.MEM_WRITE_64), source
+        image = bytearray(4096)
+        pool = D.UPDATE_FC_P
+        total = self.offer = 0
+        before_wrap = 4094-self.seq
+        while total < before_wrap+12:
+            crossing = total == before_wrap
+            count = min(8, before_wrap-total) if total < before_wrap else 4 if crossing else 8
+            self.offering = count
+            self.ack_seq = None
+            frames = []
+            for i in range(count):
+                at = 4*((total+i) % 1024)
+                data = (0x9a000000+total+i).to_bytes(4, "little")
+                image[at:at+4] = data
+                write.set_addr_be_data(base+at, data)
+                self.charge(write)
+                frames.append(frame(write.pack(), self.seq, self.legacy))
+                self.seq = (self.seq+1) % 4096
+            if crossing:
+                # Lose 4095. The following 0 and 1 cannot fill the hole.
+                damaged = bytearray(frames[1])
+                damaged[10] ^= 1
+                start = len(self.dllps)
+                self.send_frames([frames[0], damaged, *frames[2:]])
+                self.until(lambda: any(d.type == D.NAK for d in self.dllps[start:]))
+                assert [d.seq for d in self.dllps[start:] if d.type == D.NAK] == [4094]
+                assert self.bad == 1 and self.writes == total+1
+                self.send_frames(frames[1:])
+            else:
+                self.send_frames(frames)
+            self.until(lambda: len(self.tlps) >= count and self.ack_seq == self.seq-1 and
+                       self.limits == self.expected)
+            assert self.offer == self.writes == total+count and not self.offering
+            originals = []
+            for i in range(count):
+                seq, pkt = self.tlps.popleft()
+                assert seq == self.dut_seq and pkt.fmt_type == T.MEM_WRITE and pkt.requester_id == dest
+                assert pkt.address == self.remote_base+4*(total+i) and (pkt.first_be, pkt.last_be) == (15, 0)
+                assert pkt.data == (0xd7000000+total+i).to_bytes(4, "little")
+                self.dut_seq = (seq+1) % 4096
+                originals.append((seq, pkt.pack()))
+            if crossing:
+                # Force the reverse replay too. No second allocation of
+                # credits is allowed on either side.
+                self.control(Dllp.create_nak(4094))
+                self.until(lambda: len(self.tlps) >= 3)
+                assert [(n, t.pack()) for n, t in self.tlps] == originals[1:]
+                self.tlps.clear()
+            self.control(Dllp.create_ack(self.dut_seq-1))
+            h, d = self.grant[pool]
+            self.grant[pool] = (h+count) % 256, (d+count) % 4096
+            self.advertise(pool, self.grant[pool])
+            total += count
+            if crossing:
+                # A duplicate 4095 only repeats ACK 1. Then exhaust all
+                # eight PH and PD without another intervening UpdateFC.
+                self.ack_seq = None
+                self.send(frames[1])
+                self.until(lambda: self.ack_seq == 1)
+                assert self.writes == total and self.seq == self.dut_seq == 2
+        assert self.seq == self.dut_seq == 10 and self.limits[pool] == (8+total, 64+total)
+        read = Tlp()
+        read.fmt_type, read.requester_id, read.tag = (T.MEM_READ if self.root else T.MEM_READ_64), source, 0x2cf
+        for at in range(0, 4096, 128):
+            read.set_addr_be(base+at, 128)
+            self.request(read)
+            c = self.receive()
+            assert c.fmt_type == T.CPL_DATA and c.status == CplStatus.SC and c.byte_count == 128
+            assert c.completer_id == dest and c.requester_id == source and c.tag == read.tag
+            assert c.tc == read.tc and c.lower_address == 0 and c.data == image[at:at+128]
+        self.until(lambda: self.limits == self.expected)
+        assert self.writes == total and self.bad == 1
+        print(f"PIPE wrap: {total} writes each, 4095/0/1 replayed both ways, duplicate ACK 1, 8/8 PH/PD reused, full page verified")
+
+    def traffic(self):
+        # Continuous single-DW writes from both sides. The DUT has
+        # eight posted credits. Our single initial grant covers its burst.
+        self.remote_base = 0x80000000 if self.root else 0x42001000
+        local_base = self.memory_window()
+        self.until(lambda: self.limits == self.expected)
+        first, initial, before = self.seq, self.dut_seq, self.adjacent
+        self.ack_times = []
+        self.intervals.clear()
+        ends = []
+        self.offer = 0
+        self.offering = self.BURST
+        consumed = 0
+        updates = len(self.dllps)
+        for _ in range(4096):
+            if len(self.tlps) >= 4 or self.tlps and not self.offering:
+                while self.tlps:
+                    seq, pkt = self.tlps.popleft()
+                    assert seq == self.dut_seq and pkt.fmt_type == T.MEM_WRITE
+                    assert pkt.requester_id == (ROOT if self.root else EP)
+                    assert pkt.address == self.remote_base+4*consumed
+                    assert pkt.length == 1 and pkt.first_be == 15 and pkt.last_be == 0
+                    assert pkt.data == (0xd7000000+consumed).to_bytes(4, "little")
+                    self.dut_seq += 1
+                    consumed += 1
+                self.control(Dllp.create_ack(self.dut_seq-1))
+            elif len(ends) < self.BURST and len(ends) < self.limits[D.UPDATE_FC_P][0]:
+                wr = Tlp()
+                wr.fmt_type, wr.requester_id = (T.MEM_WRITE, EP) if self.root else (T.MEM_WRITE_64, ROOT)
+                wr.set_addr_be_data(local_base+4*len(ends), (0x9a000000+len(ends)).to_bytes(4, "little"))
+                self.charge(wr)
+                self.send(frame(wr.pack(), self.seq, self.legacy))
+                ends.append(self.peer_end)
+                self.seq += 1
+            else:
+                self.tick()
+            if (consumed == self.BURST and len(ends) == self.BURST and self.ack_times and
+                    self.ack_times[-1][0] == self.seq-1 and self.limits == self.expected):
+                break
+        else:
+            raise TimeoutError(f"duplex stalled, accepted={self.offer} received={consumed}/{len(ends)}")
+        assert initial+consumed == self.dut_seq and self.writes == self.BURST and not self.offering
+        # First unacknowledged TLP in a group determines the deadline.
+        limit = self.ack_limit(128)
+        oldest = maximum = 0
+        for number, at in self.ack_times:
+            if number == (first+oldest-1) % 4096:
+                continue
+            assert oldest <= number-first < len(ends)
+            assert at >= ends[number-first]
+            delay = at-ends[oldest]
+            assert delay <= self.delay_limit(ends[oldest], limit), (oldest, number, delay, limit)
+            maximum = max(maximum, delay)
+            oldest = number-first+1
+        assert oldest == self.BURST
+        count = sum(d.type == D.UPDATE_FC_P for d in self.dllps[updates:])
+        print(f"PIPE traffic: {self.BURST} writes each, {len(self.ack_times)} cumulative ACKs, "
+              f"{count} UpdateFC-P, {self.adjacent-before} adjacent frames, "
+              f"longest ACK {maximum}/{limit} symbol times")
+        self.ack_times = None
+        for i in range(0, self.BURST, 32):
+            read = Tlp()
+            read.fmt_type, read.requester_id = (T.MEM_READ, EP) if self.root else (T.MEM_READ_64, ROOT)
+            read.set_addr_be(local_base+4*i, 128)
+            self.request(read)
+            c = self.receive()
+            assert c.fmt_type == T.CPL_DATA and c.status == CplStatus.SC and c.byte_count == 128
+            assert c.data == b"".join((0x9a000000+n).to_bytes(4, "little") for n in range(i, i+32))
+        self.until(lambda: self.limits == self.expected)
+
+        if not self.root:
+            self.dma_and_msi(pkt)
+
+    def dma_and_msi(self, previous):
+        # All initial Posted credits have been used. Queue the DMA first,
+        # then contend for one recycled header and data unit at a time.
+        self.cfg(0x54, 0xfee01000)
+        self.cfg(0x58, 1)
+        self.cfg(0x5c, 0xa55a)
+        self.cfg(0x50, 0x10000)
+        self.offer, self.offering = 0, 16
+        for _ in range(8):
+            self.tick()
+            assert self.offer == 0 and not self.tlps
+        self.irq_left = 16
+        for i in range(32):
+            self.release(previous)
+            previous = self.receive()
+            msi = i % 2
+            assert previous.requester_id == EP and previous.length == 1 and previous.first_be == 15
+            assert previous.fmt_type == (T.MEM_WRITE_64 if msi else T.MEM_WRITE)
+            assert previous.address == (0x1_fee01000 if msi else self.remote_base+4*(i//2))
+            data = 0xa55a if msi else 0xd7000000+i//2
+            assert previous.data == data.to_bytes(4, "little")
+            assert self.offer == i//2+1 and self.irq_left == 16-(i+1)//2
+        self.until(lambda: self.limits == self.expected)
+        print("PIPE Posted: 16 DMA writes and 16 MSI writes interleaved with one credit at a time")
+
+    def reads(self, host_128):
+        # Reserve two Completion slots per request, using the maximum
+        # 32 ordinary Tags. Hold the application while both halves arrive.
+        self.memory_window()
+        if self.root:
+            self.tick(1 << 41 | command(0, 0x3c, 1 << 16))
+        else:
+            self.cfg(4, 0x46)
+        base = 0x80000000 if self.root else 0x42000000
+        if host_128:
+            self.cfg(0x70, 8)
+            assert self.cfg(0x70) & 8
+        size = 128 if self.root or host_128 else 64
+        issuer, responder = (ROOT, EP) if self.root else (EP, ROOT)
+        requests, expected = [], []
+        for i in range(32):
+            address = base + i*256
+            req = self.trigger(2, command(0, address, words=size//2))
+            assert req.fmt_type == T.MEM_READ and req.address == address and req.tc == 0
+            assert req.requester_id == issuer and req.get_be_byte_count() == 2*size
+            requests.append(req)
+            self.release(req)
+        assert {r.tag for r in requests} == set(range(32))
+
+        def fragment(req, half, poisoned=False):
+            addr = req.address + half*size
+            data = bytes((req.address//256*17 + half*91 + j*29) & 255 for j in range(size))
+            c = Tlp.create_completion_data_for_tlp(req, responder)
+            c.set_data(data)
+            c.lower_address, c.byte_count, c.ep = addr & 127, size*(2-half), poisoned
+            self.request(c)
+            expected.append((req.address, int.from_bytes(data, "little"), size//4,
+                             c.byte_count, c.lower_address, CplStatus.SC, bool(half), poisoned))
+
+        # Keep the 33rd MRd asserted, even as Tags become free.
+        self.stall = 1 << (166+36*self.lanes)
+        self.hold_read = 1 << 33 | command(0, base+8192, words=size//2)
+        # Two validly framed late responses carry a live Tag. Before the
+        # first half only Byte Count differs. Before the second only Lower
+        # Address differs. Neither should occupy the reserved result slots.
+        stale = Tlp.create_completion_data_for_tlp(requests[-1], responder)
+        stale.set_data(bytes([0xbd])*size)
+        stale.lower_address, stale.byte_count = 0, size
+        self.request(stale)
+        for i in reversed(range(32)):
+            fragment(requests[i], 0)
+        stale.lower_address = (size+4) & 127
+        stale.ep = True
+        self.request(stale)
+        for i in range(32):
+            fragment(requests[(i*13+7) % 32], 1)
+        assert self.hold_read and not self.results and not self.tlps
+        self.stall = 0
+        self.until(lambda: not self.hold_read)
+        extra = self.receive()
+        assert extra.fmt_type == T.MEM_READ and extra.address == base+8192 and extra.tag < 32
+        assert extra.requester_id == issuer and extra.get_be_byte_count() == 2*size
+        self.release(extra)
+
+        def parity_status():
+            if self.root:
+                self.tick(command(0, 0x1c))
+                return int(self.csr, 16)
+            return self.cfg(4)
+
+        # The stale fragment sets PCI status without using a response
+        # slot. Clear it before returning poison on a matching fragment.
+        mask = 0x81000000
+        status = parity_status()
+        assert status & mask == mask, hex(status)
+        if self.root:
+            self.tick(1 << 41 | command(0, 0x1c, status))
+        else:
+            self.cfg(4, status)
+        assert parity_status() & mask == 0
+        fragment(extra, 0, poisoned=True)
+        fragment(extra, 1)
+        for response in expected:
+            self.result(*response)
+        assert parity_status() & mask == mask
+        self.until(lambda: self.limits == self.expected)
+        print(f"PIPE reads: 32 live Tags, 64 held responses, reused Tag {extra.tag} after {self.freed} deliveries, "
+              f"66 fragments of {size} B verified, 2 stale discarded, PCI parity and per-fragment poison verified")
+
+    def page(self):
+        # Seed one aligned page. A write into the first fragment during
+        # replay must affect later reads, but not the saved Completion.
+        base = self.memory_window()
+        if self.root:
+            self.tick(1 << 41 | command(0, 0x68, 0x5850))
+        else:
+            self.cfg(0x68, 0x5850)
+        requester, completer = (EP, ROOT) if self.root else (ROOT, EP)
+        image = bytearray((j*73 + (j >> 8)*19) & 255 for j in range(4096))
+        write, read = Tlp(), Tlp()
+        write.requester_id = read.requester_id = requester
+        write.fmt_type, read.fmt_type = ((T.MEM_WRITE, T.MEM_READ) if self.root else
+                                         (T.MEM_WRITE_64, T.MEM_READ_64))
+        for at in range(0, 4096, 512):
+            write.tc = at//512
+            write.set_addr_be_data(base+at, image[at:at+512])
+            self.request(write)
+        self.until(lambda: self.limits == self.expected)
+        assert self.writes == 8
+
+        def check_fragment(c, start, stop, at):
+            first, last = max(at, start), min(at+512-at%128, 4096)
+            assert c.fmt_type == T.CPL_DATA and c.status == CplStatus.SC
+            assert c.completer_id == completer and c.requester_id == requester and c.tag == read.tag
+            assert c.tc == read.tc
+            assert c.byte_count == stop-first and c.lower_address == first % 128, c
+            assert c.length*4 == last-at
+            used = min(last, stop)
+            assert c.data[first-at:used-at] == image[first:used]
+            return last
+
+        self.intervals.clear()
+        read.tag, read.tc = 0x2fe, 7
+        read.set_addr_be(base, 4096)
+        self.request(read)
+        self.until(lambda: self.tlps and len(self.buf) >= 16)
+        # Drop the first Completion at the receiving port. Reject it while
+        # a later TLP is still in progress, with an ACK due in reverse.
+        write.set_addr_be_data(base+133, b"\x9e\x7a")
+        self.charge(write)
+        self.send(frame(write.pack(), self.seq, self.legacy))
+        end = self.peer_end
+        self.seq += 1
+        self.control(Dllp.create_nak((self.dut_seq-1) % 4096))
+        original, replay, at = [], False, 0
+        while not replay or at < 4096:
+            self.until(lambda: self.tlps)
+            seq, packet = self.tlps.popleft()
+            if seq == self.dut_seq and original:
+                assert not replay and len(original) >= 2
+                replay, at = True, 0
+            index = at//512
+            assert seq == self.dut_seq+index
+            if not replay:
+                original.append(packet.pack())
+            elif index < len(original):
+                assert packet.pack() == original[index]
+            at = check_fragment(packet, 0, 4096, at)
+        self.dut_seq += 8
+        self.control(Dllp.create_ack(self.dut_seq-1))
+        self.until(lambda: self.ack_seq == self.seq-1 and self.limits == self.expected)
+        latency = self.ack_start-end
+        limit = self.ack_limit(512)
+        if latency > limit:
+            limit = self.delay_limit(end, limit)
+        assert 0 <= latency <= limit and self.writes == 9, (latency, limit)
+        assert any(a < end < b for a, b in self.intervals)
+        image[133:135] = write.data[1:3]
+
+        # A second read skips the first 125 bytes and the very last byte.
+        # Disabled edge bytes do not have specified values.
+        read.tag, read.tc = 0x355, 3
+        read.set_addr_be(base+125, 3970)
+        # Table 2-40 A3. Keep the first read fragment waiting at the
+        # application until a later write with the same TC is visible.
+        self.stall = 1 << (167+36*self.lanes)
+        self.request(read)
+        self.until(lambda: self.flags & (1 << 23))
+        write.tc = read.tc
+        image[136:140] = b"\x6c\x8b\x57\xff"
+        write.set_addr_be_data(base+136, image[136:140])
+        self.request(write)
+        self.until(lambda: self.writes == 10 and self.limits == self.expected)
+        assert self.flags & (1 << 23) and not self.tlps
+        self.stall = 0
+        at, parts = 124, []
+        while at < 4096:
+            c = self.receive()
+            at = check_fragment(c, 125, 4095, at)
+            parts.append(4*c.length)
+        for tc in range(8):
+            at = 512*tc
+            read.tc, read.tag = tc, 0x180+tc
+            read.set_addr_be(base+at, 32)
+            self.request(read)
+            c = self.receive()
+            assert c.fmt_type == T.CPL_DATA and c.status == CplStatus.SC
+            assert c.tc == tc and c.tag == read.tag and c.data == image[at:at+32]
+        self.until(lambda: self.limits == self.expected)
+        print(f"PIPE page: TC0..7, 4096 bytes, {len(original)} replayed Completions, "
+              f"concurrent masked write ACK {latency}/{limit}, write bypassed stalled read, sizes {parts}")
+
+    def ack_limit(self, mps):
+        # Tables 3-7 through 3-9, at the two MPS settings used by the peer.
+        base = (237, 128, 73, 67, 48) if mps == 128 else (559, 289, 154, 86, 86)
+        return base[self.lanes.bit_length()-1] + (0, 51, 96, 96, 96)[self.speed-1]
+
+    def pm_config(self, state):
+        # Request a D-state change from either side of the PIPE model.
+        if not self.root:
+            self.cfg(0x44, state, first=bool(state), hold=(156 << (self.speed-1)) if state else 0)
+            return
+        req = self.trigger(2, command(3, 0x44, state))
+        assert req.fmt_type == T.CFG_WRITE_0 and (req.requester_id, req.completer_id) == (ROOT, EP)
+        assert req.address == 0x44 and req.data == state.to_bytes(4, "little")
+        self.release(req)
+        c = Tlp.create_completion_for_tlp(req, EP)
+        c.byte_count = 4
+        self.request(c)
+        self.result(0x44, 0, 0)
+
+    def sleep(self, l2):
+        # Monitor the gap in logical idles only. Other DLLPs and SKP
+        # ordered sets do not use the idle allowance in section 5.3.2.1.
+        self.eios = self.pm_count = self.pm_gap = self.max_gap = 0
+        enter = D.PM_ENTER_L23 if l2 else D.PM_ENTER_L1
+        self.pm_expected = D.PM_REQ_ACK if self.root else enter
+        self.idle_limit = 8 if self.legacy else 32
+        outbound = Dllp()
+        outbound.type = enter if self.root else D.PM_REQ_ACK
+        for _ in range(300 << (self.speed-1)):
+            if self.pm_count >= 3:
+                break
+            if self.root:
+                self.control(outbound)
+            else:
+                self.tick()
+        assert self.pm_count >= 3 and not self.eios, (self.pm_expected, self.pm_count, self.flags)
+        if self.root:
+            # Keep the remote transmitter active beyond the gap limit.
+            # The Root Port must keep sending Ack until it sees EIOS.
+            before = self.pm_count
+            for _ in range(2+self.idle_limit//4):
+                self.tick()
+            assert self.pm_count > before and not self.eios
+        self.idle_limit = 0
+        if not self.root:
+            for _ in range(64):
+                self.control(outbound)
+                if self.eios:
+                    break
+            assert self.eios, "Endpoint failed to enter electrical idle after PM_Request_Ack"
+        if self.speed >= 3:
+            self.end_stream()
+            self.tx_stream = False
+            self.block([b"\x66"*16]*self.lanes)
+        else:
+            # A Gen1 Root Port only receives one EIOS. Replace one IDL
+            # with a different K symbol, retaining the other two.
+            value = self.EIOS
+            if self.root and self.speed == 1:
+                value = 0x7c7c1cbc if l2 else 0x7cbc7cbc
+            for _ in range(2 if self.speed == 2 else 1):
+                self.wire(15 << 34 | value)
+        power = 3 if l2 else 2
+        for _ in range(512):
+            self.wire(self.IDLE)
+            if (self.flags >> 17) & 15 == power:
+                break
+        else:
+            raise TimeoutError(f"P{power-1} not reached: {self.flags:x}")
+        for _ in range(64):
+            self.wire(self.IDLE)
+            assert self.flags & 0x80 and (self.flags >> 17) & 15 == power
+        assert self.eios == (2 if self.speed == 2 else 1)
+        assert bool(self.flags & (1 << 21)) == l2
+        assert not l2 or self.flags & (1 << 22)
+        name = self.pm_expected.name
+        self.pm_expected = None
+        print(f"PIPE {'L2/L3 Ready' if l2 else 'L1'}: P{power-1}, {self.pm_count} "
+              f"{name}, max idle {self.max_gap} symbol times")
+
+    def resume(self):
+        # Wake a Root Port locally or let the peer leave electrical idle.
+        self.recovery = self.waking = True
+        self.wake_start, self.wake_updates = None, {}
+        self.sending_cfg = False
+        self.sent = self.best_ts2 = self.after_first = self.exits = 0
+        lock = self.TS1, self.number, 0, 0
+        self.expected_cfg = cfg = self.TS2, self.number, 0, 0
+        if self.speed >= 3:
+            self.reset_blocks()
+        for _ in range(512):
+            self.wire(self.IDLE | (1 << (164+36*self.lanes)) if self.root else 1 << 161)
+            if not self.flags & 0x80:
+                break
+        else:
+            raise TimeoutError("no transmitter after L1 wake")
+        assert (self.flags >> 17) & 15 == 0
+        if self.speed >= 3:
+            self.exit_sequence()
+        elif self.speed == 2:
+            self.ordered(self.EXIT2, 0x7fff)
+        for _ in range(64):
+            if self.last in (lock, cfg) and self.consecutive >= 8:
+                break
+            self.ts(*lock)
+        else:
+            raise TimeoutError(f"Gen{self.speed} wake failed to lock: {self.counts}")
+        self.exchange_ts2(cfg, 16)
+        if self.speed >= 4:
+            self.block([codec.skip(control=True) for codec in self.encoders])
+        if self.speed >= 3:
+            self.block([codec.sds() for codec in self.encoders])
+            self.tx_stream = True
+        for _ in range(16):
+            self.tick()
+        assert self.flags & 0x11 == 0x11 and self.after_first >= 16
+        assert 1 + ((self.flags >> 9) & 7) == self.speed
+        # Count on the PIPE pins from the first L0 beat to the first
+        # symbol of each verified VC0 UpdateFC (Base 5.0, 5.3.2.2).
+        assert self.wake_start is not None
+        limit = 250 << (self.speed-1)
+        while len(self.wake_updates) < len(self.limits) and self.time-self.wake_start <= limit+8:
+            self.tick()
+        delays = [self.wake_updates[k]-self.wake_start for k in (D.UPDATE_FC_P, D.UPDATE_FC_NP)]
+        assert all(0 <= d <= limit for d in delays), delays
+        print(f"PIPE L1 exit: UpdateFC P/NP after {delays[0]}/{delays[1]} symbol times, 1 us = {limit}")
+        self.recovery = self.waking = False
+
+    def power_exchange(self):
+        self.power_check = True
+        if self.root:
+            for offset, value in ((0x18, 0x30200), (4, 7)):
+                self.tick(1 << 41 | command(0, offset, value))
+        else:
+            self.cfg(0x10, BASE & 0xffffffff)
+            self.cfg(0x14, BASE >> 32)
+        self.pm_config(3)
+        self.sleep(False)
+        self.resume()
+        self.pm_config(0)
+        if not self.root:
+            assert self.cfg(0x44) & 3 == 0
+            assert self.cfg(0x10) == (BASE & 0xffffffff) | 12
+        self.until(lambda: self.limits == self.expected)
+        if self.root:
+            self.tick(1 << (165+36*self.lanes))
+            msg = self.receive()
+            assert msg.fmt_type == T.MSG_BCAST
+            self.release(msg)
+            self.request(ShutdownMessage(True))
+        else:
+            self.request(ShutdownMessage(False))
+            msg = self.receive()
+            assert msg.fmt_type == T.MSG_GATHER
+            self.release(msg)
+        self.sleep(True)
+
+        # Sample the PIPE pins directly. A Beacon is a P2 command, not
+        # part of the 8b/10b or 128b/130b stream. Delay the RP response.
+        if not self.root:
+            for _ in range(8):
+                self.exchange(self.IDLE | 1 << (164+36*self.lanes))
+                assert self.flags & 1 << 25
+                if not self.flags & 0x80:
+                    break
+            else:
+                raise TimeoutError("Endpoint did not request Beacon")
+            for _ in range(64):
+                self.exchange(self.IDLE)
+                assert self.flags & 0x11 == 0x11 and not self.flags & (0x80 | 1 << 21)
+                assert self.flags >> 17 & 15 == 3, "left P2 before receiving a response"
+        for _ in range(8):
+            self.exchange(1 << 161)
+            if not self.flags & 0x10:
+                break
+            assert self.flags & 1 << 25, "no wake request on electrical idle exit"
+        else:
+            raise TimeoutError("L2 wake did not reach Detect")
+        assert self.flags & 0x80 and not self.flags & (1 << 21 | 1)
+        assert self.flags >> 17 & 15 == 3, "must stop Beacon before leaving P2"
+        self.exchange(self.IDLE)
+        assert self.flags >> 17 & 15 == 0 and self.flags & 0x80
+        print(f"PIPE Beacon {'received' if self.root else 'transmitted'} on Lane 0, P2 to P0")
+
+    def delay_limit(self, origin, nominal):
+        # Only a TLP or DLLP already in progress at the deadline can
+        # defer it to the first symbol after that packet (§3.6.2–3).
+        due = origin+nominal
+        for start, end in self.intervals:
+            if start < due <= end:
+                return end+1-origin
+        return nominal
+
+    def measure(self, extended):
+        # All earlier requests have been acknowledged. Choose an otherwise
+        # idle link to measure the on-wire intervals without an intervening
+        # long outgoing TLP. Both sides use 32 bits per PCLK per lane.
+        self.until(lambda: self.limits == self.expected)
+        if extended:
+            if self.root:
+                self.tick(1 << 41 | command(0, 0x70, 0x80))
+            else:
+                self.cfg(0x70, 0x80)
+                assert self.cfg(0x70) & 0x80
+        for _ in range(32):
+            self.tick()
+        self.intervals.clear()
+        address = 0x41000600 if self.root else BASE+0x600
+        write = Tlp()
+        write.fmt_type = T.MEM_WRITE if self.root else T.MEM_WRITE_64
+        write.requester_id = EP if self.root else ROOT
+        write.set_addr_be_data(address, b"\x91\x28\x44\xda")
+        tag = self.seq
+        self.request(write)
+        assert self.ack_seq == tag
+        latency = self.ack_start-self.peer_end
+        # MPS=512 throughout this directed exchange (Tables 3-7 to 3-9).
+        limit = self.ack_limit(512)
+        if latency > limit:
+            limit = self.delay_limit(self.peer_end, limit)
+        assert 0 <= latency <= limit, (latency, limit)
+
+        read = Tlp()
+        read.fmt_type = T.MEM_READ if self.root else T.MEM_READ_64
+        read.requester_id, read.tag = write.requester_id, 0x265
+        read.set_addr_be(address, 4)
+        self.request(read)
+        self.until(lambda: self.tlps)
+        seq, first = self.tlps.popleft()
+        assert seq == self.dut_seq and first.fmt_type == T.CPL_DATA and first.data == write.data
+        assert first.tag == read.tag and first.status == CplStatus.SC
+        replay, low, high = self.wait_replay(seq, first, extended)
+        print(f"PIPE timing: ACK {latency}/{limit}, replay {replay} in [{low}, {high}] symbol times")
+
+    def wait_replay(self, seq, first, extended):
+        end = self.tlp_end
+        prior = self.timeouts
+        span = (len(first.pack())+7)//self.lanes+1
+        low, high = (80000, 100000) if extended else (24000, 31000)
+        self.waiting_timeout = True
+        duplicate = False
+        refresh = end
+        while not self.tlps and self.time-end <= high+span+64:
+            if not duplicate and self.time-end >= low//2:
+                # An ACK which makes no progress must leave the timer running.
+                self.control(Dllp.create_ack((seq-1) % 4096))
+                duplicate = True
+            elif self.time-refresh >= 6000:
+                # Advertise the unchanged finite windows during a long wait.
+                refresh = self.time
+                for kind, pair in self.grant.items():
+                    self.advertise(kind, pair)
+            else:
+                self.tick()
+        self.waiting_timeout = False
+        assert self.tlps and self.timeouts == prior+1
+        replay = self.tlp_start-end
+        if replay > high:
+            high = self.delay_limit(end, high)
+        assert low <= replay <= high, (replay, low, high)
+        assert self.receive().pack() == first.pack()
+        return replay, low, high
+
+    def overlap(self):
+        base = self.memory_window()
+        if self.root:
+            self.tick(1 << 41 | command(0, 0x68, 0x58b0))
+        else:
+            self.cfg(0x68, 0x58b0)
+        image = bytearray((i*23+(i>>8)*17) % 256 for i in range(4096))
+        write, read = Tlp(), Tlp()
+        write.fmt_type, read.fmt_type = ((T.MEM_WRITE, T.MEM_READ) if self.root else
+                                         (T.MEM_WRITE_64, T.MEM_READ_64))
+        write.requester_id = read.requester_id = EP if self.root else ROOT
+        write.set_addr_be_data(base, image)
+        self.request(write)
+        self.until(lambda: self.limits == self.expected)
+        pd = 2304 if self.scale_code else 2303
+        assert self.writes == 1 and self.limits[D.UPDATE_FC_P] == (9, pd)
+        # Each two-byte write crosses a DW boundary and costs one PD.
+        # The returned limit advances in whole quanta of one or four.
+        for i in range(4):
+            address = 1024*i+3
+            image[address:address+2] = bytes((0x60+i, 0xee-i))
+            write.set_addr_be_data(base+address, image[address:address+2])
+            self.request(write)
+            self.until(lambda: self.limits[D.UPDATE_FC_P][0] == 10+i)
+            assert self.limits[D.UPDATE_FC_P][1] == pd+(i+1)//self.pd_scale*self.pd_scale
+        assert self.writes == 5 and self.limits == self.expected
+
+        def completion(size):
+            self.until(lambda: self.tlps)
+            seq, reply = self.tlps.popleft()
+            assert seq == self.dut_seq and reply.fmt_type == T.CPL_DATA and reply.status == CplStatus.SC
+            assert reply.requester_id == read.requester_id and reply.completer_id == (ROOT if self.root else EP)
+            assert (reply.tag, reply.tc, reply.byte_count, reply.lower_address) == (read.tag, read.tc, size, 0)
+            assert reply.data == image[:size]
+            return seq, reply
+
+        for tc, threshold in ((3, 128), (7, 2048)):
+            # Withhold A's ACK until B is visibly on the wire.
+            read.tag, read.tc = 0x10f, tc
+            read.set_addr_be(base, 4)
+            self.request(read)
+            old, _ = completion(4)
+            self.dut_seq = (old+1) % 4096
+            read.tag = 0x210
+            read.set_addr_be(base, 4096)
+            self.charge(read)
+            self.send(frame(read.pack(), self.seq, self.legacy))
+            self.seq = (self.seq+1) % 4096
+            self.until(lambda: len(self.buf) >= threshold)
+            self.control(Dllp.create_ack(old))
+            ack_end = self.peer_end
+            seq, first = completion(4096)
+            assert self.tlp_start < ack_end < self.tlp_end
+            lead = self.tlp_end-ack_end
+            replay, _, _ = self.wait_replay(seq, first, False)
+            self.until(lambda: self.ack_seq == self.seq-1 and self.limits == self.expected)
+            print(f"PIPE 4 KiB: ACK {lead} symbols before tail, replay after {replay}, PD scale {self.pd_scale}")
+
+    def burst(self):
+        # Spend all eight posted headers in consecutive frames. An extra
+        # nullified write consumes neither a credit nor a sequence number.
+        self.until(lambda: self.limits == self.expected)
+        before, start = self.writes, len(self.dllps)
+        source, dest = (EP, ROOT) if self.root else (ROOT, EP)
+        addr = 0x41000500 if self.root else BASE+0x500
+        image = bytes(range(0xa0, 0xc0))
+        write = Tlp()
+        write.fmt_type = T.MEM_WRITE if self.root else T.MEM_WRITE_64
+        write.requester_id = source
+        write.set_addr_be_data(addr, b"\xff"*4)
+        assert write.check()
+        # Isolate a valid EDB before sending anything with the same sequence.
+        # 256 symbol times cover the x8/x16 ACK limits for MPS=512.
+        cancelled = frame(write.pack(), self.seq, self.legacy, nullify=True)
+        self.send(cancelled)
+        for _ in range(64):
+            self.tick()
+        assert not any(d.type in (D.ACK, D.NAK) for d in self.dllps[start:])
+        assert self.writes == before and self.bad == 1
+        # EDB with an incorrect inverted LCRC is a Bad TLP.
+        damaged = bytearray(cancelled)
+        damaged[-5] ^= 1
+        self.send(damaged)
+        self.until(lambda: any(d.type == D.NAK for d in self.dllps[start:]))
+        nak = next(d for d in self.dllps[start:] if d.type == D.NAK)
+        assert nak.seq == (self.seq-1) % 4096 and self.writes == before and self.bad == 2
+        start = len(self.dllps)
+        frames = []
+        for index in range(8):
+            if index == 3:
+                write.set_addr_be_data(addr, b"\xff"*4)
+                assert write.check()
+                frames.append(frame(write.pack(), self.seq, self.legacy, nullify=True))
+            write.set_addr_be_data(addr+4*index, image[4*index:4*index+4])
+            assert write.check()
+            frames.append(frame(write.pack(), self.seq, self.legacy))
+            self.charge(write)
+            self.seq = (self.seq+1) % 4096
+        # Follow the final posted write with a read, without waiting for ACK.
+        read = Tlp()
+        read.fmt_type = T.MEM_READ if self.root else T.MEM_READ_64
+        read.requester_id, read.tag = source, 0x2c4
+        read.set_addr_be(addr, len(image))
+        assert read.check()
+        frames.append(frame(read.pack(), self.seq, self.legacy))
+        self.charge(read)
+        self.send_frames(frames)
+        self.until(lambda: any(d.type == D.ACK and d.seq == self.seq for d in self.dllps[start:]))
+        assert not any(d.type == D.NAK for d in self.dllps[start:])
+        self.seq = (self.seq+1) % 4096
+        c = self.receive()
+        assert c.fmt_type == T.CPL_DATA and c.status == CplStatus.SC
+        assert (c.completer_id, c.requester_id, c.tag) == (dest, source, read.tag)
+        assert c.lower_address == 0 and c.byte_count == len(image) and c.data == image
+        assert self.writes == before+8 and self.bad == 2
+        print("PIPE burst: isolated EDB, bad EDB NAK, eight writes, inline EDB, ordered read and ACK")
+
+
+class BlockLink(PipeLink):
+    """128b/130b PIPE training and data, with independent transmit and receive phases."""
+    EDS = 0x0090801f
+
+    def receive_word(self, words):
+        # The transmitter inserts one pause for the 32 sync bits in
+        # every sixteen blocks. StartBlock and SyncHeader qualify beat 0.
+        if self.in_count == 64:
+            assert not self.flags & 0x8040
+            self.in_count = 0
+            return
+        first = self.in_count % 4 == 0
+        assert self.flags & 0x40 and bool(self.flags & 0x8000) == first and max(words) < 1 << 32
+        if first:
+            self.header = (self.flags >> 13) & 3
+            assert self.header in (1, 2)
+            if self.header == 1:
+                self.os_margin = self.out_margin.copy()
+        self.in_count += 1
+        if self.header == 2:
+            assert self.stream and not self.ended
+            self.last = None
+            self.accept_beat([decoder.word(value, receive=True)
+                              for decoder, value in zip(self.decoders, words)])
+            return
+        for block, value in zip(self.rx_blocks, words):
+            block.extend(value.to_bytes(4, "little"))
+        if self.in_count % 4 == 0:
+            self.receive_block(self.rx_blocks)
+            for block in self.rx_blocks:
+                block.clear()
+
+    def receive_block(self, blocks):
+        raw = blocks[0]
+        assert not self.stream or self.ended
+        if self.ended:
+            assert raw[0] in (0x00, 0x66, self.decoder.skp), raw.hex()
+        if self.speed == 5 and self.exits % 2:
+            assert raw == self.decoder.idle_exit, "Gen5 EIEOSQ interrupted"
+        if self.control_seen:
+            assert raw == self.decoder.sds_pattern, "Control SKP must immediately precede SDS"
+        if raw == self.decoder.idle_exit:
+            assert all(block == codec.exit() for codec, block in zip(self.decoders, blocks))
+            self.stream = self.ended = False
+            self.exits += 1
+            if not self.sds_seen and not self.expected_cfg[3]:
+                self.after_first = 0
+        elif raw == b"\x66"*16:
+            assert all(block == raw for block in blocks)
+            self.stream = self.ended = False
+            self.eios += 1
+        elif raw == self.decoder.sds_pattern:
+            assert not self.stream and (self.speed == 3 or self.control_seen)
+            self.control_seen = False
+            assert all(block == codec.sds() for codec, block in zip(self.decoders, blocks))
+            self.stream = self.sds_seen = True
+            self.sds_at = self.time
+        elif raw[0] == self.decoder.skp:
+            control = self.speed >= 4 and (bool(self.stream_skips % 2) if self.stream else raw[12] == 0x78)
+            for i, (codec, block) in enumerate(zip(self.decoders, blocks)):
+                assert block == codec.skip(control, self.os_margin[i]), (i, block.hex())
+            if self.stream:
+                if control:
+                    self.checked_margin = self.os_margin
+                self.stream_skips += 1
+            else:
+                self.control_seen = control
+            self.ended = False
+            self.note_skip()
+        else:
+            assert self.exits and raw[0] in (0x1e, 0x2d), raw.hex()
+            decoded = [codec.train(block, receive=True) for codec, block in zip(self.decoders, blocks)]
+            ts = decoded[0]
+            request = raw[0] == 0x1e and ts[6] & 3 == (3 if self.root else 2) and ts[6] & 0x80
+            assert ts[1] == self.number and ts[3] and ts[4] & 2
+            for lane, row in enumerate(decoded):
+                assert row[:3] == ts[:2]+bytes([lane]) and row[3:6] == ts[3:6], (lane, row.hex())
+                if self.reject and request and lane:
+                    # Only logical lane zero tries alternative presets.
+                    assert row[6] & 0xfb == 0xa0 | (ts[6] & 3), (lane, row.hex())
+                else:
+                    assert row[6] == ts[6]
+                if raw[0] == 0x2d:
+                    assert row[7:] == ts[7:]
+                    continue
+                assert row[10:] == bytes([self.TS1])*6
+                assert int.from_bytes(row[6:10], "little").bit_count() % 2 == 0
+                assert bool(row[7] & 0x40) == self.decoder.precode, row.hex()
+                fs, lf = self.profile(lane)
+                values = row[7] & 63, row[8], row[9] & 0x7f
+                if self.waking:
+                    assert row[6] & 3 == 0, "unexpected equalization during wake"
+                elif row[6] & 3 == 0 and not self.phase_count[1]:
+                    expected = 0x40 if self.initial > 10 else 0
+                    assert row[6] == self.initial << 3 and values == (0, fs, expected), (lane, row.hex(), fs)
+                    self.saw_initial = True
+                if row[6] & 3 == 1:
+                    assert row[6] == self.initial << 3 | 1 and values == (fs, lf, 0), (lane, row.hex(), fs, lf)
+            if raw[0] == 0x1e:
+                self.last_ts1 = decoded
+                ec = ts[6] & 3
+                self.phase_count[ec] += 1
+                preset = ts[6] >> 3 & 15
+                if self.reject and self.attempt_start is not None and (not request or preset != self.attempts[-1]):
+                    # The first TS1 of the next phase closes the final trial.
+                    assert self.time-self.attempt_start >= 1000 << (self.speed-3)
+                    self.attempt_start = None
+                if request:
+                    if not self.reject:
+                        assert preset == 4
+                    elif self.attempt_start is None:
+                        self.attempts.append(preset)
+                        self.attempt_start = self.time
+                    self.saw_request = True
+            else:
+                preset = 0xa0 | (self.pre_rx and self.goal == 5) if ts[4] & 0x80 else self.TS2
+                assert ts[6] == 0 and ts[7] == preset and ts[8:] == bytes([self.TS2])*8, ts.hex()
+                if self.sending_cfg and not self.best_ts2:
+                    self.ts_interval = 0
+            self.record(ts, b"".join(row[6:10] for row in decoded[1:]))
+            if self.reject and request and self.consecutive >= 2:
+                self.echo = preset
+            if raw[0] == 0x1e and ts[6] & 4 and self.consecutive >= 2:
+                self.ts_interval = 0
+
+    def transmit(self, payload, header, command=0):
+        if self.sent and self.sent % 64 == 0:
+            self.wire(1 << 161)
+        if self.sent % 4 == 0:
+            command |= header << 162
+        self.wire(command, payload)
+        self.sent += 1
+
+    def block(self, blocks):
+        assert self.sent % 4 == 0
+        for i in range(0, 16, 4):
+            self.transmit([int.from_bytes(data[i:i+4], "little") for data in blocks], 1)
+
+    def end_stream(self):
+        while self.sent % 4 != 3:
+            self.data_word(bytes(self.size))
+        self.data_word(bytes(self.size-4) + self.EDS.to_bytes(4, "little"))
+
+    def skip(self):
+        if self.speed < 3:
+            super().skip()
+        elif self.sent >= self.next_skip:
+            control = False
+            if self.tx_stream:
+                self.end_stream()
+                control = self.speed >= 4 and self.sent_skips % 2 == 1
+                self.sent_skips += 1
+            blocks = [codec.skip(control, value) for codec, value in zip(self.encoders, self.in_margin)]
+            if control and self.corrupt:
+                lane, pos, mask = self.corrupt
+                blocks[lane] = bytearray(blocks[lane])
+                blocks[lane][pos] ^= mask
+                self.corrupt = None
+            self.block(blocks)
+            self.next_skip += 372*4
+
+    def exit_sequence(self):
+        for _ in range(2 if self.speed == 5 else 1):
+            self.block([codec.exit() for codec in self.encoders])
+        self.ts_interval = 0
+
+    def ts(self, identifier, link, lane, change, ec=0, request=None):
+        if self.speed < 3:
+            super().ts(identifier, link, lane, change)
+            return
+        if self.ts_interval == 32:
+            self.exit_sequence()
+        self.skip()
+        rates = self.rates(identifier, change)
+        first = identifier == self.TS1
+        data = bytearray([0x1e if first else 0x2d, link, lane, 32, rates, 0] + [identifier]*10)
+        if first:
+            # Advertise full swing and P4. Ask the DUT to move its transmitter
+            # to P6 so that an unchanged P4 response will fail the check.
+            data[6] = ec | (0x20 if request is None else 0x84 | request << 3)
+            if change and not self.root:
+                data[6] |= 0x80
+            data[7:10] = bytes([40, 12, 0] if ec == 1 else [0, 40, 0])
+            if self.encoder.precode:
+                data[7] |= 0x40
+            data[9] |= (int.from_bytes(data[6:10], "little").bit_count() & 1) << 7
+        else:
+            data[6] = 0
+            if change:
+                data[7] = 0x80 | self.initial << 3 | (self.pre_tx and self.goal == 5)
+        self.ts_interval += 1
+        blocks = []
+        for lane, codec in enumerate(self.encoders):
+            data[2] = lane
+            row = data
+            if self.reject and first and not lane and request is None and ec != 1 and self.echo != 4:
+                # Keep P6 taps when rejecting P7, then echo P6 for the retry.
+                row = data.copy()
+                row[6] = data[6] & 0x87 | self.echo << 3
+                pre = 4 if self.echo == 5 else 5
+                row[7:10] = bytes([data[7] & 0x40 | pre, 40-pre, 0x40 if self.echo == 7 else 0])
+                row[9] |= (int.from_bytes(row[6:10], "little").bit_count() & 1) << 7
+            blocks.append(codec.train(row))
+        self.block(blocks)
+
+    def phase(self, sent, expected):
+        for _ in range(2048 if self.reject else 512):
+            if (self.last == (self.TS1, self.number, 0, 0) and self.identity[2] & 3 == expected
+                    and self.consecutive >= 2):
+                return
+            self.ts(self.TS1, self.number, 0, 0, ec=sent)
+        raise TimeoutError(f"Expected EC={expected}, received {self.phase_count}, last={self.identity.hex()}")
+
+    def profile(self, lane):
+        if not self.dynamic:
+            return 40, 12
+        pin = self.lanes-1-lane if self.reverse else lane
+        # The PHY model uses different full swing and low frequency
+        # limits per rate and physical pair, independent of logical ID.
+        return (((32, 10), (36, 12)), ((40, 12), (44, 14)),
+                ((48, 14), (52, 16)))[self.speed-3][pin % 2]
+
+    def request_preset(self, phase):
+        # Send a continuous request for at least one microsecond, including
+        # 500 ns of settling and the PIPE round trip before evaluating it.
+        for request in ((13, 6) if self.initial > 10 else (6,)):
+            for _ in range(64 << (self.speed-3)):
+                self.ts(self.TS1, self.number, 0, 0, ec=phase, request=request)
+            assert self.consecutive >= 2 and self.identity[2] & 3 == phase
+            for lane, ts in enumerate(self.last_ts1):
+                fs, _ = self.profile(lane)
+                pre = (fs+4)//8
+                assert ts[6] >> 3 & 15 == request
+                expected = (0, fs, 0x40) if request == 13 else (pre, fs-pre, 0)
+                assert (ts[7] & 63, ts[8], ts[9] & 0x7f) == expected, (lane, ts.hex())
+
+    def reset_blocks(self):
+        self.in_count = self.exits = 0
+        self.out_margin = [0x9c38]*self.lanes
+        self.in_margin = self.out_margin.copy()
+        self.corrupt = None
+        self.sds_seen = self.control_seen = self.saw_initial = False
+        self.stream_skips = self.sent_skips = 0
+        self.stream = self.tx_stream = self.ended = self.sending_cfg = self.saw_request = False
+        self.phase_count = [0]*4
+        self.next_skip = 372*4
+        if self.waking:
+            # Electrical Idle resets DC balance. Data parity survives L1
+            # through the Control SKP that precedes the new SDS.
+            for codec in self.encoders+self.decoders:
+                codec.balance = 0
+            if self.speed >= 4:
+                tx = sum(c.parity << i for i, c in enumerate(self.decoders))
+                rx = sum(c.parity << i for i, c in enumerate(self.encoders))
+                print(f"PIPE L1 parity by lane: DUT TX={tx:#x} RX={rx:#x}")
+        else:
+            self.attempts, self.echo, self.attempt_start = [], 4, None
+            self.encoders = [BlockCodec(self.speed, self.pre_rx, i) for i in range(self.lanes)]
+            self.decoders = [BlockCodec(self.speed, self.pre_tx, i) for i in range(self.lanes)]
+            self.encoder, self.decoder = self.encoders[0], self.decoders[0]
+        self.rx_blocks = [bytearray() for _ in self.decoders]
+
+    def status32(self):
+        phases = 3 if self.phase1_only else 15
+        return (phases | self.enhanced << 6 | self.pre_tx << 8 | self.pre_rx << 9 |
+                (self.enhanced == 2) << 10)
+
+    def idle_retry(self, lock, cfg):
+        # At Gen3 each Symbol time in the native 32-bit PHY is 1 ns.
+        # Do not send SDS until the DUT has timed out of Recovery.Idle.
+        eios, exits = self.eios, self.exits
+        self.idle_marks = []
+        for _ in range(126_000):
+            self.ts(*cfg)
+            assert self.flags & 0x10 and not self.intervals
+            if self.sds_seen and not self.stream:
+                break
+        else:
+            raise TimeoutError("no EIEOS after delayed SDS")
+        elapsed = self.time-self.sds_at
+        marks = self.idle_marks
+        self.idle_marks = None
+        # Observe complete blocks, allowing the last outbound TS2 to finish.
+        assert self.eios == eios and self.exits == exits+1, (eios, self.eios, exits, self.exits)
+        assert 1_999_936 <= elapsed <= 2_000_128, elapsed
+        assert 330 <= len(marks) <= 331, len(marks)
+        assert all(b-a in (6044, 6048) for a, b in zip(marks, marks[1:]))
+        self.sds_seen = self.sending_cfg = False
+        self.stream_skips = self.best_ts2 = 0
+        self.exit_sequence()
+        self.respond(lock, lock, 8)
+        self.exchange_ts2(cfg, 16)
+        print(f"PIPE Gen3 Idle retry: {elapsed} ns, {len(marks)} SKPs, EDS and EIEOS")
+
+    def high_speed(self, goal):
+        self.goal = goal
+        self.enter_speed()
+        assert not self.dllps
+        self.expected_cfg = cfg = self.TS2, self.number, 0, 0
+        self.best_ts2 = 0
+        self.exit_sequence()
+        if self.root:
+            self.phase(0, 1)
+            self.phase(1, 2)
+            self.request_preset(2)
+            self.phase(3, 0)
+        else:
+            self.phase(1, 1)
+            assert self.saw_initial
+            if not self.phase1_only:
+                self.phase(2, 3)
+                self.request_preset(3)
+        if self.phase1_only:
+            assert self.phase_count[1] and not any(self.phase_count[2:]) and not self.saw_request
+        else:
+            assert self.saw_request and all(self.phase_count[1:]), self.phase_count
+        if self.reject:
+            assert self.attempt_start is None, "unfinished trial"
+            assert self.attempts == [4, 5, 6, 7, 6] and self.echo == 6, self.attempts
+            print(f"PIPE Gen{goal} Lane 0 partner NACK P7, evaluation order {self.attempts}")
+        self.exit_sequence()
+        lock = self.TS1, self.number, 0, 0
+        previous = self.phase_count[0]
+        first_zero = None
+        for sent in range(32):
+            if first_zero is None and self.phase_count[0] > previous:
+                first_zero = sent
+            if (self.last == cfg or self.last == lock and self.identity[2] & 3 == 0) and self.consecutive >= 8:
+                break
+            self.ts(*lock)
+        else:
+            raise TimeoutError(f"no Gen{self.speed} lock: {self.counts}")
+        if not self.root:
+            # Count at the wire, including the receiver and transmitter
+            # pipelines. The LTSSM threshold itself is checked in tb_loopback.
+            required = 8 if self.phase1_only else 2
+            assert first_zero is not None and first_zero >= required
+            print(f"PIPE Gen{self.speed}: first EC=00 response after {first_zero} partner TS1s")
+        self.exchange_ts2(cfg, 16)
+        if self.test_idle_retry:
+            self.idle_retry(lock, cfg)
+        if self.idle_guard and self.speed == self.target:
+            # Data Blocks without SDS are outside the Data Stream.
+            for _ in range(8):
+                self.ts(*cfg)
+            assert self.sds_seen, "expected DUT Recovery.Idle"
+            for _ in range(16):
+                self.data_word(bytes(self.size))
+                assert not self.flags & (1 << 26), "L0 before SDS"
+            print(f"PIPE Gen{goal}: ignored four zero Data Blocks before SDS")
+        if self.speed >= 4:
+            self.block([codec.skip(control=True) for codec in self.encoders])
+        self.block([codec.sds() for codec in self.encoders])
+        self.tx_stream = True
+        for _ in range(16):
+            self.tick()
+        assert self.sds_seen and self.after_first >= 16 and self.flags & 0x10
+        if not self.root:
+            assert not self.dllps, "Upstream DLLP before first Downstream DLLP"
+        self.recovery = False
+        result = "Phase 1 only" if self.phase1_only else "EQ P6 accepted"
+        print(f"PIPE Gen{self.speed}: {result}, EC counts {self.phase_count}, "
+              f"{self.exits} EIEOS, SDS and data, DUT precoding "
+              f"TX={int(self.decoder.precode)} RX={int(self.encoder.precode)}")
+
+    def margining(self):
+        """Exercise both the configuration and Control SKP paths of §4.2.13."""
+        def reg(addr, value=None):
+            if not self.root:
+                return self.cfg(addr, value)
+            if value is None:
+                self.tick(command(0, addr))
+                return int(self.csr, 16)
+            self.tick(1 << 41 | command(0, addr, value))
+            if addr >= 0x1e8:
+                self.out_margin[(addr-0x1e8)//4] = value
+
+        def controls(incoming=False):
+            # For a write, wait until the command was captured at the
+            # start of a Control SKP and checked on every transmitted lane.
+            # For a fault, check the first response before a clean repeat.
+            self.checked_margin = None
+            previous = self.sent_skips//2
+            for _ in range(6200):
+                self.tick()
+                if (self.sent_skips//2 > previous if incoming else self.checked_margin == self.out_margin):
+                    for _ in range(4):
+                        self.tick()
+                    return
+            raise TimeoutError("missing Control SKP")
+
+        assert reg(0x1e0) == 0x10027 and reg(0x1e4) & 0x10000
+        speed = reg(0x90) & 0xffff
+        reg(0x90, speed | 32)
+        receiver = 1 if self.root else 6
+        idle = 0x9c38
+        addresses = [0x1e8+4*i for i in range(self.lanes)]
+        reports = (0x17, 32, 32, 20, 5, 0, 0, 0, self.lanes-1)
+
+        def issue(pairs):
+            for addr, (cmd, _) in zip(addresses, pairs, strict=True):
+                assert reg(addr) == idle*0x10001
+                reg(addr, cmd)
+            controls()
+            for addr, (cmd, status) in zip(addresses, pairs):
+                value = reg(addr)
+                assert value == status << 16 | cmd, (hex(addr), hex(cmd), hex(status), hex(value))
+                reg(addr, idle)
+            controls()
+
+        # Each command, including the intervening No Command, stays
+        # latched long enough to check an entire Control SKP on the wire.
+        def groups(choices):
+            n = len(choices)
+            for start in range(0, n, self.lanes):
+                yield [choices[(start+i) % n] for i in range(self.lanes)]
+
+        for group in groups(list(enumerate(reports))):
+            issue([((0x88+field) << 8 | 8 | receiver, value << 8 | 8 | receiver)
+                   for field, value in group])
+        issue([(0xc310 | receiver, 0xc310 | receiver)]*self.lanes)
+        for group in groups([(24, 6), (24, 70), (32, 9), (32, 137)]):
+            for delta in (0, 1):
+                issue([((offset+delta) << 8 | kind | receiver, 0x8000 | kind | receiver)
+                       for kind, offset in group])
+            for cmd in (0x0f10, 0x5510):
+                issue([(cmd, cmd | receiver)]*self.lanes)
+
+        pin = self.lanes-1
+        lane = 0 if self.reverse else pin
+        addr = addresses[pin]
+        # A retimer response for Receiver 2 is visible only through a
+        # validated Control SKP. An EP always uses local command registers.
+        assert reg(addr) == idle*0x10001 and reg(0x128) == 0
+        expected = 0x880a if self.root else idle
+        if self.root:
+            reg(addr, expected)
+        self.in_margin[lane] = 0x170a if self.root else 0x880e
+        for position, mask in ((13, 3), (14, 0x80)):
+            # Two flipped CRC bits preserve parity. The next fault
+            # changes just the parity bit, keeping the CRC correct.
+            self.corrupt = lane, position, mask
+            controls(incoming=True)
+            assert not self.corrupt and reg(0x128) == 1 << pin
+            assert reg(addr) == idle << 16 | expected
+            reg(0x128, 1 << pin)
+            assert reg(0x128) == 0
+        controls(incoming=True)
+        assert reg(addr) == (0x170a if self.root else idle) << 16 | expected
+        assert reg(0x128) == 0
+        reg(addr, idle)
+        self.in_margin[lane] = idle
+        reg(0x90, speed)
+        print(f"PIPE margin: {self.lanes} lanes, timing, voltage, control CRC/parity faults on pin {pin}")
+
+    def cross_skip(self):
+        count = 1 if self.speed == 3 else 2
+        for _ in range(count*1600):
+            if min(self.stream_skips, self.sent_skips) >= count:
+                return
+            self.tick()
+        raise TimeoutError("no bidirectional SKP inside Data Stream")
+
+
+def check_ur(c, read, target, offset, count):
+    assert c.fmt_type == T.CPL and c.status == CplStatus.UR
+    assert c.completer_id == target and c.requester_id == read.requester_id and c.tag == read.tag
+    # Check the original byte address, including the first enabled byte.
+    # The packed request's address field is already aligned to a DW.
+    assert (c.byte_count, c.lower_address) == (count, offset & 127), c
+
+
+def endpoint(link):
+    assert link.cfg(0, first=True) == 0x00051234
+    if isinstance(link, PipeLink) and (link.retimers or link.disable == "mixed"):
+        assert link.cfg(0x8c) >> 23 & 3 == 3
+        assert link.cfg(0x90) >> 22 & 3 == int(link.retimers)
+        print(f"PIPE Retimer: {int(link.retimers)} qualified in Link Status 2")
+    if isinstance(link, BlockLink):
+        completed = 3 if link.phase1_only else 15
+        lower = 0 if link.direct else completed
+        assert link.cfg(0x90) >> 17 & 15 == lower
+        assert link.cfg(0x70) >> 16 & 0x3ff == (link.lanes << 4) + link.speed
+        if link.speed >= 4:
+            assert link.cfg(0x16c) & 31 == lower
+            assert link.cfg(0x170) == 0
+        if link.speed == 5:
+            assert link.cfg(0x1ac) == link.status32()
+            assert link.cfg(0x1c0) & 255 == link.initial << 4
+        if link.initial > 10 and not link.direct:
+            assert link.cfg(0x12c) >> 8 & 15 == link.initial
+            if link.speed >= 4:
+                assert link.cfg(0x180) >> 4 & 15 == link.initial
+    # The first Type 0 write assigns the bus number. Subsequent writes
+    # can renumber the bus, including while the Link remains in L0.
+    temporary = PcieId(7, 0, 0)
+    link.cfg(0x10, 0xffffffff, target=temporary)
+    assert link.cfg(0x10, target=temporary) == 0xfffff00c
+    link.cfg(0x10, BASE & 0xffffffff)
+    link.cfg(0x14, BASE >> 32)
+    link.cfg(4, 6)
+    link.cfg(0x68, 0x5850)
+    assert link.cfg(0x68) == 0x5850
+    image = bytearray(1024)
+    for addr, data in ((0, bytes(range(256))*2), (512, bytes(reversed(range(256)))*2),
+                       (640, bytes(range(32, 160))), (256, bytes(range(256))),
+                       (125, b"partial-byte-enables")):
+        wr = Tlp()
+        wr.fmt_type, wr.requester_id = T.MEM_WRITE_64, ROOT
+        wr.set_addr_be_data(BASE+addr, data)
+        link.request(wr, inject=addr == 0)
+        image[addr:addr+len(data)] = data
+    rd = Tlp()
+    rd.fmt_type, rd.requester_id, rd.tag = T.MEM_READ_64, ROOT, 0x1ab
+    rd.set_addr_be(BASE+3, 1021)
+    link.request(rd)
+    for i in range(2):
+        c = link.receive()
+        assert c.fmt_type == T.CPL_DATA and c.status == CplStatus.SC
+        assert (c.requester_id, c.completer_id, c.tag) == (ROOT, EP, rd.tag)
+        assert (c.lower_address, c.byte_count) == ((3, 1021), (0, 512))[i]
+        assert c.data == image[512*i:512*(i+1)]
+    assert link.bad == 1 and link.writes == 5
+    for offset, size in ((640, 128), (256, 256)):
+        rd.set_addr_be(BASE+offset, size)
+        link.request(rd)
+        c = link.receive()
+        assert c.byte_count == size and c.data == image[offset:offset+size]
+    rd.set_addr_be(BASE+4096+17, 3)
+    link.request(rd)
+    check_ur(link.receive(), rd, EP, 17, 3)
+    link.cfg(0x54, 0xfee01000)
+    link.cfg(0x58, 1)
+    link.cfg(0x5c, 0xa55a)
+    link.cfg(0x50, 0x10000)
+    msi = link.trigger(1)
+    assert msi.fmt_type == T.MEM_WRITE_64 and msi.requester_id == EP
+    assert msi.address == 0x1_fee01000 and msi.data == b"\x5a\xa5\x00\x00"
+    # An ACK releases the retry slot, not the sole advertised Posted header.
+    for _ in range(16):
+        link.tick(1 << 32)
+        assert not (link.flags & 2) and not link.tlps
+    link.release(msi, 1 << 32)
+    assert link.trigger(1).pack() == msi.pack()
+    dma = link.trigger(2, command(0, 0x80001040, words=4))
+    assert dma.fmt_type == T.MEM_READ and dma.requester_id == EP
+    assert dma.address == 0x80001040 and dma.get_be_byte_count() == 16
+    cpl = Tlp.create_completion_data_for_tlp(dma, ROOT)
+    cpl.set_data(bytes(range(16)))
+    cpl.lower_address, cpl.byte_count = 0x40, 16
+    link.request(cpl)
+    link.result(dma.address, int.from_bytes(bytes(range(16)), "little"), 4, 16, 0x40)
+
+
+def root_port(link):
+    if isinstance(link, BlockLink) and link.speed == 5:
+        link.tick(command(0, 0x1ac))
+        assert int(link.csr, 16) == link.status32(), link.csr
+    for offset, value in ((0x18, 0x30200), (0x1c, 0x1010), (0x20, 0x80008000),
+                          (0x24, 0x90019001), (0x28, 1), (0x2c, 1), (4, 7), (0x68, 0x5850)):
+        link.tick(1 << 41 | command(0, offset, value))
+
+    def issue(op, kind, address, data=0, target=EP, release=True):
+        req = link.trigger(2, command(op, address, data, target))
+        assert req.requester_id == ROOT and req.fmt_type == kind and req.address == address, req
+        assert req.length == 1 and req.first_be == 15 and req.last_be == 0
+        if op in (2, 3):
+            assert req.completer_id == target
+        if op & 1:
+            assert req.data == data.to_bytes(4, "little")
+        if release:
+            link.release(req)
+        return req
+
+    def complete(req, value=None, status=CplStatus.SC):
+        target = req.completer_id if req.fmt_type in (T.CFG_READ_0, T.CFG_WRITE_1) else EP
+        c = Tlp.create_completion_for_tlp(req, target, value is not None, status)
+        c.byte_count = 4
+        if req.fmt_type in (T.MEM_READ, T.MEM_READ_64):
+            c.lower_address = (req.address & 0x7c) + req.get_first_be_offset()
+        if value is not None:
+            c.set_data(value.to_bytes(4, "little"))
+        link.request(c)
+        if status != CplStatus.CRS:
+            expected = 0xffffffff if status == CplStatus.UR else value or 0
+            link.result(req.address, expected, int(value is not None), 4, c.lower_address, status)
+
+    cfg = issue(2, T.CFG_READ_0, 0)
+    complete(cfg, status=CplStatus.CRS)
+    retry = link.receive()
+    assert retry.pack() == cfg.pack() and not link.results
+    link.release(retry)
+    complete(retry, 0x00051234)
+    complete(issue(3, T.CFG_WRITE_1, 0x10, 0x82000000, PcieId(3, 4, 0)))
+    complete(issue(2, T.CFG_READ_0, 0, target=PcieId(2, 0, 1)), status=CplStatus.UR)
+    complete(issue(5, T.IO_WRITE, 0x1040, 0x80010002))
+    complete(issue(4, T.IO_READ, 0x1040), 0x76219801)
+    issue(1, T.MEM_WRITE_64, BASE, 0x87654321)
+
+    # Hold a second MRd until the peer returns its only NP header credit.
+    a = issue(0, T.MEM_READ, 0x80001040, release=False)
+    held = 1 << 33 | command(0, BASE+0x234)
+    for _ in range(12):
+        link.tick(held)
+        assert not (link.flags & 4) and not link.tlps
+    link.release(a, held)
+    b = issue(0, T.MEM_READ_64, BASE+0x234)
+    assert a.tag != b.tag
+    complete(b, 0x44332211)
+    complete(a, 0xdeadbeef)
+
+    # Now act as a bus-mastering Endpoint on the incoming link.
+    write = Tlp()
+    write.fmt_type, write.requester_id = T.MEM_WRITE, EP
+    write.set_addr_be_data(0x41000000, bytes(range(256)))
+    link.request(write, inject=True)
+    read = Tlp()
+    read.fmt_type, read.requester_id, read.tag = T.MEM_READ, EP, 0x38c
+    read.set_addr_be(0x41000000, 256)
+    link.request(read)
+    c = link.receive(retry=True)
+    assert c.completer_id == ROOT and c.requester_id == EP and c.tag == read.tag
+    assert c.fmt_type == T.CPL_DATA and c.lower_address == 0
+    assert c.status == CplStatus.SC and c.byte_count == 256 and c.data == write.data
+    assert link.writes == 1 and link.bad == 1
+    read.fmt_type = T.MEM_READ_64
+    read.set_addr_be(BASE+41, 11)
+    link.request(read)
+    check_ur(link.receive(), read, ROOT, 41, 11)
+
+    if isinstance(link, PipeLink):
+        # Hold application responses off. The non-prefetchable I/O
+        # target must not see any cycle when all bytes are disabled.
+        link.stall = 1 << (167+36*link.lanes)
+        for kind in (T.IO_READ, T.IO_WRITE, T.MEM_READ):
+            req = Tlp()
+            req.fmt_type, req.requester_id, req.tag = kind, EP, 0x327
+            req.set_addr_be(0x41000040 if kind == T.MEM_READ else 0x2040, 4)
+            req.first_be = 0
+            if kind == T.IO_WRITE:
+                req.set_data(b"\xff"*4)
+            link.request(req)
+            c = link.receive()
+            assert not link.flags & (1 << 23) and c.status == CplStatus.SC
+            assert (c.completer_id, c.requester_id, c.tag) == (ROOT, EP, req.tag)
+            assert (c.byte_count, c.lower_address) == ((1, 64) if kind == T.MEM_READ else (4, 0))
+            assert c.fmt_type == (T.CPL if kind == T.IO_WRITE else T.CPL_DATA)
+            assert c.data == (b"" if kind == T.IO_WRITE else bytes(4))
+        link.stall = 0
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("The protocol checks require Python assertions")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--gen", type=int, choices=range(1, 6))
+    parser.add_argument("--root-port", action="store_true")
+    parser.add_argument("--pipe", action="store_true", help="Connect a PIPE peer to the full RTL")
+    parser.add_argument("--lanes", type=int, default=1, choices=(1, 2, 4, 8, 16))
+    parser.add_argument("--reverse", action="store_true", help="Reverse the incoming lane order at the DUT Endpoint")
+    parser.add_argument("--idle-guard", action="store_true", help="Offer disjoint Gen1/2 Idle or zero Data Blocks before SDS")
+    parser.add_argument("--idle-timeout", action="store_true", help="Wait 2 ms for Gen3 Recovery.Idle retry")
+    parser.add_argument("--delay-idle", action="store_true", help="Keep sending TS2 during DUT Idle")
+    parser.add_argument("--poll-variation", action="store_true",
+                        help="Vary Loopback and Compliance Receive during Gen1 Polling")
+    parser.add_argument("--invert", action="store_true", help="Swap the incoming pair during PIPE training")
+    parser.add_argument("--direct", nargs="?", const="full", choices=("full", "no-eq", "short", "edge"),
+                        help="Offer Gen5 bypass, No Equalization Needed, or seven/eight bypass TS2s")
+    parser.add_argument("--vary-precode", action="store_true", help="Change Gen5 EQ TS2 precode requests")
+    parser.add_argument("--precode", choices=("off", "tx", "rx", "both"),
+                        help="Gen5 precoding, specified from the DUT's viewpoint (default both)")
+    parser.add_argument("--dlf", choices=("scaled", "plain", "skip"), default="scaled",
+                        help="Advertise Scaled FC, exchange no features, or start directly with InitFC1")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--retimers", action="store_true", help="Qualify Retimer presence at the Endpoint")
+    modes.add_argument("--reads", action="store_true", help="32 outstanding reads with stalled response delivery")
+    modes.add_argument("--page", action="store_true", help="Full-page read, in-flight NAK and masked write")
+    modes.add_argument("--timing", choices=("normal", "extended", "overlap"),
+                        help="Measure replay at PIPE, optionally acknowledging an older TLP during a 4 KiB Completion")
+    modes.add_argument("--wrap", action="store_true", help="Wrap both sequence and flow-credit spaces on PIPE")
+    modes.add_argument("--traffic", action="store_true", help="Concurrent writes and cumulative ACK deadlines")
+    modes.add_argument("--margin", action="store_true", help="Lane margining commands, status and Control SKP")
+    modes.add_argument("--power", action="store_true", help="PCI-PM D3hot, L1 wake and L2/L3 Ready")
+    parser.add_argument("--rcb-128", action="store_true",
+                        help="Set the Endpoint's Link Control RCB to 128 bytes for --reads")
+    parser.add_argument("--dynamic", action="store_true", help="Exercise per-lane PHY preset discovery")
+    parser.add_argument("--disable-scramble", dest="disable",
+                        choices=("single", "pair", "held", "partial", "foreign", "mixed", "alternate"),
+                        help="Vary the Disable Scrambling bit during Configuration.Complete")
+    parser.add_argument("--phase1-only", action="store_true",
+                        help="End Endpoint equalization after Phase 1 using EC=00")
+    parser.add_argument("--reject", action="store_true", help="Reject the P7 request on logical lane zero")
+    parser.add_argument("--reserved", action="store_true",
+                        help="Send a reserved initial preset and a rejected adjustment to the Endpoint")
+    args = parser.parse_args()
+    if (args.traffic or args.wrap or args.page or args.timing or args.power or args.reads) and not args.pipe:
+        parser.error("--traffic, --wrap, --page, --timing, --power and --reads require --pipe")
+    if args.rcb_128 and (not args.reads or args.root_port):
+        parser.error("--rcb-128 requires --reads on an Endpoint")
+    tags = 32 if args.reads else 8
+    payload = 4096 if args.timing == "overlap" else 128 if args.wrap else 512
+    if (args.invert or args.poll_variation or args.delay_idle or args.lanes > 1) and not args.pipe:
+        parser.error("--invert, --poll-variation, --delay-idle and multiple lanes require --pipe")
+    if args.reverse and (args.root_port or not args.pipe or args.lanes == 1):
+        parser.error("--reverse requires a multi-lane PIPE Endpoint")
+    lanes, reverse = args.lanes, int(args.reverse)
+    gen, root, pipe = args.gen or (1 if args.pipe else 5), int(args.root_port), int(args.pipe)
+    if args.idle_guard and (not pipe or (gen < 3 and lanes == 1)):
+        parser.error("--idle-guard needs a multi-lane Gen1/2 link or Gen3+ with --pipe")
+    if args.idle_timeout and (not pipe or gen != 3 or args.delay_idle):
+        parser.error("--idle-timeout requires --pipe --gen 3 and replaces --delay-idle")
+    if args.margin and not (pipe and gen >= 4):
+        parser.error("--margin requires --pipe and Gen4 or Gen5")
+    if args.disable and (not pipe or args.retimers):
+        parser.error("--disable-scramble needs a PIPE peer without --retimers")
+    if args.disable == "partial" and lanes == 1:
+        parser.error("Partial Disable Scrambling requires multiple lanes")
+    if args.retimers and (root or not pipe):
+        parser.error("--retimers requires a PIPE Endpoint")
+    if args.phase1_only and (root or not pipe or gen < 3 or args.reject or args.reserved):
+        parser.error("--phase1-only needs a Gen3+ PIPE Endpoint without preset adjustment requests")
+    if args.reserved and not (pipe and gen >= 3 and not root):
+        parser.error("--reserved requires a Gen3+ PIPE Endpoint")
+    if (args.dynamic or args.reject) and not (pipe and gen >= 3):
+        parser.error("--dynamic and --reject require --pipe at Gen3 or higher")
+    if args.direct in ("short", "edge") and args.retimers:
+        parser.error("Late bypass and Retimer detection use different TS2 sequences")
+    if (args.direct or args.precode or args.vary_precode) and not (pipe and gen == 5):
+        parser.error("--direct, --precode and --vary-precode require --pipe --gen 5")
+    mode = args.precode or ("both" if pipe and gen == 5 else "off")
+    pre_tx, pre_rx = int(mode in ("tx", "both")), int(mode in ("rx", "both"))
+    os.chdir(Path(__file__).resolve().parents[1])
+    if os.name == "nt":
+        subprocess.run(["pwsh", "-NoProfile", "-Command",
+                        f"./sim/run.ps1 peer -CompileOnly -Parameters @{{ROOT_PORT={root}; PIPE={pipe}; "
+                        f"PRECODE={pre_rx}; LANES={lanes}; TAGS={tags}; REVERSE={reverse}; PAYLOAD={payload}; "
+                        f"DYNAMIC={int(args.dynamic)}; REJECT={int(args.reject)}; "
+                        f"PHASE1_ONLY={int(args.phase1_only)}}}"], check=True)
+    else:
+        Path("build").mkdir(exist_ok=True)
+        subprocess.run(["iverilog", "-g2012", "-s", "tb_peer", f"-Ptb_peer.ROOT_PORT={root}",
+                        f"-Ptb_peer.PIPE={pipe}", f"-Ptb_peer.PRECODE={pre_rx}",
+                        f"-Ptb_peer.DYNAMIC={int(args.dynamic)}", f"-Ptb_peer.TAGS={tags}", f"-Ptb_peer.PAYLOAD={payload}",
+                        f"-Ptb_peer.REJECT={int(args.reject)}", f"-Ptb_peer.PHASE1_ONLY={int(args.phase1_only)}",
+                        f"-Ptb_peer.LANES={lanes}", f"-Ptb_peer.REVERSE={reverse}", "-o", "build/tb_peer.vvp",
+                        "-f", "rtl/files.f", "sim/pipe_sideband.sv", "sim/tb_peer.sv"], check=True)
+    with subprocess.Popen(["vvp", "-i", "build/tb_peer.vvp", f"+gen={gen}"], text=True,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+        timeout = 2700 if args.idle_timeout or args.wrap else 240 if args.margin or args.delay_idle or payload == 4096 else 60
+        watchdog = Timer(timeout*lanes, proc.kill)
+        watchdog.start()
+        try:
+            partner = Link if not pipe else PipeLink if gen < 3 else BlockLink
+            link = partner(proc, gen, payload, args.dlf)
+            if pipe:
+                link.dynamic, link.reverse, link.retimers = args.dynamic, args.reverse, args.retimers
+                link.vary_precode, link.reject = args.vary_precode, args.reject
+                link.phase1_only, link.disable = args.phase1_only, args.disable
+                link.wait_idle, link.test_idle_retry = args.delay_idle, args.idle_timeout
+                link.idle_guard = args.idle_guard
+                link.poll_variation = args.poll_variation
+                link.initial = 15 if args.reserved else 4
+                link.train(root, args.invert, args.direct, pre_tx, pre_rx, lanes)
+                for goal in range(5 if link.direct else 3, gen+1):
+                    link.high_speed(goal)
+            if args.traffic:
+                link.grant[D.UPDATE_FC_P] = (link.BURST, link.BURST)
+            elif args.wrap:
+                link.grant[D.UPDATE_FC_P] = (8, 8)
+            link.initialize(initiate=pipe and gen >= 3 and not root)
+            if pipe and gen >= 3:
+                link.cross_skip()
+            if pipe and gen == 2:
+                link.speed_change()
+            if args.dlf != "scaled":
+                if root:
+                    link.tick(command(0, 0x108))
+                    status = int(link.csr, 16)
+                else:
+                    status = link.cfg(0x108)
+                assert status == (0 if args.dlf == "skip" else 1 << 31), hex(status)
+                print(f"DLF {args.dlf}: remote status {status:08x}, unscaled P/NP {list(link.limits.values())}")
+            if args.timing == "overlap":
+                link.overlap()
+            elif args.margin:
+                link.margining()
+            elif args.reads:
+                link.reads(args.rcb_128)
+            elif args.page:
+                link.page()
+            elif args.wrap:
+                link.wrap()
+            elif args.traffic:
+                link.traffic()
+            elif args.power:
+                link.power_exchange()
+            else:
+                (root_port if root else endpoint)(link)
+                if pipe and lanes >= 8:
+                    link.burst()
+                if args.timing:
+                    link.measure(args.timing == "extended")
+                link.until(lambda: link.limits == link.expected)
+            assert not link.tlps and not link.results
+            proc.stdin.close()
+            if proc.wait(timeout=5):
+                raise SystemExit("Icarus failed")
+        finally:
+            watchdog.cancel()
+            if proc.poll() is None:
+                proc.kill()
+    summary = ("4 KiB Completion overlap and replay" if args.timing == "overlap" else
+               "configuration and per-lane margining" if args.margin else
+               "32 Tags, response backpressure, split Completions and Tag reuse" if args.reads else
+               "page read replay, byte enables and split Completions" if args.page else
+               "bidirectional sequence and FC counter wrap" if args.wrap else
+               "continuous writes, readback and ACK latency" if args.traffic else
+               "D3hot, L1, D0, PME_Turn_Off/Ack, L2/L3 Ready and Beacon" if args.power else
+               "both replay directions, configuration, DMA")
+    print(f"PASS Gen{gen} x{lanes} {'RP' if root else 'EP'}: next sequence peer/DUT {link.seq}/{link.dut_seq}, "
+          f"{summary}, "
+          f"P/NP header and data limits {list(link.limits.values())}")

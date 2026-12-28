@@ -1,0 +1,157 @@
+module pcie_phy_rx #(
+    parameter int LANES=4, PIPE_WIDTH=32,
+    parameter bit DETECT_RETIMERS=1
+) (
+    input  logic clk, rst_n,
+    input  logic [5:0] state,
+    input  logic [2:0] gen,
+    input  logic disable_scramble, precode,
+    input  logic check_pattern,
+    output logic [LANES*8-1:0] pattern_status,
+    input  logic [LANES*3-1:0] seed_index,
+    input  logic [LANES-1:0] rx_valid, rx_data_valid, rx_start_block, rx_elec_idle,
+    input  logic [LANES*2-1:0] rx_header,
+    input  logic [LANES*3-1:0] rx_status,
+    input  logic [LANES*PIPE_WIDTH-1:0] rx_data,
+    input  logic [LANES*PIPE_WIDTH/8-1:0] rx_k,
+    input  logic [LANES-1:0] active,
+    input  logic [4:0] link_width,
+    input  logic [3:0] lane_base,
+    input  logic reversed, clear_runs, capture_data, framing_error,
+    output logic [LANES-1:0] os_valid, inverted, ts2, link_pad, lane_pad, parity_error, disable_pair,
+    output logic [LANES*4-1:0] os_kind, os_tail, run,
+    output logic [3:0] idles,
+    output logic [LANES*80-1:0] last_ts,
+    output logic [LANES*15-1:0] margin,
+    output logic [LANES-1:0] margin_valid,
+    output logic [LANES-1:0] lane_error, block_align_control,
+    output logic [LANES-1:0] first_parity_error, second_parity_error,
+    output logic [LANES-1:0] loop_end,
+    output logic stream_valid, block_start, os_boundary, rx_error,
+    output logic [LANES*PIPE_WIDTH-1:0] stream_data,
+    output logic [LANES*PIPE_WIDTH/8-1:0] stream_k
+);
+    import pcie_pkg::*;
+    localparam int B=PIPE_WIDTH/8;
+    wire [LANES*PIPE_WIDTH-1:0] data;
+    wire [LANES*B-1:0] keep, aligned;
+    wire [LANES-1:0] bad, ordered, data_stream;
+    wire deskew_error;
+    wire legacy=gen<3;
+    wire recovery=state==RC_EXIT || (state>=RC_LOCK && state<=EQ3);
+    wire lane_fault=|(bad & active);
+    wire discard=!legacy && (lane_fault || framing_error);
+    for (genvar i=0;i<LANES;i++) begin : lane
+        wire idle=(gen==1 && rx_elec_idle[i]) || !rx_valid[i];
+        wire step=rx_data_valid[i] && !idle;
+        wire [B-1:0] keys=legacy ? rx_k[B*i+:B] : '0;
+        wire [79:0] ts;
+        wire parity_fault;
+        wire [1:0] retimer_error;
+        wire normal=active[i] && state!=POLL_COMPLIANCE && state!=LB_ACTIVE;
+        assign parity_error[i]=parity_fault && normal;
+        assign first_parity_error[i]=retimer_error[0] && normal;
+        assign second_parity_error[i]=retimer_error[1] && normal;
+        wire pl,pn;
+        pcie_lane_codec #(.PIPE_WIDTH(PIPE_WIDTH),.RX(1)) codec(
+            .clear_parity(state==RC_SPEED || state==DET_QUIET),
+            .clk, .rst_n, .idle, .step, .gen, .seed_index(seed_index[3*i+:3]),
+            .disable_scramble, .precode, .start_block(rx_start_block[i]),
+            .header(rx_header[2*i+:2]), .data_k(keys),
+            .controls({keys,rx_data[i*PIPE_WIDTH+:PIPE_WIDTH]}),
+            .data_in(rx_data[i*PIPE_WIDTH+:PIPE_WIDTH]), .data_out(data[i*PIPE_WIDTH+:PIPE_WIDTH]),
+            .lfsr(), .parity(), .parity_error(parity_fault),.retimer_error);
+        wire raw_valid;
+        wire [3:0] kind=os_kind[4*i+:4], tail=os_tail[4*i+:4];
+        logic aligned_ts;
+        // Base 5.0 4.2.2.2.1. Each receiver has to see a valid EIEOS
+        // before TS traffic can qualify in Recovery. An EIEOS that
+        // brought the port out of L0 also establishes this alignment.
+        wire [1:0] sync=rx_header[2*i+:2];
+        wire undefined_header=step && rx_start_block[i] && sync!=HDR_DATA && sync!=HDR_OS;
+        always_ff @(posedge clk) begin
+            if (!rst_n || idle || legacy || undefined_header || state==RC_WAIT ||
+                (!recovery && state!=L0)) aligned_ts<=0;
+            else if (raw_valid && kind==OS_EIEOS) aligned_ts<=1;
+            else if (state==L0 || (raw_valid && kind==OS_SDS)) aligned_ts<=0;
+        end
+        assign os_valid[i]=raw_valid && (legacy || !recovery || aligned_ts ||
+                           (kind!=OS_TS1 && kind!=OS_TS2));
+        pcie_os_rx #(.PIPE_WIDTH(PIPE_WIDTH)) parser(
+            .clk,.rst_n,.idle,.step,.gen,.start_block(rx_start_block[i]),
+            .header(rx_header[2*i+:2]), .data_in(data[i*PIPE_WIDTH+:PIPE_WIDTH]),
+            .raw(rx_data[i*PIPE_WIDTH+:PIPE_WIDTH]),.data_k(keys),.keep(keep[B*i+:B]),.os_valid(raw_valid),
+            .os_kind(os_kind[4*i+:4]), .os_tail(os_tail[4*i+:4]),
+            .ts, .pad_link(pl), .pad_lane(pn), .inverted(inverted[i]),
+            .margin(margin[15*i+:15]), .margin_valid(margin_valid[i]));
+        wire decode_error=step && rx_status[3*i+2];
+        pcie_loop_exit #(.PIPE_WIDTH(PIPE_WIDTH)) loop_monitor(
+            .clk,.rst_n,.enable(state==LB_ACTIVE && active[i]),.step,.gen,
+            .start_block(rx_start_block[i]),.header(rx_header[2*i+:2]),
+            .data(rx_data[i*PIPE_WIDTH+:PIPE_WIDTH]),.data_k(keys),.done(loop_end[i]));
+        pcie_pattern_check #(.PIPE_WIDTH(PIPE_WIDTH)) monitor(
+            .clk,.rst_n,.enable(check_pattern),.legacy,.step,.aligned(rx_valid[i]),
+            .receive_error(decode_error),.raw(rx_data[i*PIPE_WIDTH+:PIPE_WIDTH]),
+            .decoded(data[i*PIPE_WIDTH+:PIPE_WIDTH]),.data_k(keys),.keep(keep[B*i+:B]),
+            .status(pattern_status[8*i+:8]));
+        wire [7:0] id=rx_data[i*PIPE_WIDTH+:8];
+        wire invalid_order=ordered[i] && id!=skp_id(gen) && id!=EIEOS && id!=EIOS;
+        wire config_decode=legacy && state>=CFG_WIDTH_START && state<=CFG_IDLE && decode_error;
+        // Initial lock may expose an incomplete training set. Check
+        // framing while processing a stream or after arrival in L0.
+        wire checking=capture_data && (data_stream[i] || state==L0);
+        assign bad[i]=config_decode || (checking && (decode_error || invalid_order ||
+                       (os_valid[i] && (kind==OS_BAD || tail==OS_BAD))));
+        assign lane_error[i]=active[i] && (bad[i] ||
+            (os_valid[i] && os_kind[4*i+:4]==OS_CTL && !margin_valid[i]));
+        // A trailing EIOS breaks a TS run after the leading TS has
+        // been visible to training for one clock.
+        logic break_run;
+        always_ff @(posedge clk) break_run<=rst_n && os_valid[i] && (tail==OS_EIOS || tail==OS_BAD);
+        pcie_ts_watch #(.PIPE_WIDTH(PIPE_WIDTH)) watch(
+            .clk,.rst_n,.clear(clear_runs || idle || decode_error || break_run),.legacy,.state,
+            .os_valid(os_valid[i]), .inverted(inverted[i]), .pad_link(pl), .pad_lane(pn),
+            .os_kind(os_kind[4*i+:4]), .ts, .keep(keep[B*i+:B]), .run(run[4*i+:4]),
+            .check_retimers(DETECT_RETIMERS && gen==1), .disable_pair(disable_pair[i]),
+            .ts2(ts2[i]), .link_pad(link_pad[i]), .lane_pad(lane_pad[i]), .last(last_ts[80*i+:80]));
+        // The first data following TS2 or SDS defines symbol time zero
+        // independently on each physical lane, before removing lane skew.
+        logic started;
+        wire start=os_valid[i] && (legacy ? kind==OS_TS2 :
+                   kind==OS_SDS && (!recovery || aligned_ts));
+        wire closing=os_valid[i] && (kind==OS_TS1 || kind==OS_EIEOS ||
+                     kind==OS_EIOS || tail==OS_EIOS);
+        always_ff @(posedge clk or negedge rst_n)
+            if (!rst_n) started<=0;
+            else if (!capture_data || idle || deskew_error || closing || discard) started<=0;
+            else if (start) started<=1;
+        // Queue one marker at the first beat of an ordered set. It
+        // reaches the framer after every preceding data beat on every lane.
+        assign data_stream[i]=(started || start) && !closing;
+        assign ordered[i]=!legacy && step && rx_start_block[i] && data_stream[i] &&
+                          rx_header[2*i+:2]==HDR_OS;
+        assign aligned[B*i+:B]=ordered[i] ? '1 : data_stream[i] ? keep[B*i+:B] : 0;
+    end
+    // Base 5.0 4.2.6.3.6 and 4.2.6.4.5. Qualify eight common Idle
+    // Symbol Times. Only deskewed Data Stream symbols can contribute.
+    wire [B-1:0] idle_symbols;
+    logic [3:0] idle_next;
+    always @* begin
+        idle_next=idles;
+        for (int j=0;j<B;j++)
+            if (!idle_next[3]) idle_next=idle_symbols[j] ? idle_next+1'b1 : 0;
+    end
+    always_ff @(posedge clk)
+        if (!rst_n || !capture_data || clear_runs || rx_error || framing_error ||
+            |(active & ~data_stream)) idles<=0;
+        else if (stream_valid) idles<=idle_next;
+
+    pcie_deskew #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH)) deskew(
+        .clk,.rst_n,.clear(!capture_data || discard),.active, .start_block(rx_start_block & {LANES{!legacy}}),
+        .link_width,.lane_base,.reversed,.data_in(data),.data_k(legacy ? rx_k : {LANES*B{1'b0}}),
+        .keep(aligned),.ordered,.os_boundary,.idle_symbols,
+        .valid(stream_valid),.block_start,.error(deskew_error),
+        .data_out(stream_data),.k_out(stream_k));
+    assign block_align_control={LANES{!legacy && state!=LB_ACTIVE && !(|(data_stream & active))}};
+    assign rx_error=deskew_error || lane_fault;
+endmodule

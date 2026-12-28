@@ -1,0 +1,7 @@
+read_slang --top proof_balance rtl/pcie_pkg.sv rtl/phy/pcie_lane_codec.sv formal/balance.sv
+prep -top proof_balance -flatten
+chformal -lower
+async2sync
+opt_clean
+dffunmap
+write_smt2 build/balance.smt2

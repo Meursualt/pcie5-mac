@@ -1,0 +1,407 @@
+# 控制器接入
+
+以 [pcie_controller](../rtl/pcie_controller.sv) 为顶层，按 [rtl/files.f](../rtl/files.f) 的顺序读入源文件。每个实例实现一个端口、一个功能及 VC0。本地请求使用 TC0，完成包沿用收到的请求类别。构建时选择 `ROOT_PORT=1` 作为主机端，选 0 作为设备端。
+
+| 参数 | 默认值 | 用途 |
+| --- | --- | --- |
+| LANES / MAX_GEN | 4 / 5 | 可实现的通道数和最高代际。用 Link Control 2 选择目标速率 |
+| PIPE_WIDTH / PCLK_MIN_KHZ | 32 / 62500 | 每条通道的并行宽度与 PCLK 下限，合法组合见首页 |
+| PCLK_GEN1_KHZ 至 PCLK_GEN4_KHZ | 0 | 对特定代际指定频率。0 表示从支持的频率中选择满足下限的最低值 |
+| HANDSHAKE_ALL_RATES | 0 | PHY 要求在 PCLK 频率相同的速率切换时握手则置 1。此时外部时钟电路仍需响应 clock_request |
+| MAX_PAYLOAD | 128 | 支持的最大有效载荷，按 2 的幂配置为 128 到 4096 字节 |
+| BAR0_BYTES | 4096 | EP 的 64 位预取窗口，取至少 128 的 2 次幂 |
+| TAGS / CPL_DEPTH | 8 / 64 | 在途请求数与读返回缓冲容量，见[事务接口](transaction.md) |
+| RETRY_DEPTH / RX_DEPTH | 16 / 8 | 重传包与接收队列深度，取 2 次幂。见[流控限制](data-link.md) |
+| REQUEST_PRECODE | 0 | 置 1 时请求对端在 Gen5 使用预编码 |
+| GEN3_RX_HINTS | 全 0 | RP 对每条物理通道发送的 Gen3 接收预设提示，通道 0 占最低 3 位。值 0~6 依次表示 −6 至 −12 dB |
+| ROOT_ID | 0 | RP 的请求者总线、设备与功能号 |
+| VENDOR_ID / DEVICE_ID / CLASS_CODE | 1234h / 0005h / FF0000h | 示例标识及 EP 类代码。RP 的类代码固定为 060400h |
+
+## 连接顺序
+
+1. 为控制器和 PHY 提供同一 PCLK。上电时保持 `rst_n` 为 0，外部复位控制保证解除与时钟同步。PHY 通过每通道的 `phy_status` 指示初始化及命令完成。使能 `enable` 后，从 Detect 开始训练。
+2. 按物理通道编号连接 `tx_*`、`rx_*`、`m2p`、`p2m`。低位切片属于通道 0。较低字节在链路上先发送。每条消息总线宽 8 位。切频由外部时钟电路配合 `clock_request` 与 `clock_switched` 完成，详情见[物理层](phy.md)。
+3. 等待 `dl_active`、`in_l0` 和实际协商的 `gen`、`link_width` 满足系统要求。刚从 Detect 建链时会先到 Gen1。应用使用同一 PCLK 下的 [请求、应答和访存通道](transaction.md)。`errors[3:0]` 从高到低依次表示不支持的请求、致命、非致命和可纠正错误事件，软件可读 Device Status。
+4. RP 经本地 CSR 设置总线号、转发窗口、命令寄存器，再经配置事务读设备标识、探测并设置 BAR、使能内存访问和总线主控。示例见 [tb_controller](../sim/tb_controller.sv)。
+5. RP 自身的 MSI 送到主机的中断接收器。每个 `root_msi_write` 为高的 PCLK 上升沿，接收器采样 `root_msi_address` 和 `root_msi_data`，连续两拍代表两笔写。设备发往主机的 MSI 则由 `mem_p_*` 接口接收。详见[中断与状态](transaction.md)。
+6. 使用 PMCSR 进入 D3hot 时，EP 发送配置写完成，等待信用和确认后请求 L1。RP 以 PM_Request_Ack 响应。L1 保留链路层状态。新请求或 `wake` 触发唤醒。RP 用 `turn_off` 发起关机并等待 `turn_off_ack`，两端完成 L2/L3 Ready 握手后才由平台处理主电源与时钟。
+
+## 主机软件的等待时间
+
+上电、热复位与电源状态切换涉及软件计时。应先等到 `dl_active`，再满足下列等待条件。双端控制器模型提供 `HOST_TIMING=1`，让主机在第一次配置访问前、热复位重新枚举前，以及切换 D3hot 状态后保留完整的软件等待周期。默认场景直接发出后续请求。
+
+| 操作 | 软件时序要求 | 依据 |
+| --- | --- | --- |
+| RP 最高支持 Gen1 或 Gen2 | 常规复位结束后至少等待 100 ms，再向直接连接的设备发起配置访问 | Base 5.0 §6.6.1 |
+| RP 最高支持 Gen3、Gen4 或 Gen5 | 常规复位后，从链路完成训练、进入 DL_Active 起至少等待 100 ms，再发起首次下游配置访问。依据为 RP 的能力上限，即使此次以 Gen1 建链也适用 | §6.6.1 |
+| 复位后的设备就绪判断 | 以常规复位结束为起点，至少允许 1 s 的就绪时间。当前 RP 在内部重发收到 CRS 的配置请求，建议按目标系统就绪时间安排首次访问 | §2.3.2、§6.6.1 |
+| D0 → D3hot 或 D3hot → D0 | 修改状态后至少等待 10 ms 再访问该功能，包含配置空间访问。桥功能的等待时间也适用于其下游访问 | §5.9 表 5-13 |
+
+平台将外部复位保持到电源与参考时钟稳定，确保基本复位解除后 20 ms 内控制器可进入 Detect。上表适用于本设计采用的常规就绪流程。板卡的供电、PERST# 与参考时钟关系还应按实际形态核对。
+
+Gen1 ×1、32 位 PIPE 的完整等待用例在 62.5 MHz 下运行。上电训练完成与热复位重建链路后各保持 L0 6,250,000 拍，D3hot 进入后在 L1 停留 625,000 拍，返回 D0 后保持 L0 625,000 拍。每拍检查双方的状态、DL_Active 及 PCLK 档位。仿真还完成了每向 16 KiB 连续写入、热复位和禁用后的重新枚举、L1 请求被重训练打断后的恢复与停钟唤醒。软件等待由仿真主机执行。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{N=1; G=1; W=32; HOST_TIMING=1; WRITE_COUNT=128; MANAGE=2; PM_RESTART=1; POWER=1}
+```
+
+反接的 Gen5 ×2 在 1 GHz 时钟参数下，上电后的 L0 完整等待 100,000,000 拍，进入和退出 D3hot 后分别等待 10,000,000 拍。同时检查逐代均衡、每向 32 KiB 连续写、故障恢复以及对端唤醒。
+
+## 关机和重新上电
+
+按 Base 5.0 §5.3.3.2.1，平台电源管理器发出关机请求后要设置超时，推荐限值为 1 至 10 ms。`turn_off_ack` 表示关机消息应答，`pclk_stop_ok` 允许停止 PIPE 时钟。正常情况下，平台在观察到所管理的所有链路进入 L2/L3 Ready 后，至少再等 100 ns 才能移除参考时钟和主电源。超时则可直接继续关机。计时应由平台常开电源域承担。
+
+`tb_controller` 在 `POWER=1` 时可用下列方式模拟平台操作。两种关机场景都用基本复位模拟主电源移除和恢复，检查停钟许可、端接、链路状态和配置复位，再从 Gen1 重新训练、枚举、访问 BAR 并发起 DMA。电压斜率和外部复位约束应在平台上验证。
+
+- `POWER_CYCLE=1` 等待关机应答和双端 L2/L3 Ready，按当前 PCLK 向上取整等待 100 ns，再停 PCLK，在时钟停止时拉低复位。反接 Gen5 ×2 完成了两轮逐代训练。Gen2 ×1 采用 8 位 PIPE 和固定 500 MHz PCLK，Gen1 ×1 在 62.5 MHz 下完整计时，两次上电后各等 6,250,000 拍再访问配置空间。
+- `POWER_CYCLE=2` 注入故障，让设备端一笔写入的等待时间超过正常工作的 10 μs 限制，确认 PME_Turn_Off 已到达并排在这笔写入之后。主机端确认数据链路层已经应答，但仍未收到 PME_TO_Ack。平台从发出消息起等满 1 ms 后复位。反接 Gen5 ×2 在 L0 等待 1,000,000 拍后完成了重建。
+- 默认的 `POWER_CYCLE=0` 保留主电源，仅停止 PCLK，再验证唤醒。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{N=1; G=1; W=32; HOST_TIMING=1; POWER_CYCLE=1; WRITE_COUNT=32}
+./sim/run.ps1 controller -Parameters @{N=2; G=5; REVERSE=1; SEQUENTIAL=1; POWER_CYCLE=1}
+./sim/run.ps1 controller -Parameters @{N=2; G=5; REVERSE=1; SEQUENTIAL=1; POWER_CYCLE=2; WRITE_COUNT=128; RP_INVERT=1; EP_INVERT=2; PM_RESTART=1}
+```
+
+额外的完整计时场景也在双端数字模型中运行。表中只统计主机等待时钟，链路训练、包传送和复位另行计时。
+
+| 场景 | 等待段 | PCLK 周期数 | 检查结果 |
+| --- | --- | ---: | --- |
+| Gen1 ×1、62.5 MHz、管理模式 2 | 首次上电、热复位和断电重启各 100 ms，进出 D3hot 各 10 ms | 20,000,000 | 次级复位仅清除 EP 配置，断电重启后两端恢复默认值，BAR 及 DMA 恢复 |
+| Gen5 ×2 反接、1 GHz | 两次上电各 100 ms，进出 D3hot 各 10 ms | 220,000,000 | 每向写入 32 KiB，进入 L2/L3 Ready 后断电重启，重新枚举并完成双向访问 |
+
+## 停钟与唤醒
+
+按 Base 5.0 §5.2 和 §5.3.2.1，RP 收到进入请求的当拍停止调度新 TLP。EP 收到 PM_Request_Ack、RP 收到对端 EIOS 的当拍，各自停止发起新 DLLP，发完已经开始的包。协商被 Recovery 打断时，RP 重新等待请求，EP 优先恢复原先的 L1 或 L2/L3 Ready 协商。只有实际完成双向空闲序列交换，才会在后续唤醒时恢复普通业务。
+
+`tb_pm` 分别打断等待链路 ACK、重复进入请求、已确认但尚未收到 EIOS 的阶段。`tb_controller` 的 `PM_RESTART=1` 在 RP 收到第一次请求时发起重训练，在第二次进入请求到达的同一拍排入配置读。Gen1 ×1、反接 Gen2 ×2 和反接 Gen5 ×4 均已检查先进入 L1、再自动唤醒并返回 D3hot 的 PMCSR。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{N=4; G=5; W=32; REVERSE=1; PM_RESTART=1; REMOTE_WAKE=1}
+```
+
+按 Base 5.0 §3.2、§4.2.6.5、§5.3.2 和 PIPE 5.1 §8.3，发起端送完 EIOSQ 后先关闭发送，接收端在 P0 等待对端的 EIOS。握手后，L1.Idle 使用 P1，保持 PCLK。进入 L2/L3 Ready 后使用 P2，等待平台实际移除电源、复位或恢复链路。准备期间 `link_up`、`dl_active` 和配置保持，业务传输暂停。
+
+将 `pclk_stop_ok` 和 `pclk_wake_req` 接到独立供电、独立时钟的外部时钟管理器。
+
+1. 每条通道完成 P2 的 PhyStatus 握手后，控制器在 PCLK 上升沿置位 `pclk_stop_ok`。外部时钟管理器确认许可、复位已解除且无唤醒请求后，使用无毛刺时钟门控停止 PCLK。
+2. `pclk_wake_req` 是异步电平。P2 期间，本地 `wake`、撤销 `enable` 或指定通道的 RxElecIdle 下降会触发请求。RP 监听逻辑 0 号通道，在线缩宽后对应保留的最低物理引脚。EP 监听全部可能成为 0 号通道的引脚，包括当前闲置的通道。依据为 Base 5.0 §4.2.6.8.1 和 PIPE 5.1 §8.12。外部常开逻辑负责捕获唤醒并恢复稳定时钟。请求优先于停钟许可，复位期间也要恢复 PCLK。
+3. 保持本地 `wake` 到停钟许可撤销。RP 收到本地请求或 Beacon 后回到 Detect。EP 收到电气空闲退出才回到 Detect。两端各自在进入 Detect 时清除链路状态，按 P2 → P0 → 切回 Gen1（如需）→ P1 的顺序执行命令。常开域应维持时钟至控制器撤销停钟许可，并保证进入 Detect 前主电源稳定。
+
+### 设备端发起唤醒
+
+采用支持 Beacon 发送的 PIPE PHY 时，EP 在 P2 收到本地 `wake` 会进入 L2.TransmitWake。在本次协商的逻辑通道 0 拉低 TxElecIdle，数字发送器保持空闲，由 PHY 产生线上 Beacon。即便撤销 `wake`，EP 也会继续发送，直到接收器检测到对端退出电气空闲。EP 先恢复 TxElecIdle，下一拍才发起 P2 → P0。依据为 Base 5.0 §4.2.6.8.2 与 PIPE 5.1 §8.10、§8.12。
+
+PIPE 的 Beacon 发送能力可选。若 PHY 缺少这项能力，EP 在 P2 应保持 `wake` 为低，由平台唤醒主机。外部电源与时钟管理器要锁存短暂的唤醒指示并恢复时钟。EP 的本地请求仅用于指示发送 Beacon。主电源被移除后，重新上电按前文的基本复位流程处理。
+
+`tb_recovery POWER=1` 覆盖对端 EIOS 早到、迟到和丢失。持续静默达到 128 μs 后进入 Recovery。`tb_pipe` 逐通道错开 PhyStatus 验证电源切换。`tb_controller` 在两端都允许停钟后暂停仿真时钟，并检查状态、地址和唤醒。默认由主机发起。`REMOTE_WAKE=1` 只向 EP 给出本地请求，经过数字通道将 EP 的 Beacon 传到 RP，核对引脚、重新枚举、BAR 和 DMA 读回。反接 Gen5 ×4 经物理引脚 3 唤醒 RP，随后重新协商到 Gen5 ×4。
+
+另一次 Gen1 ×2 测试先切断设备到主机方向的物理通道 0，链路缩为 ×1。两端的逻辑通道 0 都落在引脚 1。设备从引脚 1 唤醒主机。仿真通道在主机返回 Detect 后修复接线，两端恢复 ×2，重新枚举和双向读写通过。
+
+Gen4 的 ×2 主机反接 ×4 设备时，设备端在 L0 及 L1 只接通高两条通道的端接。在 P2 逐个激活 EP 的四个引脚，检查每个引脚都能请求恢复时钟。在 RP 上只激活 0 号以外的引脚，恢复六拍时钟，检查仍然处于 L2。主机本地唤醒时，再从 EP 闲置的引脚触发退出，检查两端分别返回 Gen1 Detect。采用 16 位 PIPE 且由 EP 发起时，设备端经过 125 MHz 下的 1,500,001 拍等待再次检测，完成第二次枚举和双向传输。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{N=2; G=2; W=16; REVERSE=1; ALL_RATES=1}
+./sim/run.ps1 controller -Parameters @{N=1; G=1; W=32; REMOTE_WAKE=1}
+./sim/run.ps1 controller -Parameters @{N=2; G=1; W=32; REMOTE_WAKE=1; RP_INVERT=1; EP_INVERT=2; LANE_LOSS=1; WRITE_COUNT=32}
+./sim/run.ps1 controller -Parameters @{N=4; G=5; W=32; REVERSE=1; REMOTE_WAKE=1; RP_INVERT=5; EP_INVERT=10; WRITE_COUNT=96}
+./sim/run.ps1 controller -Parameters @{RP_LANES=2; EP_LANES=4; G=4; REVERSE=1; RP_INVERT=1; EP_INVERT=4; WRITE_COUNT=128; MANAGE=1}
+./sim/run.ps1 controller -Parameters @{RP_LANES=2; EP_LANES=4; G=4; W=16; REVERSE=1; REMOTE_WAKE=1; RP_INVERT=1; EP_INVERT=4; WRITE_COUNT=64; MANAGE=1; ALL_RATES=1}
+```
+
+在反接 Gen5 ×16 上还验证了 8 位 PIPE 和固定 4 GHz PCLK 设置。每次切速都执行切频握手。双向各写 512 笔 128 B，两笔并发整页读共核对 64 份返回。三次退出 L1 时，EP 的两类 UpdateFC 都在最初两拍内交给发送定界器，第二份距首拍 250 ps。此处计时点为控制器内部发送握手，32 位 PIPE 输出端的独立测量见[外部对端](peer.md#从-l1-返回后的额度更新时间)。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{G=5; N=16; W=8; FLOOR=4000000; REVERSE=1; EP_INVERT=21845; RP_INVERT=42330; PM_RESTART=1; POWER=1; POSTED_BYPASS=1; WRITE_COUNT=512; ALL_RATES=1; SEQUENTIAL=1; CHECK_HINTS=1; STRESS=1}
+```
+
+## PHY 要求
+
+训练以全摆幅系数和 FOM 评价为基础。根据 PHY 的参数选择[固定表或动态预设](phy.md)和 `MIN_FOM`。Gen4、Gen5 的接收裕量测量采用独立误差采样器，左右、上下各支持 32 步，范围分别为 20% UI 和 50 mV。PHY 经 PIPE 5.1 §8.29 的消息上报采样数与错误数。接入不同 PHY 时，应按供应商的实参调整 `pcie_margin` 的步数、范围并据实设置能力位。裕量寄存器使用物理通道编号。
+
+## 验证范围
+
+数字通道模型处理接收检测、不同通道的延迟、时钟切换、PIPE 消息应答和采样命令。速率和物理定时按 PCLK 周期计数。该模型中的 FOM 和采样结果来自仿真激励。设计的引脚电气特性、接收容限、目标工艺时序及与外部设备的互操作性均需另行验证。
+
+`tb_controller` 在下列组合完成两端枚举，核对 BAR、按 128 B 边界拆分的读、反向 DMA 读写、MSI 和电源握手。两组 Gen5 还运行了全窗口读写，连续写入 32 组不同的 128 字节数据，逐笔读回并比较全部 4096 字节。D3hot 期间先用配置读唤醒，检查能再次进入 L1，再用 D0 配置写唤醒。
+
+| G | N | W | REVERSE | STRESS | 数字仿真 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 2 | 32 | 1 | 0 | 通过 |
+| 2 | 2 | 8 | 0 | 0 | 通过 |
+| 3 | 4 | 16 | 1 | 0 | 通过 |
+| 4 | 8 | 32 | 0 | 0 | 通过 |
+| 5 | 1 | 32 | 0 | 1 | 通过 |
+| 5 | 16 | 32 | 1 | 1 | 通过 |
+
+使用 `FAULT=1` 时，接入至少四条通道的链路先翻转单条通道的一个位，恢复后再同时翻转最后一个 DW 内的第 1 和第 3 号字节。按 §7.7.3.3 读取 EP 偏移 128h，写 1 单独清除初次故障并核对其余位保留。Gen3 反接 ×4 的累计值为 0007h，Gen4 正接 ×4 为 000Eh，Gen5 反接 ×16 为 2005h。
+
+按 §4.2.6.4.5、§4.2.7.2，Gen4 和 Gen5 恢复时先发 Control SKP 再发 SDS。每次只翻转一个线上位时，开启预编码会改变两个还原后的位，奇偶性保持。关闭预编码会改变一个位。两种情况都核对 170h、174h 和 178h 中的记录，并在下一组错误注入前清除。数字直连模型中三个奇偶位均来自同一发送端。
+
+另用 `N=4, CONNECTED=2, G=5, REVERSE=1, FAULT=1` 验证部分接线。RP 接通物理通道 0、1，EP 接通物理通道 3、2，仿真保留 12 ms 重复检测间隔。两端协商为 ×2，未接线通道在 L0 保持电气空闲。注入一个空闲数据位错误后，验证恢复、双向访问和电源切换。Gen5 ×16 反接还完成了 `SEQUENTIAL=1, FAULT=1` 场景，逐代均衡后检查故障通道和恢复读写。
+
+另一次独立的管理场景从 Gen5 ×1 开始，先在写请求后触发同速重训练并读回，再降至 Gen1，依次执行热复位、重新枚举、禁用和恢复。测试按两端各自的事件判断进度，保留了接收热复位的 2 ms 真实周期等待。可用以下命令运行。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{N=1; G=5; MANAGE=2; POWER=0}
+```
+
+`MANAGE=10` 保持协商速率发起热复位，恢复到原速率以后重新枚举和读写，再执行 Link Disable 与恢复。Gen5 ×2 反接、两端分别反转一对差分线的场景中，RP 和 EP 相隔 10 拍进入 Hot Reset，各自当拍清除 LinkUp 和 DL_Active。EP 等到最后一对有效 TS1 后的 2 ms 窗口结束再返回 Detect。两次重新建链都回到 Gen5 ×2，完成 BAR 读写。这里的数字 PHY 共用仿真节拍，分别依两端 PCLK 编码换算本地计时。测试主机使用短复位指令检验状态转移，平台软件应遵守 §7.5.1 与 §6.6 规定的复位持续时间及首次访问等待时间。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{G=5; N=2; MANAGE=10; REVERSE=1; RP_INVERT=1; EP_INVERT=2; POWER=0}
+```
+
+`tb_recovery` 验证对端一直不给 Idle 时的重试上限、恢复时对端更新速率能力，以及已经发送 SDS 时才收到本地复位指令的 EDS 处理。
+
+两端实例可以独立设置最高速率和通道数。双端模型的 `RP_MAX` 与 `EP_MAX` 分别控制速率，`RP_LANES` 与 `EP_LANES` 控制物理通道数，`CONNECTED` 表示实际接线数。下列不同能力组合均完成枚举、双向数据与休眠唤醒。
+
+| RP 上限 | EP 上限 | 协商结果 | 额外检查 |
+| --- | --- | --- | --- |
+| Gen5 | Gen1 | Gen1 ×1 | 保持传统编码 |
+| Gen2 | Gen5 | Gen2 ×1 | 数据和确认包注错，包内非法控制符 |
+| Gen5 | Gen3 | Gen3 ×2 | 反向接线，降速后重新升速 |
+| Gen4 | Gen5 | Gen4 ×2 | 全窗口读写 |
+
+不同物理通道数也可配对。数字通道模型中，Gen5 ×2 RP 与 Gen4 ×1 EP 反接后选择 Gen4 ×1，Gen5 ×1 RP 与 Gen5 ×2 EP 反接后选择 Gen5 ×1。两次都保留了较宽端口的 12 ms 重复检测等待，较窄端口先进入 Polling.Active。两次都完成了数据传输、错误注入和电源切换。
+
+### 最大有效载荷
+
+`tb_controller` 的 `PAYLOAD` 对应两端的 `MAX_PAYLOAD`，单位为字节。选用大于 128 的值时，激励写两端的 Device Control，设置 MPS 和 4096 B 的 MRRS。两个方向在同一时刻分别发出一笔带 3 DW、4 DW 包头的内存写，写入互为反码的递增数据。随后同时读回，核对每个方向的整包写入次数、数据、Cookie、低位地址、剩余字节数和最后一包标志。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{N=1; G=1; W=32; PAYLOAD=4096; RP_CPL=32; POWER=0}
+./sim/run.ps1 controller -Parameters @{N=4; G=5; W=32; PAYLOAD=4096; RP_CPL=32; REVERSE=1; WINDOW_GUARD=1; PM_RESTART=1}
+```
+
+### 后到写入先完成
+
+从 v0.153.0 起，`POSTED_BYPASS=1` 在两端各配置 16 个 Tag。每个方向发出 9 笔读，第一笔停在完成端，其余 8 笔填满接收队列。此时仍有 Tag 可用，两端都已用完 Non-Posted 包头额度。RP 再提交配置写，EP 再提交内存读，连续 5 拍都在等额度。两端从下一拍开始把尚未接受的请求换成通知写。
+
+双方收到通知写后才恢复读服务，按原 Cookie 重提刚才被挡住的两笔请求。测试按顺序检查每向 10 份应答，最后确认所有 Tag 和应答预留都已释放。反接 Gen5 ×2 的场景同时检查了[训练末期禁用](#训练末期的软件禁用和热复位)。更早版本在已接收的读停顿时检查写入通过，记录如下。
+
+Gen5 ×16 使用每通道 16 位 PIPE、2 GHz 时钟参数和 512 B 载荷，两个方向同时各写入 262144 B。RP 到 EP 用了 9140 拍，EP 到 RP 用了 9134 拍，按仿真周期折算分别为 57.36 和 57.40 GB/s。用例同时核对单向预编码、地址窗口、整页访问、损坏包恢复和关机后重新上电。下列参数可用于本页的 Verilator 双端仿真命令。
+
+```sh
+-GN=16 -GG=5 -GW=16 -GREVERSE=1 -GRP_INVERT=21845 -GEP_INVERT=43690 -GPOWER_CYCLE=1 -GPOSTED_BYPASS=1 -GWRITE_COUNT=512 -GPAYLOAD=512 -GSTRESS=1 -GFAULT=1 -GWINDOW_GUARD=1 -GEP_PRECODE=0
+```
+
+### 训练末期的软件禁用和热复位
+
+在 Configuration.Complete 写入控制位时，物理层还在交换最后几组 TS2。RP 在第一次进入 L0 后转入 Recovery，按软件要求进入 Disabled 或 Hot Reset。这次先处理软件命令，跳过控制器自行发起的升速。软件明确要求的 Retrain Link 和对端通过训练序列提出的变速继续按原规则处理。依据为 Base 5.0 §4.2.6.4.5、§4.2.6.5。
+
+- `MANAGE=14` 写入 Link Disable。按 §3.2.1，若数据链路仍在 DL_Inactive，物理 LinkUp 置位后也保持未启动。此时检查无本端流控包、无自动提速请求。两端进入 Disabled 后才清位。原先的 Gen5 ×16 逐代均衡用例会在禁用前多跑一次均衡。修正后第一次在 Gen1 进入 Disabled，重连时只在 Gen3、Gen4、Gen5 各运行一次。按每通道 32 位、Gen5 时钟 1 GHz 仿真，每方向各写入 96 KiB，检查两笔并发 4 KiB 读共 64 份完成包，再做降速、休眠和唤醒。
+- `MANAGE=15` 写入 Secondary Bus Reset。两端以初始速度进入 Hot Reset。主机清位后先重新检测。按 §4.2.6.11，设备从最后一对带热复位标志的 TS1 重新计时，2 ms 超时后进入 Detect。初始 PCLK 为 62.5 MHz 和 500 MHz 时，仿真分别测得 125,001 拍和 1,000,001 拍。重连后分别达到 Gen5 ×4 和 Gen4 ×1，完成枚举、双向写入和读回。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{G=5; N=2; W=32; REVERSE=1; POWER=0; MANAGE=14; POSTED_BYPASS=1}
+./sim/run.ps1 controller -Parameters @{G=5; N=4; W=32; REVERSE=1; POWER=0; MANAGE=15; RP_INVERT=3; EP_INVERT=9; STRESS=1; WRITE_COUNT=128}
+./sim/run.ps1 controller -Parameters @{G=4; N=1; W=16; FLOOR=500000; MANAGE=15; RP_INVERT=1; ALL_RATES=1; POWER=0; WRITE_COUNT=96}
+```
+
+以下参数用于本页的 Verilator 双端仿真命令。
+
+```sh
+-GN=16 -GG=5 -GW=32 -GMANAGE=14 -GEP_INVERT=38250 -GRP_INVERT=56899 -GREVERSE=1 -GPOWER=1 -GPOSTED_BYPASS=1 -GSTRESS=1 -GWRITE_COUNT=768 -GSEQUENTIAL=1 -GALL_RATES=1
+```
+
+### 连续两次断链
+
+`MANAGE=13` 检查 RP 收到但主机应用尚未取走的写入。场景从两端各积压八笔单 DW 写开始，确认双方重试缓存排空后，通过 Link Disable 断开链路。EP 清空接收队列，RP 保留八笔。
+
+1. 首次重连时主机继续暂停接收。RP 先给一个 Posted 包头和一个最大包的数据额度。主机开启 EP 的总线主控，配置完成包按序等待八笔旧写。EP 再写一个 DW，实际占用第九个物理位置。对端此时已用完包头额度。
+2. 再次禁用链路。那笔尚未交付的配置请求在主机收到本地 UR。两边重新交换链路特性。RP 在实际位置全部占用时保持 InitFC1-P 待发。主机只取走第一笔旧写，释放的空间允许 RP 启动流控，双方进入 DL_Active。
+3. 主机按地址、数据、顺序逐笔接收余下八笔写入。对端收到的包头额度恢复到八份，数据额度恢复到对应上限。重新枚举 EP，使用 DMA 读回九个 DW，写入反码并再次核对。
+
+Gen1 ×1 和反接 Gen5 ×2 都完成上述过程。Gen5 ×2 每通道 32 位、最大载荷 4096 B，另验证两端各发送 32 笔整页写、窗口切换、L1 休眠和 L2 唤醒。本场景使用仿真主机的压缩等待时间。接入要求见[主机的写入通道](transaction.md#链路断开)和[流控初始化](data-link.md#带着待交付写入重连)。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{G=1; N=1; W=32; POWER=0; MANAGE=13}
+./sim/run.ps1 controller -Parameters @{G=5; N=2; W=32; POWER=1; MANAGE=13; REVERSE=1; EP_INVERT=1; RP_INVERT=2; WINDOW_GUARD=1; PAYLOAD=4096; WRITE_COUNT=32; POSTED_BYPASS=1}
+```
+
+### 双向持续写入
+
+`WRITE_COUNT` 让两端同时连续发出指定笔数的整包写入，每笔长度为 `PAYLOAD` 字节。接收侧的应用每 7 拍暂停 2 拍。按方向、包序号和包内 DW 序号生成数据，逐笔核对地址、长度、字节使能、顺序及全部内容。计时从本地应用的第一次请求握手算到远端内存接收最后一笔写入。两个时刻之差为下表周期数，包含首包延迟。最后另等两个方向的待确认列表和接收队列排空。
+
+在 v0.162.0 的 Gen5 ×16 反接用例中，外部主机完成了 68 次本地寄存器访问和 74 次 Type 0 访问。主机将 BAR0 分配到 `0x190000000`，接收 MSI 向量 `0x20`。每向写入 8,192 笔 128 B，合计每向 1 MiB。32 位 PIPE 按 1 GHz 换算，RP → EP 为 23,443 拍、44.73 GB/s，EP → RP 为 22,811 拍、45.97 GB/s。随后验证 64 份读完成包、四次 ACK 丢失触发的重训练、L1 握手受阻后的恢复和 L2 唤醒。此用例采用压缩的主机等待时间。
+
+下表记录 v0.70.0 仲裁方式下的 Gen5 双端数字仿真。每个方向传 262144 B，反接，32 位 PIPE，PCLK 为 1 GHz。按每向字节数除以经过的周期数折算十进制 GB/s。训练、枚举和测试前的写入读回不计入。表中每格按 RP → EP、EP → RP 的顺序排列。
+
+| 宽度 | 载荷 B | 每向笔数 | PCLK 周期 | 每向 GB/s |
+| --- | ---: | ---: | ---: | ---: |
+| ×1 | 128 | 2048 | 87690 / 85492 | 2.99 / 3.07 |
+| ×2 | 128 | 2048 | 43838 / 43836 | 5.98 / 5.98 |
+| ×4 | 128 | 2048 | 25060 / 25060 | 10.46 / 10.46 |
+| ×8 | 128 | 2048 | 13972 / 13963 | 18.76 / 18.77 |
+| ×16 | 128 | 2048 | 10185 / 10177 | 25.74 / 25.76 |
+| ×16 | 512 | 512 | 5734 / 5734 | 45.72 / 45.72 |
+| ×16 | 4096 | 64 | 4367 / 4367 | 60.03 / 60.03 |
+
+```powershell
+./sim/run.ps1 controller -Parameters @{N=4; G=5; W=32; PAYLOAD=128; WRITE_COUNT=2048; POWER=0; REVERSE=1}
+./sim/run.ps1 controller -Parameters @{N=16; G=5; W=32; PAYLOAD=4096; WRITE_COUNT=64; POWER=0; REVERSE=1}
+```
+
+v0.72.0 将下一帧的开头放进上一帧末拍的剩余位置，并使用 v0.71.0 的累计确认和额度调度。以下三组 Gen5 ×16 改为每向发送 1 MiB，按同一计时方法记录。每拍最多接纳一个新包，短包流量还受接纳速度限制。表中为仿真值，时钟取 1 GHz。RP → EP 使用 4 DW 地址包头，EP → RP 使用 3 DW 地址包头。
+
+| 载荷 B | 每向笔数 | PCLK 周期 | 每向 GB/s |
+| ---: | ---: | ---: | ---: |
+| 128 | 8192 | 23307 / 22733 | 44.99 / 46.13 |
+| 512 | 2048 | 19078 / 19077 | 54.96 / 54.97 |
+| 4096 | 256 | 17223 / 17222 | 60.88 / 60.89 |
+
+128 B 组合覆盖两次 12 位序号回绕和两个方向不同的反相信号。512 B 组合在连续写入后额外检查坏包、NAK、丢失确认、重放和去重。4096 B 组合还检查地址窗口保护、单向预编码和对端唤醒。用 Verilator 执行时，将本页的双端仿真命令换成对应的参数，并对大包加上 `--replication-limit 131072`。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{N=16; G=5; W=32; PAYLOAD=128; WRITE_COUNT=8192; REVERSE=1; RP_INVERT=43690; EP_INVERT=21845; PM_RESTART=1}
+./sim/run.ps1 controller -Parameters @{N=16; G=5; W=32; PAYLOAD=512; WRITE_COUNT=2048; REVERSE=1; POWER=0; WIRE_ERRORS=1; CHECK_HINTS=1; RETRY_EQ=1; MANAGE=3}
+./sim/run.ps1 controller -Parameters @{N=16; G=5; W=32; PAYLOAD=4096; WRITE_COUNT=256; REVERSE=1; WINDOW_GUARD=1; REMOTE_WAKE=1; RP_PRECODE=0; EP_PRECODE=1}
+```
+
+### 逐代均衡和共同空闲
+
+v0.140.0 的 Gen5 ×16 双端控制器采用反接和两组不同的接收极性，延迟到 TS2 显示反相。Gen1、Gen2 的 PCLK 为 250 MHz，Gen3、Gen4 为 500 MHz，Gen5 为 1 GHz。每次变速都执行 PIPE 握手，检查 16 条通道的 Gen3 预设提示、逐代均衡、共同空闲和最终进入 L0。
+
+双方各发出 512 笔 128 B 写入。RP → EP 使用 1,461 拍，EP → RP 使用 1,426 拍。以仿真的 1 GHz 节拍折算为 44.86 和 45.96 GB/s。随后 EP 同时发出两笔 4 KiB 读，核对全部 64 份分段返回，检查 MSI、接收器裕量和 L2 的唤醒引脚。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{N=16; W=32; G=5; REVERSE=1; EP_INVERT=33264; RP_INVERT=41065; LATE_INVERT=1; SEQUENTIAL=1; CHECK_HINTS=1; F1=250000; F2=250000; F3=500000; F4=500000; ALL_RATES=1; STRESS=1; WRITE_COUNT=512; POWER=1}
+```
+
+### 两端最大宽度不同
+
+按 Base 5.0 §4.2.6.1.2，只有部分通道检测到对端时，需要等待 12 ms，再次检测并确认接通的通道集合。测试从 Detect 的等待状态数到发起第二次检测，包含比较后切换状态的 1 拍。使用 Gen1 实际 PCLK 计算等待时间。32 位模式的时钟下限设为 125 MHz 时，实际选 250 MHz。
+
+| 连接 | 等待的端口 | PCLK | 状态停留周期 | 后续行为 |
+| --- | --- | ---: | ---: | --- |
+| RP ×2，EP ×1 | RP | 62.5 MHz | 750001 | Gen2 ×1，双向各写入 8192 B，降至 Gen1 再升速 |
+| RP ×8，EP ×16，反接 | EP | 250 MHz | 3000001 | Gen3 ×8 启动，双向各写 32768 B，逐步升到 Gen5 ×8，再按软件请求回到 Gen1 ×8 |
+
+第二组还核对通道提示、交错极性、两个带宽事件的本地 MSI 及休眠唤醒。RP 在第 3,027,208 拍进入 Gen5 的 L0，在第 3,028,512 拍回到 Gen1 的 L0。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{RP_LANES=2; EP_LANES=1; G=2; W=32; RP_INVERT=1; EP_INVERT=1; POWER=0; MANAGE=3; WRITE_COUNT=64; TRACE=1}
+./sim/run.ps1 controller -Parameters @{RP_LANES=8; EP_LANES=16; G=5; W=32; BOOT_SPEED=3; MANAGE=6; REVERSE=1; FLOOR=125000; RP_INVERT=90; EP_INVERT=42240; RP_PRECODE=0; EP_PRECODE=1; CHECK_HINTS=1; POWER=1; WRITE_COUNT=256; TRACE=1}
+```
+
+### 带宽设置与通知
+
+RP 通过偏移 090h 的 Target Link Speed 指定代际上限。Polling 与初始通道编号交换通告全部硬件能力。从 Configuration.Complete 起锁存速率限制，在同一次 Recovery 的连续训练序列中保持速率掩码。偏移 070h 的第 5 位写 1 可要求重训练，第 27 位反映待开始或正在执行的训练。
+
+按 Base 5.0 §4.2.6.5，RP 在本次离开 Detect 后只要记录过更高速率支持，软件要求重训练且 Target Link Speed 与当前速度不同，就发送 `speed_change=1`。对端最新通告用于自动调速，历史最高通告用于软件请求，进入 Detect 后清除。实际切换仍受双方本次 TS2 通告约束。
+
+| RP 目标为 Gen5 | 协商时的速率 | 重训练的行为 |
+| --- | --- | --- |
+| EP 始终只支持 Gen1 | Gen1 | 不置 speed_change，直接经过 Recovery.Idle |
+| EP 曾通告 Gen3，现仅通告 Gen1 | Gen1 | 置 speed_change，对端仍仅通告 Gen1 时经 Recovery.Idle 保持 Gen1。其后重新通告 Gen3 可再次协商 |
+| EP 最高为 Gen3 或 Gen4 | Gen3 或 Gen4 | 置 speed_change，完成 Recovery.Speed，保持双方共同速率 |
+
+`tb_recovery HISTORY=1` 检查能力撤回、两条状态路径和恢复通告。`MANAGE=9` 在双端分别核对 TS1、TS2、Recovery.Speed 是否执行、带宽状态和配置读。测试覆盖 Gen1 ×2、Gen3 ×1 及 Gen4 ×8 对端。反接的 Gen4 ×8 场景还核对两个方向各 32 KiB 的写入、两笔整页读和 Beacon 唤醒后的重新枚举。
+
+```powershell
+./sim/run.ps1 recovery -Parameters @{HISTORY=1}
+./sim/run.ps1 controller -Parameters @{N=2; G=5; EP_MAX=1; MANAGE=9; REVERSE=1; REMOTE_WAKE=1}
+./sim/run.ps1 controller -Parameters @{N=1; G=5; EP_MAX=3; MANAGE=9; POWER=0}
+./sim/run.ps1 controller -Parameters @{N=8; G=5; EP_MAX=4; MANAGE=9; REVERSE=1; RP_INVERT=85; EP_INVERT=170; WRITE_COUNT=256; STRESS=1; REMOTE_WAKE=1}
+```
+
+Link Status 的带宽通知按 Base 5.0 §4.2.6 和 §7.5.3.8 区分。第 30 位记录完成的软件重训练或因可靠性问题变更带宽，第 31 位记录自主变化。由对端发起的变化参考训练序列中的 Autonomous Change 位。第 10、11 位分别控制两种中断，状态写 1 清除。DL_Down 期间初始均衡的变速会被过滤。
+
+`MANAGE=5` 已分别验证从 Gen1 ×1、Gen3 ×2 和 Gen4 ×4 启动，上调至 Gen5 然后用软件重训练到 Gen1。`tb_recovery` 另模拟对端要求自主变速和异常电气空闲导致的降速。`tb_rewidth` 让训练对端从 ×4 缩至高两条通道，再缩至最高一条通道，检查 LinkUp 连续、禁用通道保持空闲以及 §4.2.2.4 规定的初始加扰种子保持。
+
+若 RP 在 Configuration 或 Recovery 中收到新的 Retrain Link 写请求，本实现选择合并到当前训练。Link Training 在 Recovery.Idle 尾部发送 EDS 期间仍保持 1。在首次回到 L0 时，软件可直接读到管理状态，中断也在同一周期可用。若期间经过 DL_Down，则撤销待报告的管理事件。依据为 Base 5.0 §7.5.3.7–8。
+
+`tb_config` 检查合并请求、断链取消和重新配置后单次 MSI。`MANAGE=8` 在 RP 自主降速的 RcvrLock 和 RcvrCfg 各写一次重训练请求。回到 L0 时，管理状态和自主状态都置位。只清除管理状态后，检查中断撤销且自主状态保持。再清除自主状态，观察 96 拍保持 L0，随后经配置读核对 BAR。Gen3 ×1 和反接 Gen5 ×4 两种场景均通过。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{N=1; G=3; W=32; MANAGE=8; POWER=0}
+./sim/run.ps1 controller -Parameters @{N=4; G=5; W=16; MANAGE=8; REVERSE=1; RP_INVERT=5; EP_INVERT=10; WRITE_COUNT=128; WINDOW_GUARD=1; PM_RESTART=1; STRESS=1; SEQUENTIAL=1}
+```
+
+### 升速失败后的等待
+
+Base 5.0 §6.11 要求普通变速失败后限制同一速率和更高速率的重试。RP 从返回 L0 的时刻起等待 200 ms。时钟每拍按当前 PCLK 累加经过的时间，内部用 0.25 ns 为单位倒计时。后续重训练和切换频率期间计时继续。若对端在新的训练序列中重新通告更高速率，可以提前恢复到该通告允许的档位。本次正在发送的速率掩码保持到本次协商结束。
+
+软件仍可写 Retrain Link。若 §4.2.6.5 要求置位 `speed_change`，RP 会置位，并在等待期内把受限请求的速率通告保持在当前档位。按 §4.2.3，为均衡所需的变速豁免这段等待。判断要包含实际经过的中间代际，例如直升 Gen5 后又关闭旁路，Gen5 有缓存时 Gen3 和 Gen4 仍可能需要均衡。训练失锁后主动回退的链路另保留可靠性保护，软件可发起新一轮训练。
+
+[tb_recovery](../sim/tb_recovery.sv) 使用真实计数范围。等待期间持续送入 SKP。参数 `RETRY` 选择下列场景，速率以接收和发送的训练字段核对。
+
+| RETRY | 事件和观察结果 |
+| --- | --- |
+| 1 | Gen2 支持撤回。回到 Gen1 后隔两拍要求重训练，保留变速位和 Gen1 通告。对端重新通告后可协商到 Gen2 |
+| 2、3 | 62.5 MHz 的第 12,500,000 拍允许重试，第 12,499,999 拍发起的协商仍使用 Gen1 通告 |
+| 4、5、8 | 分别允许首次 Gen3 均衡、关闭直升后重新经过 Gen3 和 Gen4、软件要求在已训练的 Gen3 上重新均衡 |
+| 6、7 | Gen2 失败后限制已训练的 Gen3。另在实际切到 Gen2 后丢失 TS2，验证回到 Gen1 时的等待 |
+| 9 | 重新申请已训练的 Gen3 失败后，先成功运行 Gen2。按每拍 16 ns 和 8 ns 独立累计，跨过换频及 Recovery，200 ms 到期后重回 Gen3 |
+| 10、11 | 同样提议 Gen3、协商到 Gen2。若 Gen2 失锁回到 Gen1，等待覆盖 Gen2 和 Gen3。若 Gen2 成功，保留 Gen2，等对端再次通告 Gen3 |
+
+```powershell
+./sim/run.ps1 recovery -Parameters @{RETRY=10}
+```
+
+#### 双端重训练
+
+`tb_controller MANAGE=12` 从 Gen1 开始，设置软件目标 Gen2 并禁止自主调速。第一次重训练时，在两端相连的 PIPE 数据线上把 TS1 和 TS2 的符号 4 改为仅支持 Gen1，保留变速标志。第二次训练时恢复真实通告，RP 在本次训练期间维持 Gen1。第三次再写 Retrain Link 后切换到 Gen2。
+
+每次检查全部活动通道上 RP 发出的符号 4、两端 LinkUp 和 DL_Active、管理状态以及训练结束后 64 拍内是否多出一次 Recovery。随后分别通过 BAR 和 DMA 写入并读回 128 B。按顺序记录三次 RP 发送的 TS1 / TS2 组数。
+
+| 接线与时钟 | 首次撤回 | 恢复通告 | 再次请求 |
+| --- | --- | --- | --- |
+| ×2 反接、32 位、Gen1 62.5 MHz 和 Gen2 125 MHz | 20 / 16 | 20 / 16 | 20 / 32 |
+| ×4 反接、16 位、Gen1 250 MHz 和 Gen2 500 MHz | 18 / 16 | 18 / 16 | 18 / 32 |
+
+×4 场景再用一次命令从 Gen2 升至 Gen5。逐档检查 Gen3、Gen4、Gen5 的均衡入口次数和管理状态，最后读回之前在 Gen2 写入的数据。按计划经过中间速率可以连续训练，因 200 ms 等待而暂留当前速率的请求则在本轮结束。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{N=4; G=5; W=16; BOOT_SPEED=1; MANAGE=12; REVERSE=1; ALL_RATES=1; RP_INVERT=5; EP_INVERT=10; EP_PRECODE=0; F1=250000; F2=500000; POWER=0}
+```
+
+### 运行中通道丢失
+
+双端控制器的 `LANE_LOSS=1` 在链路运行时断开 EP 到 RP 方向低半数通道，反方向仍然接通。下面这组 Gen1 ×2 场景保留真实的 Recovery 超时计数。两端通过重新编号恢复为 ×1，整个协商过程保持 LinkUp 和 DL_Active。用例检查带宽中断及清除、故障前写入值、恢复后的双向数据访问，以及 L1 和 L2/L3 Ready 的进入和唤醒。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{N=2; G=1; REVERSE=1; LANE_LOSS=1; RP_INVERT=1; EP_INVERT=2; POWER=1; REMOTE_WAKE=1; TRACE=1}
+./sim/run.ps1 controller -Parameters @{N=4; G=1; REVERSE=1; LANE_LOSS=1; RP_INVERT=5; EP_INVERT=10; POWER=1; REMOTE_WAKE=1; WRITE_COUNT=96; TRACE=1}
+```
+
+反接 ×4 用例中，RP 的物理通道 0、1 单向失效，另两条的训练序列相差一拍。RP 在第 1,506,017 个 PCLK 回到 Gen1 ×2 的 L0。两端保留数据链路，继续双向访问并完成电源管理流程。
+
+在 Gen5 ×2 上断开同一方向的一条通道后，RP 先在 1 GHz 的时钟参数下等待 24 ms，再退回 Gen1。在 62.5 MHz 下重试接收锁定，随后重新编号为 ×1。在第 25,509,155 个 PCLK，RP 已进入 Gen1 ×1 的 L0。请求软件重训练后，第 25,510,255 个 PCLK 回到 Gen5 ×1 的 L0。故障前的写入仍能读回，恢复后双向传输和电源切换通过。仿真保留了两次等待的完整计数。按 Base 5.0 §4.2.6.3–4 检查 Recovery、Configuration 和重新协商。
+
+反接 Gen5 ×4 运行中让 EP 至 RP 的低两条通道失效。RP 在第 25,514,603 拍回到 Gen1 ×2，软件请求重训练后经 Gen3、Gen4，在第 25,518,177 拍恢复到 Gen5 ×2。DL_Active 连续，故障前的数据保持。停钟后验证 RP 只接受物理引脚 2 上的 Beacon，此时它对应逻辑 0 号通道。另用每向 64 笔写入，在第 25,522,930 拍由 EP 引脚 1 发出 Beacon，RP 在第 25,522,933 拍进入 Detect 后恢复模拟线路。第 25,659,843 拍双方的 DL_Active 均已置位。确认恢复 Gen5 ×4 后重新枚举，BAR 与 DMA 数据读回通过。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{N=4; G=5; W=32; REVERSE=1; RP_INVERT=5; EP_INVERT=10; LANE_LOSS=1; SEQUENTIAL=1; WRITE_COUNT=128; POWER=1; REMOTE_WAKE=1; TRACE=1}
+```
+
+此场景用 Verilator 5.055 的定时模型执行。仿真顶层有固定周期的抽象时钟，状态机依据各代际 PCLK 编码计时。在具备 Verilator 和 C++20 工具链的环境中，可以用下面的命令生成模型。测试平台省略部分无关的输出引脚，参数和任务实参的位宽也可能触发工具警告。
+
+```sh
+verilator --binary --timing -Wno-fatal --top-module tb_controller \
+  -GN=2 -GG=5 -GREVERSE=1 -GLANE_LOSS=1 -GRP_INVERT=1 -GEP_INVERT=2 \
+  -GPOWER=1 -GREMOTE_WAKE=1 -GTRACE=1 -f rtl/files.f \
+  sim/pipe_channel.sv sim/pipe_sideband.sv sim/tb_controller.sv
+./obj_dir/Vtb_controller
+```
+
+```powershell
+./sim/run.ps1 controller -Parameters @{N=2; G=5; BOOT_SPEED=3; MANAGE=5; REVERSE=1}
+```
+
+在 Gen5 ×2 反接场景，`RP_PRECODE=0, EP_PRECODE=1` 只在 RP 至 EP 方向开启预编码。另用 `RETRY_EQ=1, MANAGE=3` 使 RP 的一个接收通道拒绝一次评估，EP 的对应通道拒绝两次。通过消息总线确认两端分别写入 P6 和 P5 的发送系数，其他通道仍为 P4，降速再返回后保留选择。按 PIPE 5.1 §8.20，取消一次评估仍会等待并确认旧结果，忽略其分数。即便写确认滞后，也会在下一次请求前发出撤销。
+
+`tb_pm` 覆盖链路恢复打断 L1 协商的情况。`tb_margin` 验证独立左右 / 上下步进、超限回退、清除误码、转发 Retimer 反馈和速率变化时停止采样。
+
+顶层使用整包并行接口，组合路径包含包解析、数据选择和校验。升高时钟频率或通道数会提高实现难度。Yosys 的通用综合与结构检查只验证 RTL 转换和连接，实际最高时钟和应用吞吐量需在指定工艺和布线条件下测定。
+
+例如把 `MAX_PAYLOAD` 从 128 增至 4096 时，每条应用数据通道由 1024 位增至 32768 位。下方的综合流程也在 Gen5 ×2 EP、`MAX_PAYLOAD=4096`、32 位 PIPE 配置完成，结构检查通过。Verilator 检查这个宽度时可指定 `--replication-limit 131072`，让工具接受显式的整包清零与掩码。
+
+对 Gen5 ×16、32 位 PIPE 的 RP 执行了以下通用综合和结构检查。宽数据通道在展开接收逻辑时需要调高 slang 的循环展开上限。
+
+```sh
+yosys -p 'read_slang --unroll-limit=50000 --top pcie_controller -G ROOT_PORT=1 -G LANES=16 -G PIPE_WIDTH=32 -f rtl/files.f; hierarchy -check -top pcie_controller; proc; opt; memory -nomap; opt; check -assert; stat'
+```
+
+在 v0.121.0 的同一条命令中加入 `-G MAX_PAYLOAD=256 -G TAGS=32 -G CPL_DEPTH=128`，得到 67,665 个通用中间单元，结构检查报告 0 个问题。此处保留存储器，单元数随工具版本和优化设置变化。

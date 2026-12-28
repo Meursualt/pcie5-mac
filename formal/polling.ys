@@ -1,0 +1,7 @@
+read_slang --top proof_polling rtl/pcie_pkg.sv rtl/phy/pcie_ts_watch.sv formal/polling.sv
+prep -top proof_polling -flatten
+chformal -lower
+async2sync
+opt_clean
+dffunmap
+write_smt2 build/polling.smt2

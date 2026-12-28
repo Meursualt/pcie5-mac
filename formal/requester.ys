@@ -1,0 +1,16 @@
+read_slang --top proof_requester -G ROOT_PORT=0 -G TAGS=32 rtl/tl/pcie_tlp_pkg.sv rtl/tl/pcie_requester.sv formal/requester.sv
+prep -top proof_requester -flatten
+chformal -lower
+memory_map
+opt_clean
+dffunmap
+write_smt2 build/requester_ep.smt2
+
+design -reset
+read_slang --top proof_requester -G ROOT_PORT=1 -G TAGS=32 rtl/tl/pcie_tlp_pkg.sv rtl/tl/pcie_requester.sv formal/requester.sv
+prep -top proof_requester -flatten
+chformal -lower
+memory_map
+opt_clean
+dffunmap
+write_smt2 build/requester_rp.smt2

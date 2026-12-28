@@ -1,0 +1,221 @@
+// Parse one lane after 8b/10b decoding or block synchronization and
+// descrambling. Keep marks the data symbols left after removing ordered sets.
+module pcie_os_rx #(
+    parameter int PIPE_WIDTH = 32
+) (
+    input  logic clk, rst_n, idle, step,
+    input  logic [2:0] gen,
+    input  logic start_block,
+    input  logic [1:0] header,
+    input  logic [PIPE_WIDTH-1:0] data_in, raw,
+    input  logic [PIPE_WIDTH/8-1:0] data_k,
+    output logic [PIPE_WIDTH/8-1:0] keep,
+    output logic os_valid,
+    output logic [3:0] os_kind, os_tail,
+    output logic [79:0] ts,
+    output logic pad_link, pad_lane, inverted,
+    output logic [14:0] margin,
+    output logic margin_valid
+);
+    import pcie_pkg::*;
+    localparam int B=PIPE_WIDTH/8;
+    localparam logic [2:0] STREAM=0, COLLECT=1, SKIP_RUN=2, SKIP_END=3, WAIT_HDR=4, IDL_TAIL=5, EXTRA_IDL=6;
+    logic [2:0] mode, mode_d;
+    logic [1:0] idl_needed, idl_needed_d;
+    logic [4:0] count, count_d;
+    logic [127:0] history;
+    logic [15:0] history_k;
+    wire [127+PIPE_WIDTH:0] window={data_in,history};
+    wire [15+B:0] window_k={data_k,history_k};
+    // K symbols bypass scrambling. Detect control boundaries from PIPE
+    // in parallel with the descrambler, using the previous three bytes.
+    wire [PIPE_WIDTH+23:0] control_bytes={raw,history[127:104]};
+    wire [127:0] latest=window[8*B+:128];
+    wire [31:0] last_dw=latest[127:96];
+    logic event_d, inverted_d, pad_link_d, pad_lane_d, margin_ok;
+    logic [3:0] kind_d, tail_d;
+    logic [79:0] ts_d;
+    logic [14:0] margin_d;
+    wire legacy=gen<3;
+
+    always @* begin : extract
+        logic [7:0] sym, id;
+        logic [31:0] recent;
+        logic [3:0] keys, short_kind;
+        logic [127:0] collected;
+        logic [15:0] collected_k;
+        logic k, first, second, complement, idl1, idl2, idl3, full;
+        logic [1:0] pending;
+        mode_d=mode; count_d=count; idl_needed_d=idl_needed; pending=0;
+        keep=0; event_d=0; kind_d=OS_BAD; ts_d=0;
+        inverted_d=0; pad_link_d=0; pad_lane_d=0;
+        margin_d=0; margin_ok=0; tail_d=OS_DATA;
+        id=0; first=0; second=0; complement=0; idl1=0; idl2=0; idl3=0;
+        sym=0; recent=0; keys=0; short_kind=OS_DATA; k=0; full=0;
+        // A 16-symbol set ending here began in an earlier word.
+        // Align it from the registered count before scanning this word.
+        collected=latest; collected_k=window_k[B+:16];
+        for (int i=1;i<B;i++)
+            if (legacy && count==5'(16-i)) begin
+                collected=window[8*i+:128];
+                collected_k=window_k[i+:16];
+            end
+        if (!legacy) begin
+            // All block boundaries and all legal SKP tails are aligned
+            // to a PIPE word. Advance the entire word in one decision.
+            if (start_block) begin
+                if (mode!=WAIT_HDR && !(mode==STREAM && count==16)) event_d=1;
+                count_d=0;
+                if (header==HDR_DATA) mode_d=STREAM;
+                else if (header==HDR_OS) mode_d=raw[7:0]==skp_id(gen) ? SKIP_RUN : COLLECT;
+                else begin mode_d=WAIT_HDR; event_d=1; end
+            end
+            // SKP sets bypass the scrambler and Gen5 precoder.
+            if (mode_d==SKIP_RUN) begin
+                if (count_d>=4 && count_d[1:0]==0 && (raw[7:0]==SKP_END ||
+                    (gen>=4 && raw[7:0]==SKP_CTL))) begin
+                    mode_d=SKIP_END; count_d=0;
+                end else if (raw!={B{skp_id(gen)}} || count_d>=20) begin
+                    event_d=1; mode_d=WAIT_HDR;
+                end
+            end
+            if (mode_d!=WAIT_HDR) count_d=count_d+5'(B);
+            case (mode_d)
+                STREAM: begin
+                    if (count_d<=16) keep={B{step && !idle}};
+                    else begin event_d=1; mode_d=WAIT_HDR; end
+                end
+                SKIP_END: if (count_d==4) begin
+                    event_d=1; mode_d=WAIT_HDR;
+                    kind_d=last_dw[7:0]==SKP_CTL ? OS_CTL : OS_SKP;
+                    margin_d={last_dw[31:24],last_dw[22:16]};
+                    margin_ok=kind_d==OS_CTL && !(^{last_dw[31:16],last_dw[12:8]})
+                        && margin_crc(margin_d)==last_dw[12:8];
+                end
+                COLLECT: begin
+                    if (count_d==4 && last_dw=={4{EIOS}}) begin
+                        event_d=1; kind_d=OS_EIOS; mode_d=WAIT_HDR;
+                    end else if (count_d==16) begin full=1; mode_d=WAIT_HDR; end
+                end
+                default: ;
+            endcase
+        end else for (int i=0;i<B;i++) begin
+            sym=raw[8*i+:8]; k=data_k[i]; short_kind=OS_DATA;
+            recent=control_bytes[8*i+:32];
+            keys=window_k[13+i+:4];
+            idl1=keys[1] && recent[15:8]==IDL;
+            idl2=keys[2] && recent[23:16]==IDL;
+            idl3=k && sym==IDL;
+            // An IDL may have decoded as COM. Keep the older EIOS
+            // candidate alive while parsing the possible new set.
+            pending=idl_needed_d;
+            idl_needed_d=0;
+            if (pending!=0 && !idl3) begin
+                if (event_d) tail_d=OS_BAD;
+                else begin event_d=1; kind_d=OS_BAD; end
+            end
+            if (pending==1 && idl3) begin
+                short_kind=OS_EIOS;
+                // COM COM IDL IDL may also end in a third IDL.
+                mode_d=mode_d==COLLECT && count_d==2 ? EXTRA_IDL : STREAM;
+            end else if (k && sym==COM && mode_d!=IDL_TAIL) begin
+                if (mode_d==COLLECT) begin
+                    if (count_d==1) idl_needed_d=2;
+                    else if (count_d==2 && idl2) idl_needed_d=1;
+                    else short_kind=OS_BAD;
+                end
+                mode_d=COLLECT; count_d=1;
+            end else case (mode_d)
+                STREAM: keep[i]=step && !idle;
+                SKIP_RUN: if (k && sym==SKP) begin
+                    if (count_d>=6) short_kind=OS_BAD;
+                    else count_d=count_d+1'b1;
+                end else begin
+                    mode_d=STREAM;
+                    if (count_d==2 && idl3) idl_needed_d=1;
+                    else keep[i]=step && !idle;
+                end
+                IDL_TAIL: mode_d=STREAM;
+                EXTRA_IDL: begin
+                    mode_d=STREAM;
+                    keep[i]=step && !idle && !idl3;
+                end
+                COLLECT: begin
+                    if (pending==2 && idl3) idl_needed_d=1;
+                    case (count_d)
+                        1: if (k && sym==SKP) begin mode_d=SKIP_RUN; short_kind=OS_SKP; end
+                        2: if (idl2 && idl3) begin mode_d=IDL_TAIL; short_kind=OS_EIOS; end
+                        3: begin
+                            if (idl3 && (idl1 || idl2)) begin mode_d=STREAM; short_kind=OS_EIOS; end
+                            else if (keys==4'hf && recent[31:8]=={3{FTS}}) begin
+                                mode_d=STREAM; short_kind=OS_FTS;
+                            end
+                        end
+                        15: begin full=1; mode_d=STREAM; end
+                        default: ;
+                    endcase
+                    count_d=count_d+1'b1;
+                end
+                default: ;
+            endcase
+            if (short_kind!=OS_DATA) begin
+                if (event_d) tail_d=short_kind;
+                else begin event_d=1; kind_d=short_kind; end
+            end
+        end
+        // At most one sixteen-symbol set ends in a beat. Decode it
+        // once, regardless of the byte offset of its last symbol.
+        if (full) begin
+            if (event_d) tail_d=kind_d;
+            event_d=1; kind_d=OS_BAD;
+            ts_d=collected[79:0];
+            pad_link_d=collected[15:8]==PAD && (!legacy || collected_k[1]);
+            pad_lane_d=collected[23:16]==PAD && (!legacy || collected_k[2]);
+            if (legacy) begin
+                id=collected[63:56];
+                complement=id==~TS1_ID || id==~TS2_ID;
+                first=id==TS1_ID || id==~TS1_ID;
+                second=id==TS2_ID || id==~TS2_ID;
+                if (collected_k==16'h7fff && collected[119:8]=={14{EIE}} && gen==2)
+                    kind_d=OS_EIEOS;
+                else if ((first || second) && collected[127:56]=={9{id}} &&
+                         (collected[55:48]==id || (collected[55] ^ complement)) &&
+                         collected_k=={13'b0,pad_lane_d,pad_link_d,1'b1}) begin
+                    inverted_d=complement;
+                    kind_d=first ? OS_TS1 : OS_TS2;
+                end
+            end else if (collected[7:0]==TS1 && collected[111:80]=={4{TS1_ID}} &&
+                         !(^collected[79:48])) kind_d=OS_TS1;
+            else if (collected[7:0]==TS2 && collected[111:64]=={6{TS2_ID}} &&
+                     (collected[63] || collected[63:56]==TS2_ID)) kind_d=OS_TS2;
+            else if (collected==exit_pattern(gen)) kind_d=OS_EIEOS;
+            else if (collected==sds_pattern(gen)) kind_d=OS_SDS;
+            else if (collected==FTS_PATTERN) kind_d=OS_FTS;
+        end
+    end
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            mode<=WAIT_HDR; count<=0; idl_needed<=0; history<=0; history_k<=0;
+            os_valid<=0; os_kind<=OS_BAD; ts<=0; os_tail<=OS_DATA;
+            pad_link<=0; pad_lane<=0; inverted<=0; margin<=0; margin_valid<=0;
+        end else begin
+            // The second event is always short. Report both in wire
+            // order, including two compressed SKP sets on one beat.
+            os_valid<=0; os_tail<=OS_DATA;
+            margin_valid<=0;
+            if (idle) begin
+                mode<=legacy ? STREAM : WAIT_HDR;
+                count<=0; idl_needed<=0;
+            end else if (step) begin
+                mode<=mode_d; count<=count_d; idl_needed<=idl_needed_d;
+                history<=latest; history_k<=window_k[B+:16];
+                if (event_d) begin
+                    os_valid<=1; os_kind<=kind_d; os_tail<=tail_d; ts<=ts_d;
+                    pad_link<=pad_link_d; pad_lane<=pad_lane_d; inverted<=inverted_d;
+                    margin<=margin_d; margin_valid<=margin_ok;
+                end
+            end
+        end
+    end
+endmodule

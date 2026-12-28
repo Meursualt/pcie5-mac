@@ -1,0 +1,609 @@
+# 用独立参考端验证链路层和事务层
+
+[Python 端](../sim/peer.py)使用 [cocotbext-pcie 0.2.16](https://pypi.org/project/cocotbext-pcie/0.2.16/) 的 TLP、DLLP 对象和 DLLP CRC。Python 根据 Base 5.0 §3.6、§4.2.1.2 和 §4.2.2.3 另外构造链路序号、LCRC 和定界符。独立端与 [SystemVerilog 测试环境](../sim/tb_peer.sv) 每周期每条通道交换 32 位数据以及控制标志。可综合文件清单保持独立。
+
+## 运行
+
+在项目根目录使用 Python 3.10 或更高版本。Icarus 的编译器与 vvp 运行时需在 PATH 内，Windows 上还需要 PowerShell 7。可在独立的 Python 环境中安装仿真依赖。
+
+```sh
+python -m pip install cocotbext-pcie==0.2.16
+python sim/peer.py --gen 5
+python sim/peer.py --gen 5 --root-port
+```
+
+`--gen` 可以选择 1 至 5。Gen1 和 Gen2 交换数据字节和 K 标志，Gen3 至 Gen5 交换定界 Token 和数据。软件端依次在每拍第 0、1、2、3 字节开始送包，部分包头跨越拍边界。运行时保留 Python 断言。脚本自行编译并启动仿真器。
+
+## 外部主机枚举双端控制器
+
+[host_probe.py](../sim/host_probe.py) 使用 cocotbext-pcie 0.2.16 的 `PciHostBridge`、`PciDevice` 和 `MsiRegion` 直接操作 [tb_controller](../sim/tb_controller.sv)。两端都运行本项目的 RTL，使用各自的 PIPE 接口和数字 PHY。主机程序控制枚举与资源分配。若需由独立对端产生物理层和数据链路层的符号，见下文的 `peer.py --pipe`。
+
+主机总线只接入 `00:01.0` 这一个 RP，访问它时走本地配置接口。模型扫描到桥后写入总线号，在下游发现 `01:00.0`。下游配置读写用真实的 Type 0 请求和完成包穿过链路。测试检查以下行为。
+
+- 读回两侧的厂商 ID、设备 ID、头类型、端口类型、标准能力链与按速率排列的扩展能力链。
+- 探测 EP 的 64 位可预取 BAR0，核对大小为 4 KiB，基址为 `0x1_90000000`。主机设置桥的转发窗口并开启内存译码和总线主控。
+- 保持 MSI 关闭，向 64 位 MSI 地址的高 DWORD 逐字节写入 `12h`、`34h`、`56h`、`78h`。每次都读回整个 DWORD，检查其他三个字节保持原值。分配向量并启用 MSI 后再次检查地址。
+- 用上述结果运行 BAR 读写、DMA 和中断。主机模型接收 EP 的真实写包，检查分配给设备的向量事件仅到达一次。当前主机资源池给 EP 分配地址 `0xfee00000`、数据 `0x20`。
+
+在 Windows 上从仓库根目录执行。先加 `-CompileOnly` 生成镜像，随后由 Python 启动并驱动仿真。
+
+```powershell
+./sim/run.ps1 controller -CompileOnly -Parameters @{HOST_ENUM=1; G=1; N=1; W=32; POWER=0}
+python sim/host_probe.py
+```
+
+Linux 下可用 Verilator 运行同一组端口。将程序路径作为参数传给 Python。
+
+```sh
+mkdir -p build
+verilator --binary --timing -Wno-fatal --top-module tb_controller --Mdir build/host \
+  -GHOST_ENUM=1 -GG=5 -GN=4 -GW=32 -GREVERSE=1 -GRP_INVERT=5 -GEP_INVERT=10 \
+  -GPOWER=0 -GWRITE_COUNT=128 -GPOSTED_BYPASS=1 -f rtl/files.f \
+  sim/pipe_channel.sv sim/pipe_sideband.sv sim/tb_controller.sv
+python sim/host_probe.py build/host/Vtb_controller
+```
+
+下表按一次下游请求和对应的完成包合计一次配置访问，统计到枚举程序完成并交还控制权为止。Windows 数字仿真使用 Icarus 或 Verilator。默认场景压缩主机等待时间，`HOST_TIMING=1` 按[主机等待周期](integration.md#主机软件的等待时间)逐拍执行。
+
+| 速率 | 通道 | 每通道 PIPE | RP 本地访问 | EP 配置访问 | 附加场景 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Gen1 | ×1 | 32 位 | 64 | 70 | Icarus，首次分配资源 |
+| Gen2 | ×2 | 16 位 | 64 | 70 | 反接、反相、中断 L1 协商并唤醒、L2 唤醒 |
+| Gen3 | ×4 | 8 位 | 65 | 71 | 反相、两笔并发 4 KiB 读的 64 份返回 |
+| Gen4 | ×8 | 16 位 | 67 | 73 | 反接、反相、地址窗口检查、双向各 16 KiB 写入 |
+| Gen5 | ×4 | 32 位 | 68 | 74 | 反接、反相、写请求越过停顿的读、双向各 16 KiB 写入 |
+| Gen5 | ×8 | 16 位 | 68 | 74 | 反接、反相、NPH 用尽、两笔并发整页读、双向各 64 KiB 写入、MSI 和 L1/L2 唤醒 |
+
+v0.154.0 的 ×8 场景选用每通道 16 位，最低 PCLK 500 MHz。Gen5 的 PCLK 为 2 GHz。在仿真模型中 RP 发往 EP 的 512 笔写入耗时 5,237 拍，反向为 5,218 拍。两笔 4 KiB 读共收到 64 份完成包。沿用上面的 Verilator 命令，将配置换成以下选项。
+
+```sh
+-GHOST_ENUM=1 -GG=5 -GN=8 -GW=16 -GFLOOR=500000 -GREVERSE=1 -GRP_INVERT=180 -GEP_INVERT=59 -GPOSTED_BYPASS=1 -GSTRESS=1 -GPOWER=1 -GWRITE_COUNT=512
+```
+
+## 设备端场景
+
+1. 参考端发起 Data Link Feature Exchange、InitFC1 和 InitFC2。分别核对六种额度的初始值、缩放、UpdateFC 增量与最后回收值。
+2. 用 10 位 Tag 访问 Type 0 配置空间，读取设备标识、探测 BAR0、设置 64 位地址、MPS 和 MSI。首个读完成包先收到 NAK，参考端要求以原序号和原内容重发。
+3. 在写请求中翻转一个有效载荷位。检查 RTL 发回 NAK，再发送原包和同序号副本。通过实际写入次数与额度回收检查去重。
+4. 写入 512、256、128 字节和部分字节，发起偏移 3 字节、长度为 1021 字节的读。检查分段完成的低位地址、Byte Count、完整内容与越界读的 UR。
+5. 参考端只给一份 Posted 包头额度。设备发出第一笔 MSI 后，即使已收到 ACK，第二笔仍要等待 UpdateFC。最后设备主动发出 DMA 读请求，参考端返回数据，检查应用接口交付。
+
+参考端从首次配置读开始跟踪 Completer ID。首次配置写以前，总线号和设备号应为零。BAR 探测写将总线号设为 7，随后写入基址时再改为 2，核对后续完成包、MSI 和 DMA 的标识。
+
+设备端基本场景包含 22 个主机侧新 TLP 和 20 个设备侧新 TLP。重发沿用原序号。最终 Posted 头部和数据的累计通告值为 13 和 346，Non-Posted 为 24 和 17。
+
+## 主机端口场景
+
+加上 `--root-port` 后，实际运行的 RTL 是 Root Port。参考端驱动本地配置、请求接口以及下游设备的数据流。已分别在 Gen2 和 Gen5 的 ×1 数据接口完成以下操作。
+
+1. 配置 Type 1 总线号、I/O 窗口和两种内存窗口。直连设备使用 Type 0 配置读，后方总线使用 Type 1 配置写。
+2. 首个配置读返回 CRS。检查重发请求的完整包头，随后返回正常标识。另一功能返回 UR，应用读到全 1 和失败状态。
+3. 完成 I/O 读写和 64 位地址内存写。扣住唯一的 Non-Posted 头额度，确认下一笔内存读保持等待。归还额度后，同时保有两笔未完成的读请求。后发的请求先得到应答，分别检查两笔的 Cookie、低位地址、Byte Count、状态和数据。
+4. 参考设备向主机内存发起 256 B 读写，双向注入重发条件，再向同一下游窗口发起读请求并检查 UR。
+
+每端各发出 11 个新 TLP。Posted 头部和数据累计通告值为 9 和 272，Non-Posted 为 10 和 8。
+
+两种角色均使用非对齐读验证 UR 的请求者、完成者、Tag、Byte Count 和 Lower Address。对照 Base 5.0 表 2-39，参考端直接保存原始字节偏移 17 和 41 作为预期值。实测 0.2.16 的 `get_lower_address()` 在这两个首字节偏移为 1 的例子中给出 16 和 40，因此这里独立检查该字段。
+
+在 PIPE 的 RP 基本场景中，参考端暂停应用对读与 I/O 的接收，依次发送字节使能全零的 I/O 读、I/O 写和内存读，检查完成状态、长度、地址、Byte Count、Tag 和数据。仅由控制器完成握手，接收应用始终保持暂停。
+
+## 与普通流控对端互通
+
+`--dlf` 选择参考端启动时发送的内容。依据为 Base 5.0 §3.3、§3.4.2 与 §7.7.4。两种普通流控模式都检查每个 InitFC 和 UpdateFC 的缩放字段为 00b。EP 用线上配置读、RP 用本地寄存器读检查偏移 108h，区分收到零特性与完全跳过交换的情况。
+
+| 对端模式 | 参考端启动动作 | 受测端远端特性状态 | 4 KiB 最大载荷下首次通告的 PD |
+| --- | --- | --- | ---: |
+| `scaled`，默认 | 协商缩放 | 双方支持缩放，按各自缓存选倍率 | 2,048，编码 512 × 4 |
+| `plain` | 交换特性，支持位全零 | 80000000h | 2,047 |
+| `skip` | 直接发送 InitFC1 | 00000000h | 2,047 |
+
+Gen1 ×1 EP 跳过交换，Gen5 ×2 RP 协商零特性。两者完成 4 KiB 写后，累计 PD 均从 2,047 上升到 2,303。再做四笔跨 DW 的两字节写，每次加一，最终为 2,307。两轮[长完成包中途确认](#在长完成包中途确认上一包)的重发间隔在 Gen1 上均为 27,001 个符号时间，在 Gen5 上均为 27,427 个符号时间。
+
+普通流控还覆盖下列不同场景。表中的确认用时从最早未确认的包尾量到累计 ACK 首符号。
+
+| 受测端 | 对端模式 | 检查结果 |
+| --- | --- | --- |
+| Gen1 ×16 EP 反接、反相 | `plain` | 每向 96 笔写，最长确认用时 24 / 48 个符号，单份额度下交替发出 DMA 与 MSI 各 16 笔 |
+| Gen2 ×2 EP 反接、反相 | `plain` | L1 返回后第 0 和 4 个符号时间发出两类更新，随后经 L2 发出 Beacon |
+| Gen4 ×8 EP 反接、反相 | `skip` | TC0 至 TC7 整页读、并发写和两份完成包重放 |
+| Gen5 ×16 RP 反相 | `skip` | 每向 96 笔写，最长确认用时 45 / 144 个符号，37 次 UpdateFC-P |
+
+```sh
+python sim/peer.py --pipe --gen 1 --lanes 1 --invert --timing overlap --dlf skip
+python sim/peer.py --pipe --gen 5 --lanes 2 --root-port --direct full --dynamic --precode rx --timing overlap --dlf plain
+python sim/peer.py --pipe --gen 5 --lanes 16 --root-port --precode tx --traffic --dlf skip --invert
+```
+
+## 从 PIPE 开始独立建链
+
+默认场景从已解扰的 ×1 数据流开始。加上 `--pipe` 后，Python 改为连接整个 `pcie_controller` 的 Gen1 ×1、32 位 Original PIPE 信号。测试 PHY 对接收端检测和电源命令返回 PhyStatus。参考端以自身发出的 TS1、TS2 和收到的有序集决定训练进度。PHY 通过 K 标志区分控制字符。独立加扰器使用附录 C.1 的初值和 §4.2.1.3 的输出递推关系。
+
+```sh
+python sim/peer.py --pipe
+python sim/peer.py --pipe --root-port
+python sim/peer.py --pipe --invert
+python sim/peer.py --pipe --root-port --invert
+```
+
+参考端仅通告 Gen1，RTL 仍具备 Gen5 能力。实测 EP 在 Polling 发送 1029 个 TS1 和 19 个 TS2，接受链路号 53、通道号 0。RP 发送 1024 个 TS1 和 19 个 TS2，分配链路号和通道号 0。两种角色在训练期间都观察到 13 个 SKP 有序集，后续分别执行上面的全部事务交互。
+
+`--invert` 用互补的 TS 标识模拟接收差分对接反。PHY 模型等到 RxPolarity 命令经过 20 拍才返回纠正后的符号。两个角色都在 Polling 结束前完成纠正，后续事务仍逐包核对。正常极性时也会检查误翻转。
+
+### Polling 的连续训练序列
+
+按 §4.2.4.1、§4.2.6.2.1 和 §4.2.6.2.3，参考端反复发 7 个普通 TS1 和一个要求进入合规模式的 TS1。发满 1056 组，确认对方仍处于 Polling.Active。再保持 Compliance Receive 为 0，并逐组切换 Loopback，每组 TS1 都符合训练条件。随后发 16 个双 PAD 的 TS2，同样交替改变 Loopback，完成建链和双向事务。
+
+```sh
+python sim/peer.py --pipe --poll-variation
+python sim/peer.py --pipe --poll-variation --root-port --gen 5 --lanes 2 --invert --direct edge --precode tx
+```
+
+Gen1 ×1 EP 和 Gen5 ×2 RP 在 Polling 阶段分别发出 1064 和 1062 个 TS1，各发出 19 个 TS2。RP 直升 Gen5，在极性反转、单向预编码下完成配置与双向重发。[形式验证](../formal/polling.sv)用独立的 8 位记录核对两类 TS1 和两个 Polling 阶段的 TS2。首拍复位，Symbol 6 的比较目标任意，控制位、间隔和中断可变。基础检查与时序归纳通过，四个连续 8 组的场景均在第 9 步到达。
+
+以下反向接线的 Gen5 ×16 EP 场景先逐级完成 Gen3、Gen4、Gen5 均衡，然后发出 5 个 L1 和 5 个 L2/L3 Ready 请求，两段中的最长空闲均为 3 个符号时间。参考端观察到逻辑通道 0 发出 Beacon，PHY 从 P2 返回 P0。
+
+```sh
+python sim/peer.py --pipe --gen 5 --lanes 16 --reverse --dynamic --poll-variation --direct short --precode both --power
+```
+
+### Gen2 切换速率
+
+```sh
+python sim/peer.py --pipe --gen 2 --invert
+python sim/peer.py --pipe --gen 2 --root-port
+```
+
+先完成 Gen1 的数据链路初始化。主机发起速率切换后，参考端按 §4.2.6.4 检查能力位、连续训练序列和 EIOS。计数从发完各阶段第一组 TS2 开始，要求切换前至少 32 组，切换后至少 16 组，遇到 EIEOS 重新计数。数字 PHY 检查双方都进入电气空闲后才改 Rate，完成 PclkChangeOk、外部换钟、PclkChangeAck 和 PhyStatus 握手。仿真时钟由 62.5 MHz 切到 125 MHz，按仿真时间和协议周期分别检查空闲时长。两种角色均观察到 816 ns 共同空闲，随后收到 5 GT/s EIEOS 和新速率的训练序列。回到数据流后继续执行相应角色的全部事务。
+
+### Gen3 块编码和均衡
+
+```sh
+python sim/peer.py --pipe --gen 3 --invert
+python sim/peer.py --pipe --gen 3 --root-port --invert
+```
+
+主机在交换首个 DLLP 前发起升速。参考端独立识别 128b/130b 块头，每传输 64 个有效数据字插入一拍间隙。[块编解码器](../sim/pipe_blocks.py)用多项式长除法计算掩码，逐字节核对训练序列的直流平衡，并依据数据流计算 SKP 中的奇偶位和加扰器状态。参考端在双方都跨过一次数据流中的 SKP 后开始事务。
+
+在均衡的 Phase 2 或 Phase 3 中，参考端持续请求 P6 至少 1 μs。检查对端的 TS1 反馈和 PHY 收到的三个系数 5、35、0，并检查另一个方向的接收评估发生一次。两种角色实测升速共同空闲 808 ns。独立对端接入 EP 时另读两次配置，核对 8 GT/s、×1 和各阶段成功状态，实测双方分别发出 24 和 22 个新 TLP，Non-Posted 额度累计为 26 和 17。
+
+### Gen4 分级升速
+
+```sh
+python sim/peer.py --pipe --gen 4 --invert
+python sim/peer.py --pipe --gen 4 --root-port
+```
+
+先完成 Gen3 均衡，使用 EDS 结束当前数据流，再从 Gen3 进入 Gen4。复核 Base 5.0 §4.2.4.3 与 §4.2.6.4.3，在接收 EIOS 的第 0 至 3 个符号之后开始认定接收方空闲。两种角色均在首个对端切速 TS2 后又发送 128 组 TS2，共同空闲 804 ns 后进入 16 GT/s，第二次完成 P6 均衡。
+
+检查 Control SKP 后立即发送 SDS，数据流内标准和控制 SKP 交替。按 §4.2.7.2 在标准 SKP 后继续累积奇偶位，控制 SKP 后清零。参考端核对 No Command 的载荷、CRC 和奇偶位。设备端另读 Gen4 均衡与本地奇偶错误寄存器，双方分别发出 26 和 24 个新 TLP，Non-Posted 累计通告值为 28 和 17。
+
+### Gen5 升速与独立方向的预编码
+
+```sh
+python sim/peer.py --pipe --gen 5 --direct --invert
+python sim/peer.py --pipe --gen 5 --root-port --direct --precode tx
+python sim/peer.py --pipe --gen 5 --precode rx
+python sim/peer.py --pipe --gen 5 --root-port --invert --precode off
+```
+
+默认依次进行 Gen3、Gen4 和 Gen5 均衡。`--direct` 在 Polling 和 Configuration 通告最高速率均衡旁路，从 Gen1 直接升到 Gen5，只在 32 GT/s 执行均衡。两种路径都在 1 GHz PCLK 上完成 Gen5 训练，测得切入 Gen5 时的共同空闲为 802 ns。
+
+`--precode` 从受测控制器看方向，`tx` 仅发送端开启，`rx` 仅接收端要求对端开启，`both` 两者开启，`off` 全关。Gen5 PIPE 默认 `both`。参考端独立检查 EQ TS2 的请求位、TS1 的发送状态、每块起点的前一位和实际收发字节。校验成对的 EIEOS 以及 32 GT/s 的 SDS 和 SKP 标识。接入 EP 时还读取 32 GT/s 状态和通道均衡寄存器，双方分别发出 28 和 26 个新 TLP，Non-Posted 累计通告值为 30 和 17。
+
+`--vary-precode` 在 Gen5 变速协商中先发 12 组相反的预编码请求，随后改用目标值，最后 7 组再次反转。分别在反接 ×2 EP 直升、×4 RP 逐代升速和反接 ×16 EP 逐代升速中，核对最终方向为仅接收、双向、全关。三组场景都使用动态 PHY 预设。
+
+```sh
+python sim/peer.py --pipe --gen 5 --lanes 2 --direct --reverse --vary-precode --precode rx --dynamic --reads
+python sim/peer.py --pipe --gen 5 --lanes 4 --root-port --invert --dynamic --precode both --vary-precode --page
+python sim/peer.py --pipe --gen 5 --lanes 16 --vary-precode --precode off --reverse --invert --reserved --dynamic
+```
+
+### 直升 Gen5 的协商
+
+按 Base 5.0 §4.2.6.3.6，直升要求每条活动通道的连续 8 组 TS2 都给出 01b 或 10b。端口单独记录最近一组训练序列的增强控制字段，见配置空间 1ACh 位 7 至 6。仅靠这个字段的最终读数无法确定此前 8 组的内容。
+
+| 参考端选项 | 在最后一条逻辑通道上的操作 | 观测到的均衡 |
+| --- | --- | --- |
+| `--direct short` | 最后 7 组才通告 01b | Gen3、Gen4、Gen5 |
+| `--direct edge` | 最后 8 组通告 01b | 仅 Gen5 |
+| `--direct no-eq` | 以 10b 通告可免除均衡 | 本端回报 01b，双方仅执行 Gen5 均衡。1ACh 位 10 置位 |
+
+前两项让其他通道更早给出 01b。参考端检查切换前的速率标志和预设，再核对每个速率实际经过的训练阶段与读回状态。
+
+```sh
+python sim/peer.py --pipe --gen 5 --lanes 2 --root-port --direct short --dynamic --precode tx
+python sim/peer.py --pipe --gen 5 --lanes 2 --root-port --direct edge --invert --precode rx
+python sim/peer.py --pipe --gen 5 --lanes 2 --direct no-eq --reverse --invert --dynamic
+python sim/peer.py --pipe --gen 5 --lanes 2 --root-port --direct no-eq --precode tx --reject
+```
+
+### 第一阶段提前结束均衡
+
+```sh
+python sim/peer.py --pipe --gen 5 --lanes 2 --dynamic --reverse --phase1-only
+python sim/peer.py --pipe --gen 5 --lanes 4 --direct --invert --reverse --phase1-only --precode tx
+python sim/peer.py --pipe --gen 5 --lanes 1 --dynamic --invert
+```
+
+前两组由独立根端口在第一阶段发出 EC=00。检查端点保留 P4、没有向 PHY 发起接收评估、未发送 EC=10 或 EC=11，参与均衡的速率读回 3h。第三组走完整过程，核对 P6、评估次数及状态 Fh。三组均完成配置、重放和 DMA。
+
+逐级升速时，参考端从开始发出 EC=00 的 TS1 计数，到收到首个 EC=00 应答为止。第一组在 Gen3、Gen4、Gen5 分别发送了 11、11、12 组。第三组分别为 5、5、6 组。线上计数包含收发延迟。控制器内部的 8 组和 2 组判据由[回环功能测试](phy.md#端点结束均衡的条件)单独检查。
+
+### 关闭加扰
+
+`--disable-scramble` 让参考端改变 Configuration.Complete 期间 TS2 的第 5 号符号位 3。参考端直接按预期结果选择是否加扰，并从 PIPE 数据判断 Idle、DLLP 和 TLP。
+
+| 参数值 | 发送的请求 | Gen1 和 Gen2 的预期结果 |
+| --- | --- | --- |
+| `single`、`alternate` | 仅一次，或隔一组发送一次 | 继续加扰 |
+| `partial`、`foreign` | 最后一条通道缺少请求，或请求的链路号有误 | 继续加扰 |
+| `pair`、`held` | 较早发送连续两组，或一直发送 | 关闭加扰 |
+| `mixed` | 连续两组，期间 Retimer 标志改变 | 关闭加扰，端点的 Link Status 2 报告 0 级 Retimer |
+
+```sh
+python sim/peer.py --pipe --disable-scramble alternate
+python sim/peer.py --pipe --root-port --disable-scramble mixed
+python sim/peer.py --pipe --gen 2 --lanes 2 --invert --disable-scramble pair --reads --rcb-128
+python sim/peer.py --pipe --gen 5 --lanes 2 --reverse --invert --direct --disable-scramble pair
+```
+
+### Retimer 检测
+
+`--retimers` 在 EP 的 PIPE 接口依次发送 1、7、7、8 组 Gen1 TS2，每段报告的 Retimer 数量分别为 0、1、2、1。最后一段达到连续 8 组之前，检查 EP 是否提前进入 Idle。升速后读取 08Ch 的两项检测能力和 090h 的结果，期望一级。Gen5 ×2 反接及反相时，还检查了直接升速、双向预编码、重发、BAR、MSI 与 DMA。
+
+```sh
+python sim/peer.py --pipe --gen 5 --lanes 2 --reverse --invert --direct --retimers
+```
+
+### 多通道 PIPE
+
+`--lanes` 可选 1、2、4、8、16，默认 1。独立参考端按逻辑通道顺序拆分和还原每个符号时间的数据。Gen1 和 Gen2 检查 END 后的 PAD 及 K 标志，Gen3 起每条通道单独使用其编号模 8 对应的种子、直流平衡与奇偶状态。发送和接收都要逐通道检查训练编号。各通道的 PHY 消息总线和系数检查独立。
+
+设备端可以使用 `--reverse` 在物理边界反向连接。主机端负责给通道编号，由参考设备按收到的编号响应。`--invert` 模拟所有接收差分对接反，可以跟通道反向连接组合。
+
+```sh
+python sim/peer.py --pipe --gen 1 --lanes 2 --reverse --invert
+python sim/peer.py --pipe --gen 2 --lanes 8 --root-port --invert
+python sim/peer.py --pipe --gen 3 --lanes 4 --reverse
+python sim/peer.py --pipe --gen 5 --lanes 2 --root-port --direct --precode rx
+python sim/peer.py --pipe --gen 5 --direct --lanes 16 --reverse --invert
+```
+
+Gen5 ×16 的基本场景在所有 16 条通道上完成 P6 评估，独立端向设备端发出 28 个新 TLP，收到 26 个，核对两种方向的重发、配置空间、BAR、MSI 和 DMA。
+
+### 动态 PHY 预设
+
+```sh
+python sim/peer.py --pipe --gen 5 --lanes 4 --reverse --invert --dynamic
+python sim/peer.py --pipe --gen 5 --root-port --lanes 2 --dynamic --invert --precode rx --timing normal
+```
+
+测试 PHY 对奇偶物理通道提供不同的全摆幅、低频摆幅和预设系数。参考端按布线顺序还原物理通道号，逐一核对 Phase 0、Phase 1 和 P6 反馈。上述两种角色实测在 Gen3、Gen4、Gen5 分别共同空闲 1172、804、802 ns。测试 PHY 在 Gen3 的查询耗时增加了空闲时间。
+
+### 保留预设与拒绝反馈
+
+```sh
+python sim/peer.py --pipe --gen 3 --reserved
+python sim/peer.py --pipe --gen 5 --reserved --direct --dynamic --lanes 2 --reverse
+python sim/peer.py --pipe --gen 5 --lanes 2 --reserved --dynamic --precode tx --invert
+```
+
+参考主机在初始 EQ TS2 中发送保留编码 15，检查设备的 Phase 0 拒绝位、反馈编号和实际系数。随后又请求保留编码 13，先核对拒绝结果，再发送合法 P6 并检查调整生效。逐级切速时还会读回 Gen3 和 Gen4 的预设记录。
+
+### 对端拒绝均衡请求
+
+`--reject` 让逻辑通道 0 获得三次低于门限的 PHY 评分，并由对端拒绝下一次请求。参考端解码线上 TS1，检查预设编号依次为 P4、P5、P6、P7、P6。每次请求持续至少 1 μs，最后一次按收到下一阶段首个 TS1 的时间核对，其余通道保持 P4。拒绝用 TS1 的 Reject Coefficient Values 位表达，重评步骤见[物理层说明](phy.md)。
+
+```sh
+python sim/peer.py --pipe --gen 5 --lanes 4 --reverse --direct --reject --reserved --precode rx --power
+python sim/peer.py --pipe --gen 5 --lanes 8 --root-port --dynamic --reject --precode tx --invert --traffic
+```
+
+### 等待对端空闲时的时钟补偿
+
+`--delay-idle` 在目标速率继续发送 TS2，让受测端停留在 Configuration.Idle 或 Recovery.Idle。依据 Base 5.0 §4.2.6.3.6、§4.2.6.4.5、§4.2.7.3，此时应维持时钟补偿。对端等受测端开始发送空闲数据后，按收到的 PIPE 数据记录 SKP 的时间。32 位 PIPE 每拍为 4 个符号时间，包含同步头补偿周期。Gen1 和 Gen2 的调度间隔为 1280 个符号时间，Gen3 至 Gen5 为 372 个块，加上同步头补偿后相邻两组的测量值为 6044 或 6048。测试要求每个场景至少三组。
+
+数据链路层在等待期间提供 Idle 和 EDS，正常 TLP、DLLP 等进入 L0 后才发送。Gen3 以上在每组 SKP 之前检查块末尾的 EDS。Gen4 和 Gen5 的周期性 Control SKP 与开头紧接 SDS 的 Control SKP 分开处理。收到对端首个 Idle 后，Gen1 和 Gen2 按实际符号数计数。Gen3 以上先等当前块尾结束，再发完一个完整的空闲块。测试环境扣掉 EDS 占用的符号，核对进入 L0 前至少已发送 16 个 Idle。
+
+| 目标链路 | 等待期间的 SKP 组数 | 相邻间隔，单位为符号时间 |
+| --- | ---: | --- |
+| Gen1 ×1 RP | 3 | 1280、1280 |
+| Gen1 ×8 反接 EP | 3 | 1280、1280 |
+| Gen2 ×4 RP | 3 | 1280、1280 |
+| Gen3 ×2 RP | 3 | 6044、6044 |
+| Gen4 ×1 RP | 4 | 6044、6044、6048 |
+| Gen4 ×2 反接 EP | 3 | 6048、6044 |
+| Gen5 ×4 RP 和 ×2 反接 EP | 各 3 | 6044、6048 |
+
+```sh
+python sim/peer.py --pipe --delay-idle --gen 4 --lanes 2 --reverse --invert --reserved --reject
+python sim/peer.py --pipe --delay-idle --gen 5 --lanes 4 --root-port --invert --direct edge --precode tx --dynamic
+```
+
+### 共同空闲与数据流起点
+
+按 Base 5.0 §4.2.2.3、§4.2.6.3.6 和 §4.2.6.4.5，进入 L0 要求所有活动通道连续 8 个符号时间同时收到 Idle。接收端先对齐通道，再逐个符号时间检查数据和 K 位。有效数据中途打断时重新计数，已经凑齐 8 个后保留资格。时间窗口可以从一拍中间开始，也可以在一拍中间结束。Gen3 及以上从收到有效 SDS 之后开始处理数据流。
+
+`--idle-guard` 在 Gen1 和 Gen2 安排 64 个符号时间的交错空闲。每条通道都收到过连续 8 个 Idle，所有通道同时空闲的时刻为零。Gen3 至 Gen5 则在 SDS 前插入四个全零数据块。参考端每拍查看控制器的 `in_l0` 输出，期间保持在训练阶段，补上真正的空闲数据后继续配置、双向重发与 DMA。修复前，Gen1 ×2 与 Gen3 ×1 均因上述输入提前进入 L0。
+
+| 目标速率和宽度 | 受测角色 | 附加条件 | 对端发出 / 控制器发出的 TLP 数 |
+| --- | --- | --- | ---: |
+| Gen1 ×2 | RP | 交错空闲 | 14 / 14 |
+| Gen2 ×4 | EP | 反接、反相 | 22 / 20 |
+| Gen3 ×1 | RP | SDS 前注入零数据 | 14 / 14 |
+| Gen4 ×8 | RP | 分通道读取 PHY 均衡表 | 23 / 15 |
+| Gen5 ×4 | EP | 反接、反相、直接升速、双向预编码 | 28 / 26 |
+
+```sh
+python sim/peer.py --pipe --gen 1 --lanes 2 --root-port --idle-guard
+python sim/peer.py --pipe --gen 2 --lanes 4 --reverse --invert --idle-guard
+python sim/peer.py --pipe --gen 3 --lanes 1 --root-port --idle-guard
+python sim/peer.py --pipe --gen 4 --lanes 8 --root-port --dynamic --idle-guard
+python sim/peer.py --pipe --gen 5 --lanes 4 --reverse --direct full --invert --idle-guard
+```
+
+[tb_skew](../sim/tb_skew.sv) 为反接的四条通道分别改变时延、停拍和 SKP 长度，在连续 7 个 Idle 时用一条通道打断，随后把第 8 个有效 Idle 移到一拍的各个符号位置。[tb_deskew_full](../sim/tb_deskew_full.sv) 在 ×2 的 8 位、×8 的 16 位和 ×16 的 32 位接口上检查连续读写、缓冲区回绕、空闲标志、K 位和通道标记冲突。
+
+### SKP 与数据流结束重合
+
+Base 5.0 §4.2.2.3.2 规定 Gen3 至 Gen5 的数据流内发送 SKP 前，最后一个 DW 发送 EDS。若本端已为 SKP 发出 EDS，随后又收到退出请求，发送端先履行这次 SKP，然后插入带 EDS 的数据块，再发 EIEOS。同步头补偿导致的一拍暂停会保留尚未发出的 SKP。
+
+[tb_skip_schedule](../sim/tb_skip_schedule.sv) 的 `STOP=1` 模式在 Gen3、Gen4、Gen5 各尝试退出时遇到第一组或第二组 SKP，分别插入或省略一拍暂停。检查首个 EDS、SKP 类型、中间数据块、最终 EDS、每条通道上的整组 EIEOS 以及下一组 TS1。Gen5 验证连续两组 EIEOS。×1 的 8 位、×2 的 16 位、×16 的 32 位组合各 12 例，合计 36 例。8 位 ×1 每次将四拍拼成最后一个 DW。
+
+```powershell
+./sim/run.ps1 skip_schedule -Parameters @{STOP=1; N=1; W=8}
+./sim/run.ps1 skip_schedule -Parameters @{STOP=1; N=16; W=32}
+```
+
+### 空闲超时后的数据流结束
+
+按 Base 5.0 §4.2.6.3.6、§4.2.6.4.5，Gen3 以上在 Idle 超时后需要重新锁定时，先等待发送端发完 EDS，再用 EIEOS 重新对齐。该次重试仍计入状态机的重试次数。
+
+`tb_recovery IDLE_EXIT=1` 在 250 MHz 等待 500,000 拍，检查 2 ms 边界。随后额外延迟发送端的暂停许可，核对请求保持、EIEOS 指令、重试次数和 Gen3 恢复。独立对端在 Gen3 ×1 上让 RP 等待，实测经过 2,000,020 ns 和 331 组 SKP，观察到 EDS、EIEOS 以及重新训练后的 SDS。恢复后双向各交换 14 个 TLP，包含两端重发、配置访问和 DMA。
+
+```sh
+python sim/peer.py --pipe --gen 3 --lanes 1 --root-port --idle-timeout
+```
+
+### 连续帧和作废包
+
+×8 和 ×16 会继续执行一组连续传输。先单独发送 EDB 和取反后的 LCRC，等待 256 个符号时间，核对没有 ACK、NAK 或内存写入。再只改变一个 LCRC 位，确认控制器返回上一正确序号的 NAK 并报告 Bad TLP。
+
+接着连续发送八笔写请求，在其中插入一个作废包，最后紧接一笔读请求。检查最终序号得到累计确认、返回 32 字节内容、内存恰好写入八次，且作废包没有消耗额度。这一步另计九个参考端新 TLP 和一个受测端新 TLP。对应 Base 5.0 §2.6、§3.6、§4.2.1.2 和 §4.2.2.3。
+
+```sh
+python sim/peer.py --pipe --gen 2 --lanes 16 --root-port
+python sim/peer.py --pipe --gen 5 --lanes 8 --reverse --direct --precode tx
+python sim/peer.py --pipe --gen 5 --lanes 16 --root-port --invert --precode both
+```
+
+### 从线路符号测量 ACK 和重放
+
+选择 `--timing normal` 或 `--timing extended` 增加一组计时交换。后者设置 Link Control 的 Extended Synch 位。参考端用 512 B MPS，在普通数据流中发出单 DW 写入，从写包的末符号量到 ACK 的首符号。随后读回数据，扣住控制器首个完成包的确认，在计时窗口中途重复确认上一序号，确认控制器仍按原定时间重发，且新旧包逐字节一致。
+
+计时用 Base 5.0 的 Symbol Time，包含 128b/130b 的同步头补偿周期。测量依据 §3.6.2、§3.6.3 和表 3-7 至 3-9。截止时已有帧在发送时，允许它先传完。等待期间继续发送有限额度的 UpdateFC。
+
+| 受测角色和参数 | 同步 | ACK 实测 / 上限 | 重放实测 | 允许窗口 |
+| --- | --- | ---: | ---: | ---: |
+| EP Gen1 ×1 | 普通 | 11 / 559 | 27001 | 24000 至 31000 |
+| EP Gen1 ×1 | 扩展 | 11 / 559 | 90001 | 80000 至 100000 |
+| RP Gen2 ×2 | 普通 | 11 / 340 | 27001 | 24000 至 31000 |
+| EP Gen4 ×2 反向、动态预设 | 普通 | 21 / 385 | 27421 | 24000 至 31000 |
+| EP Gen4 ×4 反向 | 扩展 | 12 / 250 | 91411 | 80000 至 100000 |
+| RP Gen5 ×1 直升 | 扩展 | 11 / 655 | 91405 | 80000 至 100000 |
+| RP Gen5 ×8 直升，仅接收预编码 | 普通 | 12 / 182 | 27426 | 24000 至 31000 |
+| EP Gen5 ×16 直升，关闭预编码 | 普通 | 9 / 182 | 27423 | 24000 至 31000 |
+| RP Gen5 ×16 逐代均衡，反相和双向预编码 | 普通 | 11 / 182 | 27423 | 24000 至 31000 |
+| RP Gen5 ×16 逐代均衡，动态预设和双向预编码 | 扩展 | 17 / 182 | 91407 | 80000 至 100000 |
+| EP Gen5 ×16 逐代均衡，反接、反相、保留预设与双向预编码 | 普通 | 9 / 182 | 27427 | 24000 至 31000 |
+
+### 在长完成包中途确认上一包
+
+`--timing overlap` 让受测端和对端协商流控缩放，将最大有效载荷设为 4 KiB。独立对端先写满一页，再分别发出 4 字节读和 4 KiB 读。它先扣住短完成包的确认，直到从 PIPE 收到长完成包的开头或约一半时才发回 ACK。用线上首尾符号确认 ACK 确实落在长包内。随后重复一次旧确认，继续通告流控额度，等受测端重发长完成包。
+
+对端核对原包的 Fmt/Type、请求者与完成者 ID、Tag、TC、状态、Byte Count、Lower Address、整页数据和 LCRC。重发必须使用相同序号和相同报文。下表每格为两次测量，单位为符号时间。普通模式允许区间为 24,000 至 31,000。Gen3 以上的实测包含同步头补偿。
+
+| 受测端 | 上一包 ACK 比长包结束早 | 长包结束到重发 STP |
+| --- | ---: | ---: |
+| RP Gen1 ×1 | 3,977 / 2,058 | 27,001 / 27,001 |
+| RP Gen2 ×4 | 992 / 515 | 27,004 / 27,004 |
+| RP Gen3 ×8 | 503 / 262 | 27,426 / 27,422 |
+| EP Gen4 ×2 | 2,015 / 1,046 | 27,427 / 27,427 |
+| EP Gen5 ×16，逐代均衡、双向预编码 | 250 / 133 | 27,427 / 27,423 |
+
+在上面的计时用例基础上，脚本还在页内四处写入两个跨 DW 的字节，再用 TC3、TC7 读取。每笔小写实际消耗一份 Posted 数据额度。初始实际额度为 2,048，发送方看到的通告字段为 512，倍率为 4。大包归还后实际额度为 2,304。前 3 笔小写只推进包头额度，第 4 笔使对端看到的数据额度增加到 2,308。整页回读同时核对修改位置和周围字节。增加小写后的三组测量如下。
+
+| 受测端 | 上一包 ACK 比长包结束早 | 长包结束到重发 STP |
+| --- | ---: | ---: |
+| EP Gen1 ×1 | 3,977 / 2,058 | 27,001 / 27,001 |
+| RP Gen5 ×2，反相 | 2,015 / 1,046 | 27,427 / 27,427 |
+| EP Gen5 ×16，直升、反接、反相、动态预设、发送预编码 | 250 / 129 | 27,427 / 27,427 |
+
+```sh
+python sim/peer.py --pipe --gen 1 --lanes 1 --timing overlap
+python sim/peer.py --pipe --gen 5 --root-port --lanes 2 --invert --timing overlap
+python sim/peer.py --pipe --gen 5 --lanes 16 --direct full --reverse --dynamic --invert --precode tx --timing overlap
+```
+
+### 32 笔在途读和返回背压
+
+`--reads` 将请求端设为 32 个 Tag。先收齐 32 个内存读，确认所有普通 Tag 各使用一次。RP 各请求读取 256 B，按 128 B 分片，EP 缺省各读取 128 B，按 64 B 分片。加上 `--rcb-128` 时，独立主机通过配置写设置端点 Link Control 位 3 并读回确认。此时 EP 各读取 256 B，按 128 B 分片。对端先按请求倒序返回各笔前一半，再按照另一种排列返回后一半。应用端暂缓取数，使 64 份结果占满队列。第 33 笔请求始终保持有效，检查空间不足时仍然等待。
+
+v0.112.0 追加两份带有效 Tag 的迟到完成包。第一份在首段到达前只改变字节数，第二份在尾段到达前只改变低地址。两份都应得到链路层确认，并由事务层丢弃。Gen5 ×4 EP 以 64 B 和 128 B 分段各执行一次。Gen3 ×2 RP 使用 128 B 分段。三组均收齐 66 份正确结果，在取走第二份时复用 Tag 0。
+
+```sh
+python sim/peer.py --pipe --gen 5 --lanes 4 --dynamic --reverse --reads --direct --precode rx
+python sim/peer.py --pipe --gen 3 --lanes 2 --root-port --reads --invert
+```
+
+应用恢复取数后，对端完成第 33 笔请求。每份结果都核对应用编号、状态、载荷长度、剩余字节数、低地址、末包标记和完整载荷。Gen2 ×2 RP、Gen3 ×4 RP 和反接的 Gen5 ×8 EP 都在第二份结果交付时接纳了新读，复用 Tag 0。每次仿真共核对 66 份结果。另在 Gen1 ×1 RP、Gen4 ×4 EP、Gen5 ×2 EP 和 Gen5 ×16 RP 上验证了并发读、满队列等待与重用。依据为 Base 5.0 §2.2.6、§2.2.9、§2.3.1.1 和 §2.3.2。
+
+```sh
+python sim/peer.py --pipe --gen 5 --lanes 4 --dynamic --reverse --reads --rcb-128 --precode both --phase1-only
+python sim/peer.py --pipe --gen 2 --lanes 2 --root-port --reads
+python sim/peer.py --pipe --gen 3 --lanes 4 --root-port --dynamic --invert --reads
+python sim/peer.py --pipe --gen 5 --lanes 8 --reverse --direct --reserved --precode rx --reads
+python sim/peer.py --pipe --gen 5 --lanes 16 --root-port --direct --precode rx --dynamic --reads
+```
+
+从 v0.163.0 起，第二份迟到包设置毒化标记。参考端在第 33 个请求发出后读取 PCI 状态，检查两项奇偶错误，写 1 清除并读回。随后向这笔有效读请求返回毒化的首段和正常的尾段，核对全部 66 份应用应答的 `rsp_poisoned`、内容和顺序。只有第 65 份应答带毒化标记，两个状态位再次置位。Gen1 ×1 RP、Gen3 ×2 EP、Gen5 ×8 EP 和 Gen5 ×16 RP 均通过该检查，分别覆盖跳过特性交换、默认缩放和协商普通额度。
+
+```sh
+python sim/peer.py --pipe --gen 3 --lanes 2 --reverse --dynamic --reads
+python sim/peer.py --pipe --gen 5 --lanes 8 --invert --reverse --direct full --reads --rcb-128 --precode tx --dlf plain
+python sim/peer.py --pipe --gen 5 --lanes 16 --root-port --dynamic --reads --precode both --direct full
+```
+
+### 序号和流控额度同时回绕
+
+`--wrap` 在两个方向同时写入，参考端和控制器的最大载荷均为 128 B。参考端按 Base 5.0 §2.6 表 2-44 给出八份 Posted 包头额度和八份数据额度。控制器接收方向初始提供八个包头和 64 份数据额度。用每笔 1 DW 的写入，让 8 位头部额度、12 位数据额度、12 位包序号分别越过零。初始通告的零表示无限额度，后续 UpdateFC 的零按回绕计数处理。参考端只向前累计，检查每次归还都在已实际接收的包数以内。
+
+在序号 4094、4095、0、1 这一批中，参考端破坏发给控制器的 4095。控制器只接纳 4094，发出一次 NAK 4094。参考端向另一个方向也发 NAK 4094，逐包核对双向重发的顺序和内容。再次注入合法旧包 4095 后，控制器重复 ACK 1，应用侧写入次数保持不变。随后参考端只归还原包的额度，要求控制器在下一次归还前用完全部八份额度，检查重发有无重复扣账。最后用 32 笔 128 B 读核对整页和完成包字段。
+
+| 受测端 | 每向新写入数 | 最后累计归还上限 PH / PD | 下一发送和接收序号 |
+| --- | ---: | ---: | ---: |
+| Gen2 ×1 RP，极性反转 | 4,106 | 4,114 / 4,170 | 42 |
+| Gen5 ×4 EP，反接，双向预编码 | 4,103 | 4,111 / 4,167 | 42 |
+
+设备端在写入前有三次配置访问和三份相应的完成包。根端口在本地通过寄存器设置窗口。表中累计值包含初始额度。
+
+```sh
+python sim/peer.py --pipe --gen 2 --lanes 1 --root-port --invert --wrap
+python sim/peer.py --pipe --gen 5 --lanes 4 --direct full --reverse --dynamic --precode both --wrap
+```
+
+### 连续写入时的累计确认
+
+`--traffic` 在 PIPE 两端同时发起 96 笔单 DW 写入。参考端检查控制器发出的请求者 ID、地址、长度、字节使能和数据，每收到至少 4 笔就发送累计 ACK，收尾时确认剩下的包。反向流量按控制器通告的额度发送，待额度归还后再用三笔 128 B 读请求核对写入结果。
+
+确认时限从**最早尚未确认**的包的最后一个符号算到累计 ACK 的首个符号。按 Base 5.0 §3.6.3.1 表 3-7 至 3-9 选用当前速率、宽度和 128 B MPS 的上限。排除到期时已开始传输的 TLP 或 DLLP 占用的其余时间。重复确认已覆盖的序号，后续包仍按原来的起点计时。
+
+```sh
+python sim/peer.py --pipe --gen 2 --lanes 4 --reverse --invert --traffic
+python sim/peer.py --pipe --gen 3 --lanes 2 --root-port --traffic
+python sim/peer.py --pipe --gen 5 --lanes 16 --reverse --dynamic --traffic --precode both
+```
+
+| v0.70.0 受测端 | 累计 ACK | UpdateFC-P | 最长 ACK 等待 / 上限，单位为符号时间 |
+| --- | ---: | ---: | ---: |
+| EP Gen2 ×4 | 48 | 68 | 28 / 124 |
+| RP Gen3 ×2 | 59 | 76 | 37 / 224 |
+| EP Gen5 ×16 | 30 | 55 | 28 / 144 |
+
+v0.72.0 起，参考端在每拍内记录上一帧的结束位置。后继帧从非零通道开始时，须紧贴上一帧。经过逻辑空闲后，首字节应回到通道 0。Gen1 ×4 RP 和反接的 Gen5 ×4 EP 分别观察到 51 和 57 次同拍衔接，最长 ACK 等待为 35 / 73 和 50 / 169 个符号时间。
+
+```sh
+python sim/peer.py --pipe --gen 1 --lanes 4 --root-port --traffic
+python sim/peer.py --pipe --gen 5 --lanes 4 --reverse --dynamic --invert --traffic --precode rx
+python sim/peer.py --pipe --gen 2 --lanes 16 --reverse --invert --traffic
+```
+
+Gen2 ×16 的 EP 在反接并反相的情况下完成每向 96 笔连续写入与读回，观察到 23 个累计 ACK 和 33 个 UpdateFC-P，最长 ACK 等待为 36 个符号时间，表列上限为 99。
+
+在 EP 上，`--traffic` 还会在初始 Posted 额度用尽时排入 DMA 写，8 拍后同时请求 MSI。参考主机一次只归还一份包头和一份数据额度，交替接收 16 笔 32 位地址 DMA 写与 16 笔 64 位地址 MSI 写。每笔核对请求者、格式、地址、数据和应用侧的握手数。Gen1 ×1 及反接、反相的 Gen5 ×8 设备均已验证。
+
+### 在完成包传输中重发整页读的开头
+
+`--page` 将 MPS 设为 512 B。参考端先写入 8 个不同的 512 B 分组，再用 10 位 Tag 读取整页。首份完成包已收到、后一份仍在发送时，参考端改写页内偏移 133、134 的两个字节，并发送 NAK 要求重发首份完成包。检查原先已经开始的包正常收尾，重放从原序号开始，头、数据、序号及 LCRC 和原包一致。
+
+第二次从偏移 125 开始读 3970 B，使用另一个 10 位 Tag。检查请求者和完成者 ID、Tag、状态、Byte Count、Lower Address、分片边界和有效字节。预期首份载荷 388 B，之后七份各 512 B。首尾各有一个未使能的字节。从 v0.90.0 起，在应用接收首个读分段前暂停该接口，然后用同一 TC 发起一笔写，替换页内偏移 136 至 139 的 4 个字节。等写入生效、信用归还且读请求仍然有效时，放行原先的读。检查首段同时包含本次 4 个新字节和之前改写的 2 个字节。依据为 Base 5.0 §2.2.6.2、§2.2.9、§2.3.1.1、§2.4 和 §3.6.2–3。
+
+分开握手后的独立对端测试覆盖 Gen1 ×1 EP、直升 Gen5 ×2 RP、逐代升速 Gen5 ×8 EP。三组都在暂停读服务期间观察到写入并读回更新后的数据。
+
+从 v0.84.0 起，整页测试使用 TC0 至 TC7 各写 512 B，用 TC7 读取整页，用 TC3 读取非对齐区间，随后用八种 TC 分别读取各自区域的前 32 B。每次读回均核对数据、TC 和 Tag。下表中 RP Gen1 ×1、EP Gen3 ×4、RP Gen5 ×2 和逐代均衡的 EP Gen5 ×16 已执行该流程。
+
+| 受测端 | 重发完成包数 | 写入 ACK 等待 / 表列上限，符号时间 |
+| --- | ---: | ---: |
+| EP Gen1 ×1 | 2 | 492 / 559 |
+| RP Gen1 ×1 | 2 | 492 / 559 |
+| RP Gen2 ×8，反相 | 2 | 65 / 137 |
+| EP Gen3 ×2，反接、反相、保留预设 | 2 | 246 / 385 |
+| EP Gen3 ×4，反接、反相、动态预设 | 2 | 121 / 250 |
+| RP Gen4 ×1，动态预设 | 2 | 500 / 655 |
+| RP Gen5 ×2，直升、仅发送预编码 | 2 | 244 / 385 |
+| RP Gen5 ×8，反相、动态预设、双向预编码 | 2 | 65 / 182 |
+| EP Gen5 ×16，反接、直升、动态预设、仅发送预编码 | 2 | 66 / 182 |
+| EP Gen5 ×16，反接、反相、逐代均衡、保留预设、双向预编码 | 2 | 66 / 182 |
+
+```sh
+python sim/peer.py --pipe --gen 1 --lanes 1 --page
+python sim/peer.py --pipe --gen 2 --lanes 8 --root-port --invert --page
+python sim/peer.py --pipe --gen 3 --lanes 2 --reverse --reserved --invert --page
+python sim/peer.py --pipe --gen 4 --lanes 1 --root-port --dynamic --page
+python sim/peer.py --pipe --gen 5 --lanes 8 --root-port --dynamic --invert --precode both --page
+python sim/peer.py --pipe --gen 5 --lanes 16 --reverse --direct --precode tx --dynamic --page
+python sim/peer.py --pipe --gen 1 --lanes 1 --root-port --page
+python sim/peer.py --pipe --gen 3 --lanes 4 --reverse --dynamic --invert --page
+python sim/peer.py --pipe --gen 5 --lanes 2 --root-port --direct --precode tx --page
+python sim/peer.py --pipe --gen 5 --lanes 16 --reverse --dynamic --reserved --invert --precode both --page
+```
+
+### 逐通道核对接收端裕量命令
+
+`--margin` 适用于 Gen4 和 Gen5。受测端是 EP 时，通过 Configuration TLP 读写配置空间。受测端是 RP 时，直接访问主机侧寄存器，并由参考端提供中继器回报。依次检查能力报告、误码门限、左右时间步进、上下电压步进、恢复默认位置和清除误码。多通道测试将不同方向分给各条通道并行执行。测试关注命令和寄存器，测量驻留时间采用仿真缩短值。
+
+每次换命令前，先确认全部通道完整发出一次预期的 Control SKP，再写入 No Command 并确认。EP 的上行内容始终应为 No Command。RP 的下行内容应与各条通道的控制寄存器一致。参考端按 Base 5.0 §4.2.7.2 的多项式作长除法，独立计算五位 Margin CRC，再核对奇偶位和逐通道原始字节。
+
+两次注错分开进行。第一次翻转两个 CRC 位，保持偶校验成立。第二次仅翻转 Margin Parity。两次都要求旧状态保持，Lane Error Status 只置位实际出错的物理通道，写 1 清除。随后发送正确回报，确认 RP 接收，EP 仍从本地寄存器取得命令。反接的 Gen4 ×4 EP 在逻辑通道 0 注入故障，读到物理通道 3 的错误位，共处理 146 对配置请求和完成包。Gen5 直升的 ×1、×16 RP 分别在物理通道 0、15 区分了两次错误和后续有效回报。
+
+```sh
+python sim/peer.py --pipe --gen 4 --lanes 4 --reverse --margin --dynamic --invert
+python sim/peer.py --pipe --gen 5 --root-port --direct --margin --precode tx
+python sim/peer.py --pipe --gen 5 --lanes 16 --root-port --direct --margin --dynamic --precode both --invert
+```
+
+### 从 L1 返回后的额度更新时间
+
+`--power` 以受测端第一次置位 `in_l0` 的 PIPE 拍为起点。在数据流中找到 UpdateFC-P 和 UpdateFC-NP 的第一个符号，完成 DLLP 长度和 CRC 检查后记录各自第一次出现的时间。两端都使用每通道 32 位的原生时钟。此测量包含块编码每 16 个块的一拍补偿。
+
+| 角色 | 速率与通道 | P / NP 符号时间 | P / NP 纳秒 |
+| --- | --- | ---: | ---: |
+| EP | Gen1 ×1 | 0 / 8 | 0 / 32 |
+| EP | Gen2 ×2 | 0 / 4 | 0 / 8 |
+| EP | Gen3 ×4 | 0 / 4 | 0 / 4 |
+| EP | Gen4 ×8 | 4 / 8 | 2 / 4 |
+| EP | Gen5 ×16 | 0 / 4 | 0 / 1 |
+| RP | Gen1 ×2 | 0 / 4 | 0 / 16 |
+| RP | Gen3 ×1 | 0 / 8 | 0 / 8 |
+| RP | Gen5 ×8 | 0 / 4 | 0 / 1 |
+
+§5.3.2.2 的 1 μs 建议针对 EP 一侧。RP 的三组是同一调度器在另一种角色下的测量。表中 0 表示与 L0 指示同一拍开始。
+
+```sh
+python sim/peer.py --pipe --gen 5 --lanes 16 --power --dynamic --invert --precode rx --reverse
+python sim/peer.py --pipe --gen 5 --lanes 8 --power --root-port --direct edge --invert --precode tx
+```
+
+### 独立对端发起休眠和唤醒
+
+`--power` 单独执行 PCI-PM 流程。先写 PMCSR 请求 D3hot。受测端为 EP 时，参考端扣住配置写完成包的 ACK 约 2.5 μs，检查 EP 仍保持工作，再用 NAK 要求重发。受测端为 RP 时，参考端在收到三次 PM_Request_Ack 后继续保持逻辑空闲，逐个符号时间检查 RP 是否持续确认，随后才发 EIOS。
+
+Gen1 的 RP 场景故意损坏单组 EIOS 中的一个控制符号。L1 前的第二个 IDL 改为 COM，L2 前的第一个 IDL 改为 SKP。Gen1 ×2 加上 `--invert --poll-variation` 后，两段各观察到 9 个 PM_Request_Ack。Gen1 ×4 的两段各观察到 8 个 PM_Request_Ack，最大空闲均为 2 个符号时间。两种宽度均进入 P1 和 P2，最终收到 Beacon 并恢复 P0。
+
+参考端检查 L1 对应 PIPE P1。唤醒后重新交换 TS1、TS2，核对原速率、D0 写入和配置访问。随后交换 PME_Turn_Off 与 PME_TO_Ack，按路由和消息码逐字节核对消息头，检查进入 L2/L3 Ready 所需的 P2 和停钟许可。至此逐拍监控 LinkUp 和 DL_Active。依据为 Base 5.0 §2.2.8.2、§5.3.2 与 §5.3.3.2.1。
+
+随后检查 Beacon。EP 场景发出本地唤醒请求，看到通道 0 的 TxElecIdle 拉低后撤销请求，额外等 64 拍再响应。RP 场景从接收侧模拟 Beacon。两种角色都检查 P2 的异步唤醒请求、停钟许可撤销和回到 P0 前的发送电气空闲。完整重新枚举场景见[设备端发起唤醒](integration.md#设备端发起唤醒)。
+
+```sh
+python sim/peer.py --pipe --gen 1 --power --root-port --lanes 2 --invert
+python sim/peer.py --pipe --gen 3 --power --root-port --lanes 4 --dynamic
+python sim/peer.py --pipe --gen 5 --power --root-port --dynamic --lanes 16 --direct --precode both
+python sim/peer.py --pipe --gen 5 --lanes 4 --reverse --power --dynamic --invert
+```
+
+上述三个 RP 场景在重复确认之间的最长逻辑空闲分别为 0、2、3 个符号时间。Gen5 ×4 EP 的两个请求序列分别观察到 6 次 PM_Enter_L1 和 5 次 PM_Enter_L23，最大空闲都是 2 个符号时间。§5.3.2.1 要求 Gen1、Gen2 的间隔至多为 8 个符号时间，Gen3 至 Gen5 至多为 32 个，其他允许穿插的 DLLP 和 SKP 按规则排除。
+
+从 v0.96.0 起，参考端在 L1 期间保留每条通道的奇偶值，并在恢复时逐字节检查 Control SKP，同时监测受测端接收方向的三个奇偶比较结果。下表使用逻辑通道号，位 0 表示 Lane 0。依据为 §4.2.7.2。
+
+| 受测端 | 发送方向的奇校验通道掩码 | 接收方向的奇校验通道掩码 |
+| --- | --- | --- |
+| Gen4 ×2 RP，动态预设和反相 | 03h | 02h |
+| Gen4 ×4 EP，反接、动态和保留预设 | 07h | 0Eh |
+| Gen5 ×4 EP，直升、反接与双向预编码 | 0Fh | 0Ah |
+| Gen5 ×16 RP，逐代升速、反相、仅发送预编码 | 5561h | DFE8h |
+
+```sh
+python sim/peer.py --pipe --gen 5 --lanes 16 --root-port --dynamic --precode tx --vary-precode --invert --power
+```
+
+真实电气参数与互操作仍需硬件验收。Gen1 和 Gen2 PIPE 采用 8b/10b 编解码之后的符号，带通道间时差的场景见[双端 PIPE 说明](integration.md)。

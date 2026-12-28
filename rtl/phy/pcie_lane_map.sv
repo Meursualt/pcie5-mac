@@ -1,0 +1,46 @@
+// PIPE is lane-major, the data link is symbol-time-major. A lane
+// group can begin at any physical lane. Only the group shift needs
+// a variable distance. Width and reversal select fixed permutations.
+module pcie_lane_map #(
+    parameter int LANES=4, PIPE_WIDTH=32,
+    parameter bit RX=0
+) (
+    input logic [4:0] link_width,
+    input logic [3:0] lane_base,
+    input logic reversed,
+    input logic [LANES*PIPE_WIDTH-1:0] data_in,
+    input logic [LANES*PIPE_WIDTH/8-1:0] k_in,
+    output logic [LANES*PIPE_WIDTH-1:0] data_out,
+    output logic [LANES*PIPE_WIDTH/8-1:0] k_out
+);
+    localparam int B=PIPE_WIDTH/8;
+    wire [9*LANES*B-1:0] symbols, src, dst;
+    logic [9*LANES*B-1:0] mapped;
+    for (genvar i=0;i<LANES*B;i++) begin
+        assign symbols[9*i+:9]={k_in[i],data_in[8*i+:8]};
+        assign {k_out[i],data_out[8*i+:8]}=dst[9*i+:9];
+    end
+    localparam int S=$clog2(LANES);
+    wire [9*LANES*B-1:0] sh[0:S];
+    assign sh[0]=RX ? symbols : mapped;
+    for (genvar s=0;s<S;s++) begin
+        localparam int OFFSET=(9*B)<<s;
+        assign sh[s+1]=!lane_base[s] ? sh[s] :
+                       RX ? sh[s]>>OFFSET : sh[s]<<OFFSET;
+    end
+    assign src=RX ? sh[S] : symbols;
+    assign dst=RX ? mapped : sh[S];
+
+    always @* begin : permute
+        int a, mirror, d;
+        mapped='0; a=0; mirror=0; d=0;
+        for (int w=1;w<=LANES;w=w*2)
+            if (link_width==w[4:0]) for (int i=0;i<w;i++)
+                for (int j=0;j<B;j++) begin
+                    a=RX ? i*B+j : j*w+i;
+                    mirror=RX ? (w-1-i)*B+j : j*w+w-1-i;
+                    d=RX ? j*w+i : i*B+j;
+                    mapped[9*d+:9]=reversed ? src[9*mirror+:9] : src[9*a+:9];
+                end
+    end
+endmodule

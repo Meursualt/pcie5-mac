@@ -69,7 +69,7 @@ module pcie_requester #(
     wire type1=req_target[15:8]!=secondary_bus;
     wire routed=mem_downstream(req_addr,mem_window,pref_window,pref_upper_base,pref_upper_limit);
     wire cross_page={1'b0,req_addr[11:0]}+{req_len,2'b0}>4096;
-    wire [10:0] limit_dw=11'd32<<(posted ? mps : mrrs);
+    wire [10:0] limit_dw=posted ? 11'd32<<mps : 11'd32<<mrrs;
     wire wide=ROOT_PORT || rcb_128;
     wire [SLOT_W-1:0] need=req_op!=MRD ? 1 :
         wide ? SLOT_W'((req_addr[6:2]+req_len+31)/32) : SLOT_W'((req_addr[5:2]+req_len+15)/16);
@@ -80,16 +80,16 @@ module pcie_requester #(
     wire have_retry=|(retry & ~expired);
     logic bad_route;
     always @* begin
-        if (mem) bad_route=cross_page || req_len>limit_dw ||
-                        (ROOT_PORT ? (!memory_enable || !routed) : !bus_master);
+        if (mem) bad_route=|{cross_page,req_len>limit_dw,
+                            ROOT_PORT ? !memory_enable || !routed : !bus_master};
         else if (cfg) bad_route=!ROOT_PORT || req_len!=1 || |req_addr[63:12] ||
                         secondary_bus==0 || req_target[15:8]<secondary_bus ||
                         req_target[15:8]>subordinate_bus || (!type1 && req_target[7:3]!=0);
         else bad_route=!ROOT_PORT || !io_enable || req_op>IO_WR ||
                        req_len!=1 || !io_downstream(req_addr,io_base,io_limit,isa_enable);
     end
-    wire invalid=d3hot || req_addr[1:0]!=0 || req_len==0 || req_len>1024 ||
-                 !legal_be(req_len,req_addr[2],req_first_be,req_last_be) || bad_route;
+    wire invalid=|{d3hot,req_addr[1:0],req_len==0,req_len>1024,bad_route,
+                   !legal_be(req_len,req_addr[2],req_first_be,req_last_be)};
     wire [12:0] request_bytes=mem ? byte_count(req_len,req_first_be,req_last_be) : 13'd4;
     wire [6:0] request_lower=mem ? {req_addr[6:2],first_offset(req_first_be)} : 7'd0;
     // Extract the lowest set bit once and encode its index in parallel.
@@ -112,9 +112,8 @@ module pcie_requester #(
     wire [TLP_W-1:0] outbound=req_op[0] ?
         (header[5] ? TLP_W'({req_data,header}) : TLP_W'({req_data,header[95:0]})) : TLP_W'(header);
     wire [10:0] length=packet_dw(header[31:0]);
-    wire can_issue=dl_active && !invalid;
     wire np_room=!(&busy) && has_space && !have_retry && !cancel;
-    assign tx_valid[0]=req_valid && can_issue && posted;
+    assign tx_valid[0]=&{req_valid,dl_active,!invalid,posted};
     assign tx_valid[1]=dl_active && (have_retry || (req_valid && !invalid && !posted && np_room));
     assign tx_tlp[0+:TLP_W]=outbound;
     assign tx_tlp[TLP_W+:TLP_W]=have_retry ? TLP_W'(cfg_packet[retry_id]) : outbound;

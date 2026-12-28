@@ -46,10 +46,10 @@ package pcie_tlp_pkg;
     endfunction
     function automatic logic legal_be(input logic [10:0] len, input logic addr_bit2,
                                       input logic [3:0] f, l);
-        if (len==1) return l==0;
-        if (len==2 && !addr_bit2) return f!=0 && l!=0;
+        if (len==1) legal_be=l==0;
+        else if (len==2 && !addr_bit2) legal_be=f!=0 && l!=0;
         // The first mask reaches bit 3 without holes, the last reaches bit 0.
-        return f[3] && l[0] && ((f<<1) | f)==f && ((l>>1) | l)==l;
+        else legal_be=&{f[3],l[0],((f<<1) | f)==f,((l>>1) | l)==l};
     endfunction
     function automatic logic [63:0] address_of(input logic [127:0] h);
         logic [63:0] address;

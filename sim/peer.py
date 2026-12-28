@@ -1668,6 +1668,13 @@ class PipeLink(Link):
         if not self.root:
             self.dma_and_msi(pkt)
 
+    def bad_ack(self):
+        broken = bytearray(Dllp.create_ack((self.dut_seq-1) % 4096).pack_crc())
+        broken[-1] ^= 1
+        self.expected_fault = 16
+        self.send(self.dllp_frame(broken))
+        self.until(lambda: not self.expected_fault)
+
     def dma_and_msi(self, previous):
         # All initial Posted credits have been used. Queue the DMA first,
         # then contend for one recycled header and data unit at a time.
@@ -1675,11 +1682,19 @@ class PipeLink(Link):
         self.cfg(0x58, 1)
         self.cfg(0x5c, 0xa55a)
         self.cfg(0x50, 0x10000)
+        self.cfg(0x68, 0x2811)
         self.offer, self.offering = 0, 16
         for _ in range(8):
             self.tick()
             assert self.offer == 0 and not self.tlps
         self.irq_left = 16
+        # A Bad DLLP adds an ERR_COR while both application sources wait.
+        # Only the Message may use the first recycled Posted header.
+        self.bad_ack()
+        self.release(previous)
+        previous = self.receive()
+        assert isinstance(previous, Message) and previous.code == 0x30
+        assert self.offer == 0 and self.irq_left == 16
         for i in range(32):
             self.release(previous)
             previous = self.receive()
@@ -1690,8 +1705,9 @@ class PipeLink(Link):
             data = 0xa55a if msi else 0xd7000000+i//2
             assert previous.data == data.to_bytes(4, "little")
             assert self.offer == i//2+1 and self.irq_left == 16-(i+1)//2
+        assert self.cfg(0x68) == 0x12811
         self.until(lambda: self.limits == self.expected)
-        print("PIPE Posted: 16 DMA writes and 16 MSI writes interleaved with one credit at a time")
+        print("PIPE Posted: ERR_COR then 16 DMA and 16 MSI writes interleaved with one header at a time")
 
     def reads(self, host_128):
         # Reserve two Completion slots per request, using the maximum
@@ -2085,12 +2101,8 @@ class PipeLink(Link):
 
         # Two Bad DLLPs and two out-of-window ACKs set both status bits
         # immediately but must not take the Posted slot from the UR below.
-        broken = bytearray(Dllp.create_ack((self.dut_seq-1) % 4096).pack_crc())
-        broken[-1] ^= 1
         for _ in range(2):
-            self.expected_fault = 16
-            self.send(self.dllp_frame(broken))
-            self.until(lambda: not self.expected_fault)
+            self.bad_ack()
             self.expected_fault = 36
             self.control(Dllp.create_ack(self.dut_seq))
             self.until(lambda: not self.expected_fault)

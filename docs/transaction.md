@@ -201,7 +201,18 @@ RP 的 Bridge Control 位于配置偏移 03Eh。bit 0 控制 Secondary Status �
 
 在 EP 上，DMA 写与 MSI 都使用 Posted 额度。两路都在申请发送时，控制器先完成已选中的包。若两路从空闲时同时申请，先发送 DMA 写。此后每次握手把下一次机会交给另一方。上层分别按 `req_valid && req_ready`、`irq_valid && irq_ready` 统计已接纳的写和中断。用于通知 DMA 完成的中断应在相关写请求全部握手后提交。协议消息仍优先处理。
 
-`tb_tl` 先暂停发送，依次提交 DMA 写和 MSI，再交替开放和暂停发送。40 拍内完成 12 对 DMA 写与中断，检查等待期间包的选择和数据。独立参考端在耗尽 Posted 额度后，分别放行 16 笔 DMA 写与 16 笔 MSI，并在每次放行时核对线上内容。
+发送时并行检查地址、长度与字节使能，同时选择 DMA 或 MSI。若有协议消息待发，最终输出改选消息，保留两路的先后次序。此时非法写仍可在本地以 `req_error` 拒绝。DMA 和 MSI 的轮换是本控制器的调度策略。
+
+`tb_tl` 先暂停发送，再间歇放行 12 对写入和中断。另一组在已选中的 MSI 等待时加入 DMA，再插入 ERR_COR。解除阻塞后依次收到消息、MSI 和 DMA。最后，同一拍给出 MSI 和 DMA 写，覆盖 9 组长度、地址条件与 256 对首尾字节使能组合。2,304 次申请中允许 289 笔写，另外 2,015 笔被本地拒绝并让 MSI 同拍通过。[独立 PIPE 对端](peer.md#连续写入时的累计确认)还核对线上包和额度。
+
+[形式验证](../formal/posted.sv)使用 2 个 Tag 和 128 B MPS 的 EP。从任意配置和队列状态出发，在复位释放、链路可传输且 MPS 为 128 B 时检查当前选择和下一拍轮转位置。按 Base 5.0 §2.2.5 单独列出连续字节掩码，处理单 DW 与 8 字节对齐的双 DW 特例，核对 4 KiB 边界、地址、字节使能、长度与整条 1,024 位数据通路。基础检查与时序归纳通过。四个覆盖点检查三源竞争、非法写与 MSI 同拍、最大合法写和 MSI 受阻。覆盖从任意局部状态开始，从复位出发的序列由控制器和独立对端用例验证。
+
+```sh
+yosys -s formal/posted.ys
+yosys-smtbmc -s bitwuzla -t 3 build/posted.smt2
+yosys-smtbmc -s bitwuzla -i -t 3 build/posted.smt2
+yosys-smtbmc -s bitwuzla -c -t 5 build/posted.smt2
+```
 
 ## 错误上报
 

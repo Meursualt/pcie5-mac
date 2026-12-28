@@ -1095,8 +1095,9 @@ module pcie_ltssm #(
                         tx_precode<=&pre_next;
                 end
             end
-            if (state==RC_SPEED && next==RC_LOCK)
-                need_eq<=!failed && gen>=3 && (use_initial || !eq_done[gen-3]);
+            // An EP without an EQ TS2 waits for eight nonzero-EC TS1s
+            // in RcvrLock, even if a previous attempt timed out (4.2.6.4.1).
+            if (state==RC_SPEED && next==RC_LOCK) need_eq<=use_initial;
             if (in_eq) begin
                 need_eq<=0;
                 if (next==RC_LOCK) eq_done[gen-3]<=1;

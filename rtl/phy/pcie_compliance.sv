@@ -63,7 +63,9 @@ module pcie_compliance #(
             setting<=1; test_gen<=1; test_preset<=0; jitter<=0;
             forced<=0; passive<=0; modified<=0; sos<=0;
         end else if (start) begin
-            forced<=!from_peer && enter_compliance;
+            // A peer can select the rate while Enter Compliance still
+            // controls exit and the eight EIOS (Base 5.0 4.2.6.2.2).
+            forced<=enter_compliance;
             passive<=from_load;
             modified<=from_peer || (enter_compliance && modified_compliance);
             sos<=compliance_sos;

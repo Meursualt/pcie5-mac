@@ -93,7 +93,7 @@ module pcie_phy_rx #(
             .ts, .pad_link(pl), .pad_lane(pn), .inverted(inverted[i]),
             .margin(margin[15*i+:15]), .margin_valid(margin_valid[i]),.skp_check);
         pcie_loop_exit #(.PIPE_WIDTH(PIPE_WIDTH)) loop_monitor(
-            .clk,.rst_n,.enable(state==LB_ACTIVE && active[i]),.step,.gen,
+            .clk,.rst_n,.enable(state==LB_ACTIVE && active[i] && !idle),.step,.gen,
             .start_block(rx_start_block[i]),.header(rx_header[2*i+:2]),
             .data(rx_data[i*PIPE_WIDTH+:PIPE_WIDTH]),.data_k(keys),.done(loop_end[i]));
         pcie_pattern_check #(.PIPE_WIDTH(PIPE_WIDTH)) monitor(

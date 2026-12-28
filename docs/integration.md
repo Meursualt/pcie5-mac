@@ -465,12 +465,14 @@ Base 5.0 §6.11 要求普通变速失败后限制同一速率和更高速率的�
 | 反接 Gen3 ×2 | 8 | 47,540 | 49,654 | 49,687 | 55,764 |
 | 反接 Gen4 ×4 | 16 | 20,454 | 21,026 | 21,036 | 23,626 |
 | Gen5 ×1 | 32 | 9,693 | 9,887 | 9,892 | 12,243 |
+| 反接 Gen5 ×16 | 32 | 13,016 | 13,211 | 13,216 | 15,571 |
 
 ```powershell
 ./sim/run.ps1 retrain_wake
 ./sim/run.ps1 controller -Parameters @{MANAGE=18; TRACE=1}
 ./sim/run.ps1 controller -Parameters @{N=2; G=3; W=8; F1=500000; F2=1000000; F3=2000000; MANAGE=18; RP_INVERT=1; EP_INVERT=2; ALL_RATES=1; REVERSE=1; TRACE=1}
 ./sim/run.ps1 controller -Parameters @{N=4; G=4; W=16; F1=125000; F2=500000; F3=1000000; F4=1000000; MANAGE=18; RP_INVERT=9; EP_INVERT=6; ALL_RATES=1; REVERSE=1; TRACE=1}
+./sim/run.ps1 controller -Parameters @{N=16; G=5; W=32; MANAGE=18; F1=62500; F2=250000; F3=250000; F4=500000; RP_INVERT=21845; EP_INVERT=43690; ALL_RATES=1; REVERSE=1; SEQUENTIAL=1; TRACE=1}
 ```
 
 #### 双端重训练

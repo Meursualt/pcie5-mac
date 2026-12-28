@@ -135,6 +135,32 @@ python sim/peer.py --pipe --gen 5 --lanes 2 --root-port --direct full --dynamic 
 python sim/peer.py --pipe --gen 5 --lanes 16 --root-port --precode tx --traffic --dlf skip --invert
 ```
 
+### 分别耗尽包头和数据额度
+
+`--credit-window` 用 PIPE 对端分别限制包头和数据额度。最大载荷为 128 B。独立对端按 Base 5.0 §2.6 表 2-44、§2.6.1.1、§3.4.2 和 §3.6.2.2 计算额度。它按下表分别指定四个字段的倍率。
+
+| 类型 | InitFC 字段 | 倍率 | 初始可用额度 | 被阻塞的操作 |
+| --- | ---: | ---: | ---: | --- |
+| PH | 1 | 4 | 4 | 第 5 笔内存写 |
+| PD | 2 | 16 | 32 | 只补 PH 后的第 33 笔内存写 |
+| NPH | 1 | 16 | 16 | 第 17 笔需要完成包的请求 |
+| NPD | 1 | 4 | 4 | 主机端第 5 笔 I/O 写 |
+
+内存写每笔 1 DW。用完最初的四份 PH 后，参考端发送 NAK。逐份核对重放内容与序号，然后发 ACK，继续挂起下一笔写入。只有收到有效的 UpdateFC 后才应恢复发送。即使确认已到、旧包已从重放队列释放，发起端还要等待对端归还额度。每次补四份 PH，直到耗尽 PD。只补 PH 时继续等待，补回 PD 后再发四笔。整个过程同时检查应用端握手数和实际发出的包。
+
+- 对端先返回其他 VC 的更新，再返回 CRC 错误的更新。前者忽略，后者只报告一次 Bad DLLP。
+- 在协商了缩放的链路上，分别改变各类额度的倍率，并给出即使按倍率 1 也足以放行的数值。检查 Flow Control Protocol Error、致命错误状态和写 1 清除。发送倍率正确的更新后，逐一核对恢复的请求、完成包和应用结果。
+- 两种角色各发 17 笔需要完成包的请求。RP 前五笔使用 I/O 写，其余使用内存读。EP 全部使用内存读。两条普通流控链路直接通告表内初始可用值。
+
+```sh
+python sim/peer.py --pipe --credit-window --gen 5 --lanes 16 --width 32 --root-port --invert --direct full --precode both
+python sim/peer.py --pipe --credit-window --gen 5 --lanes 16 --width 32 --reverse --invert --direct full --precode both
+python sim/peer.py --pipe --credit-window --gen 1 --lanes 1 --width 8 --root-port --dlf skip
+python sim/peer.py --pipe --credit-window --gen 5 --lanes 2 --width 16 --reverse --dlf plain --dynamic
+```
+
+两种角色各在 Gen1 至 Gen5、×1 至 ×16 的 25 种组合上完成协商和传输。×2 用每通道 8 位，×4 用 16 位，×1、×8、×16 用 32 位。均反转输入极性，多通道 EP 再反接通道。Gen5 直升并开启双向预编码。另有两组普通流控。52 条链路合计处理 1,872 笔原始内存写、208 笔重放、884 笔需回复的请求，其中 130 笔是 I/O 写。被拒收的更新中，52 份损坏 CRC，175 份改变倍率。
+
 ## 从 PIPE 开始独立建链
 
 默认场景从已解扰的 ×1 数据流开始。加上 `--pipe` 后，Python 改为连接整个 `pcie_controller` 的 Original PIPE 端口。默认使用 Gen1 ×1、每通道 32 位。测试 PHY 对接收端检测和电源命令返回 PhyStatus。参考端以自身发出的 TS1、TS2 和收到的有序集决定训练进度。PHY 通过 K 标志区分控制字符。独立加扰器使用附录 C.1 的初值和 §4.2.1.3 的输出递推关系。

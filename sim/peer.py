@@ -187,8 +187,9 @@ class Link:
 
     def advertise(self, kind, pair, command=0):
         d = Dllp()
-        d.type, d.hdr_scale, d.data_scale = kind, self.scale_code, self.scale_code
-        d.hdr_fc, d.data_fc = pair
+        d.type = kind
+        d.hdr_fc, d.data_fc = pair[:2]
+        d.hdr_scale, d.data_scale = pair[2:] or (self.scale_code, self.scale_code)
         self.control(d, command)
 
     def exchange_features(self, initiate):
@@ -454,7 +455,7 @@ class PipeLink(Link):
         self.intervals = []
         self.adjacent = 0
         self.offering = self.irq_left = 0
-        self.hold_read = self.stall = 0
+        self.hold_req = self.stall = 0
         self.ack_times = None
         self.idle_marks = None
 
@@ -519,13 +520,12 @@ class PipeLink(Link):
             word |= 1 << 33 | command(1, self.remote_base+4*self.offer, 0xd7000000+self.offer)
         if self.irq_left:
             word |= 1 << 32
-        raw = self.exchange(word | packed << 164 | self.hold_read | self.stall)
+        raw = self.exchange(word | packed << 164 | self.hold_req | self.stall)
         if self.irq_left and self.flags & 2:
             self.irq_left -= 1
-        if self.hold_read and self.flags & 4:
+        if self.hold_req and self.flags & 4:
             self.freed = len(self.results)
-            assert not self.stall and self.freed >= 2, "accepted a read before two response slots were free"
-            self.hold_read = 0
+            self.hold_req = 0
         if self.offering and self.flags & 4:
             self.offer += 1
             self.offering -= 1
@@ -1249,6 +1249,120 @@ class PipeLink(Link):
         assert all(len(q) == d*self.symbols for q, d in zip(self.elastic.queue, self.elastic.delay))
         print(f"PIPE elastic: {sets} variable SKP sets, {sets*128} bytes verified, delays {self.elastic.delay}")
 
+    def credit_window(self):
+        # The peer starts with PH=4, PD=32, NPH=16 and NPD=4. Count in
+        # actual credit units here, independently of the wire scaling.
+        self.memory_window()
+        if self.root:
+            self.register(0x1c, 0x1010)
+            self.register(4, 7)
+        self.until(lambda: self.limits == self.expected)
+        source, dest = (ROOT, EP) if self.root else (EP, ROOT)
+        self.remote_base = 0x80000000 if self.root else 0x42001000
+        self.offer, self.offering = 0, 36
+
+        def update(pool, headers, data, fault=None):
+            posted = pool == D.UPDATE_FC_P
+            h, d = (2, 3) if posted else (3, 2)
+            fc = Dllp()
+            fc.type = pool
+            fc.hdr_fc = headers//(4 if posted else 16) if self.scale_code else headers
+            fc.data_fc = data//(16 if posted else 4) if self.scale_code else data
+            fc.hdr_scale, fc.data_scale = (h, d) if self.scale_code else (0, 0)
+            if fault == "vc":
+                fc.vc = 1
+            # Even interpreting the illegal update at unity scale would
+            # release the blocked request. A changed scale must not do so.
+            if fault == "header":
+                fc.hdr_fc, fc.hdr_scale = 32, 1
+            if fault == "data":
+                fc.data_fc, fc.data_scale = 64, 1
+            if fault == "crc":
+                self.expected_fault = 16
+                raw = bytearray(fc.pack_crc())
+                raw[-1] ^= 1
+                self.send(b"\x5c"+raw+b"\xfd" if self.legacy else SDP+raw)
+            else:
+                if fault in ("header", "data"):
+                    self.expected_fault = 68  # FC Protocol Error and Fatal
+                self.control(fc)
+            self.until(lambda: not self.expected_fault)
+
+        def blocked(count):
+            for _ in range(16):
+                self.tick()
+            assert self.offer == count and not self.tlps, (count, self.offer)
+
+        # ACK and UpdateFC arrive separately. Replaying the first group
+        # at PH=0 must consume no extra header or data.
+        p, np = D.UPDATE_FC_P, D.UPDATE_FC_NP
+        for start in range(0, 36, 4):
+            if start:
+                if start == 4:
+                    for fault in ("vc", "crc", "header") if self.scale_code else ("vc", "crc"):
+                        update(p, 8, 32, fault)
+                        blocked(start)
+                update(p, start+4, 32)
+                if start == 32:
+                    blocked(start)
+                    if self.scale_code:
+                        update(p, 36, 48, "data")
+                        blocked(start)
+                    update(p, 36, 48)
+            self.until(lambda: len(self.tlps) >= 4)
+            group = []
+            for i in range(start, start+4):
+                seq, packet = self.tlps.popleft()
+                assert seq == self.dut_seq and packet.fmt_type == T.MEM_WRITE and packet.requester_id == source
+                assert packet.address == self.remote_base+4*i and packet.data == (0xd7000000+i).to_bytes(4, "little")
+                group.append((seq, packet.pack()))
+                self.dut_seq = (seq+1) % 4096
+            if start == 0:
+                self.control(Dllp.create_nak((group[0][0]-1) % 4096))
+                self.until(lambda: len(self.tlps) >= 4)
+                assert [(n, t.pack()) for n, t in self.tlps] == group
+                self.tlps.clear()
+            self.control(Dllp.create_ack(group[-1][0]))
+            blocked(start+4)
+
+        # Root Ports additionally exhaust NP data using I/O Writes. The
+        # fifth waits for data, and the seventeenth request for a header.
+        for i in range(17):
+            io = self.root and i < 5
+            address = (0x1100 if io else self.remote_base+256)+4*i
+            self.hold_req = 1 << 33 | command(5 if io else 0, address, i)
+            if i == 16 or io and i == 4:
+                blocked(36)
+                assert self.hold_req
+                h, d = (16, 8) if io else (32, 8 if self.root else 4)
+                if self.scale_code:
+                    update(np, h, d, "data" if io else "header")
+                    blocked(36)
+                    assert self.hold_req
+                update(np, h, d)
+            self.until(lambda: not self.hold_req)
+            req = self.receive()
+            assert req.requester_id == source and req.address == address and req.length == 1
+            assert req.fmt_type == (T.IO_WRITE if io else T.MEM_READ)
+            answer = Tlp.create_completion_for_tlp(req, dest, not io)
+            answer.byte_count = 4
+            if io:
+                assert req.data == i.to_bytes(4, "little")
+            else:
+                answer.set_data((i+1).to_bytes(4, "little"))
+                answer.lower_address = address & 127
+            self.request(answer)
+            self.result(address, 0 if io else i+1, int(not io), 4, answer.lower_address)
+
+        # A corrupt update sets Correctable. Changed scales set Fatal.
+        flags = 0x10000 | (0x40000 if self.scale_code else 0)
+        assert self.register(0x68) == flags | 0x2810
+        self.register(0x68, flags | 0x2810)
+        assert self.register(0x68) == 0x2810
+        self.until(lambda: self.limits == self.expected)
+        assert not self.bad and not self.tlps and not any(d.type == D.NAK for d in self.dllps)
+        print(f"PIPE credits: 36 writes, 4 replays at PH=0, 17 NP, {5 if self.root else 0} I/O Writes")
+
     def ack_window(self):
         # Base 5.0 sections 3.5 and 3.6.2.2. Retain four unacknowledged
         # Completions, then request only the suffix not covered by ACKs.
@@ -1614,7 +1728,7 @@ class PipeLink(Link):
 
         # Keep the 33rd MRd asserted, even as Tags become free.
         self.stall = 1 << (166+36*self.lanes)
-        self.hold_read = 1 << 33 | command(0, base+8192, words=size//2)
+        self.hold_req = 1 << 33 | command(0, base+8192, words=size//2)
         # Two validly framed late responses carry a live Tag. Before the
         # first half only Byte Count differs. Before the second only Lower
         # Address differs. Neither should occupy the reserved result slots.
@@ -1629,9 +1743,10 @@ class PipeLink(Link):
         self.request(stale)
         for i in range(32):
             fragment(requests[(i*13+7) % 32], 1)
-        assert self.hold_read and not self.results and not self.tlps
+        assert self.hold_req and not self.results and not self.tlps
         self.stall = 0
-        self.until(lambda: not self.hold_read)
+        self.until(lambda: not self.hold_req)
+        assert self.freed >= 2, "accepted a read before two response slots were free"
         extra = self.receive()
         assert extra.fmt_type == T.MEM_READ and extra.address == base+8192 and extra.tag < 32
         assert extra.requester_id == issuer and extra.get_be_byte_count() == 2*size
@@ -2886,6 +3001,7 @@ if __name__ == "__main__":
     modes.add_argument("--digest", type=int, choices=(128, 256, 512, 1024, 2048, 4096), metavar="BYTES",
                         help="Exercise TLP Digest handling at the selected maximum payload")
     modes.add_argument("--elastic", action="store_true", help="Vary SKP lengths and per-lane PIPE latency")
+    modes.add_argument("--credit-window", action="store_true", help="Exhaust scaled header and data credits independently")
     modes.add_argument("--ack-window", action="store_true", help="Exercise ACK validity and cumulative replay")
     modes.add_argument("--sequence", action="store_true", help="Probe sequence gaps, duplicates and nullified TLPs")
     modes.add_argument("--wrap", action="store_true", help="Wrap both sequence and flow-credit spaces on PIPE")
@@ -2904,7 +3020,7 @@ if __name__ == "__main__":
     parser.add_argument("--reserved", action="store_true",
                         help="Send a reserved initial preset and a rejected adjustment to the Endpoint")
     args = parser.parse_args()
-    if not args.pipe and (args.traffic or args.wrap or args.page or args.timing or args.power or
+    if not args.pipe and (args.traffic or args.credit_window or args.wrap or args.page or args.timing or args.power or
                           args.reads or args.poison or args.errors or args.sequence or args.ack_window or args.elastic or args.digest):
         parser.error("The selected traffic scenario requires --pipe")
     if args.enumerate and (not args.pipe or args.root_port):
@@ -2912,7 +3028,7 @@ if __name__ == "__main__":
     if args.rcb_128 and (not args.reads or args.root_port):
         parser.error("--rcb-128 requires --reads on an Endpoint")
     tags = 32 if args.reads else 8
-    payload = 4096 if args.timing == "overlap" else 128 if args.wrap else args.digest or 512
+    payload = 4096 if args.timing == "overlap" else 128 if args.wrap or args.credit_window else args.digest or 512
     if (args.invert or args.poll_variation or args.delay_idle or args.lanes > 1 or args.width != 32) and not args.pipe:
         parser.error("--invert, --poll-variation, --delay-idle, narrow words and multiple lanes require --pipe")
     if (any(args.pclk_khz) or args.all_rates) and not args.pipe:
@@ -2993,6 +3109,9 @@ if __name__ == "__main__":
                     link.high_speed(goal)
             if args.traffic:
                 link.grant[D.UPDATE_FC_P] = (link.BURST, link.BURST)
+            elif args.credit_window:
+                link.grant[D.UPDATE_FC_P] = (1, 2, 2, 3) if link.scale_code else (4, 32)
+                link.grant[D.UPDATE_FC_NP] = (1, 1, 3, 2) if link.scale_code else (16, 4)
             elif args.wrap:
                 link.grant[D.UPDATE_FC_P] = (8, 8)
             link.initialize(initiate=pipe and gen >= 3 and not root)
@@ -3028,6 +3147,8 @@ if __name__ == "__main__":
                 link.digest()
             elif args.elastic:
                 link.elastic_data()
+            elif args.credit_window:
+                link.credit_window()
             elif args.ack_window:
                 link.ack_window()
             elif args.sequence:
@@ -3063,6 +3184,7 @@ if __name__ == "__main__":
                "local and forwarded error reporting" if args.errors else
                "digest sizes, malformed TLPs and Completion data" if args.digest else
                "lane delays and elastic buffer adjustment" if args.elastic else
+               "P and NP credit windows, rejected updates and replay" if args.credit_window else
                "ACK validity, Bad DLLP and suffix replay" if args.ack_window else
                "TLP sequence gaps, duplicates and cancellation" if args.sequence else
                "bidirectional sequence and FC counter wrap" if args.wrap else

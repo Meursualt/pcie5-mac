@@ -2,7 +2,7 @@ module tb_controller #(
     parameter int N=1, RP_LANES=N, EP_LANES=N,
     parameter int CONNECTED=RP_LANES<EP_LANES ? RP_LANES : EP_LANES,
     parameter int W=32, G=5, FLOOR=62500, MANAGE=0, PAYLOAD=128, POWER_CYCLE=0,
-    parameter int RP_INVERT=0, EP_INVERT=0, WRITE_COUNT=0,
+    parameter int RP_INVERT=0, EP_INVERT=0, WRITE_COUNT=0, LOSS_OVERFLOW=0,
     parameter bit LATE_INVERT=0, CHECK_HINTS=0, REMOTE_WAKE=0, PM_RESTART=0, WINDOW_GUARD=0,
     parameter int RP_MAX=G, EP_MAX=G, BOOT_SPEED=0, RP_CPL=64,
     parameter int F1=0, F2=0, F3=0, F4=0, EQ_RTT=500,
@@ -84,7 +84,7 @@ module tb_controller #(
     wire [APP_W-1:0] rsp_data[2];
     int drained=0, window_writes=0, cycles=0, stage=0, last_progress=0, msi_seen=0;
     bit [D-1:0] inject_idle;
-    bit one_way_loss, received_off;
+    bit one_way_loss, received_off, loss_reported;
     int rate_recovery_cycles, host_cycles;
     int frame_faults;
     bit rollover_seen, recovered;
@@ -573,7 +573,17 @@ module tb_controller #(
                 if (p==1 && dut.dl.duplicate) duplicates++;
             end
             if (stage==19 && (!dl[p] || !link[p])) $fatal(1,"lost DL during width recovery p%0d",p);
-            if (eb_event && (inject || |errors[p])) begin
+            // When expected, only the named surviving lanes may fill
+            // up once during receiver lock (Base 5.0 section 4.2.4.8).
+            if (p==0 && stage==19 && one_way_loss && dut.phy.receive_path.deskew_error) begin
+                if (loss_reported || LOSS_OVERFLOW==0 || state[p]!=RC_LOCK || width[p]!=CONNECTED ||
+                    dut.phy.receive_path.rx_valid!==HIGH_HALF[S+:L] ||
+                    dut.phy.receive_path.deskew.overflow!==L'(LOSS_OVERFLOW) ||
+                    errors[p]!==1 || dut.phy.receive_path.lane_fault || dut.framing_error ||
+                    dut.bad_tlp || dut.bad_dllp || dut.replay_timeout || dut.replay_rollover)
+                    $fatal(1,"unexpected width recovery error on lanes %h",dut.phy.receive_path.deskew.overflow);
+                loss_reported<=1;
+            end else if (eb_event && (inject || |errors[p])) begin
                 if (errors[p]!==1 || !dut.rx_error || dut.bad_tlp || dut.bad_dllp ||
                     dut.replay_timeout || dut.replay_rollover || dut.framing_error)
                     $fatal(1,"incorrect PIPE receiver error p%0d",p);
@@ -1167,6 +1177,14 @@ module tb_controller #(
                 $fatal(1,"width management %h",csr_rdata[0]);
             csr(12'h070,32'h40000000);
             if (root_irq[0]) $fatal(1,"width IRQ clear");
+            if (LOSS_OVERFLOW!=0) begin
+                if (!loss_reported) $fatal(1,"missing deskew overflow");
+                csr_addr=12'h068; #1;
+                if (!csr_rdata[0][16]) $fatal(1,"deskew error missing from Device Status");
+                csr(12'h068,{16'd1,csr_rdata[0][15:0]});
+                if (csr_rdata[0][16]) $fatal(1,"deskew error clear");
+                $display("PASS one-way loss: deskew overflow %h reported and cleared",16'(LOSS_OVERFLOW));
+            end
             if (COMMON>1) begin
                 if (gen[0]!=1 || gen[1]!=1) $fatal(1,"expected Gen1 width repair");
                 csr(12'h070,32'h20);

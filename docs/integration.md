@@ -116,6 +116,12 @@ Gen1 ×1、32 位 PIPE 的完整等待用例在 62.5 MHz 下运行。上电训�
 ./sim/run.ps1 controller -Parameters @{N=1; G=3; W=32; TRACE=1; POWER=1; REMOTE_WAKE=1; STRESS=1; L1_TIMER_PORT=1; WRITE_COUNT=128; RP_INVERT=1}
 ```
 
+再用反接的 Gen4 ×2 单独打开 RP 计时。RP 在 500 MHz 的第 20,905 拍进入 L1.Idle，计满 50,000,000 拍后在第 50,020,906 拍进入 Recovery.RcvrLock。EP 在七拍后跟进。第 50,021,176 拍两端均已回到 L0，保留 Gen4、DL_Active 和 EP 的 D3hot。两端在各自退出后 4 ns 内启动 UpdateFC。随后 EP 从引脚 1 发出 Beacon，唤醒后重新枚举，BAR 和 DMA 读写通过。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{N=2; G=4; W=32; L1_TIMER_PORT=0; WRITE_COUNT=256; STRESS=1; POSTED_BYPASS=1; POWER=1; REMOTE_WAKE=1; REVERSE=1; RP_INVERT=1; EP_INVERT=2; SEQUENTIAL=1; TRACE=1}
+```
+
 [局部时序证明](../formal/l1.sv)以 0.25 ns 为单位，在任意初始状态和计数位置上同时检查启用和关闭两种设置。覆盖七档 PCLK 的计数推进、进入时清零、到期时等待 PHY、主动唤醒以及过期后保持。由形式求解器从局部状态检查相邻两拍的关系，完整的 100 ms 或 150 ms 停留由上述训练功能仿真验证。
 
 ```sh
@@ -415,7 +421,21 @@ Base 5.0 §6.11 要求普通变速失败后限制同一速率和更高速率的�
 ./sim/run.ps1 controller -Parameters @{N=4; G=5; W=32; REVERSE=1; RP_INVERT=5; EP_INVERT=10; LANE_LOSS=1; SEQUENTIAL=1; WRITE_COUNT=128; POWER=1; REMOTE_WAKE=1; TRACE=1}
 ```
 
-此场景用 Verilator 5.055 的定时模型执行。仿真顶层有固定周期的抽象时钟，状态机依据各代际 PCLK 编码计时。在具备 Verilator 和 C++20 工具链的环境中，可以用下面的命令生成模型。测试平台省略部分无关的输出引脚，参数和任务实参的位宽也可能触发工具警告。
+以下两组还在故障前同时发起两笔 4 KiB 读取，核对 64 个完成包。表中的拍数从仿真起点算起，恢复时刻取双方都回到 L0 的较晚一拍。重训练期间 LinkUp 和 DL_Active 保持。重新接通全部通道后，从 L2 唤醒并重新枚举，BAR 与 DMA 读回均通过。
+
+| 原链路 | 每向写入 | 降宽后的 Gen1 | 软件重训练后 | L2 唤醒后双方 DL_Active |
+| --- | ---: | --- | --- | --- |
+| Gen3 ×8 | 32 KiB | ×4，第 7,509,480 拍 | Gen3 ×4，第 7,510,023 拍 | Gen3 ×8，第 7,642,280 拍 |
+| Gen5 ×16 | 64 KiB | ×8，第 25,517,130 拍 | Gen5 ×8，第 25,520,718 拍 | Gen5 ×16，第 25,661,766 拍 |
+
+Base 5.0 §4.2.4.8 规定了解偏斜时的接收错误处理。Gen3 用例中 RP 引脚 4 的缓存峰值为 48 个符号，容量为 64。Gen5 用例中 RP 的接收引脚 0 至 7 断开，余下引脚继续收数，8、10、12、14 出现一次同时溢出。测试平台的 `LOSS_OVERFLOW=21760` 对应此时序下的实测位图 `0x5500`。仅在接收锁定阶段核准这一次事件，同时检查 Device Status 的可纠正错误置位和写 1 清除。事件缺失、重复、引脚不符或伴随其他错误均会使验证失败。默认值 0 要求全程无此错误。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{N=8; G=3; W=32; REVERSE=1; LANE_LOSS=1; LOSS_OVERFLOW=0; SEQUENTIAL=1; RP_INVERT=149; EP_INVERT=170; WRITE_COUNT=256; TRACE=1; STRESS=1; POWER=1; REMOTE_WAKE=1; POSTED_BYPASS=1}
+./sim/run.ps1 controller -Parameters @{G=5; N=16; W=32; REVERSE=1; LANE_LOSS=1; RP_INVERT=16988; EP_INVERT=43833; POWER=1; REMOTE_WAKE=1; WRITE_COUNT=512; SEQUENTIAL=1; TRACE=1; STRESS=1; POSTED_BYPASS=1; LOSS_OVERFLOW=21760}
+```
+
+这些场景用 Verilator 5.055 的定时模型执行。仿真顶层有固定周期的抽象时钟，状态机依据各代际 PCLK 编码计时。在具备 Verilator 和 C++20 工具链的环境中，可以用下面的命令生成模型。测试平台省略部分无关的输出引脚，参数和任务实参的位宽也可能触发工具警告。
 
 ```sh
 verilator --binary --timing -Wno-fatal --top-module tb_controller \

@@ -1010,6 +1010,75 @@ class PipeLink(Link):
         assert not self.bad and not any(d.type == D.NAK for d in self.dllps)
         print(f"PIPE poison: {4*len(cases)} isolated non-fatal events, status, reporting and original data verified")
 
+    def sequence_errors(self):
+        # Base 5.0 section 3.6.3.1. Probe both sides of the half-space
+        # boundary with valid LCRC, then disturb a pending NAK.
+        address = self.memory_window()+0x640
+        source, dest = (EP, ROOT) if self.root else (ROOT, EP)
+        bad = Tlp()
+        bad.fmt_type = T.MEM_WRITE if self.root else T.MEM_WRITE_64
+        bad.requester_id = source
+        bad.set_addr_be_data(address, b"lost")
+
+        def discard(distance, reply, errors=0, cancel=False, damage=False):
+            seq = (self.seq-distance) % 4096
+            wire = bytearray(frame(bad.pack(), seq, self.legacy, nullify=cancel))
+            if damage:
+                wire[-5] ^= 1
+            start = len(self.dllps)
+            before, writes = self.bad, self.writes
+            self.send(wire)
+            # Allow a whole ACK interval plus a SKP and the DLLP tail.
+            for _ in range((self.ack_limit(128)+35)//4):
+                self.tick()
+            seen = [(d.type, d.seq) for d in self.dllps[start:] if d.type in (D.NAK, D.ACK)]
+            expected = [] if reply is None else [(reply, (self.seq-1) % 4096)]
+            assert seen == expected, (distance, seen, expected)
+            assert self.bad == before+errors and self.writes == writes
+            assert self.limits == self.expected and not self.tlps
+
+        self.until(lambda: self.limits == self.expected)
+        discard(0, None, cancel=True)
+        discard(2048, D.ACK)
+        discard(2049, D.NAK, errors=1)
+        discard(4095, None)
+        discard(1, D.ACK)
+        discard(0, None, cancel=True)
+        discard(0, None, errors=1, cancel=True, damage=True)
+
+        # The missing packet reopens NAK scheduling. A second gap
+        # followed by a packed pair must still deliver both writes.
+        image = b"headbodytail"
+        write = Tlp()
+        write.fmt_type, write.requester_id = bad.fmt_type, source
+        write.set_addr_be_data(address, image[:4])
+        self.request(write)
+        self.until(lambda: self.writes == 1 and self.limits == self.expected)
+        discard(4095, D.NAK, errors=1)
+        discard(0, None, errors=1, damage=True)
+        frames = []
+        for offset in (4, 8):
+            write.set_addr_be_data(address+offset, image[offset:offset+4])
+            self.charge(write)
+            frames.append(frame(write.pack(), self.seq, self.legacy))
+            self.seq = (self.seq+1) % 4096
+        self.send_frames(frames)
+        self.until(lambda: self.ack_seq == (self.seq-1) % 4096 and self.writes == 3 and
+                   self.limits == self.expected)
+        discard(1, D.ACK)
+        read = Tlp()
+        read.fmt_type = T.MEM_READ if self.root else T.MEM_READ_64
+        read.requester_id, read.tag = source, 0x251
+        read.set_addr_be(address, len(image))
+        self.request(read)
+        c = self.receive()
+        assert c.fmt_type == T.CPL_DATA and c.status == CplStatus.SC and c.tag == read.tag
+        assert c.completer_id == dest and c.requester_id == source and c.data == image
+        assert self.bad == 4 and self.writes == 3
+        assert sum(d.type == D.NAK for d in self.dllps) == 2
+        self.until(lambda: self.limits == self.expected)
+        print("PIPE sequence: 2048 ACK, 2049 NAK, two gaps, four errors, three writes verified")
+
     def wrap(self):
         # Both sequence spaces start at zero, with one Completion per
         # setup access. Stop just before rollover in each direction.
@@ -2444,6 +2513,7 @@ if __name__ == "__main__":
     modes.add_argument("--page", action="store_true", help="Full-page read, in-flight NAK and masked write")
     modes.add_argument("--timing", choices=("normal", "extended", "overlap"),
                         help="Measure replay at PIPE, optionally acknowledging an older TLP during a 4 KiB Completion")
+    modes.add_argument("--sequence", action="store_true", help="Probe sequence gaps, duplicates and nullified TLPs")
     modes.add_argument("--wrap", action="store_true", help="Wrap both sequence and flow-credit spaces on PIPE")
     modes.add_argument("--traffic", action="store_true", help="Concurrent writes and cumulative ACK deadlines")
     modes.add_argument("--margin", action="store_true", help="Lane margining commands, status and Control SKP")
@@ -2460,8 +2530,9 @@ if __name__ == "__main__":
     parser.add_argument("--reserved", action="store_true",
                         help="Send a reserved initial preset and a rejected adjustment to the Endpoint")
     args = parser.parse_args()
-    if (args.traffic or args.wrap or args.page or args.timing or args.power or args.reads or args.poison) and not args.pipe:
-        parser.error("--traffic, --wrap, --page, --timing, --power, --reads and --poison require --pipe")
+    if not args.pipe and (args.traffic or args.wrap or args.page or args.timing or args.power or
+                          args.reads or args.poison or args.sequence):
+        parser.error("The selected traffic scenario requires --pipe")
     if args.enumerate and (not args.pipe or args.root_port):
         parser.error("--enumerate requires a PIPE Endpoint")
     if args.rcb_128 and (not args.reads or args.root_port):
@@ -2575,6 +2646,8 @@ if __name__ == "__main__":
                 link.reads(args.rcb_128)
             elif args.page:
                 link.page()
+            elif args.sequence:
+                link.sequence_errors()
             elif args.wrap:
                 link.wrap()
             elif args.traffic:
@@ -2602,6 +2675,7 @@ if __name__ == "__main__":
                "configuration and per-lane margining" if args.margin else
                "32 Tags, response backpressure, split Completions and Tag reuse" if args.reads else
                "page read replay, byte enables and split Completions" if args.page else
+               "TLP sequence gaps, duplicates and cancellation" if args.sequence else
                "bidirectional sequence and FC counter wrap" if args.wrap else
                "continuous writes, readback and ACK latency" if args.traffic else
                "D3hot, L1, D0, PME_Turn_Off/Ack, L2/L3 Ready and Beacon" if args.power else

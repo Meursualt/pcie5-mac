@@ -35,6 +35,7 @@ module tl_events #(parameter bit ROOT=0)(input logic clk,output logic done);
     wire [pcie_tlp_pkg::POST_CFG_W-1:0] posted_cfg;
     pcie_tl #(.ROOT_PORT(ROOT),.LANES(1)) dut(
         .posted_cfg,.rx_posted_cfg(posted_cfg),.rx_np_master(posted_cfg[0]),.old_post(1'b0),
+        .rx_cpl_level(7'(rx_tlp_valid[2] && !rx_ready[2])),
         .clk,.rst_n,.aspm_reject,.tick_us(1'b0),.link_up(connected || phy_ready),.dl_active(connected),.dl_up(connected),.outstanding,
         .state(connected ? pcie_pkg::L0 : training_state),
         .gen(3'd5),.link_width(5'd1),.tx_precode(1'b0),.feature_valid(1'b0),

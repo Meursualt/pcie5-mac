@@ -302,7 +302,7 @@ module tb_controller #(
         bit mem_rsp_valid;
         bit [APP_W-1:0] mem_rdata;
         bit [31:0] ram[0:1023];
-        wire mem_p_ready=stage!=35 && (p==0 ? stage!=33 : stage!=23) && cycles%7!=1 && cycles%7!=3;
+        wire mem_p_ready=stage!=35 && (p==0 ? stage!=33 : stage!=23 && stage!=42) && cycles%7!=1 && cycles%7!=3;
         wire mem_np_ready=stage!=24 && cycles%5!=2;
         pipe_channel #(.N(PINS),.W(W),.REVERSE(REVERSE),.HANDSHAKE_ALL_RATES(ALL_RATES)) channel(
             .clk,.rst_n,.wake,.present(one_way_loss && p==0 ? HIGH_HALF : PRESENT),
@@ -636,6 +636,7 @@ module tb_controller #(
                     $fatal(1,"incorrect PIPE receiver error p%0d",p);
                 if (inject) buffer_events[p]<=buffer_events[p]+1;
             end else if (stage==14 && p==1 && dut.bad_tlp && errors[p]==1) bad_packets++;
+            else if (stage==42 && p==1 && dut.tl.cpl_timeout && errors[p]==2) timeouts++;
             else if (stage==15 && p==0 && dut.bad_dllp && errors[p]==1) bad_controls++;
             else if (stage==15 && p==0 && (dut.replay_timeout || dut.replay_rollover) && errors[p]==1) begin
                 if (dut.replay_timeout) timeouts++;
@@ -950,10 +951,65 @@ module tb_controller #(
             enumerate_ep();
         end
     endtask
+    // Two independent reads expire while their replies sit behind a
+    // Posted write. Use application backpressure and the real PCLK.
+    task automatic timeout_reuse;
+        localparam int H=2*(APP_W+160);
+        localparam logic [63:0] A=64'h42001000;
+        time began, elapsed;
+        for (int i=0;i<4;i++) issue(1,MWR,A+128*i,1,32'h5a000000+i);
+        wait(!port[1].dut.outstanding && !port[0].dut.outstanding);
+        @(negedge clk); stage=42;
+        issue(0,MWR,BASE+640,1,32'hfeedcafe);
+        wait(port[1].mem_p_valid);
+        // Launch just after a timer tick to share the 20 ms deadline.
+        do @(posedge clk); while (!port[1].dut.tick_us);
+        @(negedge clk); began=$time;
+        issue(1,MRD,A,1,0);
+        issue(1,MRD,A+128,1,0);
+        host_cycles+=1250000<<port[1].pclk_rate;
+        while (!rsp_valid[1]) begin
+            @(negedge clk); last_progress=cycles;
+            if (!(&dl) || !(&l0)) $fatal(1,"link changed during completion wait");
+        end
+        elapsed=$time-began;
+        if (elapsed<19999us || elapsed>20001us || timeouts!=1 ||
+            port[1].dut.dl.store.queue[2].count!=2 || port[1].dut.rx_tlp_valid[2])
+            $fatal(1,"queued replies at first timeout, elapsed=%0d ps",elapsed);
+        // Offer the replacement as the second timeout retires.
+        issue(1,MRD,A+256,1,0);
+        if (!port[1].dut.tl.requester.busy[2] || timeouts!=2)
+            $fatal(1,"replacement reused an expired Tag");
+        for (int i=1;i<=2;i++) begin
+            if (!rsp_valid[1] || rsp_status[1]!==TIMEOUT || rsp_cookie[1]!==i ||
+                rsp_len[1]!=0 || !rsp_last[1]) $fatal(1,"timeout cookie %0d",i);
+            rsp_ready[1]=1; @(negedge clk); rsp_ready[1]=0;
+        end
+        wait(port[1].dut.dl.store.queue[2].count==3);
+        @(negedge clk); stage=43;
+        wait(port[1].dut.tl.unexpected_cpl); @(negedge clk);
+        for (int i=0;i<2;i++) begin
+            if (!port[1].dut.tl.unexpected_cpl || rsp_valid[1] ||
+                port[1].dut.rx_tlp[H+80+:8]!==i || port[1].dut.rx_tlp[H+96+:32]!==32'h5a000000+i)
+                $fatal(1,"stale Completion %0d",i);
+            @(negedge clk);
+        end
+        // Tag zero is reusable with the newer reply still at the FIFO head.
+        if (port[1].ram[160]!==32'hfeedcafe || port[1].dut.tl.unexpected_cpl)
+            $fatal(1,"Posted release or fresh Completion");
+        issue(1,MRD,A+384,1,0);
+        if (!port[1].dut.tl.requester.busy[0]) $fatal(1,"Tag 0 not returned");
+        receive_data(1,1,1,32'h5a000002,4,1);
+        receive_data(1,1,1,32'h5a000003,4);
+        if (rsp_valid[1] || port[1].dut.transactions_pending) $fatal(1,"extra response");
+        $display("PASS Gen%0d x%0d W%0d: two timeouts after %0d ps, stale Tags 0/1 discarded, reads 2/0",
+                 COMMON,CONNECTED,W,elapsed);
+    endtask
     initial begin
         logic [1023:0] pattern;
         for (int i=0;i<32;i++) pattern[32*i+:32]=32'h01020304+32'h01010101*i;
         start_ports();
+        if (MANAGE==20) begin timeout_reuse(); $finish; end
         if (CHECK_HINTS) lane_hints();
         if (COMMON==2) cfg(0,12'h090,32'h00010000 | EP_MAX);
         if (EQ_CHANGE) begin

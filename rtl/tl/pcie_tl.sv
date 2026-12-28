@@ -36,6 +36,7 @@ module pcie_tl #(
     output logic [pcie_tlp_pkg::POST_CFG_W-1:0] posted_cfg,
     input  logic [pcie_tlp_pkg::POST_CFG_W-1:0] rx_posted_cfg,
     input  logic rx_np_master, old_post,
+    input  logic [$clog2(CPL_DEPTH):0] rx_cpl_level,
     input  logic [2:0] rx_tlp_valid,
     output logic [2:0] rx_ready,
     input  logic [3*TLP_W-1:0] rx_tlp,

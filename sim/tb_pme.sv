@@ -22,13 +22,14 @@ module tb_pme;
     always #5 clk=!clk;
     wire [pcie_tlp_pkg::POST_CFG_W-1:0] posted_cfg, rx_posted_cfg;
     wire rx_np_master, old_post;
+    wire [6:0] rx_cpl_level;
     pcie_rx_queues #(.POST_CFG_W(pcie_tlp_pkg::POST_CFG_W),.ROOT_PORT(1),.NT(2),.DEPTH(4),.CPL_DEPTH(64)) fifo(
-        .posted_cfg,.rx_posted_cfg,.rx_np_master,.old_post,
+        .posted_cfg,.rx_posted_cfg,.rx_np_master,.old_post,.rx_cpl_level,
         .clk,.rst_n,.link_up(up),.posted_full,.accept,.packets,.sizes({2{11'd4}}),
         .valid(rx_tlp_valid),.ready(rx_ready),.data(rx_tlp),.dwords(rx_dwords),
         .overflow,.malformed_tlp(malformed));
     pcie_tl #(.ROOT_PORT(1),.LANES(1)) rp(
-        .posted_cfg,.rx_posted_cfg,.rx_np_master,.old_post,
+        .posted_cfg,.rx_posted_cfg,.rx_np_master,.old_post,.rx_cpl_level,
         .clk,.rst_n,.aspm_reject(1'b0),.tick_us(1'b0),.link_up(up),.dl_active(up),.dl_up(up),.outstanding(1'b0),
         .state(pcie_pkg::L0),.gen(3'd5),.link_width(5'd1),.tx_precode(1'b0),.feature_valid(1'b0),
         .eq_status(12'hfff),.retimers(2'b0),.remote_features(23'd0),.lane_error(1'b0),

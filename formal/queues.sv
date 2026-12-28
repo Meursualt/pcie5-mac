@@ -13,6 +13,7 @@ module proof_queues #(parameter bit ROOT_PORT=0) (
     import pcie_dl_pkg::*;
     localparam int T=1184;
     wire [2:0] valid;
+    wire [2:0] rx_cpl_level;
     wire [132:0] rx_posted_cfg;
     wire [3*T-1:0] data;
     wire [32:0] dwords;
@@ -115,6 +116,7 @@ module proof_queues #(parameter bit ROOT_PORT=0) (
     end
     always_comb if (!started) assume(!rst_n);
     always_comb if (started) begin
+        assert(rx_cpl_level==fill[COMPLETION]);
         assert(posted_full==(ROOT_PORT && used[POSTED]==5));
         if (ROOT_PORT) begin
             assert(old<=used[POSTED] && dut.queue[0].posted.prior_link==old);

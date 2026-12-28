@@ -34,6 +34,7 @@ module pcie_requester #(
     output logic [2*TLP_W-1:0] tx_tlp,
     output logic [21:0] tx_len,
     input  logic cpl_valid,
+    input  logic [$clog2(CPL_DEPTH):0] rx_cpl_level,
     output logic cpl_ready,
     input  logic [TLP_W-1:0] cpl,
     input  logic [10:0] cpl_len,
@@ -103,7 +104,10 @@ module pcie_requester #(
     for (genvar i=0;i<TAGS;i++)
         assign expired[i]=busy[i] && (cancel || (!timeout_disable &&
                           age[i]>=(op[i]==CFG_RD || op[i]==CFG_WR ? 1000000 : 20000)));
-    wire [A-1:0] free_id=first(~busy);
+    logic [TAGS-1:0] held;
+    logic [Q:0] older;
+    wire [TAGS-1:0] available=~(busy | held);
+    wire [A-1:0] free_id=first(available);
     wire [A-1:0] retry_id=first(retry & ~expired);
     wire [A-1:0] timeout_id=first(expired);
 
@@ -112,7 +116,7 @@ module pcie_requester #(
     wire [TLP_W-1:0] outbound=req_op[0] ?
         (header[5] ? TLP_W'({req_data,header}) : TLP_W'({req_data,header[95:0]})) : TLP_W'(header);
     wire [10:0] length=packet_dw(header[31:0]);
-    wire np_room=!(&busy) && has_space && !have_retry && !cancel;
+    wire np_room=|available && has_space && !have_retry && !cancel;
     assign tx_valid[0]=&{req_valid,dl_active,legal,posted};
     assign tx_valid[1]=dl_active && (have_retry || (req_valid && legal && !posted && np_room));
     assign tx_tlp[0+:TLP_W]=outbound;
@@ -181,6 +185,20 @@ module pcie_requester #(
     assign {rsp_cookie,rsp_status,rsp_len,rsp_byte_count,rsp_lower,rsp_last,rsp_poisoned,
             rsp_data}=responses[rp];
     assign cpl_timeout=expire && !cancel;
+    // Old Completions may still be behind a Posted write. Keep expired
+    // Tags out of allocation until that FIFO prefix has retired (2.3.2).
+    // A later timeout includes arrivals on its own edge, even if hidden.
+    always_ff @(posedge clk) begin
+        if (!rst_n || !dl_up) begin
+            held<=0; older<=0;
+        end else if (cpl_timeout) begin
+            held<=rx_cpl_level!=0 ? held | (TAGS'(1)<<timeout_id) : '0;
+            older<=rx_cpl_level;
+        end else if (take && older!=0) begin
+            older<=older-1'b1;
+            if (older==1) held<=0;
+        end
+    end
     // Root software probes absent functions by reading an all-ones ID.
     // This value is local. A UR/CA Completion carries no data on the Link.
     localparam logic [W-1:0] ABSENT=W'(32'hffffffff);

@@ -14,6 +14,8 @@ module proof_requester #(
     input logic [1:0] tx_ready,
     input logic [63:0] req_addr,
     input logic [10:0] req_len, cpl_len,
+    input logic [6:0] rx_cpl_level,
+    input logic [$clog2(TAGS)-1:0] watch_tag,
     input logic [3:0] req_first_be, req_last_be,
     input logic [1183:0] cpl
 );
@@ -61,6 +63,33 @@ module proof_requester #(
         started<=1;
         last_page<=rst_n && page;
     end
+    // Mark one arbitrary timed-out Tag. Record the position of the
+    // Completion FIFO tail relative to a free-running count of dequeues.
+    // Later timeouts move the tail. Ordinary arrivals leave it alone.
+    logic [A-1:0] watched;
+    logic [6:0] departures, tail;
+    logic waiting;
+    always_ff @(posedge clk) begin
+        if (!started) watched<=watch_tag;
+        if (!rst_n || !dl_up) begin
+            departures<=0; tail<=0; waiting<=0;
+        end else if (dut.cpl_timeout) begin
+            tail<=departures+rx_cpl_level;
+            waiting<=rx_cpl_level!=0 && (waiting || lowest(dut.expired)==watched);
+        end else if (cpl_valid && dut.cpl_ready) begin
+            departures<=departures+1'b1;
+            if (departures+7'd1==tail) waiting<=0;
+        end
+    end
+    always_comb if (started) begin
+        assert(!dut.cpl_timeout || !dut.cpl_ready);
+        assert(waiting==dut.held[watched]);
+        if (waiting) begin
+            assert(dut.older==tail-departures);
+            assert(!issue || tx_id!=watched);
+        end
+    end
+
     if (ROOT_PORT) begin : crs
         // A CRS leaves the original request pending until the actual
         // NP header is accepted, or its local timeout/abort is delivered.
@@ -121,7 +150,9 @@ module proof_requester #(
         if (!started) assume(!rst_n);
         assume(!dl_active || dl_up);
         if (started) begin
-            assert(dut.free_id==lowest(~dut.busy));
+            assert((dut.held & dut.busy)==0);
+            assert((dut.older==0)==(dut.held==0));
+            assert(dut.free_id==lowest(~(dut.busy | dut.held)));
             assert(dut.retry_id==lowest(dut.retry & ~dut.expired));
             assert(dut.timeout_id==lowest(dut.expired));
             assert(occupancy<=64);
@@ -145,7 +176,7 @@ module proof_requester #(
                 cover(cpl[23] && dut.retire && length==32);
             end
             if (issue) begin
-                assert(tx_valid[1] && tx_ready[1] && !dut.busy[dut.free_id]);
+                assert(tx_valid[1] && tx_ready[1] && !dut.busy[dut.free_id] && !dut.held[tx_id]);
                 assert(dut.need==(req_op==MRD ? blocks : 1));
                 assert(occupancy+dut.need<=8'd64+consume);
             end

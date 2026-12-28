@@ -16,6 +16,7 @@ module pcie_rx_queues #(
     output logic [3*TLP_W-1:0] data,
     output logic [32:0] dwords,
     output logic [26:0] returned,
+    output logic [$clog2(CPL_DEPTH):0] rx_cpl_level,
     output logic rx_np_master, old_post, posted_full, overflow, malformed_tlp
 );
     import pcie_dl_pkg::*;
@@ -73,6 +74,8 @@ module pcie_rx_queues #(
         wire [NT-1:0] offered;
         wire [A:0] space=(A+1)'(N)-count+pop[c];
         wire [A:0] added=(A+1)'($countones(pushes[c]));
+        wire [A:0] next_count=count+added-pop[c];
+        if (c==COMPLETION) assign rx_cpl_level=next_count;
         assign full[c]=|(offered & ~pushes[c]);
         assign valid[c]=live && count!=0 && (c==POSTED || prior[read_ptr]==0);
         assign {dwords[c*11+:11],data[c*TLP_W+:TLP_W]}=mem[read_ptr][TLP_W+10:0];
@@ -90,7 +93,7 @@ module pcie_rx_queues #(
             if (!rst_n || !live) begin
                 count<=0; read_ptr<=0; write_ptr<=0;
             end else begin
-                count<=count+added-pop[c];
+                count<=next_count;
                 if (pop[c]) read_ptr<=advance(read_ptr,1);
                 write_ptr<=advance(write_ptr,added);
                 if (c!=POSTED && pop[POSTED])

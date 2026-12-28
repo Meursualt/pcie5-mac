@@ -125,6 +125,7 @@ module pcie_controller #(
     wire [7:0] pm_type;
     wire [2:0] tx_valid, tx_ready, rx_tlp_valid, rx_ready;
     wire rx_np_master, old_post;
+    wire [$clog2(CPL_DEPTH):0] rx_cpl_level;
     wire [pcie_tlp_pkg::POST_CFG_W-1:0] posted_cfg, rx_posted_cfg;
     wire [TLP_W*3-1:0] tx_tlp, rx_tlp;
     wire [32:0] tx_dwords, rx_dwords;

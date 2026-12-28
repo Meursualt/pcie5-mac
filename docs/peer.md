@@ -537,6 +537,20 @@ python sim/peer.py --pipe --gen 5 --lanes 1 --direct full --precode both --poiso
 
 Gen1 ×2、Gen3 ×8、Gen5 ×1 在主机端运行，Gen2 ×2、Gen4 ×4、Gen5 ×1、Gen5 ×16 在设备端运行。共核对 80 个毒化请求，覆盖 8、16 和 32 位接口。
 
+### 重复序号与缺包的判定
+
+`--sequence` 依据 Base 5.0 §3.6.3.1 在 PIPE 上发送有正确 LCRC 的错序包、合法作废包和损坏的包。参考端在每个检查点用“期望值减收到值”对 4096 取余。取余结果为 2048 时仍按重复包确认，2049 时按缺包请求重传。两者的 ACK 或 NAK 都要携带上一个已经接收的序号。与[接收序号的形式模型](data-link.md#接收序号的形式验证)相减的方向相反，半圈的归类一致。
+
+同一缺口内再发错序包，检查没有多余的 NAK。插入重复包后仍应收到累计 ACK。作废包保持序号，损坏其 LCRC 则单独记录坏包。送达缺失的正确包后建立第二个缺口，再损坏一个普通包。最后连发两笔写入并重发最后的序号。每个被丢弃的包都要保持写入计数和接收额度，最后从链路读回连续的 12 B。
+
+```sh
+python sim/peer.py --pipe --sequence --gen 1 --lanes 1 --root-port
+python sim/peer.py --pipe --sequence --gen 5 --lanes 2 --width 8 --reverse --precode both --dynamic
+python sim/peer.py --pipe --sequence --gen 5 --lanes 16 --root-port --direct full
+```
+
+验证了 Gen1 ×1 RP、Gen2 ×4 EP、Gen3 ×8 EP、Gen4 ×1 RP、Gen5 ×2 EP 和 Gen5 ×16 RP。每组观察到两次 NAK、四次坏包报告和三笔实际写入。RP 从序号 0 开始时，首个缺口的 NAK 序号为 4095。
+
 ### 序号和流控额度同时回绕
 
 `--wrap` 在两个方向同时写入，参考端和控制器的最大载荷均为 128 B。参考端按 Base 5.0 §2.6 表 2-44 给出八份 Posted 包头额度和八份数据额度。控制器接收方向初始提供八个包头和 64 份数据额度。用每笔 1 DW 的写入，让 8 位头部额度、12 位数据额度、12 位包序号分别越过零。初始通告的零表示无限额度，后续 UpdateFC 的零按回绕计数处理。参考端只向前累计，检查每次归还都在已实际接收的包数以内。

@@ -322,6 +322,13 @@ module tb_peer #(
     end
     initial begin
         if (!$value$plusargs("gen=%d",gen)) gen=5;
+        if ($test$plusargs("params")) begin
+            // Match the elaboration parameters in peer.py before training.
+            $display("PARAMS %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d",
+                ROOT_PORT,PIPE,PRECODE,LANES,PIPE_WIDTH,PINS,FIRST_PIN,TAGS,REVERSE,PAYLOAD,
+                DYNAMIC,REJECT,PHASE1_ONLY,ALL_RATES,F1,F2,F3,F4);
+            $finish;
+        end
         repeat(4) @(negedge clk); rst_n=1;
         while ($fscanf(32'h80000000,"%h",stimulus)==1) begin
             if (repeat_detect) begin

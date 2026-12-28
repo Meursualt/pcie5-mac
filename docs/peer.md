@@ -4,7 +4,7 @@
 
 ## 运行
 
-在项目根目录使用 Python 3.10 或更高版本。Icarus 的编译器与 vvp 运行时需在 PATH 内，Windows 上还需要 PowerShell 7。可在独立的 Python 环境中安装仿真依赖。
+在项目根目录使用 Python 3.10 或更高版本。默认方式需要 PATH 中的 Icarus 编译器与 vvp 运行时，Windows 上还需要 PowerShell 7。可在独立的 Python 环境中安装仿真依赖。
 
 ```sh
 python -m pip install cocotbext-pcie==0.2.16
@@ -13,6 +13,42 @@ python sim/peer.py --gen 5 --root-port
 ```
 
 `--gen` 可以选择 1 至 5。Gen1 和 Gen2 交换数据字节和 K 标志，Gen3 至 Gen5 交换定界 Token 和数据。软件端依次在每拍第 0、1、2、3 字节开始送包，部分包头跨越拍边界。运行时保留 Python 断言。脚本自行编译并启动仿真器。
+
+### 复用已编译的仿真程序
+
+宽链路可以先把 [tb_peer](../sim/tb_peer.sv) 编译为本机程序，再用 `--model` 指定它的路径。Python 只负责驱动独立对端。同一程序可以切换速率、注入条件和业务场景。首次使用和改动 RTL 后都要用当前源码编译。未指定 `--model` 时仍自动编译并启动 Icarus。
+
+下面在带有 Verilator 和 C++20 编译器的环境中生成 ×8 主机端口，随后共用它执行五种速率。每条命令单独启动一次仿真。
+
+```sh
+mkdir -p build
+verilator --binary --timing -Wno-fatal --replication-limit 131072 --top-module tb_peer \
+  --Mdir build/peer8 -GROOT_PORT=1 -GPIPE=1 -GLANES=8 -GALL_RATES=1 \
+  -f rtl/files.f sim/pipe_sideband.sv sim/tb_peer.sv
+model=build/peer8/Vtb_peer
+python sim/peer.py --model "$model" --pipe --root-port --lanes 8 --all-rates --gen 1 --messages
+python sim/peer.py --model "$model" --pipe --root-port --lanes 8 --all-rates --gen 2 --sequence
+python sim/peer.py --model "$model" --pipe --root-port --lanes 8 --all-rates --gen 3 --ack-window
+python sim/peer.py --model "$model" --pipe --root-port --lanes 8 --all-rates --gen 4 --elastic --invert
+python sim/peer.py --model "$model" --pipe --root-port --lanes 8 --all-rates --gen 5 --precode tx --traffic --invert
+```
+
+本机验证使用 Verilator 5.055 定时模型。五组依次检查了 33 个消息包、序号空洞和作废、两份完成包的重发、10 组变长 SKP 与 1,280 B 数据，以及两向各 96 笔连续写入。最后一组的最长确认延迟是 49 个符号时间，测试上限为 163。
+
+训练前，程序通过 `+params` 单独读回 18 项编译参数，再与本轮设置逐项比较。若用 8 个 Tag 的程序执行需要 32 个 Tag 的 `--reads`，会报告 `tb_peer TAGS=8, expected 32`。时钟设置也参与比较，包括表示自动选频的 0。旧版程序缺少参数回报时会提示重新编译。这里只核对编译选项，换版时请同时更新程序和脚本。
+
+一个 ×16 端口也可以只接 8 至 15 号物理通道。以下两组复用同一 EP 模型，经过两次接收端检测和完整 12 ms 间隔，均协商为 Gen5 ×8。在 128 B 和 64 B 读完成边界下各核对 66 个分片、2 份迟到结果和 Tag 复用。
+
+```sh
+verilator --binary --timing -Wno-fatal --replication-limit 131072 --top-module tb_peer \
+  --Mdir build/peer16 -GPIPE=1 -GLANES=8 -GPINS=16 -GFIRST_PIN=8 -GTAGS=32 \
+  -GREVERSE=1 -GDYNAMIC=1 -GPRECODE=1 -f rtl/files.f sim/pipe_sideband.sv sim/tb_peer.sv
+model=build/peer16/Vtb_peer
+python sim/peer.py --model "$model" --pipe --gen 5 --port-lanes 16 --first-pin 8 --lanes 8 \
+  --reverse --dynamic --reads --invert --direct no-eq --precode rx --rcb-128
+python sim/peer.py --model "$model" --pipe --gen 5 --port-lanes 16 --first-pin 8 --lanes 8 \
+  --reverse --dynamic --reads --renumber --precode both
+```
 
 ## 通过独立 PIPE 对端枚举设备
 

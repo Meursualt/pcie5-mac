@@ -49,7 +49,7 @@
 
 ## 运行模块功能测试
 
-Windows 下使用 PowerShell 7 和已加入 PATH 的 OSS CAD Suite，可从仓库根目录运行 SystemVerilog 功能测试。独立协议对端单独通过 [peer.py](sim/peer.py) 启动。以下命令运行 Gen5 ×1 双端控制器，包含配置、双向数据、MSI、裕量测量和休眠唤醒。
+Windows 下使用 PowerShell 7 和已加入 PATH 的 OSS CAD Suite，可从仓库根目录运行 SystemVerilog 功能测试。独立协议对端通过 [peer.py](sim/peer.py) 启动，可用 `--model` [复用已编译的仿真程序](docs/peer.md#复用已编译的仿真程序)。以下命令运行 Gen5 ×1 双端控制器，包含配置、双向数据、MSI、裕量测量和休眠唤醒。
 
 ```powershell
 ./sim/run.ps1 controller -Parameters @{N=1; G=5; STRESS=1}

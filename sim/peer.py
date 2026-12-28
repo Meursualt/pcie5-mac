@@ -94,7 +94,7 @@ class Link:
         self.proc.stdin.flush()
         line = self.proc.stdout.readline()
         if not line or line.startswith("FATAL"):
-            raise RuntimeError(line or "Icarus stopped during a packet")
+            raise RuntimeError(line or "Simulator stopped during a packet")
         raw, flags, writes, result, self.csr = line.split()
         self.flags, self.writes = int(flags, 16), int(writes)
         if int(result, 16):
@@ -3275,6 +3275,7 @@ if __name__ == "__main__":
         raise SystemExit("The protocol checks require Python assertions")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gen", type=int, choices=range(1, 6))
+    parser.add_argument("--model", type=Path, help="Run a precompiled native tb_peer executable")
     parser.add_argument("--root-port", action="store_true")
     parser.add_argument("--pipe", action="store_true", help="Connect a PIPE peer to the full RTL")
     parser.add_argument("--lanes", type=int, default=1, choices=(1, 2, 4, 8, 16))
@@ -3395,8 +3396,21 @@ if __name__ == "__main__":
                       PINS=pins, FIRST_PIN=args.first_pin, TAGS=tags, REVERSE=reverse, PAYLOAD=payload, DYNAMIC=int(args.dynamic),
                       REJECT=int(args.reject), PHASE1_ONLY=int(args.phase1_only), ALL_RATES=int(args.all_rates))
     parameters.update({f"F{i+1}": khz for i, khz in enumerate(args.pclk_khz)})
+    model = args.model.resolve() if args.model else None
     os.chdir(Path(__file__).resolve().parents[1])
-    if os.name == "nt":
+    simulator = ["vvp", "-i", "build/tb_peer.vvp"]
+    if model:
+        simulator = [str(model)]
+        # Probe with closed input so an older model cannot wait for training.
+        result = subprocess.run([*simulator, "+params"], input="", stdout=subprocess.PIPE,
+                                text=True, check=True, timeout=10)
+        actual = result.stdout.partition("\n")[0].split()
+        if len(actual) != 1+len(parameters) or actual[0] != "PARAMS":
+            raise SystemExit("Rebuild tb_peer with parameter reporting")
+        for (key, expected), found in zip(parameters.items(), actual[1:]):
+            if str(expected) != found:
+                raise SystemExit(f"tb_peer {key}={found}, expected {expected}")
+    elif os.name == "nt":
         settings = "; ".join(f"{k}={v}" for k, v in parameters.items())
         subprocess.run(["pwsh", "-NoProfile", "-Command",
                         f"./sim/run.ps1 peer -CompileOnly -Parameters @{{{settings}}}"], check=True)
@@ -3405,7 +3419,7 @@ if __name__ == "__main__":
         subprocess.run(["iverilog", "-g2012", "-s", "tb_peer",
                         *(f"-Ptb_peer.{k}={v}" for k, v in parameters.items()), "-o", "build/tb_peer.vvp",
                         "-f", "rtl/files.f", "sim/pipe_sideband.sv", "sim/tb_peer.sv"], check=True)
-    with subprocess.Popen(["vvp", "-i", "build/tb_peer.vvp", f"+gen={gen}"], text=True,
+    with subprocess.Popen([*simulator, f"+gen={gen}"], text=True,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         timeout = 2700 if args.idle_timeout or args.wrap or args.timing == "silence" else 240 if args.margin or args.delay_idle or payload == 4096 else 60
         watchdog = Timer(timeout*pins*(32//args.width)*max(ratios)*(4 if pins != lanes else 1), proc.kill)
@@ -3503,7 +3517,7 @@ if __name__ == "__main__":
             assert not link.tlps and not link.results
             proc.stdin.close()
             if proc.wait(timeout=5):
-                raise SystemExit("Icarus failed")
+                raise SystemExit("Simulator failed")
         finally:
             watchdog.cancel()
             if proc.poll() is None:

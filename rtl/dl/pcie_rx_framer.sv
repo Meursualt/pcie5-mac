@@ -137,9 +137,12 @@ module pcie_rx_framer #(
                 next_item=is_sdp ? DLLP_BODY : is_stp ? STP_HEADER : EDB_BODY;
                 next_limit=13'(pos+(is_sdp ? 8 : 4));
             end
+            // Idle only changes availability inside the next three byte
+            // slots. DW steps already reach the four-byte token boundary.
             if (available[j] || end_header)
                 for (int k=j+1;k<STEPS;k++)
-                    available[k]=(!end_header && ch==0) || next_limit<=13'((k>=NARROW || wide) ? 4*k : k);
+                    available[k]=(k<NARROW && k<j+4 && !end_header && ch==0) ||
+                                 next_limit<=13'((k>=NARROW || wide) ? 4*k : k);
             update_number=0; new_number={token[19:16],token[31:24]};
             finished_length=legacy ? 11'((body_bytes-6)>>2) : d.length;
             // STP and EDB have different first bytes. Header detection

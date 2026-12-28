@@ -1,5 +1,6 @@
 """Exercise either controller role with an independent link partner."""
 from collections import deque
+from itertools import product
 from pathlib import Path
 from threading import Timer
 import argparse
@@ -45,14 +46,17 @@ def command(op, address, data=0, target=EP, words=1):
 
 class Message(Tlp):
     """Expected no-data messages, keyed by Fmt/Type (Base 5.0 §2.2.8)."""
-    headers = {0x30: (T.MSG_TO_RC, EP, 0x31),   # ERR_NONFATAL
+    headers = {0x30: (T.MSG_TO_RC, EP, None),   # ERR_COR, ERR_NONFATAL, ERR_FATAL
                0x33: (T.MSG_BCAST, ROOT, 0x19), # PME_Turn_Off
                0x35: (T.MSG_GATHER, EP, 0x1b)}  # PME_TO_Ack
 
-    def __init__(self, route):
+    def __init__(self, route, code=None):
         super().__init__()
         self.route = route
         self.fmt_type, self.requester_id, self.code = self.headers[route]
+        if self.code is None:
+            assert code in (0x30, 0x31, 0x33)
+            self.code = code
 
     def pack(self):
         # The external TLP codec has no Message header serializer.
@@ -145,7 +149,7 @@ class Link:
             self.dllps.append(d)
         else:
             assert self.buf == frame(body, seq, self.legacy), "STP or LCRC"
-            packet = Message(body[0]) if body[0] in Message.headers else Tlp.unpack(body)
+            packet = Message(body[0], body[7]) if body[0] in Message.headers else Tlp.unpack(body)
             assert packet.check() and packet.pack() == body, packet
             self.tlps.append((seq, packet))
         self.buf.clear()
@@ -985,14 +989,80 @@ class PipeLink(Link):
             self.cfg(4, 6)
         return 0x41000000 if self.root else BASE
 
+    def register(self, offset, data=None):
+        if not self.root:
+            return self.cfg(offset, data)
+        self.tick((int(data is not None) << 41) | command(0, offset, data or 0))
+        return int(self.csr, 16)
+
+    def error_reports(self):
+        # Base 5.0 Figure 6-3 and section 6.2.8.1. Local errors and
+        # forwarded Messages take different paths through a Root Port.
+        access = self.register
+        write = Tlp()
+        write.fmt_type = T.MEM_WRITE if self.root else T.MEM_WRITE_64
+        write.requester_id = EP if self.root else ROOT
+        write.set_addr_be_data(self.memory_window()+0x280, b"test")
+        codes = {1: 0x30, 2: 0x31, 4: 0x33}
+        total = notices = 0
+        for forwarded in range(1+int(self.root)):
+            for level in (codes if forwarded else (1, 4)):
+                for serr, enable, system, bridge in product((0, 1), (0, 1),
+                        range(1+int(self.root)), range(1+forwarded)):
+                    # Enable the other two classes in the masked cases.
+                    ctl = 0x2810 | (level if enable else 7 ^ level)
+                    cmd = 6 | serr << 8
+                    access(4, cmd | 0x40000000)
+                    access(0x68, ctl | 0xf0000)
+                    if self.root:
+                        access(0x1c, 0x40000000 | (access(0x1c) & 0xffff))
+                        access(0x3c, bridge << 17)
+                        access(0x7c, level if system else 7 ^ level)
+                        assert not access(0x1c) & 0x40000000
+                    assert access(4) == 0x100000 | cmd and access(0x68) == ctl
+                    uncorrectable = level != 1
+                    report = (not forwarded or bridge) and (enable or (uncorrectable and serr))
+                    self.expected_fault = (int(report and system) << 1) | (4 if not forwarded and level == 4 else 0)
+                    writes, bad = self.writes, self.bad
+                    if forwarded:
+                        self.request(Message(0x30, codes[level]))
+                    elif level == 4:
+                        # TD without a digest, but with a valid Link CRC.
+                        body = bytearray(write.pack())
+                        body[2] |= 0x80
+                        self.request(write, body=body)
+                    else:
+                        wire = bytearray(frame(write.pack(), self.seq, self.legacy))
+                        wire[-2 if self.legacy else -1] ^= 1
+                        start = len(self.dllps)
+                        self.send(wire)
+                        self.until(lambda: any(d.type == D.NAK for d in self.dllps[start:]))
+                        nak, = (d for d in self.dllps[start:] if d.type == D.NAK)
+                        assert nak.seq == (self.seq-1) % 4096 and self.writes == writes
+                        self.request(write)
+                        self.until(lambda: self.writes == writes+1)
+                        writes += 1
+                        bad += 1
+                    self.until(lambda: not self.expected_fault)
+                    if report and not self.root:
+                        msg = self.receive()
+                        assert msg.fmt_type == T.MSG_TO_RC and msg.code == codes[level]
+                        self.release(msg)
+                    notices += int(report and (system or not self.root))
+                    total += 1
+                    assert access(0x68) == ctl | (0 if forwarded else level << 16)
+                    signaled = int(report and serr and uncorrectable)
+                    assert access(4) == 0x100000 | cmd | signaled << 30
+                    if self.root:
+                        assert access(0x1c) >> 16 == int(forwarded and uncorrectable) << 14
+                    assert self.writes == writes and self.bad == bad and not self.tlps
+        self.until(lambda: self.limits == self.expected)
+        print(f"PIPE errors: {total} control combinations, {notices} notifications, {self.bad} NAK recoveries")
+
     def poisoned_writes(self):
         # Base 5.0 sections 2.7.2, 6.2 and 7.5.3.5. The affected
         # registers are read back independently of the error indication.
-        def access(offset, data=None):
-            if not self.root:
-                return self.cfg(offset, data)
-            self.tick((int(data is not None) << 41) | command(0, offset, data or 0))
-            return int(self.csr, 16)
+        access = self.register
 
         address = self.memory_window()+0x400
         source, dest = (EP, ROOT) if self.root else (ROOT, EP)
@@ -1042,6 +1112,7 @@ class PipeLink(Link):
                 replies = [self.receive() for _ in range(int(nonposted)+int(notify))]
                 if notify:
                     msg, = (t for t in replies if t.fmt_type == T.MSG_TO_RC)
+                    assert msg.code == 0x31
                     self.release(msg)
                 if nonposted:
                     cpl, = (t for t in replies if t.is_completion())
@@ -1074,10 +1145,7 @@ class PipeLink(Link):
         ctl = 0x5810 | (self.payload.bit_length()-8) << 5
 
         def device(value=None):
-            if self.root:
-                self.tick((int(value is not None) << 41) | command(0, 0x68, value or 0))
-                return int(self.csr, 16)
-            return self.cfg(0x68, value)
+            return self.register(0x68, value)
 
         def deliver(packet, td=True, tail=True, flip=False):
             body = bytearray(packet.pack())
@@ -2675,6 +2743,7 @@ if __name__ == "__main__":
                         help="Advertise Scaled FC, exchange no features, or start directly with InitFC1")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--retimers", action="store_true", help="Qualify Retimer presence at the Endpoint")
+    modes.add_argument("--errors", action="store_true", help="Check local and forwarded error Messages")
     modes.add_argument("--poison", action="store_true", help="Check poisoned writes and error reporting")
     modes.add_argument("--enumerate", action="store_true", help="Enumerate the PIPE Endpoint and deliver its MSI")
     modes.add_argument("--reads", action="store_true", help="32 outstanding reads with stalled response delivery")
@@ -2702,7 +2771,7 @@ if __name__ == "__main__":
                         help="Send a reserved initial preset and a rejected adjustment to the Endpoint")
     args = parser.parse_args()
     if not args.pipe and (args.traffic or args.wrap or args.page or args.timing or args.power or
-                          args.reads or args.poison or args.sequence or args.elastic or args.digest):
+                          args.reads or args.poison or args.errors or args.sequence or args.elastic or args.digest):
         parser.error("The selected traffic scenario requires --pipe")
     if args.enumerate and (not args.pipe or args.root_port):
         parser.error("--enumerate requires a PIPE Endpoint")
@@ -2805,7 +2874,9 @@ if __name__ == "__main__":
                     status = link.cfg(0x108)
                 assert status == (0 if args.dlf == "skip" else 1 << 31), hex(status)
                 print(f"DLF {args.dlf}: remote status {status:08x}, unscaled P/NP {list(link.limits.values())}")
-            if args.poison:
+            if args.errors:
+                link.error_reports()
+            elif args.poison:
                 link.poisoned_writes()
             elif args.enumerate:
                 asyncio.run(PipeHost(link).run())
@@ -2850,6 +2921,7 @@ if __name__ == "__main__":
                "configuration and per-lane margining" if args.margin else
                "32 Tags, response backpressure, split Completions and Tag reuse" if args.reads else
                "page read replay, byte enables and split Completions" if args.page else
+               "local and forwarded error reporting" if args.errors else
                "digest sizes, malformed TLPs and Completion data" if args.digest else
                "lane delays and elastic buffer adjustment" if args.elastic else
                "TLP sequence gaps, duplicates and cancellation" if args.sequence else

@@ -14,7 +14,9 @@ module tb_peer #(
     bit [3:0] offset;
     // Data and K flags share the command word with an application
     // request. This keeps the packet clock entirely controlled by the peer.
-    bit [167+36*LANES:0] stimulus;
+    // Five optional bits per logical lane carry the post-buffer
+    // RxStatus, SyncHeader and a lane-specific RxDataValid gap.
+    bit [167+41*LANES:0] stimulus;
     wire [36*LANES-1:0] output_lanes;
     bit [2:0] gen;
     wire [31:0] csr_rdata;
@@ -88,7 +90,9 @@ module tb_peer #(
         wire [8*LANES-1:0] m2p, p2m;
         wire [PIPE_WIDTH*LANES-1:0] rx_data;
         wire [B*LANES-1:0] rx_k;
-        wire [2*LANES-1:0] headers;
+        wire [2*LANES-1:0] headers, rx_header;
+        wire [LANES-1:0] rx_data_valid, rx_start_block;
+        wire [3*LANES-1:0] status;
         wire [LANES-1:0] idle, step, start, detecting, invert, clock_ack, limits_ready;
         assign tx_header=headers[1:0];
         assign tx_idle=&idle;
@@ -159,6 +163,11 @@ module tb_peer #(
         end
         for (genvar i=0;i<LANES;i++) begin : lane
             localparam int J=REVERSE ? LANES-1-i : i;
+            wire [4:0] adjust=stimulus[168+36*LANES+5*J+:5];
+            assign status[3*i+:3]=rx_status | {1'b0,adjust[4:3]};
+            assign rx_header[2*i+:2]=stimulus[163:162] | adjust[2:1];
+            assign rx_start_block[i]=|rx_header[2*i+:2];
+            assign rx_data_valid[i]=!stimulus[161] && !adjust[0];
             assign rx_data[PIPE_WIDTH*i+:PIPE_WIDTH]=stimulus[164+36*J+:PIPE_WIDTH];
             assign rx_k[B*i+:B]=stimulus[196+36*J+:B];
             assign output_lanes[36*J+:36]={4'(tx_k[B*i+:B]),32'(tx_data[PIPE_WIDTH*i+:PIPE_WIDTH])};
@@ -187,10 +196,9 @@ module tb_peer #(
             .PCLK_GEN1_KHZ(F1),.PCLK_GEN2_KHZ(F2),.PCLK_GEN3_KHZ(F3),.PCLK_GEN4_KHZ(F4),
             .HANDSHAKE_ALL_RATES(ALL_RATES),.DYNAMIC_PRESETS(DYNAMIC),.MIN_FOM(8'd160),.REQUEST_PRECODE(PRECODE),.ROOT_ID(16'h0008)) dut(
             .clk,.rst_n,.enable(1'b1),.wake(stimulus[164+36*LANES]),.pclk_stop_ok,.pclk_wake_req,
-            .phy_status({LANES{phy_status}}),.rx_status({LANES{rx_status}}),
+            .phy_status({LANES{phy_status}}),.rx_status(status),
             .rx_elec_idle({LANES{stimulus[160]}}),.rx_valid({LANES{!stimulus[160] && power_down==0}}),
-            .rx_data_valid({LANES{!stimulus[161]}}),.rx_start_block({LANES{|stimulus[163:162]}}),
-            .rx_header({LANES{stimulus[163:162]}}),.rx_data,.rx_k,
+            .rx_data_valid,.rx_start_block,.rx_header,.rx_data,.rx_k,
             .tx_data,.tx_k,.tx_detect_rx(detecting),.tx_elec_idle(idle),.tx_data_valid(step),
             .tx_start_block(start),.tx_header(headers),
             .power_down,.rate,.pclk_rate,.pclk_change_ok({LANES{pclk_change_ok}}),

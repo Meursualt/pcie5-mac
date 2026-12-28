@@ -65,6 +65,9 @@ module pcie_equalizer #(
     logic retry_last;
     wire [3:0] trial=retry_last ? last_valid : candidate;
     logic [17:0] setting;
+    // PIPE 5.1 sections 7.1.16-17. A rate return can skip Phase 1.
+    logic [2:0][11:0] remote_limits;
+    assign peer_limits=gen>=3 ? remote_limits[gen-3] : 0;
     logic [21:0] saved[0:2];
     logic [3:0] start_preset[0:2];
     logic was_equalizing;
@@ -134,7 +137,7 @@ module pcie_equalizer #(
             loop_deemphasis<=0; compare_preset<=0; accepted_preset<=0; was_equalizing<=0;
             trained_presets<={ROOT_PORT ? GEN3_RX_HINT : 3'b111,12'hfff};
             reply<=0; seen<=0;
-            eval_req<=0; accepted<=0; age<=0; reject<=0; rejected<=0; peer_limits<=0;
+            eval_req<=0; accepted<=0; age<=0; reject<=0; rejected<=0; remote_limits<=0;
         end else begin
             was_equalizing<=state>=EQ0 && state<=EQ3;
             if (state==RC_LOCK && was_equalizing && gen>=3)
@@ -147,6 +150,7 @@ module pcie_equalizer #(
                 setting<=coeff[start_preset[gen-3]];
             end
             if (state==DET_QUIET) begin
+                remote_limits<=0;
                 initial_preset<=4; preset<=4; setting<=fixed_taps(4);
             end
             if (state==DET_QUIET || state==RC_CONFIG || state==RC_SPEED || state==EQ0)
@@ -177,7 +181,7 @@ module pcie_equalizer #(
                 end
             end
             if ((state==EQ0 || state==EQ1) && !ts2 && run>=2 && ts[49:48]==1)
-                peer_limits<={ts[69:64],ts[61:56]};
+                remote_limits[gen-3]<={ts[69:64],ts[61:56]};
             if (!responder) reject<=0;
             else if (match_phase) begin
                 reject<=!supported;

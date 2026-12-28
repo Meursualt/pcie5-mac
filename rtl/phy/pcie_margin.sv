@@ -51,6 +51,9 @@ module pcie_margin #(
     wire too_far=timing ? arg[5:0]>time_steps : !voltage || arg[6:0]>volt_steps;
     wire [7:0] response={2'b00,kind,RX_ID};
     assign tx_cmd=ROOT_PORT ? {arg,control[6:0]} : {8'h9c,7'h38};
+    logic [1:0] phase, execution;
+    logic have_step, clearing, cleared, ended, limit_set;
+    wire setting=have_step && execution==SETUP;
     logic [7:0] info;
     always @* begin
         case (arg)
@@ -59,15 +62,15 @@ module pcie_margin #(
             8'h8a: info={2'b0,time_steps};
             8'h8b: info={2'b0,time_range};
             8'h8c: info=voltage ? {1'b0,volt_range} : 0;
-            8'h8f: info={1'b0,samples};
+            // Base 5.0 Table 8-11 resets the count on a new step.
+            // The PHY can still be reporting the previous offset.
+            8'h8f: info=setting ? 0 : {1'b0,samples};
             8'h90: info=8'(LANES-1);
             default: info=0;
         endcase
     end
-    logic [1:0] phase, execution;
     logic [5:0] limit, snapshot;
     logic [8:0] last_step;
-    logic have_step, clearing, cleared, ended, limit_set;
     logic [2:0] start_gen;
     logic [16:0] elapsed;
     wire changed=!have_step || last_step!={timing,offset};
@@ -75,7 +78,6 @@ module pcie_margin #(
     wire local_cmd=enabled && addressed;
     wire new_step=local_cmd && step && changed && !ended;
     wire terminate=have_step && (gen!=start_gen || !(in_l0 || in_recovery));
-    wire setting=have_step && execution==SETUP;
     wire expired=setting && tick_us && elapsed==99998 && !new_step;
     wire settled=phase==IDLE || phase==RUN;
     // A terminal over-limit result requires the PHY's final counts.

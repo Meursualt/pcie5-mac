@@ -84,6 +84,10 @@ yosys -s formal/pipe_bus.ys
 yosys-smtbmc -s bitwuzla -t 4 build/pipe_bus.smt2
 yosys-smtbmc -s bitwuzla -i -t 4 build/pipe_bus.smt2
 yosys-smtbmc -s bitwuzla -c -t 18 build/pipe_bus.smt2
+yosys -s formal/pipe_eval.ys
+yosys-smtbmc -s bitwuzla -t 13 build/pipe_eval.smt2
+yosys-smtbmc -s bitwuzla -i -t 8 build/pipe_eval.smt2
+yosys-smtbmc -s bitwuzla -c -t 28 build/pipe_eval.smt2
 yosys -s formal/legacy.ys
 yosys-smtbmc -s bitwuzla -t 3 build/legacy.smt2
 yosys-smtbmc -s bitwuzla -i -t 3 build/legacy.smt2

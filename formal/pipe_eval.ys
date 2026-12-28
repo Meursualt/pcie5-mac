@@ -1,0 +1,8 @@
+read_slang --top proof_pipe_eval rtl/phy/pcie_pipe_bus.sv formal/pipe_eval.sv
+prep -top proof_pipe_eval -flatten
+chformal -lower
+async2sync
+opt_clean
+check -assert
+dffunmap
+write_smt2 build/pipe_eval.smt2

@@ -96,6 +96,8 @@ module pcie_lane_codec #(
             if (start_block) begin
                 pos_d=0;
                 prev_d=1;
+                // A truncated SKP may end just after its marker on 8-bit PIPE.
+                check_d=0;
                 if (header==HDR_DATA) kind_d=DATA;
                 else if (controls[7:0]==TS1 || controls[7:0]==TS2) kind_d=TRAIN;
                 else if (controls[7:0]==skp_id(gen)) kind_d=SKIPS;

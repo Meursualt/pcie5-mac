@@ -1,0 +1,7 @@
+read_slang --top proof_skp rtl/pcie_pkg.sv rtl/phy/pcie_lane_codec.sv formal/skp.sv
+prep -top proof_skp -flatten
+chformal -lower
+async2sync
+opt_clean
+dffunmap
+write_smt2 build/skp.smt2

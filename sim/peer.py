@@ -3,10 +3,12 @@ from collections import deque
 from pathlib import Path
 from threading import Timer
 import argparse
+import asyncio
 import os
 import subprocess
 import zlib
 
+from host_probe import Host
 from pipe_blocks import BlockCodec
 from cocotbext.pcie.core.dllp import Dllp, DllpType as D
 from cocotbext.pcie.core.tlp import Tlp, TlpType as T, PcieId, CplStatus
@@ -248,11 +250,12 @@ class Link:
         self.grant[pool] = h+1, data+packet.get_data_credits()
         self.advertise(pool, self.grant[pool], held)
 
-    def cfg(self, offset, value=None, first=False, target=EP, hold=0):
+    def cfg(self, offset, value=None, first=False, target=EP, hold=0, be=15):
         req = Tlp()
         req.fmt_type = T.CFG_READ_0 if value is None else T.CFG_WRITE_0
         req.requester_id, req.completer_id, req.tag = ROOT, target, 0x302
         req.set_addr_be(offset, 4)
+        req.first_be = be
         if value is not None:
             req.set_data(value.to_bytes(4, "little"))
             self.captured_id = target
@@ -285,6 +288,52 @@ class Link:
                   words << 24 | count << 8 | lower)
         width = self.payload*8
         assert actual == (header << width | data), f"response for {address:#x}, header {actual >> width:016x}"
+
+
+class PipeHost(Host):
+    """An independent host scans only the bus immediately below its Root Port."""
+    def config_dw(self, dev, addr, mask, word):
+        if dev.device:
+            return 0xffffffff
+        self.accesses[1] += 1
+        return self.port.cfg(addr, word, target=dev, be=mask)
+
+    async def run(self):
+        # Reserve vector zero so a hardwired MSI data value cannot pass.
+        other, = self.msi_alloc_vectors(1)
+        ep = await self.probe(EP.bus)
+        link = self.port
+        assert link.captured_id == ep.pcie_id
+        status = await ep.config_read_word(0x72)
+        assert status & 0x3ff == (link.lanes << 4 | link.speed)
+
+        # Use the address assigned by the enumerator, with memory
+        # decoding and bus mastering enabled by configuration TLPs.
+        address = ep.bar_addr[0]+0x780
+        payload = bytes(range(128))
+        write = Tlp()
+        write.fmt_type, write.requester_id = T.MEM_WRITE_64, ROOT
+        write.set_addr_be_data(address, payload)
+        link.request(write)
+        read = Tlp()
+        read.fmt_type, read.requester_id, read.tag = T.MEM_READ_64, ROOT, 0x2a1
+        read.set_addr_be(address, len(payload))
+        link.request(read)
+        c = link.receive()
+        assert c.fmt_type == T.CPL_DATA and c.status == CplStatus.SC and c.tag == read.tag
+        assert c.completer_id == ep.pcie_id and c.requester_id == ROOT
+        assert c.byte_count == len(payload) and c.lower_address == 0 and c.data == payload
+
+        vector = ep.msi_vectors[0]
+        irq = link.trigger(1)
+        assert irq.fmt_type == T.MEM_WRITE and irq.requester_id == ep.pcie_id
+        assert irq.address == vector.addr and irq.first_be == 15 and not irq.last_be
+        assert irq.data == vector.data.to_bytes(4, "little") and not vector.event.is_set()
+        await self.mem_address_space.write(irq.address, irq.data)
+        assert vector.event.is_set() and not other.event.is_set()
+        link.release(irq)
+        link.until(lambda: link.limits == link.expected)
+        print(f"PIPE host: {len(payload)} bytes through BAR0, MSI at {irq.address:#x}, data {vector.data:#x}")
 
 
 class Gen1Codec:
@@ -2301,6 +2350,7 @@ if __name__ == "__main__":
                         help="Advertise Scaled FC, exchange no features, or start directly with InitFC1")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--retimers", action="store_true", help="Qualify Retimer presence at the Endpoint")
+    modes.add_argument("--enumerate", action="store_true", help="Enumerate the PIPE Endpoint and deliver its MSI")
     modes.add_argument("--reads", action="store_true", help="32 outstanding reads with stalled response delivery")
     modes.add_argument("--page", action="store_true", help="Full-page read, in-flight NAK and masked write")
     modes.add_argument("--timing", choices=("normal", "extended", "overlap"),
@@ -2323,6 +2373,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if (args.traffic or args.wrap or args.page or args.timing or args.power or args.reads) and not args.pipe:
         parser.error("--traffic, --wrap, --page, --timing, --power and --reads require --pipe")
+    if args.enumerate and (not args.pipe or args.root_port):
+        parser.error("--enumerate requires a PIPE Endpoint")
     if args.rcb_128 and (not args.reads or args.root_port):
         parser.error("--rcb-128 requires --reads on an Endpoint")
     tags = 32 if args.reads else 8
@@ -2422,7 +2474,9 @@ if __name__ == "__main__":
                     status = link.cfg(0x108)
                 assert status == (0 if args.dlf == "skip" else 1 << 31), hex(status)
                 print(f"DLF {args.dlf}: remote status {status:08x}, unscaled P/NP {list(link.limits.values())}")
-            if args.timing == "overlap":
+            if args.enumerate:
+                asyncio.run(PipeHost(link).run())
+            elif args.timing == "overlap":
                 link.overlap()
             elif args.margin:
                 link.margining()
@@ -2451,7 +2505,8 @@ if __name__ == "__main__":
             watchdog.cancel()
             if proc.poll() is None:
                 proc.kill()
-    summary = ("4 KiB Completion overlap and replay" if args.timing == "overlap" else
+    summary = ("host enumeration, BAR0 and MSI" if args.enumerate else
+               "4 KiB Completion overlap and replay" if args.timing == "overlap" else
                "configuration and per-lane margining" if args.margin else
                "32 Tags, response backpressure, split Completions and Tag reuse" if args.reads else
                "page read replay, byte enables and split Completions" if args.page else

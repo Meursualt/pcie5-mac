@@ -100,8 +100,9 @@ class Link:
         if int(result, 16):
             self.results.append(int(result, 16))
         self.bad += (self.flags >> 3) & 1
-        if self.flags >> 27:
-            assert self.flags >> 27 == self.expected_fault, (self.flags >> 27, self.expected_fault)
+        fault = (self.flags >> 27) & 255
+        if fault:
+            assert fault == self.expected_fault, (fault, self.expected_fault)
             self.expected_fault = 0
         if self.flags & 0x10000:
             assert self.waiting_timeout, "unexpected replay timeout"
@@ -999,6 +1000,109 @@ class PipeLink(Link):
             return self.cfg(offset, data)
         self.tick((int(data is not None) << 41) | command(0, offset, data or 0))
         return int(self.csr, 16)
+
+    def messages(self):
+        # Only the data-less DUT Messages use Message.pack. For incoming
+        # packets vary route, TC, EP and payload independently (2.2.8).
+        access = self.register
+        ctl = 0x281e
+        access(4, 0x400)  # Disable the bridge's own INTx assertion.
+        access(0x68, 0xf0000 | ctl)
+        count = 0
+
+        def deliver(kind, code, tc=0, data=b"", poison=False, status=0, source=EP):
+            nonlocal count
+            pkt = Tlp()
+            pkt.fmt_type = T((kind >> 5, kind & 31))
+            pkt.requester_id = source if self.root else ROOT
+            pkt.set_data(data)
+            body = (bytes([kind, tc << 4, int(poison) << 6, len(data)//4]) +
+                    int(pkt.requester_id).to_bytes(2, "big") + bytes([0, code]) + bytes(8) + data)
+            self.expected_fault = {0: 0, 2: 1, 4: 4, 10: 0x81}[status]
+            self.request(pkt, body=body)
+            self.until(lambda: not self.expected_fault and self.limits == self.expected)
+            if status and not self.root:
+                report = self.receive()
+                assert isinstance(report, Message) and report.code == (0x33 if status == 4 else 0x31)
+                self.release(report)
+            assert access(0x68) == ctl | status << 16
+            if status:
+                access(0x68, ctl | status << 16)
+                assert access(0x68) == ctl
+            assert not self.writes and not self.tlps and not self.bad
+            count += 1
+
+        for code in (0x40, 0x41, 0x43, 0x44, 0x45, 0x47, 0x48):
+            deliver(0x34, code, tc=7)
+        deliver(0x34, 0x7f)
+        deliver(0x74, 0x7f, data=b"skip")
+        deliver(0x34, 0x7e, status=10)
+        deliver(0x34, 0x42, status=10)
+        deliver(0x30, 0x48, status=10)
+        deliver(0x34, 0x30, status=10)
+        if self.root:
+            # The four forwarded pins are independent of the bridge mask.
+            def pins(mask):
+                assert self.flags >> 35 == mask | int(mask != 0) << 4
+
+            for pin in range(4):
+                deliver(0x34, 0x20+pin)
+                pins((2 << pin)-1)
+            deliver(0x34, 0x21)
+            deliver(0x34, 0x24, tc=1, status=4)
+            deliver(0x30, 0x24, status=10)
+            deliver(0x74, 0x24, data=b"data", status=10)
+            pins(15)
+            for pin in range(4):
+                deliver(0x34, 0x24+pin)
+                pins(15 ^ ((2 << pin)-1))
+            deliver(0x34, 0x27)
+            pins(0)
+
+            # A masked local PME remains pending while a downstream
+            # pin still propagates. The third PME must free its credit.
+            access(0x7c, 8)
+            deliver(0x30, 0x18, tc=1, status=4)
+            assert access(0x80) == 0
+            for i in range(3):
+                deliver(0x30, 0x18, source=PcieId(2, 0, i))
+                assert access(0x80) == (0x30200 if i else 0x10200)
+            assert access(4) == 0x180400
+            pins(0)
+            deliver(0x34, 0x22)
+            pins(4)
+            access(4, 0)
+            deliver(0x34, 0x26)
+            assert self.flags >> 35 == 16
+            access(0x80, 0x10000)
+            assert access(0x80) == 0x10201 and self.flags >> 35 == 16
+            access(0x80, 0x10000)
+            assert not access(0x80) & 0x30000
+            pins(0)
+            deliver(0x30, 0x18, source=PcieId(2, 0, 2))
+            assert access(0x80) == 0x10202 and self.flags >> 35 == 16
+            access(0x80, 0x10000)
+            assert access(4) == 0x100000
+            pins(0)
+        else:
+            # Only bits 9:0 are copied. Check all other Capabilities bits.
+            before = access(0x64)
+            assert not before & (0x3ff << 18)
+            deliver(0x74, 0x50, data=bytes.fromhex("5a fe ab cd"))
+            updated = before | 0x25a << 18
+            assert access(0x64) == updated
+            deliver(0x74, 0x50, data=bytes(4), poison=True, status=2)
+            deliver(0x74, 0x50, tc=2, data=bytes(4), status=4)
+            deliver(0x74, 0x50, data=bytes(8), status=4)
+            deliver(0x34, 0x50, status=10)
+            deliver(0x73, 0x50, data=bytes(4), status=10)
+            deliver(0x33, 0)
+            deliver(0x34, 0x14)
+            assert access(0x64) == updated
+            deliver(0x74, 0x50, data=bytes(4))
+            assert access(0x64) == before
+        self.until(lambda: self.limits == self.expected)
+        print(f"PIPE Messages: {count} packets, routes, TC, error status and returned credits")
 
     def error_reports(self):
         # Base 5.0 Figure 6-3 and section 6.2.8.1. Local errors and
@@ -3145,6 +3249,7 @@ if __name__ == "__main__":
                         help="Advertise Scaled FC, exchange no features, or start directly with InitFC1")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--retimers", action="store_true", help="Qualify Retimer presence at the Endpoint")
+    modes.add_argument("--messages", action="store_true", help="Check Message routing, INTx and slot power limits")
     modes.add_argument("--errors", action="store_true", help="Check local and forwarded error Messages")
     modes.add_argument("--poison", action="store_true", help="Check poisoned writes and error reporting")
     modes.add_argument("--enumerate", action="store_true", help="Enumerate the PIPE Endpoint and deliver its MSI")
@@ -3177,7 +3282,7 @@ if __name__ == "__main__":
                         help="Send a reserved initial preset and a rejected adjustment to the Endpoint")
     args = parser.parse_args()
     if not args.pipe and (args.traffic or args.credit_window or args.wrap or args.page or args.timing or args.power or args.queued_wake or
-                          args.reads or args.poison or args.errors or args.sequence or args.ack_window or args.elastic or args.digest):
+                          args.reads or args.poison or args.errors or args.messages or args.sequence or args.ack_window or args.elastic or args.digest):
         parser.error("The selected traffic scenario requires --pipe")
     if args.d3_reports and (not args.pipe or args.root_port):
         parser.error("--d3-reports requires a PIPE Endpoint")
@@ -3285,7 +3390,9 @@ if __name__ == "__main__":
                     status = link.cfg(0x108)
                 assert status == (0 if args.dlf == "skip" else 1 << 31), hex(status)
                 print(f"DLF {args.dlf}: remote status {status:08x}, unscaled P/NP {list(link.limits.values())}")
-            if args.errors:
+            if args.messages:
+                link.messages()
+            elif args.errors:
                 link.error_reports()
             elif args.poison:
                 link.poisoned_writes()
@@ -3343,6 +3450,7 @@ if __name__ == "__main__":
                "configuration and per-lane margining" if args.margin else
                "32 Tags, response backpressure, split Completions and Tag reuse" if args.reads else
                "page read replay, byte enables and split Completions" if args.page else
+               "Message routing, INTx and slot power" if args.messages else
                "local and forwarded error reporting" if args.errors else
                "digest sizes, malformed TLPs and Completion data" if args.digest else
                "lane delays and elastic buffer adjustment" if args.elastic else

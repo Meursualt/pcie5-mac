@@ -537,6 +537,21 @@ python sim/peer.py --pipe --gen 5 --lanes 8 --invert --reverse --direct full --r
 python sim/peer.py --pipe --gen 5 --lanes 16 --root-port --dynamic --reads --precode both --direct full
 ```
 
+### 带摘要的请求和完成包
+
+`--digest BYTES` 同步设置最大载荷能力和生效值，覆盖 128、256、512、1024、2048、4096 B。参考端按 Base 5.0 §2.7.1 置位参与计算的可变字段，生成带摘要的写请求。随后在读请求和完成包中翻转一个 ECRC 位，并按实际内容重新计算外层 LCRC。对端未声明 ECRC 检查，仍须完整返回原始数据。短完成之后的输出高位也要为零。
+
+另对内存写、内存读和带数据的完成包各注入两种大小错误。一次有 TD 且缺少摘要，另一次 TD 为零却附加了一个 DW。每次核对链路 ACK、单次致命错误、Device Status 及写 1 清除。检查无额外写入和回复。错误完成包对应的请求保持在途，最后一份长度正确的完成包沿用原 Tag，只交付一次结果。收尾检查链路坏包、NAK 和流控额度。
+
+```sh
+python sim/peer.py --pipe --digest 128 --gen 1 --lanes 1
+python sim/peer.py --pipe --digest 512 --gen 3 --lanes 2 --width 8 --reverse --phase1-only --dynamic
+python sim/peer.py --pipe --digest 4096 --gen 5 --lanes 2 --root-port --direct full --precode both --invert
+python sim/peer.py --pipe --digest 4096 --gen 5 --lanes 16 --reverse --invert --direct full --precode both
+```
+
+实测设备端 Gen1 ×1、Gen3 ×2、Gen4 ×8、Gen5 ×16，主机端 Gen1 ×1、Gen2 ×4、Gen4 ×4、Gen5 ×2。合计完整写入并读回 16,256 B，48 个长度错误都在事务层检出。Gen1 ×1 主机端以 16 位 PIPE 跳过链路特性交换，Gen4 ×8 设备端使用普通额度，其余六组使用缩放流控。Gen1 ×1 主机端和 Gen5 两种角色均覆盖单包 4 KiB。
+
 ### 毒化写入与错误报告
 
 `--poison` 在源端置位 TLP 的 EP 标志，再计算链路校验。参考 Base 5.0 §2.7.2.2、§6.2、§7.5.3.5 及 PCI-SIG [5.0 协议测试介绍中的毒化配置写示例](https://pcisig.com/sites/default/files/files/PCI-SIG%20PCIe%205.0%20Compliance%20Webinar_1.25.23_FINAL.pdf#page=18)。本项目独立构造请求，按已实现的基础错误报告能力检查行为。

@@ -270,8 +270,8 @@ module tb_peer #(
 
     always @(posedge clk) if (rst_n) begin
         offset<=offset+4;
-        // The host matches every non-fatal event to an injected packet.
-        if (recovery_req || req_error || {errors[3:2],errors[0]}!=={2'b0,bad_tlp || replay_timeout})
+        // The host matches every fatal or non-fatal event to an injected packet.
+        if (recovery_req || req_error || errors[3]!==0 || errors[0]!== (bad_tlp || replay_timeout))
             $fatal(1,"unexpected error %b",errors);
         if (mem_rsp_ready) mem_rsp_valid<=0;
         if (mem_p_valid) begin
@@ -294,7 +294,7 @@ module tb_peer #(
         while ($fscanf(32'h80000000,"%h",stimulus)==1) begin
             #1;
             $display("%h %h %0d %0h %h",output_lanes,
-                {system_error,errors[1],in_l0,pclk_wake_req,parity_mismatch,mem_np_valid,turn_off_ack,pclk_stop_ok,power_down,replay_timeout,tx_start_block,tx_header,
+                {errors[2],system_error,errors[1],in_l0,pclk_wake_req,parity_mismatch,mem_np_valid,turn_off_ack,pclk_stop_ok,power_down,replay_timeout,tx_start_block,tx_header,
                  switch_now,rate[2:0],polarity,tx_idle,tx_step,detect,link_up,bad_tlp,
                  req_ready,irq_ready,dl_active},writes,result,csr_rdata);
             $fflush();

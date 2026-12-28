@@ -169,7 +169,8 @@ class Link:
         self.send(b"\x5c" + packet + b"\xfd" if self.legacy else SDP + packet, command)
 
     def until(self, condition):
-        for _ in range(1024):
+        # A single 4 KiB Completion on x1 spans more than 1024 words.
+        for _ in range(1024+self.payload//4):
             if condition():
                 return
             self.tick()
@@ -220,9 +221,9 @@ class Link:
             headers, data = self.expected[pool]
             self.expected[pool] = headers+1, data+packet.get_data_credits()
 
-    def request(self, packet, inject=False):
+    def request(self, packet, inject=False, *, body=None):
         assert packet.check()
-        wire = frame(packet.pack(), self.seq, self.legacy)
+        wire = frame(packet.pack() if body is None else body, self.seq, self.legacy)
         if inject:
             damaged = bytearray(wire)
             damaged[21] ^= 0x10
@@ -1065,6 +1066,83 @@ class PipeLink(Link):
         self.until(lambda: self.limits == self.expected)
         assert not self.bad and not any(d.type == D.NAK for d in self.dllps)
         print(f"PIPE poison: {4*len(cases)} isolated non-fatal events, status, reporting and original data verified")
+
+    def digest(self):
+        # Base 5.0 sections 2.2.3 and 2.7.1. This profile does not
+        # advertise ECRC checking. TD still has to match the size.
+        base = self.memory_window()
+        ctl = 0x5810 | (self.payload.bit_length()-8) << 5
+
+        def device(value=None):
+            if self.root:
+                self.tick((int(value is not None) << 41) | command(0, 0x68, value or 0))
+                return int(self.csr, 16)
+            return self.cfg(0x68, value)
+
+        def deliver(packet, td=True, tail=True, flip=False):
+            body = bytearray(packet.pack())
+            if td:
+                body[2] |= 0x80
+            if tail:
+                invariant = body.copy()
+                invariant[0] |= 1
+                invariant[2] |= 0x40
+                body.extend((zlib.crc32(invariant) ^ flip).to_bytes(4, "little"))
+            if td != tail:
+                self.expected_fault = 4
+            self.request(packet, body=body)
+            if td != tail:
+                self.until(lambda: not self.expected_fault)
+                # Failed Completions keep Transactions Pending set
+                # even when the host clears Fatal Error Detected.
+                expected = ctl | int(packet.is_completion()) << 21
+                assert device() == expected | 0x40000
+                device(ctl | 0x40000)
+                assert device() == expected
+                assert not self.tlps and not self.results
+
+        device(ctl)
+        assert device() == ctl
+        source, dest = (EP, ROOT) if self.root else (ROOT, EP)
+        write, read = Tlp(), Tlp()
+        write.requester_id = read.requester_id = source
+        write.fmt_type, read.fmt_type = ((T.MEM_WRITE, T.MEM_READ) if self.root else
+                                         (T.MEM_WRITE_64, T.MEM_READ_64))
+        read.tag = 0x322
+        image = bytes((37*i + (i >> 8)*23) & 255 for i in range(self.payload))
+        write.set_addr_be_data(base, image)
+        read.set_addr_be(base, len(image))
+        deliver(write)
+        self.until(lambda: self.writes == 1)
+        # Both forms of size mismatch must leave memory untouched.
+        write.set_addr_be_data(base, bytes(64))
+        for packet in (write, read):
+            deliver(packet, tail=False)
+            deliver(packet, td=False)
+        deliver(read, flip=True)
+        cpl = self.receive()
+        assert cpl.fmt_type == T.CPL_DATA and cpl.status == CplStatus.SC
+        assert cpl.tag == read.tag and cpl.requester_id == source and cpl.completer_id == dest
+        assert cpl.byte_count == len(image) and cpl.lower_address == 0 and cpl.data == image
+        assert self.writes == 1 and device() == ctl
+
+        # A malformed Completion must leave the Tag live. On the valid
+        # response, bytes beyond the last data DW must be zero.
+        remote = 0x80000000 if self.root else 0x42000000
+        req = self.trigger(2, command(0, remote, words=4))
+        assert req.fmt_type == T.MEM_READ and req.address == remote and req.requester_id == dest
+        self.release(req)
+        answer = Tlp.create_completion_data_for_tlp(req, source)
+        answer.set_data(image[:16])
+        answer.byte_count, answer.lower_address = 16, 0
+        deliver(answer, tail=False)
+        deliver(answer, td=False)
+        deliver(answer, flip=True)
+        self.result(remote, int.from_bytes(image[:16], "little"), 4, 16)
+        assert device() == ctl and not self.results
+        self.until(lambda: self.limits == self.expected)
+        assert not self.bad and not any(d.type == D.NAK for d in self.dllps)
+        print(f"PIPE digest: {self.payload} B data, ignored ECRC changes, six TD errors and live Tag verified")
 
     def elastic_data(self):
         address = self.memory_window()+0x500
@@ -2603,6 +2681,8 @@ if __name__ == "__main__":
     modes.add_argument("--page", action="store_true", help="Full-page read, in-flight NAK and masked write")
     modes.add_argument("--timing", choices=("normal", "extended", "overlap"),
                         help="Measure replay at PIPE, optionally acknowledging an older TLP during a 4 KiB Completion")
+    modes.add_argument("--digest", type=int, choices=(128, 256, 512, 1024, 2048, 4096), metavar="BYTES",
+                        help="Exercise TLP Digest handling at the selected maximum payload")
     modes.add_argument("--elastic", action="store_true", help="Vary SKP lengths and per-lane PIPE latency")
     modes.add_argument("--sequence", action="store_true", help="Probe sequence gaps, duplicates and nullified TLPs")
     modes.add_argument("--wrap", action="store_true", help="Wrap both sequence and flow-credit spaces on PIPE")
@@ -2622,14 +2702,14 @@ if __name__ == "__main__":
                         help="Send a reserved initial preset and a rejected adjustment to the Endpoint")
     args = parser.parse_args()
     if not args.pipe and (args.traffic or args.wrap or args.page or args.timing or args.power or
-                          args.reads or args.poison or args.sequence or args.elastic):
+                          args.reads or args.poison or args.sequence or args.elastic or args.digest):
         parser.error("The selected traffic scenario requires --pipe")
     if args.enumerate and (not args.pipe or args.root_port):
         parser.error("--enumerate requires a PIPE Endpoint")
     if args.rcb_128 and (not args.reads or args.root_port):
         parser.error("--rcb-128 requires --reads on an Endpoint")
     tags = 32 if args.reads else 8
-    payload = 4096 if args.timing == "overlap" else 128 if args.wrap else 512
+    payload = 4096 if args.timing == "overlap" else 128 if args.wrap else args.digest or 512
     if (args.invert or args.poll_variation or args.delay_idle or args.lanes > 1 or args.width != 32) and not args.pipe:
         parser.error("--invert, --poll-variation, --delay-idle, narrow words and multiple lanes require --pipe")
     if (any(args.pclk_khz) or args.all_rates) and not args.pipe:
@@ -2737,6 +2817,8 @@ if __name__ == "__main__":
                 link.reads(args.rcb_128)
             elif args.page:
                 link.page()
+            elif args.digest:
+                link.digest()
             elif args.elastic:
                 link.elastic_data()
             elif args.sequence:
@@ -2768,6 +2850,7 @@ if __name__ == "__main__":
                "configuration and per-lane margining" if args.margin else
                "32 Tags, response backpressure, split Completions and Tag reuse" if args.reads else
                "page read replay, byte enables and split Completions" if args.page else
+               "digest sizes, malformed TLPs and Completion data" if args.digest else
                "lane delays and elastic buffer adjustment" if args.elastic else
                "TLP sequence gaps, duplicates and cancellation" if args.sequence else
                "bidirectional sequence and FC counter wrap" if args.wrap else

@@ -41,12 +41,13 @@ module proof_requester #(
     wire consume=rsp_ready && rsp_valid;
     wire issue=req_valid && req_ready && !req_error && req_op!=MWR && dl_up;
     // Any ordinary, successful last read fragment up to 128 bytes.
-    // Check both position fields directly in wire order.
+    // Check TD against actual size before testing the two position fields.
     wire [A-1:0] id=cpl[80+:A];
     wire [10:0] length={1'b0,cpl[17:16],cpl[31:24]};
     wire final_read=cpl_valid && dut.cpl_ready && dut.matched && dut.op[id]==MRD &&
-        cpl[7:0]==CPLD && cpl[14:12]==0 && cpl[21:20]==0 && !cpl[23] && cpl[55:52]==0 &&
-        mps<=5 && length!=0 && length<=32 && length==dut.words[id] && cpl_len==length+3;
+        cpl[7:0]==CPLD && cpl[14:12]==0 && cpl[21:20]==0 && cpl[55:52]==0 &&
+        mps<=5 && length!=0 && length<=32 && length==dut.words[id];
+    wire wrong_size=cpl_len!=length+(cpl[23] ? 4 : 3);
     wire [11:0] raw_count={cpl[51:48],cpl[63:56]};
     wire wrong_position=cpl[94:88]!=dut.lower[id] || {raw_count==0,raw_count}!=dut.bytes_left[id];
     // Track the advertised boundary by the Tag on the actual NP header.
@@ -135,9 +136,13 @@ module proof_requester #(
             if (dut.unexpected_cpl || dut.malformed_cpl)
                 assert(!dut.enqueue && !dut.retry_cfg && !dut.retire);
             if (final_read) begin
-                assert(!dut.malformed_cpl && dut.unexpected_cpl==wrong_position);
-                assert(dut.retire==!wrong_position);
-                cover(wrong_position && dut.partial[id]);
+                assert(dut.malformed_cpl==wrong_size);
+                assert(dut.unexpected_cpl==(!wrong_size && wrong_position));
+                assert(dut.retire==(!wrong_size && !wrong_position));
+                cover(!wrong_size && wrong_position && dut.partial[id]);
+                cover(cpl[23] && cpl_len==length+3 && !wrong_position);
+                cover(!cpl[23] && cpl_len==length+4 && !wrong_position);
+                cover(cpl[23] && dut.retire && length==32);
             end
             if (issue) begin
                 assert(tx_valid[1] && tx_ready[1] && !dut.busy[dut.free_id]);

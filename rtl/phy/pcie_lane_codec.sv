@@ -129,20 +129,21 @@ module pcie_lane_codec #(
             end
             scrambled=symbols ^ (word[PIPE_WIDTH-1:0] & apply_mask);
             data_out=scrambled;
-            if (gen==5 && precode) begin
-                if (RX) begin
+            if (RX) begin
+                if (gen==5 && precode)
                     for (int i=0;i<B;i++) if (apply_mask[8*i]) begin
                         data_out[8*i+:8]=scrambled[8*i+:8] ^ {symbols[8*i+:7],prev_d};
                         prev_d=symbols[8*i+7];
                     end
-                end else begin
-                    // Masked-off bytes contribute zero to the prefix XOR.
-                    prefix=scrambled & apply_mask;
-                    for (int j=1;j<PIPE_WIDTH;j*=2) prefix=prefix ^ (prefix<<j);
-                    prefix=prefix ^ {PIPE_WIDTH{prev_d}};
-                    data_out=(prefix & apply_mask) | (symbols & ~apply_mask);
-                    prev_d=prefix[PIPE_WIDTH-1];
-                end
+            end else begin
+                // Bypassed bytes already equal their unscrambled value.
+                // Do not advance the prefix XOR through them.
+                prefix=scrambled & apply_mask;
+                for (int j=1;j<PIPE_WIDTH;j*=2) prefix=prefix ^ (prefix<<j);
+                prefix=prefix ^ {PIPE_WIDTH{prev_d}};
+                for (int i=0;i<B;i++) if (gen==5 && precode && apply_mask[8*i])
+                    data_out[8*i+:8]=prefix[8*i+:8];
+                if (gen==5 && precode) prev_d=prefix[PIPE_WIDTH-1];
             end
             if (kind_d==DATA)
                 parity_d=parity ^ (^(RX ? data_out ^ word[PIPE_WIDTH-1:0] : scrambled));

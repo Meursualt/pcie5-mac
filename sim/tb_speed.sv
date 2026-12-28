@@ -4,7 +4,7 @@
 module tb_speed #(
     parameter int START=1, TARGET=2,
     parameter bit EQ=0, PARTIAL_LOCK=0, REJECT=0, STRAY=0, DROP_PRECODE=0, LOWER_OFFER=0,
-    parameter bit FIRST_LOWER=0
+    parameter bit FIRST_LOWER=0, MIXED=0
 );
     import pcie_pkg::*;
     bit clk, rst_n, retrain;
@@ -35,7 +35,8 @@ module tb_speed #(
     wire training=|tx_enable && (request==OS_TS1 || request==OS_TS2);
     wire stray=STRAY && measure && sets<4;
     wire late_lower=LOWER_OFFER && measure && sets>=32;
-    wire [1:0] visible=training ? (partial && !stray && !late_lower ? 2'b10 : 2'b11) : 2'b00;
+    wire mixed=MIXED && !EQ && measure && change;
+    wire [1:0] visible=training ? (partial && !stray && !late_lower && !mixed ? 2'b10 : 2'b11) : 2'b00;
     wire drop=(DROP_PRECODE || LOWER_OFFER) && measure && sets>=16;
     wire [3:0] run=measure && !REJECT && sets<11 ? (sets<4 ? 4'(sets+1) : 4'(sets-3)) :
                    drop && sets<23 ? 4'(sets-15) : 8;
@@ -47,11 +48,16 @@ module tb_speed #(
     wire [7:0] sym7=secondary && gen>2 ? hint : 0;
     wire [159:0] last_ts;
     for (genvar i=0;i<2;i++) begin : lane
-        wire [4:0] offer=partial && i==0 && !late_lower ? 5'b00001 :
+        // A lower-numbered lane offers a slower EQ TS2 on the same
+        // beat as lane 1 qualifies a standard TS2 for the full rate.
+        wire slower=mixed && i==0;
+        wire [4:0] offer=slower ? rate_mask(3'(TARGET-1)) :
+                         partial && i==0 && !late_lower ? 5'b00001 :
                          (drop && LOWER_OFFER) || (FIRST_LOWER && measure) ? 5'b01111 :
                          REJECT && measure ? rate_mask(START) : 5'b11111;
         wire [7:0] peer_rate={change || (stray && i==0),i==1,offer,1'b0};
-        assign last_ts[80*i+:80]={16'b0,sym7,sym6,8'h40,peer_rate,8'd32,lane_id[8*i+:8],8'd0,COM};
+        assign last_ts[80*i+:80]={16'b0,slower && gen>2 ? 8'hb8 : sym7,
+            slower && gen<=2 ? 8'hb8 : sym6,8'h40,peer_rate,8'd32,lane_id[8*i+:8],8'd0,COM};
         if (EQ) begin : initial_setting
             wire [30:0] eq;
             wire [17:0] taps;
@@ -73,6 +79,7 @@ module tb_speed #(
         cycles<=cycles+1; gen<=target_gen;
         beat<=!tx_enable || finished ? 0 : beat+1'b1;
         if (trial && state==RC_LOCK) lock_cycles<=lock_cycles+1;
+        if (mixed && |rx_preset_gen) $fatal(1,"accepted a preset from the slower offer");
         if (measure && |rx_preset_gen && !first_eq) first_eq<=cycles;
         if (measure && finished) begin
             if (sent==OS_EIEOS) begin idle_exits<=idle_exits+1; next_exit<=next_exit+32; end
@@ -131,7 +138,7 @@ module tb_speed #(
             $fatal(1,"negotiated G%0d event %b",gen,event_seen);
         if (FIRST_LOWER && (trained[1][11:4]!==8'hf7 || tx_precode || |event_seen))
             $fatal(1,"wrong fallback rate or preset cache %h",trained[1]);
-        if (TARGET==5 && !FIRST_LOWER && tx_precode!==(!DROP_PRECODE || LOWER_OFFER))
+        if (TARGET==5 && !FIRST_LOWER && tx_precode!==(EQ && (!DROP_PRECODE || LOWER_OFFER)))
             $fatal(1,"wrong final precode request");
         $display("PASS Recovery Gen%0d to Gen%0d: TS2=%0d, EIEOS=%0d, EQ=%b, rejected=%b, partial lock=%b",
                  START,gen,sets,idle_exits,EQ,REJECT,PARTIAL_LOCK);

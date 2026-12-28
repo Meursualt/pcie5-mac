@@ -116,7 +116,7 @@ module pcie_ltssm #(
     // allows the receivers to acquire symbol lock in different clock cycles.
     logic [LANES-1:0] poll_good, poll_cfg, offer, numbered, confirmed, complete;
     logic [LANES-1:0] lock_ok, speed_peer, speed_cfg, idle_cfg, ts_any, any_ts2;
-    logic [LANES-1:0] ec0,ec1,ec2,ec3, no_extend, eq_ts2, disable_scr;
+    logic [LANES-1:0] ec0,ec1,ec2,ec3, no_extend, eq_flag, disable_scr;
     logic got_train, got_ts2, got_exit, peer_disable, peer_reset, reset_pair, peer_config;
     logic [LANES-1:0] skip, activity_seen;
     logic lock_speed, lock_width;
@@ -195,7 +195,7 @@ module pcie_ltssm #(
             ec2[i]=agree && ts1 && n>=2 && t[49:48]==2;
             ec3[i]=agree && ts1 && n>=2 && t[49:48]==3;
             no_extend[i]=!t[63];
-            eq_ts2[i]=speed_cfg[i] && (legacy ? t[55] : t[63]);
+            eq_flag[i]=legacy ? t[55] : t[63];
             redo_peer[i]=ts1 && all_eight && change && t[55];
             ec_nonzero[i]=agree && ts1 && all_eight && !change && t[49:48]!=0;
             disable_scr[i]=agree && any_ts2[i] && disable_pair[i];
@@ -348,20 +348,28 @@ module pcie_ltssm #(
     logic [21:0] preset_deadline;
     wire [LANES-1:0] speed_ready;
     wire [LANES-1:0] rate_match;
+    wire [LANES-1:0] eq_ts2=speed_cfg & eq_flag;
     wire [LANES-1:0] presets=preset_seen | (eq_ts2 & rate_match);
     wire target_preset=preset_valid || |rx_preset_gen;
-    wire [LANES-1:0] standard=speed_cfg & ~eq_ts2;
+    wire [LANES-1:0] standard=speed_cfg & ~eq_flag;
     wire got_standard=|(standard & rate_match);
     wire select_offer=!standard_seen && !(|preset_seen) && |speed_cfg;
-    wire [3:0] source_lane=select_offer ? first(|standard ? standard : eq_ts2) : saved_lane;
-    wire [5:0] speed_offer=select_offer ? last_ts[80*source_lane+33+:6] : saved_offer;
-    wire [2:0] agreed=max_rate(speed_offer[4:0] & tx_rates);
+    // Decode each candidate while selecting the first qualifying TS2.
+    // A standard TS2 takes precedence over an EQ TS2 on any lane.
+    wire [5:0] ts2_rates[0:LANES-1];
+    wire [2:0] lane_rate[0:LANES-1];
+    localparam int INDEX=LANES>1 ? $clog2(LANES) : 1;
+    wire [INDEX-1:0] first_offer=INDEX'(first(|standard ? standard : speed_cfg));
+    wire [3:0] source_lane=select_offer ? 4'(first_offer) : saved_lane;
+    wire [5:0] speed_offer=select_offer ? ts2_rates[first_offer] : saved_offer;
+    wire [2:0] agreed=select_offer ? lane_rate[first_offer] : max_rate(saved_offer[4:0] & tx_rates);
     // Freeze the first qualified offer. A later run can replace the
     // preset or precoding request only for that same negotiated rate.
     wire [LANES-1:0] pre_next;
     for (genvar i=0;i<LANES;i++) begin : rx_preset
-        wire [2:0] lane_rate=max_rate(last_ts[80*i+33+:5] & tx_rates);
-        assign rate_match[i]=lane_rate==agreed;
+        assign ts2_rates[i]=last_ts[80*i+33+:6];
+        assign lane_rate[i]=max_rate(ts2_rates[i][4:0] & tx_rates);
+        assign rate_match[i]=lane_rate[i]==agreed;
         wire take=speed_change && eq_ts2[i] && agreed>=3 && rate_match[i];
         assign rx_preset_gen[3*i+:3]=take ? agreed : 0;
         assign pre_next[i]=take ? (legacy ? last_ts[80*i+48] : last_ts[80*i+56]) : pre_seen[i];

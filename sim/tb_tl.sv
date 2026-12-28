@@ -78,6 +78,36 @@ module tl_events #(parameter bit ROOT=0)(input logic clk,output logic done);
             $fatal(1,"%m ready %b errors %b expected %b",rx_ready,errors,expected);
         @(negedge clk); rx_tlp_valid=0;
     endtask
+    // A poisoned Completion with an unused Tag is discarded. PCI parity
+    // logging still sees the packet on the receiving side of the Port.
+    task automatic stray_poison;
+        logic [127:0] request;
+        logic [11:0] status;
+        logic [31:0] clean;
+        status=ROOT ? 12'h01c : 12'h004;
+        config_access(12'h068,1,15);
+        if (ROOT) config_access(12'h07c,1,7);
+        for (int parity=0;parity<2;parity++) begin
+            if (ROOT) config_access(12'h03c,1,parity<<16);
+            else config_access(4,1,6 | (parity<<6));
+            clean=ROOT ? 32'h01f1 : 32'h00100006 | (parity<<6);
+            request=request_header(MRD,0,0,bdf,0,8'h0d,1,15,0);
+            rx_tlp[2*T+:128]={32'h12345678,completion_header(request[63:0],16'h0200,SC,1,4,0)};
+            rx_dwords[32:22]=4;
+            accept_rx(4,0);
+            config_access(status,0,clean);
+            rx_tlp[2*T+22]=1;
+            accept_rx(4,0);
+            if (rsp_valid || tx_valid || system_error) $fatal(1,"unexpected poisoned Completion escaped");
+            config_access(status,0,clean | 32'h80000000 | (parity<<24));
+            config_access(status,1,32'h80000000,8);
+            config_access(status,0,clean | (parity<<24));
+            config_access(status,1,32'h01000000,8);
+            config_access(status,0,clean);
+        end
+        config_access(12'h068,0,15);
+        config_access(12'h068,1,0);
+    endtask
     task automatic ep_errors;
         config_access(12'h068,1,32'h000f000f);
         rx_tlp[T+:128]=request_header(MRD,4096,0,0,0,0,1,15,0); rx_dwords[21:11]=3;
@@ -240,6 +270,7 @@ module tl_events #(parameter bit ROOT=0)(input logic clk,output logic done);
             config_access(12'h00c,1,i,i[3:0]);
             config_access(12'h00c,0,(ROOT ? 32'h10000 : 0) | (i[0] ? i : 255));
         end
+        stray_poison();
         config_access(4,1,32'h46);
         h=request_header(MWR,0,0,0,0,0,1,15,0); h[22]=1;
         post(h);
@@ -343,7 +374,7 @@ module tb_tl;
     tl_events #(1) rp(clk,done[1]);
     initial begin
         wait(&done);
-        $display("PASS TL events: advisory errors, simultaneous faults, poison, MSI, INTx, PME, SERR, ISA and TurnOff");
+        $display("PASS TL events: PCI parity on discarded Completions, advisory errors, simultaneous faults, poison, MSI, INTx, PME, SERR, ISA and TurnOff");
         $finish;
     end
     initial #3000 $fatal(1,"TL event timeout");

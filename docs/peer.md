@@ -446,6 +446,14 @@ python sim/peer.py --pipe --gen 5 --lanes 8 --reverse --direct --reserved --prec
 python sim/peer.py --pipe --gen 5 --lanes 16 --root-port --direct --precode rx --dynamic --reads
 ```
 
+从 v0.163.0 起，第二份迟到包设置毒化标记。参考端在第 33 个请求发出后读取 PCI 状态，检查两项奇偶错误，写 1 清除并读回。随后向这笔有效读请求返回毒化的首段和正常的尾段，核对全部 66 份应用应答的 `rsp_poisoned`、内容和顺序。只有第 65 份应答带毒化标记，两个状态位再次置位。Gen1 ×1 RP、Gen3 ×2 EP、Gen5 ×8 EP 和 Gen5 ×16 RP 均通过该检查，分别覆盖跳过特性交换、默认缩放和协商普通额度。
+
+```sh
+python sim/peer.py --pipe --gen 3 --lanes 2 --reverse --dynamic --reads
+python sim/peer.py --pipe --gen 5 --lanes 8 --invert --reverse --direct full --reads --rcb-128 --precode tx --dlf plain
+python sim/peer.py --pipe --gen 5 --lanes 16 --root-port --dynamic --reads --precode both --direct full
+```
+
 ### 序号和流控额度同时回绕
 
 `--wrap` 在两个方向同时写入，参考端和控制器的最大载荷均为 128 B。参考端按 Base 5.0 §2.6 表 2-44 给出八份 Posted 包头额度和八份数据额度。控制器接收方向初始提供八个包头和 64 份数据额度。用每笔 1 DW 的写入，让 8 位头部额度、12 位数据额度、12 位包序号分别越过零。初始通告的零表示无限额度，后续 UpdateFC 的零按回绕计数处理。参考端只向前累计，检查每次归还都在已实际接收的包数以内。

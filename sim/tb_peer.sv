@@ -36,6 +36,7 @@ module tb_peer #(
     wire [3:0] mem_p_first_be, mem_p_last_be;
     wire [W-1:0] mem_p_data, rsp_data;
     wire [2:0] rsp_status;
+    wire rsp_poisoned;
     bit [W-1:0] mem_rdata;
     bit mem_rsp_valid;
     bit [31:0] ram[0:1023];
@@ -43,7 +44,7 @@ module tb_peer #(
     wire rsp_ready=!stimulus[166+36*LANES];
     wire mem_np_ready=!stimulus[167+36*LANES];
     wire [W+63:0] result=rsp_valid && rsp_ready ?
-        {rsp_cookie,4'd0,rsp_last,rsp_status,5'd0,rsp_len,3'd0,rsp_byte_count,1'b0,rsp_lower,rsp_data} : 0;
+        {rsp_cookie,3'd0,rsp_poisoned,rsp_last,rsp_status,5'd0,rsp_len,3'd0,rsp_byte_count,1'b0,rsp_lower,rsp_data} : 0;
     wire tx_idle, tx_step, detect, link_up, in_l0, polarity;
     wire tx_start_block;
     wire [1:0] tx_header;
@@ -62,7 +63,7 @@ module tb_peer #(
         .req_addr(stimulus[111:48]),.req_target(stimulus[159:144]),.req_cookie(stimulus[63:48]),.req_len, \
         .req_first_be(4'hf),.req_last_be(req_len==1 ? 4'h0 : 4'hf),.req_data(W'(stimulus[143:112])), \
         .rsp_cookie,.rsp_byte_count,.rsp_lower, \
-        .rsp_ready,.rsp_valid,.rsp_status,.rsp_last,.rsp_len,.rsp_data, \
+        .rsp_ready,.rsp_valid,.rsp_status,.rsp_last,.rsp_poisoned,.rsp_len,.rsp_data, \
         .mem_p_valid,.mem_p_ready(1'b1),.mem_p_addr,.mem_p_len,.mem_p_data,.mem_p_first_be,.mem_p_last_be, \
         .mem_np_valid,.mem_np_ready,.mem_np_addr,.mem_np_len, \
         .mem_rsp_valid,.mem_rsp_ready,.mem_rdata,.mem_abort(1'b0), \

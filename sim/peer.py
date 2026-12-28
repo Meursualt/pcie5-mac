@@ -278,10 +278,10 @@ class Link:
                 return self.receive()
         raise TimeoutError("application request stalled")
 
-    def result(self, address, data, words, count=4, lower=0, status=CplStatus.SC, last=True):
+    def result(self, address, data, words, count=4, lower=0, status=CplStatus.SC, last=True, poisoned=False):
         self.until(lambda: self.results)
         actual = self.results.popleft()
-        header = ((address & 0xffff) << 48 | last << 43 | int(status) << 40 |
+        header = ((address & 0xffff) << 48 | poisoned << 44 | last << 43 | int(status) << 40 |
                   words << 24 | count << 8 | lower)
         width = self.payload*8
         assert actual == (header << width | data), f"response for {address:#x}, header {actual >> width:016x}"
@@ -1003,6 +1003,10 @@ class PipeLink(Link):
         # Reserve two Completion slots per request, using the maximum
         # 32 ordinary Tags. Hold the application while both halves arrive.
         self.memory_window()
+        if self.root:
+            self.tick(1 << 41 | command(0, 0x3c, 1 << 16))
+        else:
+            self.cfg(4, 0x46)
         base = 0x80000000 if self.root else 0x42000000
         if host_128:
             self.cfg(0x70, 8)
@@ -1019,15 +1023,15 @@ class PipeLink(Link):
             self.release(req)
         assert {r.tag for r in requests} == set(range(32))
 
-        def fragment(req, half):
+        def fragment(req, half, poisoned=False):
             addr = req.address + half*size
             data = bytes((req.address//256*17 + half*91 + j*29) & 255 for j in range(size))
             c = Tlp.create_completion_data_for_tlp(req, responder)
             c.set_data(data)
-            c.lower_address, c.byte_count = addr & 127, size*(2-half)
+            c.lower_address, c.byte_count, c.ep = addr & 127, size*(2-half), poisoned
             self.request(c)
             expected.append((req.address, int.from_bytes(data, "little"), size//4,
-                             c.byte_count, c.lower_address, CplStatus.SC, bool(half)))
+                             c.byte_count, c.lower_address, CplStatus.SC, bool(half), poisoned))
 
         # Keep the 33rd MRd asserted, even as Tags become free.
         self.stall = 1 << (166+36*self.lanes)
@@ -1042,6 +1046,7 @@ class PipeLink(Link):
         for i in reversed(range(32)):
             fragment(requests[i], 0)
         stale.lower_address = (size+4) & 127
+        stale.ep = True
         self.request(stale)
         for i in range(32):
             fragment(requests[(i*13+7) % 32], 1)
@@ -1052,13 +1057,31 @@ class PipeLink(Link):
         assert extra.fmt_type == T.MEM_READ and extra.address == base+8192 and extra.tag < 32
         assert extra.requester_id == issuer and extra.get_be_byte_count() == 2*size
         self.release(extra)
-        fragment(extra, 0)
+
+        def parity_status():
+            if self.root:
+                self.tick(command(0, 0x1c))
+                return int(self.csr, 16)
+            return self.cfg(4)
+
+        # The stale fragment sets PCI status without using a response
+        # slot. Clear it before returning poison on a matching fragment.
+        mask = 0x81000000
+        status = parity_status()
+        assert status & mask == mask, hex(status)
+        if self.root:
+            self.tick(1 << 41 | command(0, 0x1c, status))
+        else:
+            self.cfg(4, status)
+        assert parity_status() & mask == 0
+        fragment(extra, 0, poisoned=True)
         fragment(extra, 1)
         for response in expected:
             self.result(*response)
+        assert parity_status() & mask == mask
         self.until(lambda: self.limits == self.expected)
         print(f"PIPE reads: 32 live Tags, 64 held responses, reused Tag {extra.tag} after {self.freed} deliveries, "
-              f"66 fragments of {size} B verified, 2 stale responses discarded")
+              f"66 fragments of {size} B verified, 2 stale discarded, PCI parity and per-fragment poison verified")
 
     def page(self):
         # Seed one aligned page. A write into the first fragment during

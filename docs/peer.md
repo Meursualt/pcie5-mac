@@ -107,6 +107,28 @@ Gen2 ×2 在连续传输后自主升至 Gen5，再由软件要求降至 Gen1。�
 -GHOST_ENUM=1 -GG=5 -GN=16 -GW=32 -GREVERSE=1 -GEP_INVERT=43801 -GRP_INVERT=17035 -GPOWER=1 -GPOSTED_BYPASS=1 -GWRITE_COUNT=4096 -GF1=250000 -GF2=250000 -GF3=500000 -GF4=500000 -GALL_RATES=1 -GSEQUENTIAL=1 -GCHECK_HINTS=1 -GSTRESS=1 -GSTREAM_MSI=1 -GREMOTE_WAKE=1
 ```
 
+### 区分设备和根端口的 MSI
+
+`HOST_ENUM=1` 时，主机给两个功能各分配一个向量。当前模型中两者都写 `0xfee00000`。RP 的数据为 `0x00`，EP 为 `0x20`。EP 通过链路发内存写，RP 直接使用主机侧 `root_msi_write`。主机按来源核对地址和数据，交给中断模型，再检查仅对应的事件置位并清除。每次链路事件都要求在软件检查状态时已收到恰好一次通知。最终再分来源核对总数。
+
+| 操作 | EP 通知 | RP 通知 |
+| --- | ---: | ---: |
+| Gen1 ×2 降至 ×1 | 33 | 1 |
+| Gen2 ×4 降至 Gen1 ×2，软件恢复 Gen2 ×2 | 257 | 2 |
+| Gen2 ×2 降至 Gen1 ×1，恢复 Gen2 ×1，再升到 Gen5 ×1 并降回 Gen1 ×1 | 258 | 4 |
+| Gen3 ×4 升至 Gen5 ×4，软件降至 Gen1 ×4 | 385 | 2 |
+| Gen5 ×2 枚举后启用均衡请求通知，普通重训练后再执行重新均衡 | 81 | 1 |
+
+`MANAGE=6` 使用枚举所得的 RP 向量。未接入外部主机时，仍检查手工设置的 64 位地址 `0x1_fee01000` 和数据 `0xcafe`。`MANAGE=5`、`8`、`9` 在进入对应步骤前关闭 RP 的 MSI，分别用 INTx 检查自主调速、重训练期间再次请求以及对端速率上限。EP 继续使用自己的 MSI。
+
+下面三组参数搭配本页的外部主机命令，分别对应表中后三行。
+
+```sh
+-GN=2 -GG=5 -GW=32 -GBOOT_SPEED=2 -GMANAGE=6 -GLANE_LOSS=1 -GHOST_ENUM=1 -GSTREAM_MSI=1 -GWRITE_COUNT=257 -GSTRESS=1 -GREVERSE=1 -GRP_INVERT=2 -GEP_INVERT=1 -GPOSTED_BYPASS=1 -GPOWER=1 -GREMOTE_WAKE=1 -GTRACE=1
+-GN=4 -GW=32 -GG=5 -GSTREAM_MSI=1 -GWRITE_COUNT=384 -GSTRESS=1 -GREVERSE=1 -GEP_INVERT=11 -GRP_INVERT=5 -GPOSTED_BYPASS=1 -GPOWER=1 -GHOST_ENUM=1 -GREMOTE_WAKE=1 -GBOOT_SPEED=3 -GMANAGE=6
+-GN=2 -GG=5 -GW=32 -GHOST_ENUM=1 -GSTREAM_MSI=1 -GEQ_CHANGE=1 -GEQ_REPAIR=1 -GRETRY_EQ=1 -GSEQUENTIAL=1 -GREVERSE=1 -GRP_INVERT=1 -GEP_INVERT=2 -GWRITE_COUNT=80 -GSTRESS=1 -GPOSTED_BYPASS=1 -GPOWER=0 -GTRACE=1
+```
+
 ## 设备端场景
 
 1. 参考端发起 Data Link Feature Exchange、InitFC1 和 InitFC2。分别核对六种额度的初始值、缩放、UpdateFC 增量与最后回收值。

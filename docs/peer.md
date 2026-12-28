@@ -81,6 +81,23 @@ v0.154.0 的 ×8 场景选用每通道 16 位，最低 PCLK 500 MHz。Gen5 的 P
 -GHOST_ENUM=1 -GG=5 -GN=8 -GW=16 -GFLOOR=500000 -GREVERSE=1 -GRP_INVERT=180 -GEP_INVERT=59 -GPOSTED_BYPASS=1 -GSTRESS=1 -GPOWER=1 -GWRITE_COUNT=512
 ```
 
+### 全宽链路等待一亿拍后枚举
+
+v0.161.0 的 Gen5 ×16 双端仿真使用 32 位 PIPE 和反向接线。每次变速都握手，Gen1、Gen2、Gen3、Gen4、Gen5 的 PCLK 分别为 250、250、500、500、1000 MHz。按[完整的主机等待时间](integration.md#gen5-全宽端口的完整等待)执行后，得到以下结果。
+
+| 检查项 | 结果 |
+| --- | --- |
+| 主机访问 | 68 次 RP 本地访问，74 次下游 Type 0 访问，发现 `00:01.0` 下的 `01:00.0` |
+| 资源与中断 | BAR0 基址 `0x190000000`，大小 4 KiB。MSI 写入 `0xfee00000`，数据 `0x20` |
+| 双向写入 | 每向 1,024 笔，每笔 128 B。RP → EP 为 2,925 拍，EP → RP 为 2,841 拍。按 1 GHz 折算分别为 44.81 和 46.14 GB/s |
+| 顺序与分段 | 双向均有写请求通过缺少 NPH 额度的阻塞请求。两笔同时在途的 4 KiB 读按 128 B 边界共核对 64 份完成数据 |
+
+写入计时口径见[双向持续写入](integration.md#双向持续写入)。访问次数对应当时的主机脚本，后续版本增加了配置字段检查。以下选项可替换上面的 Verilator 示例参数。
+
+```sh
+-GHOST_ENUM=1 -GHOST_TIMING=1 -GG=5 -GN=16 -GW=32 -GREVERSE=1 -GEP_INVERT=43801 -GRP_INVERT=17035 -GPOWER=0 -GPOSTED_BYPASS=1 -GWRITE_COUNT=1024 -GF1=250000 -GF2=250000 -GF3=500000 -GF4=500000 -GALL_RATES=1 -GSEQUENTIAL=1 -GCHECK_HINTS=1 -GSTRESS=1
+```
+
 ### 双向写入时连续接收 MSI
 
 `STREAM_MSI=1` 时，EP 和 RP 同时连续提交 `WRITE_COUNT` 笔内存写，EP 保持中断申请，直到应用接口接纳相同数量的通知。接收应用每 7 拍暂停 2 拍。RP 逐包检查 EP 的 DMA 写与 MSI 严格交替，从 DMA 开始。另一方向独立核对全部写入。该顺序用于验证本控制器的[轮换策略](transaction.md#dma-写与-msi-共用发送队列)。

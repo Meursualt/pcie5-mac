@@ -338,6 +338,7 @@ class PipeLink(Link):
         self.pm_expected = None
         self.time = 0
         self.idle_q = None
+        self.tx_wait = 0
         self.intervals = []
         self.adjacent = 0
         self.offering = self.irq_left = 0
@@ -375,8 +376,9 @@ class PipeLink(Link):
     def wire(self, word, payload=None, idle_at=0):
         # Ordered sets and outgoing packets are built in groups of four
         # symbols. Each command is sampled only once, on the last PCLK.
-        if word & (3 << 160):  # electrical idle or a single header pause
-            self.clock(word, 0)
+        if word & (3 << 160):  # idle is sampled every PCLK, a header pause costs one data slot
+            for _ in range(1 if word & self.IDLE else self.divider):
+                self.clock(word, 0)
             return
         if payload is None:
             value = word & 0xffffffff | (word >> 34 & 15) << 32
@@ -391,12 +393,14 @@ class PipeLink(Link):
             inputs = word & (3 << 162) if not offset else 0
             if offset+b == 4:
                 inputs |= word & ~(3 << 162)
+            for _ in range(self.divider-1):
+                self.clock(1 << 161, 0)
             self.clock(inputs, packed)
             if offset < idle_at <= offset+b:
                 self.idle_q = 0
 
     def clock(self, word, packed):
-        self.time += self.symbols
+        self.time += self.symbols/self.divider
         if self.offering:
             word |= 1 << 33 | command(1, self.remote_base+4*self.offer, 0xd7000000+self.offer)
         if self.irq_left:
@@ -427,16 +431,22 @@ class PipeLink(Link):
             # Clock handoff can occur within the remaining EIOS symbols.
             if self.flags & 0x1000:
                 self.speed = 1 + ((self.flags >> 9) & 7)
+                self.divider = self.ratios[self.speed-1]
                 if self.speed >= 3:
                     self.reset_blocks()
             if self.idle_q is not None:
-                self.idle_q += 16*self.symbols >> (self.speed-1)  # quarter ns
-            assert not self.partial_ts and not self.os_bytes and not self.partial_dw
+                self.idle_q += (16*self.symbols >> (self.speed-1)) // self.divider  # quarter ns
+            assert not (self.tx_wait or self.partial_ts or self.os_bytes or self.partial_dw)
             if self.speed >= 3:
                 assert self.in_count % 16 == 0 and not any(self.rx_blocks), "idle inside a block"
             assert self.speed != 5 or not self.exits % 2, "idle inside Gen5 EIEOSQ"
             self.last = None
             return
+        if self.tx_wait:
+            assert not self.flags & 0x8040, "data or block start between PIPE transfers"
+            self.tx_wait -= 1
+            return
+        self.tx_wait = self.divider-1
         words = [(raw >> (36*i)) & 0xfffffffff for i in range(self.lanes)]
         if self.speed >= 3:
             self.receive_word(words)
@@ -570,6 +580,7 @@ class PipeLink(Link):
 
     def train(self, root, invert, direct, pre_tx, pre_rx, lanes):
         self.lanes, self.size = lanes, 4*lanes
+        self.divider = self.ratios[0]
         # 372 blocks include 6045 symbol times with their sync headers.
         low = 6045 // self.symbols * self.symbols
         self.skip_gaps = (low, low+self.symbols) if low < 6045 else (low,)
@@ -2271,6 +2282,9 @@ if __name__ == "__main__":
     parser.add_argument("--pipe", action="store_true", help="Connect a PIPE peer to the full RTL")
     parser.add_argument("--lanes", type=int, default=1, choices=(1, 2, 4, 8, 16))
     parser.add_argument("--width", type=int, default=32, choices=(8, 16, 32), help="PIPE bits per lane")
+    parser.add_argument("--pclk-khz", type=int, nargs=4, default=(0,)*4, metavar=("G1", "G2", "G3", "G4"),
+                        help="PCLK in kHz for Gen1 through Gen4 (zero selects the native clock)")
+    parser.add_argument("--all-rates", action="store_true", help="Handshake even on an unchanged PCLK")
     parser.add_argument("--reverse", action="store_true", help="Reverse the incoming lane order at the DUT Endpoint")
     parser.add_argument("--idle-guard", action="store_true", help="Offer disjoint Gen1/2 Idle or zero Data Blocks before SDS")
     parser.add_argument("--idle-timeout", action="store_true", help="Wait 2 ms for Gen3 Recovery.Idle retry")
@@ -2315,6 +2329,20 @@ if __name__ == "__main__":
     payload = 4096 if args.timing == "overlap" else 128 if args.wrap else 512
     if (args.invert or args.poll_variation or args.delay_idle or args.lanes > 1 or args.width != 32) and not args.pipe:
         parser.error("--invert, --poll-variation, --delay-idle, narrow words and multiple lanes require --pipe")
+    if (any(args.pclk_khz) or args.all_rates) and not args.pipe:
+        parser.error("--pclk-khz and --all-rates require --pipe")
+    # PIPE 5.1 Table 3-1, clock multiples relative to one transfer per PCLK.
+    allowed = {
+        8:  ((1, 2, 4, 8, 16), (1, 2, 4, 8), (1, 2, 4), (1, 2)),
+        16: ((1, 2, 4), (1, 2), (1, 2), (1,)),
+        32: ((1, 4), (1, 2), (1, 2), (1,)),
+    }[args.width]
+    ratios = [1]*5
+    for i, khz in enumerate(args.pclk_khz):
+        native = (2_000_000//args.width) << i
+        if khz and khz not in [native*n for n in allowed[i]]:
+            parser.error(f"Unsupported Gen{i+1} PCLK {khz} kHz at {args.width} bits")
+        ratios[i] = (khz or native)//native
     if args.reverse and (args.root_port or not args.pipe or args.lanes == 1):
         parser.error("--reverse requires a multi-lane PIPE Endpoint")
     lanes, reverse = args.lanes, int(args.reverse)
@@ -2343,32 +2371,30 @@ if __name__ == "__main__":
         parser.error("--direct, --precode and --vary-precode require --pipe --gen 5")
     mode = args.precode or ("both" if pipe and gen == 5 else "off")
     pre_tx, pre_rx = int(mode in ("tx", "both")), int(mode in ("rx", "both"))
+    parameters = dict(ROOT_PORT=root, PIPE=pipe, PRECODE=pre_rx, LANES=lanes, PIPE_WIDTH=args.width,
+                      TAGS=tags, REVERSE=reverse, PAYLOAD=payload, DYNAMIC=int(args.dynamic),
+                      REJECT=int(args.reject), PHASE1_ONLY=int(args.phase1_only), ALL_RATES=int(args.all_rates))
+    parameters.update({f"F{i+1}": khz for i, khz in enumerate(args.pclk_khz)})
     os.chdir(Path(__file__).resolve().parents[1])
     if os.name == "nt":
+        settings = "; ".join(f"{k}={v}" for k, v in parameters.items())
         subprocess.run(["pwsh", "-NoProfile", "-Command",
-                        f"./sim/run.ps1 peer -CompileOnly -Parameters @{{ROOT_PORT={root}; PIPE={pipe}; "
-                        f"PRECODE={pre_rx}; LANES={lanes}; PIPE_WIDTH={args.width}; TAGS={tags}; REVERSE={reverse}; PAYLOAD={payload}; "
-                        f"DYNAMIC={int(args.dynamic)}; REJECT={int(args.reject)}; "
-                        f"PHASE1_ONLY={int(args.phase1_only)}}}"], check=True)
+                        f"./sim/run.ps1 peer -CompileOnly -Parameters @{{{settings}}}"], check=True)
     else:
         Path("build").mkdir(exist_ok=True)
-        subprocess.run(["iverilog", "-g2012", "-s", "tb_peer", f"-Ptb_peer.ROOT_PORT={root}",
-                        f"-Ptb_peer.PIPE={pipe}", f"-Ptb_peer.PRECODE={pre_rx}",
-                        f"-Ptb_peer.DYNAMIC={int(args.dynamic)}", f"-Ptb_peer.TAGS={tags}", f"-Ptb_peer.PAYLOAD={payload}",
-                        f"-Ptb_peer.REJECT={int(args.reject)}", f"-Ptb_peer.PHASE1_ONLY={int(args.phase1_only)}",
-                        f"-Ptb_peer.LANES={lanes}", f"-Ptb_peer.PIPE_WIDTH={args.width}",
-                        f"-Ptb_peer.REVERSE={reverse}", "-o", "build/tb_peer.vvp",
+        subprocess.run(["iverilog", "-g2012", "-s", "tb_peer",
+                        *(f"-Ptb_peer.{k}={v}" for k, v in parameters.items()), "-o", "build/tb_peer.vvp",
                         "-f", "rtl/files.f", "sim/pipe_sideband.sv", "sim/tb_peer.sv"], check=True)
     with subprocess.Popen(["vvp", "-i", "build/tb_peer.vvp", f"+gen={gen}"], text=True,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         timeout = 2700 if args.idle_timeout or args.wrap else 240 if args.margin or args.delay_idle or payload == 4096 else 60
-        watchdog = Timer(timeout*lanes*(32//args.width), proc.kill)
+        watchdog = Timer(timeout*lanes*(32//args.width)*max(ratios), proc.kill)
         watchdog.start()
         try:
             partner = Link if not pipe else PipeLink if gen < 3 else BlockLink
             link = partner(proc, gen, payload, args.dlf)
             if pipe:
-                link.symbols = args.width//8
+                link.symbols, link.ratios = args.width//8, ratios
                 link.dynamic, link.reverse, link.retimers = args.dynamic, args.reverse, args.retimers
                 link.vary_precode, link.reject = args.vary_precode, args.reject
                 link.phase1_only, link.disable = args.phase1_only, args.disable

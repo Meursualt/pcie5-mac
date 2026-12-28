@@ -1,0 +1,8 @@
+read_slang --top proof_l1 rtl/pcie_pkg.sv rtl/phy/pcie_compliance.sv rtl/phy/pcie_ltssm.sv formal/l1.sv
+prep -top proof_l1 -flatten
+chformal -lower
+async2sync
+opt_clean
+check -assert
+dffunmap
+write_smt2 build/l1.smt2

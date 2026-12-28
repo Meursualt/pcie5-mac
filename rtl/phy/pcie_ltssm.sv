@@ -3,7 +3,8 @@
 module pcie_ltssm #(
     parameter int LANES=4, PIPE_WIDTH=32, MAX_GEN=5,
     parameter bit ROOT_PORT=0,
-    parameter logic [7:0] LINK_NUMBER=0
+    parameter logic [7:0] LINK_NUMBER=0,
+    parameter bit L1_100MS_TIMEOUT=0
 ) (
     input  logic clk, rst_n, enable,
     input  logic [2:0] target_speed,
@@ -98,7 +99,11 @@ module pcie_ltssm #(
     logic saw_ts1;
     logic [7:0] idle_retries;
     logic idle_after_timeout;
-    logic [21:0] ticks;
+    // Base 5.0 4.2.6.7.2. A PHY that cannot retain the 2.5 GT/s
+    // ZRX-DC in L1 needs a 100 ms exit timer at Gen3 and above.
+    localparam bit TIMED_L1=L1_100MS_TIMEOUT && MAX_GEN>=3;
+    logic [21+int'(TIMED_L1):0] ticks;
+    wire l1_expired=TIMED_L1 && gen>=3 && 23'(ticks)>=23'd6250000;
     logic [23:0] quiet;
     logic [5:0] prescale;
     wire [6:0] step_time=7'd64>>pclk_rate;
@@ -375,7 +380,7 @@ module pcie_ltssm #(
         assign pre_next[i]=take ? (legacy ? last_ts[80*i+48] : last_ts[80*i+56]) : pre_seen[i];
     end
     wire speed_ok=got_standard || standard_seen || &(presets | ~active) ||
-                  (|preset_seen && ticks>=preset_deadline);
+                  (|preset_seen && ticks[21:0]>=preset_deadline);
     wire speed_sent=|(speed_ready & (LANES'(1)<<source_lane));
     wire tx_after_rx=received && finished && sent==OS_TS2;
     // The first block to end after the partner's Idle may be partial.
@@ -397,7 +402,7 @@ module pcie_ltssm #(
         (!eq_done[proposed_gen-3] || pending_redo);
     assign restore_eq=gen>=3 && eq_done[gen-3] && !use_initial;
     wire wait_all= &(exits | ~present);
-    wire exit_timeout=ticks>=22'd1500000;
+    wire exit_timeout=ticks>=1500000;
     // Base 5.0 Table 4-16. Count quarter-nanoseconds independently of
     // the state timeout so a mid-tick activity restarts the entire window.
     wire [23:0] quiet_next=quiet+24'(step_time);
@@ -610,7 +615,7 @@ module pcie_ltssm #(
             if (got_standard) standard_seen<=1;
             if (select_offer) begin saved_lane<=source_lane; saved_offer<=speed_offer; end
             if (!(|preset_seen) && |presets)
-                preset_deadline<=ticks+22'd62500+22'(prescale!=0);
+                preset_deadline<=ticks[21:0]+22'd62500+22'(prescale!=0);
             preset_seen<=presets;
             preset_valid<=target_preset;
             pre_seen<=pre_next;
@@ -720,7 +725,7 @@ module pcie_ltssm #(
             end
             L1_ENTRY: if (ticks>=4) next=L1_IDLE;
             L1_IDLE: if (pipe_ready && (gen==1 || ticks>=3) &&
-                        (wake_link || retrain || hot_reset || link_disable || |(~rx_elec_idle & active)))
+                        (l1_expired || wake_link || retrain || hot_reset || link_disable || |(~rx_elec_idle & active)))
                 next=RC_LOCK;
             L2_IDLE: if (pipe_ready && ticks>=4) begin
                 if (wake_received || (ROOT_PORT && wake_link)) next=DET_QUIET;

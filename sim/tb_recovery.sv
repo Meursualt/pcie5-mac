@@ -1,6 +1,7 @@
 // A training partner that can withdraw a speed, withhold idle, or
 // acknowledge a directed Hot Reset. Uses the real LTSSM timeout counters.
-module tb_recovery #(parameter bit TIMING=0, TAIL=0, POWER=0, HISTORY=0, IDLE_EXIT=0, parameter int RETRY=0);
+module tb_recovery #(parameter bit TIMING=0, TAIL=0, POWER=0, HISTORY=0, IDLE_EXIT=0, parameter int RETRY=0,
+    parameter int L1_GEN=0, parameter bit L1_TIMER=0);
     import pcie_pkg::*;
     bit clk, rst_n, retrain, dl_active, hot_reset, idle_ok=1, pause_grant, acknowledge;
     bit disable_bypass=1, force_eq;
@@ -49,7 +50,7 @@ module tb_recovery #(parameter bit TIMING=0, TAIL=0, POWER=0, HISTORY=0, IDLE_EX
             if (bw_event[1]) autonomous++;
         end
     end
-    pcie_ltssm #(.LANES(1),.ROOT_PORT(1)) dut(
+    pcie_ltssm #(.LANES(1),.ROOT_PORT(1),.L1_100MS_TIMEOUT(L1_TIMER)) dut(
         .clk,.rst_n,.enable(1'b1),.target_speed,.retrain,.link_disable(1'b0),.hot_reset,
         .dl_active,.recovery_req,.bw_event,.disable_bypass,.auto_speed_disable(RETRY!=0),
         .extended_sync(1'b0),.force_eq,.select_deemphasis(1'b0),
@@ -108,6 +109,10 @@ module tb_recovery #(parameter bit TIMING=0, TAIL=0, POWER=0, HISTORY=0, IDLE_EX
     endtask
     task automatic sleep_exchange(input bit l2, early, lost);
         restart(); pause_grant=1; dl_active=1;
+        if (L1_GEN!=0) begin
+            target_speed=3'(L1_GEN); offered=31; disable_bypass=0;
+            wait(in_l0 && gen==3'(L1_GEN)); @(negedge clk);
+        end
         enter_l2=l2; enter_sleep=1; peer_idle=early;
         @(negedge clk); enter_sleep=0; peer_idle=0;
         if (!early) begin
@@ -124,12 +129,32 @@ module tb_recovery #(parameter bit TIMING=0, TAIL=0, POWER=0, HISTORY=0, IDLE_EX
             wait(in_l0);
         end else begin
             wait(state==(l2 ? L2_IDLE : L1_IDLE));
-            repeat(12) @(negedge clk);
-            if (!link_up || target_power!=(l2 ? 3 : 2) || tx_enable || pclk_stop_ok!==l2)
-                $fatal(1,"link power state");
-            wake_link=1; @(negedge clk); wake_link=0;
-            if (l2 ? (state!=DET_QUIET || link_up) : (state!=RC_LOCK || !link_up))
-                $fatal(1,"wrong power exit");
+            if (L1_GEN!=0) begin
+                int clocks;
+                bit timed;
+                timed=L1_TIMER && L1_GEN>=3;
+                // Count whole nominal clock periods from the L1.Idle edge.
+                clocks=(timed ? 6250000 : 9375000)<<(L1_GEN-1);
+                @(negedge clk);
+                repeat(clocks) begin
+                    @(negedge clk);
+                    if (state!=L1_IDLE || target_power!=2 || tx_enable || !link_up)
+                        $fatal(1,"early L1 exit Gen%0d",L1_GEN);
+                end
+                if (!timed) wake_link=1;
+                @(negedge clk); wake_link=0;
+                if (state!=RC_LOCK || !link_up) $fatal(1,"missed L1 recovery");
+                wait(in_l0);
+                if (!link_up || gen!=3'(L1_GEN)) $fatal(1,"changed rate after L1");
+                $display("PASS Gen%0d L1: timer=%b clocks=%0d timed exit=%b",L1_GEN,L1_TIMER,clocks,timed);
+            end else begin
+                repeat(12) @(negedge clk);
+                if (!link_up || target_power!=(l2 ? 3 : 2) || tx_enable || pclk_stop_ok!==l2)
+                    $fatal(1,"link power state");
+                wake_link=1; @(negedge clk); wake_link=0;
+                if (l2 ? (state!=DET_QUIET || link_up) : (state!=RC_LOCK || !link_up))
+                    $fatal(1,"wrong power exit");
+            end
         end
     endtask
     // Independent wall clock for a wait spanning two PIPE rates.
@@ -240,6 +265,7 @@ module tb_recovery #(parameter bit TIMING=0, TAIL=0, POWER=0, HISTORY=0, IDLE_EX
         $display("PASS speed retry %0d after %0d Gen1 clocks, final Gen%0d",RETRY,clocks,gen);
     endtask
     initial begin
+        if (L1_GEN!=0) begin sleep_exchange(0,1,0); $finish; end
         if (IDLE_EXIT) begin
             restart();
             target_speed=3; dl_active=1; pause_grant=1;
@@ -394,5 +420,5 @@ module tb_recovery #(parameter bit TIMING=0, TAIL=0, POWER=0, HISTORY=0, IDLE_EX
         $display("PASS recovery: bounded idle retry, new speed mask, late directed EDS and Hot Reset");
         $finish;
     end
-    initial #(RETRY==9 ? 270000000 : RETRY==2 || RETRY==3 ? 140000000 : 12000000) $fatal(1,"timeout state=%0d gen=%0d",state,gen);
+    initial #(L1_GEN!=0 ? 1600000000 : RETRY==9 ? 270000000 : RETRY==2 || RETRY==3 ? 140000000 : 12000000) $fatal(1,"timeout state=%0d gen=%0d",state,gen);
 endmodule

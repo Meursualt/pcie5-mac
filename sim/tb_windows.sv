@@ -30,7 +30,7 @@ module tb_windows;
         .retimers(2'b0),.remote_features(23'd0),.lane_error(1'b0),.eq_event(3'd0),
         .enhanced_rx(2'd0),.bw_event(2'd0),.gen2_deemphasis(1'b0),.parity_error(1'b0),
         .first_parity_error(1'b0),.second_parity_error(1'b0),.trained_presets(15'h444),
-        .margin_status(16'd0),.correctable(1'b0),.fatal_error(1'b0),
+        .margin_status(16'd0),.correctable(2'b0),.fatal_error(2'b0),
         .tx_valid,.tx_ready(3'd7),.tx_tlp,.rx_tlp_valid,.rx_ready,.rx_tlp,.rx_dwords,
         .csr_write,.csr_addr,.csr_be(4'hf),.csr_wdata,.req_valid,.req_op(pcie_tlp_pkg::MWR),
         .req_addr,.req_target(16'd0),.req_cookie(16'd0),.req_len(11'd1),

@@ -266,8 +266,8 @@ module tb_peer #(
             .bw_event(2'b0),.gen2_deemphasis(1'b0),.retimers(2'b0),.lane_error(1'b0),
             .parity_error(1'b0),.first_parity_error(1'b0),.second_parity_error(1'b0),
             .trained_presets(15'h444),.margin_status(16'h9c38),.mps,.extended_sync,
-            .correctable(bad_tlp || bad_dllp || replay_timeout || replay_rollover || framing_error),
-            .fatal_error(protocol_error || fc_error || overflow || malformed_tlp),.errors,
+            .correctable({bad_tlp,bad_dllp || replay_timeout || replay_rollover || framing_error}),
+            .fatal_error({overflow || malformed_tlp,protocol_error || fc_error}),.errors,
             .tx_valid,.tx_ready,.tx_tlp,.tx_dwords,.rx_tlp_valid,.rx_ready,.rx_tlp,.rx_dwords,
             `APP_PORTS);
     end

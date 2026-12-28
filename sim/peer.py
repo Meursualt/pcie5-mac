@@ -168,9 +168,11 @@ class Link:
                     keys = 1 << ((start-1) % 4)
             self.tick(keys << 34 | command | int.from_bytes(data[i:i+4], "little"))
 
+    def dllp_frame(self, packet):
+        return b"\x5c"+packet+b"\xfd" if self.legacy else SDP+packet
+
     def control(self, dllp, command=0):
-        packet = dllp.pack_crc()
-        self.send(b"\x5c" + packet + b"\xfd" if self.legacy else SDP + packet, command)
+        self.send(self.dllp_frame(dllp.pack_crc()), command)
 
     def until(self, condition):
         # A single 4 KiB Completion on x1 spans more than 1024 words.
@@ -1281,7 +1283,7 @@ class PipeLink(Link):
                 self.expected_fault = 16
                 raw = bytearray(fc.pack_crc())
                 raw[-1] ^= 1
-                self.send(b"\x5c"+raw+b"\xfd" if self.legacy else SDP+raw)
+                self.send(self.dllp_frame(raw))
             else:
                 if fault in ("header", "data"):
                     self.expected_fault = 68  # FC Protocol Error and Fatal
@@ -1380,8 +1382,7 @@ class PipeLink(Link):
             # a valid CRC even for a completely unknown Type encoding.
             data = bytes([kind, 0xff, 0xf0 | (seq >> 8), seq & 255])
             check = ((~crc16(data) & 0xffff) ^ damage).to_bytes(2, "little")
-            body = data+check
-            return b"\x5c"+body+b"\xfd" if self.legacy else SDP+body
+            return self.dllp_frame(data+check)
 
         prior = (self.dut_seq-1) % 4096
         self.send_frames([control(0, prior), control(0x31, 0), control(0xff, 0)])
@@ -2066,6 +2067,69 @@ class PipeLink(Link):
         reason = "L1 exit" if sleeping else "Recovery"
         print(f"PIPE {reason}: UpdateFC P/NP after {delays[0]}/{delays[1]} symbol times, 1 us = {limit}")
         self.recovery = self.waking = False
+
+    def d3_reports(self):
+        # Withhold the sole NPH to observe D3hot in L0. A Posted header
+        # remains available throughout error injection.
+        addr = self.memory_window()
+        self.cfg(0x68, 0x281f)
+        seed = self.trigger(2, command(0, 0x42001000))
+        assert seed.fmt_type == T.MEM_READ and seed.requester_id == EP
+        c = Tlp.create_completion_data_for_tlp(seed, ROOT)
+        c.byte_count = 4
+        c.set_data(b"read")
+        self.request(c)
+        self.result(0x42001000, int.from_bytes(b"read", "little"), 1)
+        self.pm_config(3)
+        assert self.cfg(0x44) == 11
+
+        # Two Bad DLLPs and two out-of-window ACKs set both status bits
+        # immediately but must not take the Posted slot from the UR below.
+        broken = bytearray(Dllp.create_ack((self.dut_seq-1) % 4096).pack_crc())
+        broken[-1] ^= 1
+        for _ in range(2):
+            self.expected_fault = 16
+            self.send(self.dllp_frame(broken))
+            self.until(lambda: not self.expected_fault)
+            self.expected_fault = 36
+            self.control(Dllp.create_ack(self.dut_seq))
+            self.until(lambda: not self.expected_fault)
+        assert self.cfg(0x68) == 0x5281f and not self.tlps
+        write = Tlp()
+        write.fmt_type, write.requester_id = T.MEM_WRITE_64, ROOT
+        write.set_addr_be_data(addr, b"lost")
+        self.expected_fault = 129
+        self.request(write)
+        self.until(lambda: not self.expected_fault)
+        msg = self.receive()
+        assert isinstance(msg, Message) and msg.code == 0x31 and not self.writes
+        self.release(msg)
+        assert self.cfg(0x68) == 0xf281f and not self.tlps
+        assert not any(d.type == D.PM_ENTER_L1 for d in self.dllps)
+
+        # On return to D0, allow the PMCSR Completion to interleave with
+        # the two deferred Messages. Recycle one Posted header at a time.
+        d0 = Tlp()
+        d0.fmt_type, d0.requester_id, d0.completer_id = T.CFG_WRITE_0, ROOT, EP
+        d0.tag = 0x36c
+        d0.set_addr_be_data(0x44, bytes(4))
+        self.request(d0)
+        codes = []
+        for _ in range(3):
+            packet = self.receive()
+            if isinstance(packet, Message):
+                codes.append(packet.code)
+                self.release(packet)
+            else:
+                assert packet.fmt_type == T.CPL and packet.status == CplStatus.SC
+                assert (packet.requester_id, packet.completer_id, packet.tag) == (ROOT, EP, d0.tag)
+        assert sorted(codes) == [0x30, 0x33]
+        self.release(seed)
+        assert self.cfg(0x44) == 8 and self.cfg(0x68) == 0xf281f
+        self.cfg(0x68, 0xf281f)
+        assert self.cfg(0x68) == 0x281f and not self.tlps and not self.bad
+        self.until(lambda: self.limits == self.expected)
+        print("PIPE D3hot: immediate ERR_NONFATAL, two Bad DLLPs and two invalid ACKs merged on D0")
 
     def queued_wake(self):
         # Base 5.0 sections 5.3.1.4.1 and 5.3.2.1-2. Neither wake is
@@ -3085,6 +3149,7 @@ if __name__ == "__main__":
     modes.add_argument("--wrap", action="store_true", help="Wrap both sequence and flow-credit spaces on PIPE")
     modes.add_argument("--traffic", action="store_true", help="Concurrent writes and cumulative ACK deadlines")
     modes.add_argument("--margin", action="store_true", help="Lane margining commands, status and Control SKP")
+    modes.add_argument("--d3-reports", action="store_true", help="Check EP error notification timing across D3hot")
     modes.add_argument("--queued-wake", action="store_true", help="Wake L1 for a TLP blocked during PCI-PM entry")
     modes.add_argument("--power", action="store_true", help="PCI-PM D3hot, L1 wake and L2/L3 Ready")
     parser.add_argument("--rcb-128", action="store_true",
@@ -3102,6 +3167,8 @@ if __name__ == "__main__":
     if not args.pipe and (args.traffic or args.credit_window or args.wrap or args.page or args.timing or args.power or args.queued_wake or
                           args.reads or args.poison or args.errors or args.sequence or args.ack_window or args.elastic or args.digest):
         parser.error("The selected traffic scenario requires --pipe")
+    if args.d3_reports and (not args.pipe or args.root_port):
+        parser.error("--d3-reports requires a PIPE Endpoint")
     if args.enumerate and (not args.pipe or args.root_port):
         parser.error("--enumerate requires a PIPE Endpoint")
     if args.rcb_128 and (not args.reads or args.root_port):
@@ -3236,6 +3303,8 @@ if __name__ == "__main__":
                 link.wrap()
             elif args.traffic:
                 link.traffic()
+            elif args.d3_reports:
+                link.d3_reports()
             elif args.queued_wake:
                 link.queued_wake()
             elif args.power:
@@ -3270,6 +3339,7 @@ if __name__ == "__main__":
                "TLP sequence gaps, duplicates and cancellation" if args.sequence else
                "bidirectional sequence and FC counter wrap" if args.wrap else
                "continuous writes, readback and ACK latency" if args.traffic else
+               "D3hot error notification and D0 delivery" if args.d3_reports else
                "L1 entry with queued traffic and autonomous exit" if args.queued_wake else
                "D3hot, L1, D0, PME_Turn_Off/Ack, L2/L3 Ready and Beacon" if args.power else
                "both replay directions, configuration, DMA")

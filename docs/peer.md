@@ -793,6 +793,24 @@ python sim/peer.py --pipe --gen 5 --lanes 16 --power --dynamic --invert --precod
 python sim/peer.py --pipe --gen 5 --lanes 8 --power --root-port --direct edge --invert --precode tx
 ```
 
+### D3hot 中立即上报和延后通知
+
+独立对端用 `--d3-reports` 检查 EP 的[错误通知时机](transaction.md#d3hot-期间的错误上报)。先对设备发起的内存读返回数据，暂缓归还唯一的 NP 包头额度。这让链路可以在 D3hot 保持 L0，仍有一个空闲 Posted 槽可发错误消息。
+
+1. 注入两份损坏的 ACK 和两份超出已发范围的 ACK。逐拍核对 Bad DLLP 和链路协议错误各两次，读取 Device Status 时可纠正与致命状态已置位。保留 Posted 槽。
+2. 发来一笔内存写，确认应用写入次数仍为零。检查第一份通知为 ERR_NONFATAL，随后补回单份额度。
+3. 通过配置写返回 D0。允许完成包和消息交错到达，按序号验收一份 PMCSR 完成包、一次 ERR_COR 和一次 ERR_FATAL。归还额度后连续读写寄存器，再检查状态写 1 清除及无多余消息。
+
+```sh
+python sim/peer.py --pipe --d3-reports --gen 1 --lanes 1 --invert
+python sim/peer.py --pipe --d3-reports --gen 2 --lanes 4 --width 16 --reverse --invert --dlf plain
+python sim/peer.py --pipe --d3-reports --gen 3 --lanes 2 --reverse --dynamic --dlf skip
+python sim/peer.py --pipe --d3-reports --gen 4 --lanes 8 --invert --dynamic --reject
+python sim/peer.py --pipe --d3-reports --gen 5 --lanes 16 --direct full --reverse --precode both --dynamic
+```
+
+已用上面五组链路检查三种特性交换方式。共收到 10 次 Bad DLLP 和 10 次 Data Link Protocol Error，D3hot 内发送 5 条 ERR_NONFATAL，D0 恢复后分别发送 5 条 ERR_COR 和 5 条 ERR_FATAL。五次被拒绝的内存写均未送到应用。
+
 ### 有待发请求时主动退出 L1
 
 `--queued-wake` 按 Base 5.0 §5.3.1.4.1、§5.3.2.1–2 检查电源协商期间到达的业务。参考端先看到受测端进入 P1，然后始终保持接收电气空闲输入，不给本地唤醒脉冲。只有看到受测端先恢复发送，参考端才参与训练。两端保持原速率与数据链路连接。

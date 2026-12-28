@@ -27,7 +27,7 @@ module loss_scenario #(parameter bit ROOT=0) (input logic clk, output logic done
         .eq_event(3'd0),.enhanced_rx(2'd0),.bw_event(2'd0),.gen2_deemphasis(1'b0),
         .lane_error(1'b0),.parity_error(1'b0),.first_parity_error(1'b0),.second_parity_error(1'b0),
         .trained_presets(15'h0444),.margin_status(16'h0),
-        .correctable(1'b0),.fatal_error(1'b0),.target_speed,.tx_valid,.tx_ready({3{up}}),.tx_tlp(tx),
+        .correctable(2'b0),.fatal_error(2'b0),.target_speed,.tx_valid,.tx_ready({3{up}}),.tx_tlp(tx),
         .rx_tlp_valid(rx_valid),.rx_ready,.rx_tlp(rx),.rx_dwords({11'd0,11'd4,11'd0}),
         .csr_write(write),.csr_addr(addr),.csr_be(4'hf),.csr_wdata(wdata),.csr_rdata(rdata),
         .req_valid,.req_op(op),.req_addr(64'h81000004),.req_target(16'h100),
@@ -37,6 +37,14 @@ module loss_scenario #(parameter bit ROOT=0) (input logic clk, output logic done
         .mem_p_ready(1'b1),.mem_np_ready(1'b1),
         .mem_rsp_valid(1'b0),.mem_abort(1'b0),.mem_rdata(1024'd0),.irq_valid(1'b0),
         .root_irq(irq),.turn_off,.turn_off_ack(ack),.bar0,.bdf);
+    // EP issues only reads here. Monitor every Posted handshake,
+    // including pulses while the application is waiting for its result.
+    bit reported;
+    always @(posedge clk) if (!ROOT && up && tx_valid[0]) begin
+        if (dut.d3hot || reported || tx[127:0]!==message_header(16'h200,0,8'h31))
+            $fatal(1,"early, duplicate or incorrect timeout Message");
+        reported<=1;
+    end
     task automatic program_dw(input logic [11:0] off, input logic [31:0] val);
         logic [127:0] hdr;
         if (ROOT) begin
@@ -114,8 +122,11 @@ module loss_scenario #(parameter bit ROOT=0) (input logic clk, output logic done
             program_dw(12'h010,32'h91234000);
             program_dw(12'h090,2);
             if (bdf!=16'h200 || bar0!=64'h91234000) $fatal(1,"EP programming");
+            program_dw(12'h068,2);
             program_dw(12'h088,16);
             issue(7,0);
+            // Deliberately leave a read unanswered when entering D3hot.
+            program_dw(12'h044,3);
             repeat(21000) @(negedge clk);
             if (!busy || rsp_valid) $fatal(1,"disabled timer expired");
             program_dw(12'h088,0);
@@ -124,6 +135,10 @@ module loss_scenario #(parameter bit ROOT=0) (input logic clk, output logic done
             wait(rsp_valid); @(negedge clk);
             if (rsp_status!=TIMEOUT || rsp_cookie!=7) $fatal(1,"restart timer");
             rsp_ready=1; @(negedge clk); rsp_ready=0;
+            if (reported) $fatal(1,"timeout Message in D3hot");
+            program_dw(12'h044,0); @(negedge clk);
+            if (!reported) $fatal(1,"lost timeout notification on D0");
+            $display("PASS timeout response in D3hot, one ERR_NONFATAL on return to D0");
             issue(0,0);
             up=0; repeat(2) @(negedge clk);
             if (busy || bar0 || bdf || rsp_valid || target_speed!=2) $fatal(1,"EP DL_Down reset");

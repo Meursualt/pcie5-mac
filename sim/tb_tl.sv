@@ -1,7 +1,8 @@
 module tl_events #(parameter bit ROOT=0)(input logic clk,output logic done);
     import pcie_tlp_pkg::*;
     localparam int T=1184;
-    bit rst_n, csr_write, req_valid, irq_valid, turn_off, outstanding, correctable, fatal_error;
+    bit rst_n, csr_write, req_valid, irq_valid, turn_off, outstanding;
+    bit [1:0] correctable, fatal_error;
     bit [2:0] operation=MWR;
     bit [63:0] address=64'h10000;
     bit [11:0] csr_addr;
@@ -140,6 +141,39 @@ module tl_events #(parameter bit ROOT=0)(input logic clk,output logic done);
         @(negedge clk);
         config_access(4,0,32'h88100046);
         config_access(12'h068,1,32'h000f0000);
+    endtask
+    // D3hot still reports received Requests. Independent link events
+    // keep their status, with one deferred notification per severity.
+    task automatic d3_reports;
+        for (int merge=0;merge<2;merge++) begin
+            config_access(12'h044,1,3);
+            config_access(12'h068,1,32'h000f000f);
+            tx_ready[0]=0;
+            correctable=1; fatal_error=1;
+            rx_tlp[127:0]=request_header(MWR,0,0,0,0,0,1,15,0);
+            rx_dwords[10:0]=4; accept_rx(1,4'hf);
+            correctable=0; fatal_error=0;
+            config_access(12'h068,0,32'h000f000f);
+            if (tx_valid!==1 || tx_tlp[63:56]!==8'h31)
+                $fatal(1,"D3hot expected only UR report, saw %h",tx_tlp[63:56]);
+            tx_ready[0]=1;
+            @(negedge clk);
+            if (|tx_valid) $fatal(1,"early link event in D3hot");
+            // Another set of reports from packets can absorb both
+            // saved Link events. Otherwise returning to D0 releases them.
+            if (merge) begin
+                correctable=2; fatal_error=2; @(negedge clk);
+                correctable=0; fatal_error=0;
+            end else config_access(12'h044,1,0);
+            if (tx_valid!==1 || tx_tlp[63:56]!==8'h33) $fatal(1,"missing ERR_FATAL");
+            @(negedge clk);
+            if (tx_valid!==1 || tx_tlp[63:56]!==8'h30) $fatal(1,"missing ERR_COR");
+            @(negedge clk);
+            if (merge) config_access(12'h044,1,0);
+            if (|tx_valid) $fatal(1,"duplicate D3hot report");
+        end
+        config_access(12'h068,1,32'h000f0000);
+        $display("PASS D3hot: immediate UR, deferred link events and same-class merging");
     endtask
     task automatic dma_and_msi;
         bit expect_msi;
@@ -343,6 +377,7 @@ module tl_events #(parameter bit ROOT=0)(input logic clk,output logic done);
         end else begin
             config_access(4,0,32'h80100046);
             ep_errors();
+            d3_reports();
             ep_messages();
             config_access(12'h054,1,32'hfee01000);
             config_access(12'h05c,1,32'h1234);

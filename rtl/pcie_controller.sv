@@ -130,9 +130,9 @@ module pcie_controller #(
     wire [32:0] tx_dwords, rx_dwords;
     wire bad_tlp, bad_dllp, replay_timeout, replay_rollover, protocol_error;
     wire fc_error, overflow, framing_error, malformed_tlp;
-    wire correctable=bad_tlp || bad_dllp || replay_timeout || replay_rollover ||
-                     framing_error || rx_error;
-    wire fatal_error=protocol_error || fc_error || overflow || malformed_tlp;
+    // Bit 1 identifies errors caused by a received TLP (5.3.1.4.1).
+    wire [1:0] correctable={bad_tlp,bad_dllp || replay_timeout || replay_rollover || framing_error || rx_error};
+    wire [1:0] fatal_error={overflow || malformed_tlp,protocol_error || fc_error};
     wire tl_pending=|tx_valid;
     wire in_recovery=state==RC_EXIT || (state>=RC_LOCK && state<=EQ3);
     wire [LANES-1:0] active, l2_listen;

@@ -198,17 +198,17 @@ module pcie_tl #(
     logic irq_turn;
     // Select DMA or MSI while the message queue resolves its priority.
     wire irq_enabled=!ROOT_PORT && bus_master && msi_enable && dl_active && !stop_app;
-    wire irq_next=irq_turn || !rq_valid[0];
-    wire select_irq=&{irq_enabled,irq_next,irq_valid};
+    wire dma_first=rq_valid[0] && !irq_turn;
+    wire select_dma=dma_first || !(irq_enabled && irq_valid);
     always_ff @(posedge clk)
         if (!rst_n || !dl_active || !tx_valid[0]) irq_turn<=0;
-        else if (!send_msg) irq_turn<=tx_ready[0] ? !select_irq : select_irq;
-    assign irq_ready=&{irq_enabled,irq_next,!send_msg,tx_ready[0]};
-    assign rq_ready={tx_ready[1],tx_ready[0] && !select_irq && !send_msg};
-    assign tx_valid[0]=send_msg || select_irq || rq_valid[0];
+        else if (!send_msg) irq_turn<=tx_ready[0] ? select_dma : !select_dma;
+    assign irq_ready=&{irq_enabled,!dma_first,!send_msg,tx_ready[0]};
+    assign rq_ready={tx_ready[1],tx_ready[0] && select_dma && !send_msg};
+    assign tx_valid[0]=send_msg || !select_dma || rq_valid[0];
     assign tx_valid[1]=rq_valid[1];
-    assign tx_tlp[0+:TLP_W]=send_msg ? TLP_W'(msg) : select_irq ? TLP_W'(msi) : rq_tlp[0+:TLP_W];
+    assign tx_tlp[0+:TLP_W]=send_msg ? TLP_W'(msg) : select_dma ? rq_tlp[0+:TLP_W] : TLP_W'(msi);
     assign tx_tlp[TLP_W+:TLP_W]=rq_tlp[TLP_W+:TLP_W];
-    assign tx_dwords[10:0]=send_msg ? 4 : select_irq ? (msi_header[5] ? 5 : 4) : rq_len[10:0];
+    assign tx_dwords[10:0]=send_msg ? 4 : select_dma ? rq_len[10:0] : (msi_header[5] ? 5 : 4);
     assign tx_dwords[21:11]=rq_len[21:11];
 endmodule

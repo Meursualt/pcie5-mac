@@ -54,6 +54,9 @@ module tb_controller #(
     // Hot Reset and Link Disable each repeat the 12 ms partial Detect.
     localparam int REDETECT=RESET_TEST && CONNECTED<PINS ? 2*750000*SCALE : 0;
     localparam logic [63:0] BASE=64'h1_90000000;
+    // The external host assigns a 32-bit target. Exercise 4-DW MSI
+    // writes in the directed setup by locating the vector above 4 GiB.
+    localparam logic [63:0] EP_MSI=HOST_ENUM ? 64'hfee00000 : 64'h1_fee00000;
     bit clk, rst_n, wake, turn_off, csr_write, irq, restore_link;
     bit stopped;
     bit [2:0] expected_swing[2];
@@ -282,7 +285,7 @@ module tb_controller #(
         wire [10:0] mem_p_len, mem_np_len;
         wire [3:0] mem_p_first_be, mem_p_last_be, mem_np_first_be, mem_np_last_be;
         wire [63:0] mem_p_addr, mem_np_addr;
-        wire is_msi=p==0 && mem_p_addr==64'hfee00000;
+        wire is_msi=p==0 && mem_p_addr==EP_MSI;
         wire [APP_W-1:0] mem_p_data;
         bit mem_rsp_valid;
         bit [APP_W-1:0] mem_rdata;
@@ -1048,7 +1051,8 @@ module tb_controller #(
             $display("PASS Root Port: %0d DW writes across BME, window, MPS and D3hot changes",POLICY_DW);
         end
         if (!HOST_ENUM) begin
-            cfg(1,12'h054,32'hfee00000); cfg(1,12'h05c,32'ha55a); cfg(1,12'h050,32'h10000);
+            cfg(1,12'h054,EP_MSI[31:0]); cfg(1,12'h058,EP_MSI[63:32]);
+            cfg(1,12'h05c,32'ha55a); cfg(1,12'h050,32'h10000);
         end
         check_ep_msi(1);
         stage=4;

@@ -36,7 +36,8 @@ module proof_posted (
                12'(req_addr[11:2])+12'(req_len)<=1024;
     wire offered=req_valid && !dut.turn_off_seen && req_op==MWR;
     wire dma=offered && legal;
-    wire interrupt=irq_valid && dut.bus_master && dut.msi_enable && !dut.turn_off_seen;
+    wire enabled=dut.bus_master && dut.msi_enable && !dut.turn_off_seen;
+    wire interrupt=irq_valid && enabled;
     wire message=dut.send_msg;
     wire choose_msi=!message && interrupt && (!dma || dut.irq_turn);
     wire choose_dma=!message && dma && !choose_msi;
@@ -55,7 +56,7 @@ module proof_posted (
         if (verify_turn) assert(dut.irq_turn==next_turn);
         if (check) begin
             assert(tx_valid[0]==(message || dma || interrupt));
-            assert((irq_ready && irq_valid)==(choose_msi && ready));
+            assert(irq_ready==(!message && enabled && (!dma || dut.irq_turn) && ready));
             if (offered) begin
                 assert(req_ready==(!legal || (choose_dma && ready)));
                 assert(req_error==!legal);

@@ -523,6 +523,7 @@ class PipeLink(Link):
             word |= 1 << 33 | command(1, self.remote_base+4*self.offer, 0xd7000000+self.offer)
         if self.irq_left:
             word |= 1 << 32
+        detecting = self.flags & 0x20
         raw = self.exchange(word | packed << 164 | self.hold_req | self.stall)
         if self.irq_left and self.flags & 2:
             self.irq_left -= 1
@@ -545,7 +546,7 @@ class PipeLink(Link):
             self.corrected = True
         else:
             assert not self.corrected, "polarity correction lost"
-        self.detects += bool(self.flags & 0x20)
+        self.detects += int(not detecting and bool(self.flags & 0x20))
         if self.flags & 0x80:
             # Clock handoff can occur within the remaining EIOS symbols.
             if self.flags & 0x1000:
@@ -728,7 +729,7 @@ class PipeLink(Link):
             for _ in range(1024):
                 self.ts(*poll)
             self.respond(poll, poll2, 1)
-        assert self.counts[poll] >= 1024 and self.detects
+        assert self.counts[poll] >= 1024 and self.detects == 1+int(self.lanes != self.pins)
         for i in range(16):
             PipeLink.ts(self, *poll2, control=(self.poll_variation and i % 2) << 2)
         assert self.corrected == self.invert
@@ -2786,7 +2787,7 @@ class BlockLink(PipeLink):
     def profile(self, lane):
         if not self.dynamic:
             return 40, 12
-        pin = self.lanes-1-lane if self.reverse else lane
+        pin = self.first_pin + (self.lanes-1-lane if self.reverse else lane)
         # The PHY model uses different full swing and low frequency
         # limits per rate and physical pair, independent of logical ID.
         return (((32, 10), (36, 12)), ((40, 12), (44, 14)),
@@ -2945,7 +2946,7 @@ class BlockLink(PipeLink):
                 return int(self.csr, 16)
             self.tick(1 << 41 | command(0, addr, value))
             if addr >= 0x1e8:
-                self.out_margin[(addr-0x1e8)//4] = value
+                self.out_margin[(addr-0x1e8)//4-self.first_pin] = value
 
         def controls(incoming=False):
             # For a write, wait until the command was captured at the
@@ -2966,8 +2967,8 @@ class BlockLink(PipeLink):
         reg(0x90, speed | 32)
         receiver = 1 if self.root else 6
         idle = 0x9c38
-        addresses = [0x1e8+4*i for i in range(self.lanes)]
-        reports = (0x17, 32, 32, 20, 5, 0, 0, 0, self.lanes-1)
+        addresses = [0x1e8+4*(self.first_pin+i) for i in range(self.lanes)]
+        reports = (0x17, 32, 32, 20, 5, 0, 0, 0, self.pins-1)
 
         def issue(pairs):
             for addr, (cmd, _) in zip(addresses, pairs, strict=True):
@@ -2998,9 +2999,9 @@ class BlockLink(PipeLink):
             for cmd in (0x0f10, 0x5510):
                 issue([(cmd, cmd | receiver)]*self.lanes)
 
-        pin = self.lanes-1
-        lane = 0 if self.reverse else pin
-        addr = addresses[pin]
+        pin = self.first_pin+self.lanes-1
+        lane = 0 if self.reverse else self.lanes-1
+        addr = addresses[-1]
         # A retimer response for Receiver 2 is visible only through a
         # validated Control SKP. An EP always uses local command registers.
         assert reg(addr) == idle*0x10001 and reg(0x128) == 0
@@ -3049,6 +3050,7 @@ def endpoint(link):
         assert link.cfg(0x90) >> 22 & 3 == int(link.retimers)
         print(f"PIPE Retimer: {int(link.retimers)} qualified in Link Status 2")
     if isinstance(link, BlockLink):
+        pin = link.first_pin
         completed = 3 if link.phase1_only else 15
         lower = 0 if link.direct else completed
         assert link.cfg(0x90) >> 17 & 15 == lower
@@ -3058,11 +3060,11 @@ def endpoint(link):
             assert link.cfg(0x170) == 0
         if link.speed == 5:
             assert link.cfg(0x1ac) == link.status32()
-            assert link.cfg(0x1c0) & 255 == link.initial << 4
+            assert link.cfg(0x1c0+4*(pin//4)) >> (8*(pin%4)) & 255 == link.initial << 4
         if link.initial > 10 and not link.direct:
-            assert link.cfg(0x12c) >> 8 & 15 == link.initial
+            assert link.cfg(0x12c+4*(pin//2)) >> (16*(pin%2)+8) & 15 == link.initial
             if link.speed >= 4:
-                assert link.cfg(0x180) >> 4 & 15 == link.initial
+                assert link.cfg(0x180+4*(pin//4)) >> (8*(pin%4)+4) & 15 == link.initial
     # The first Type 0 write assigns the bus number. Subsequent writes
     # can renumber the bus, including while the Link remains in L0.
     temporary = PcieId(7, 0, 0)
@@ -3229,6 +3231,8 @@ if __name__ == "__main__":
     parser.add_argument("--root-port", action="store_true")
     parser.add_argument("--pipe", action="store_true", help="Connect a PIPE peer to the full RTL")
     parser.add_argument("--lanes", type=int, default=1, choices=(1, 2, 4, 8, 16))
+    parser.add_argument("--port-lanes", type=int, choices=(1, 2, 4, 8, 16), help="Physical lane count on the DUT")
+    parser.add_argument("--first-pin", type=int, default=0, help="Lowest connected physical lane on the DUT")
     parser.add_argument("--width", type=int, default=32, choices=(8, 16, 32), help="PIPE bits per lane")
     parser.add_argument("--pclk-khz", type=int, nargs=4, default=(0,)*4, metavar=("G1", "G2", "G3", "G4"),
                         help="PCLK in kHz for Gen1 through Gen4 (zero selects the native clock)")
@@ -3311,6 +3315,9 @@ if __name__ == "__main__":
     if args.reverse and (args.root_port or not args.pipe or args.lanes == 1):
         parser.error("--reverse requires a multi-lane PIPE Endpoint")
     lanes, reverse = args.lanes, int(args.reverse)
+    pins = args.port_lanes or lanes
+    if args.first_pin < 0 or args.first_pin+lanes > pins or (pins != lanes and not args.pipe):
+        parser.error("The connected group must fit inside the specified PIPE port")
     gen, root, pipe = args.gen or (1 if args.pipe else 5), int(args.root_port), int(args.pipe)
     if args.idle_guard and (not pipe or (gen < 3 and lanes == 1)):
         parser.error("--idle-guard needs a multi-lane Gen1/2 link or Gen3+ with --pipe")
@@ -3337,7 +3344,7 @@ if __name__ == "__main__":
     mode = args.precode or ("both" if pipe and gen == 5 else "off")
     pre_tx, pre_rx = int(mode in ("tx", "both")), int(mode in ("rx", "both"))
     parameters = dict(ROOT_PORT=root, PIPE=pipe, PRECODE=pre_rx, LANES=lanes, PIPE_WIDTH=args.width,
-                      TAGS=tags, REVERSE=reverse, PAYLOAD=payload, DYNAMIC=int(args.dynamic),
+                      PINS=pins, FIRST_PIN=args.first_pin, TAGS=tags, REVERSE=reverse, PAYLOAD=payload, DYNAMIC=int(args.dynamic),
                       REJECT=int(args.reject), PHASE1_ONLY=int(args.phase1_only), ALL_RATES=int(args.all_rates))
     parameters.update({f"F{i+1}": khz for i, khz in enumerate(args.pclk_khz)})
     os.chdir(Path(__file__).resolve().parents[1])
@@ -3353,13 +3360,14 @@ if __name__ == "__main__":
     with subprocess.Popen(["vvp", "-i", "build/tb_peer.vvp", f"+gen={gen}"], text=True,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         timeout = 2700 if args.idle_timeout or args.wrap or args.timing == "silence" else 240 if args.margin or args.delay_idle or payload == 4096 else 60
-        watchdog = Timer(timeout*lanes*(32//args.width)*max(ratios), proc.kill)
+        watchdog = Timer(timeout*pins*(32//args.width)*max(ratios)*(4 if pins != lanes else 1), proc.kill)
         watchdog.start()
         try:
             partner = Link if not pipe else PipeLink if gen < 3 else BlockLink
             link = partner(proc, gen, payload, args.dlf)
             if pipe:
                 link.symbols, link.ratios = args.width//8, ratios
+                link.pins, link.first_pin = pins, args.first_pin
                 link.dynamic, link.reverse, link.retimers = args.dynamic, args.reverse, args.retimers
                 link.vary_precode, link.reject = args.vary_precode, args.reject
                 link.phase1_only, link.disable = args.phase1_only, args.disable
@@ -3426,15 +3434,23 @@ if __name__ == "__main__":
                 link.d3_reports()
             elif args.queued_wake:
                 link.queued_wake()
-            elif args.power:
-                link.power_exchange()
-            else:
+            elif not args.power:
                 (root_port if root else endpoint)(link)
                 if pipe and lanes >= 8:
                     link.burst()
                 if args.timing:
                     link.measure(args.timing == "extended")
                 link.until(lambda: link.limits == link.expected)
+            if pins != lanes:
+                assert link.flags & 1
+                assert link.register(0x6c) >> 4 & 63 == pins
+                assert link.register(0x70) >> 20 & 63 == lanes
+                link.until(lambda: link.limits == link.expected)
+                print(f"PIPE x{pins} on pins {link.first_pin}..{link.first_pin+lanes-1}: "
+                      f"two detections, 12 ms wait, Link Status x{lanes}")
+            # Beacon wake ends in Detect. Read Link Status before entry.
+            if args.power:
+                link.power_exchange()
             assert not link.tlps and not link.results
             proc.stdin.close()
             if proc.wait(timeout=5):

@@ -76,10 +76,11 @@ module pcie_dl #(
     wire pm_priority=ack_only || (pm_valid && pm_turn);
     // Test eligibility in parallel. Resolve priority only for the
     // selected payload and the grant returned to each producer.
-    wire choose_ack=!pm_priority && ack_valid && (urgent || ~|{fc_valid,pending_tlp,pm_valid});
-    wire want_fc=!pm_priority && fc_valid && (priority_fc || !(pending_tlp || pm_valid) || !dl_active);
+    wire spare=!(pending_tlp || pm_valid);
+    wire choose_ack=!pm_priority && ack_valid && (urgent || (!fc_valid && spare));
+    wire want_fc=!pm_priority && fc_valid && (priority_fc || !dl_active || spare);
     wire want_pm=pm_valid && dl_active;
-    wire send_control=choose_ack || want_fc || want_pm;
+    wire send_control=|{want_pm,choose_ack,want_fc};
     wire [31:0] control=choose_ack ? ack_dllp : want_fc ? fc_dllp : {24'b0,pm_type};
     wire replaying, busy;
     // A replay pass starts at a fresh beat so the end of a preceding

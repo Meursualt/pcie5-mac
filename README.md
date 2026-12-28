@@ -106,6 +106,13 @@ yosys -s formal/credits.ys
 yosys-smtbmc -s bitwuzla -t 4 build/credits.smt2
 yosys-smtbmc -s bitwuzla -i -t 4 build/credits.smt2
 yosys-smtbmc -s bitwuzla -c -t 14 build/credits.smt2
+yosys -s formal/schedule.ys
+for width in 8 16 32
+do
+  yosys-smtbmc -s bitwuzla -t 4 build/schedule_$width.smt2
+  yosys-smtbmc -s bitwuzla -i -t 3 build/schedule_$width.smt2
+  yosys-smtbmc -s bitwuzla -c -t 16 build/schedule_$width.smt2
+done
 yosys -s formal/replay.ys
 for model in replay_8 replay_16 replay
 do

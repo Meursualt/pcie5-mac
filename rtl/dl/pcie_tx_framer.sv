@@ -69,10 +69,10 @@ module pcie_tx_framer #(
         data=0; data_k=0;
         for (int j=0;j<BYTES;j++) begin
             if (j<beat_bytes) begin
-                if (sending && j<left) begin
+                if (link_up && j<left) begin
                     data[8*j+:8]=j<remaining ? shifter[8*j+:8] : head[8*j+:8];
                     data_k[j]=legacy && (A'(j)==remaining || A'(j+1)==remaining || A'(j+1)==left);
-                end else if (legacy && sending && link_width>=8 &&
+                end else if (legacy && link_up && link_width>=8 &&
                              (j & ~(int'(link_width)-1))<left) begin
                     data[8*j+:8]=PAD;
                     data_k[j]=1;

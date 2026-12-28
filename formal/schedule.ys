@@ -1,0 +1,27 @@
+read_slang -Wno-unconnected-input-port -Wno-unconnected-output-port --top proof_schedule -G WIDTH=8 -f rtl/files.f formal/schedule.sv
+script formal/schedule.ys proof
+write_smt2 build/schedule_8.smt2
+design -reset
+
+read_slang -Wno-unconnected-input-port -Wno-unconnected-output-port --top proof_schedule -G WIDTH=16 -f rtl/files.f formal/schedule.sv
+script formal/schedule.ys proof
+write_smt2 build/schedule_16.smt2
+design -reset
+
+read_slang -Wno-unconnected-input-port -Wno-unconnected-output-port --top proof_schedule -G WIDTH=32 -f rtl/files.f formal/schedule.sv
+proof:
+hierarchy -top proof_schedule
+proc
+flatten
+# Treat the producer requests and physical availability as free inputs.
+select -set producers */w:dut.pending_tlp */w:dut.ack_dllp */w:dut.ack_valid \
+    */w:dut.duplicate */w:dut.fc_dllp */w:dut.fc_valid */w:dut.dl_active \
+    */w:dut.replaying */w:dut.busy */w:dut.ready */w:dut.packet
+select -assert-count 11 @producers
+cutpoint @producers
+chformal -lower
+opt_clean -purge
+opt
+dffunmap
+default_output:
+write_smt2 build/schedule_32.smt2

@@ -13,7 +13,7 @@ module pcie_flow #(
     input  logic [26:0] costs, returned,
     input  logic grant,
     output logic [2:0] credit_ok,
-    output logic valid, dl_up, dl_active, scaled, feature_valid, fc_error, have_fc,
+    output logic valid, dl_up, dl_active, scaled, feature_valid, fc_error, fc_timeout, have_fc,
     output logic [22:0] remote_features,
     output logic [31:0] packet
 );
@@ -100,7 +100,17 @@ module pcie_flow #(
     wire [31:0] local_advert[0:2];
     wire [11:0] local_h[0:2];
     wire [15:0] local_d[0:2];
-    wire [2:0] max_ok;
+    // Base 5.0 section 2.6.1.2 permits any valid DLLP to restart
+    // the receive timer. 240 us lies inside the 200 to 300 us window.
+    wire [2:0] max_ok, finite_credit;
+    logic [19:0] quiet;
+    wire [19:0] timeout_limit=20'd15000 << pclk_rate;
+    wire watching=dl_active && in_l0 && |finite_credit && !(|dllp_valid);
+    assign fc_timeout=watching && quiet==timeout_limit-1'b1;
+    always_ff @(posedge clk)
+        if (!rst_n || !watching || fc_timeout) quiet<=0;
+        else quiet<=quiet+1'b1;
+
     assign have_fc=dl_active && &max_ok;
     for (genvar i=0;i<3;i++) begin : pool
         // Accumulate in single credit units, including any fraction
@@ -139,6 +149,7 @@ module pcie_flow #(
         logic [11:0] h_limit, h_used;
         logic [15:0] d_limit, d_used;
         logic inf_h, inf_d;
+        assign finite_credit[i]=!(inf_h && inf_d);
         wire [2:0] h_shift=scale_shift(hs[i]), d_shift=scale_shift(ds[i]);
         wire [11:0] h_half=12'd128<<h_shift;
         wire [15:0] d_half=16'd2048<<d_shift;

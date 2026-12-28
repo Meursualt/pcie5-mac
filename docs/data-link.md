@@ -39,6 +39,32 @@ RP 的 Posted 队列有 `RX_DEPTH + 1` 个物理位置，通常只通告 `RX_DEP
 
 [逐包参考模型](../formal/flow.sv)按顺序处理 8 个位置，用 [Yosys 脚本](../formal/flow.ys)和 Bitwuzla 核对并行接收逻辑。允许任意进入状态、有效位和 32 位 DLLP 值。比较特性向量、结束协商的标志、FI2、三类额度的记录许可和有效内容、缩放错误。基础检查和归纳均通过。从 v0.152.0 起，模型还核对下一个时刻的状态。复位或物理断链时进入 DL_Inactive，软件禁用时保持在 DL_Inactive，允许启动后按特性交换使能选择 DL_Feature 或 DL_Init。已进入 DL_Active 时，软件置位 Link Disable 后继续工作，直到物理层撤销 LinkUp。计时与跨拍发包另由上述功能测试检查。
 
+## 控制包静默后的自动恢复
+
+按 Base 5.0 §2.6.1.2，从 v0.182.0 起启用规范建议的接收超时机制。即使对端仍在发送空闲数据和 SKP，如果长时间收不到链路控制包，发送端也可能因额度耗尽一直等待。控制器在允许的 200 至 300 μs 内选择 **240 μs**。
+
+- DL_Active 且处于 L0 时，只要对端初始化时通告的六项包头和数据额度中有一项有限，就开始计时。六项均为无限时关闭计时。无限以初始化值判定，后续累计额度回绕到零仍按有限处理。
+- 任一接收槽出现通过链路校验的 DLLP 都重新计时。在截止拍到达也有效。离开 L0、断链或复位都清除计时。进入 Recovery 前不主动清空重发缓存。
+- 超时只发出一次 Recovery 请求。若链路保持 LinkUp，继续沿用链路层序号与额度。若训练失败并断链，执行正常的 DL_Inactive 处理。
+
+[流控测试](../sim/tb_flow.sv)分别只给一个字段分配有限额度、六项都有限及六项都无限。七种时钟从 62.5 MHz 到 4 GHz 的截止点为 15,000 至 960,000 拍。另在最后一拍的高编号槽送入 ACK，检查重新等满一个周期。独立对端的线上测量见[静默与同速恢复](peer.md#静默与同速恢复)。
+
+结构检查采用 Gen5 ×16、32 位 PIPE、128 B 载荷和 32 个 Tag 的 RP。启用接收计时后，通用单元数从 66,937 增至 66,959，最长组合路径保持 63 级。
+
+[流控证明](../formal/flow.sv)用独立的 4 GHz 时间单位倒计时，RTL 按 PCLK 拍数正向计时。输入包括八个任意 DLLP 槽和三个时钟选择位。相邻两拍都在 L0 时频率保持稳定，离开 L0 后允许换钟。基础检查和时序归纳均通过。七种时钟都在第 2 步观察到计时器已开始工作。用 [Yosys 脚本](../formal/flow.ys)生成模型后，可用下列命令检查可达性。
+
+```powershell
+$checker = Join-Path (Split-Path -Parent (Get-Command yosys-smtbmc).Source) 'yosys-smtbmc-script.py'
+python -B $checker -s bitwuzla --noprogress -c -t 6 build/flow.smt2
+```
+
+[双端控制器](../sim/tb_controller.sv)的 `MANAGE=17` 在普通和 Extended Synch 两种设置下各保持 1 ms 空闲。两端按接收的有效 UpdateFC 分别统计 Posted 和 Non-Posted 包数，并逐拍检查链路、DL_Active 和 PCLK。考虑测量窗口的起止相位，普通模式每类应出现 33 或 34 次，Extended Synch 每类应出现 8 或 9 次。Gen1 ×1、Gen3 ×8 和 Gen5 ×16 分别在 62.5、250 和 1,000 MHz 下都观察到每端每类 33 次和 8 次。前期 Gen1 和 Gen5 场景按每类有效更新的拍数记录。Gen3 ×8 场景使用当前版本，对同拍内的接收位置逐包计数。两端静默观察期间状态始终保持 L0。
+
+```powershell
+./sim/run.ps1 flow
+./sim/run.ps1 controller -Parameters @{N=8; G=3; W=32; MANAGE=17; POWER=0; REVERSE=1; EP_INVERT=85; RP_INVERT=170; CHECK_HINTS=1; STRESS=1}
+```
+
 ## 返回 L0 后的额度更新
 
 Base 5.0 §5.3.2.2 建议设备端退出 L1 后在 1 μs 内开始发送各类流控更新。本设计的 Posted 和 Non-Posted 使用有限额度，Completion 始终通告无限额度。原先在 Gen1 ×1 上，若回到 L0 的第一拍恰好有一笔 4096 B 写入排队，过了 63 个 62.5 MHz 时钟仍未开始发送更新。

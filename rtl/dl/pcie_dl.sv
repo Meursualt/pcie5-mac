@@ -52,7 +52,7 @@ module pcie_dl #(
     wire [31:0] ack_dllp, fc_dllp, lcrc;
     wire [2:0] credit_ok;
     wire [26:0] costs, returned;
-    wire posted_full;
+    wire posted_full, fc_timeout;
     wire [TLP_W-1:0] packet;
     wire [10:0] length;
     wire [11:0] seq;
@@ -90,7 +90,7 @@ module pcie_dl #(
     wire ack_grant=tx_grant && choose_ack;
     wire fc_grant=tx_grant && !choose_ack && want_fc;
     assign pm_ready=tx_grant && !choose_ack && !want_fc && want_pm;
-    assign recovery_req=framing_error || replay_rollover;
+    assign recovery_req=framing_error || replay_rollover || fc_timeout;
     assign tx_ready=new_ready ? (3'b001<<selected) & eligible : 0;
     for (genvar i=0;i<3;i++)
         assign costs[9*i+:9]=data_credits(tx_tlp[TLP_W*i+:32]);
@@ -153,7 +153,7 @@ module pcie_dl #(
         .old_post,.posted_full,.dllp_valid(dv),.dllp(dllps),.received_tlp(|tv),.consume(tx_ready),
         .released(rx_tlp_valid & rx_ready),.costs,.returned,.grant(fc_grant),
         .credit_ok,.valid(fc_valid),.dl_up,.dl_active,.scaled,.feature_valid,.remote_features,
-        .fc_error,.have_fc,.packet(fc_dllp));
+        .fc_error,.fc_timeout,.have_fc,.packet(fc_dllp));
     pcie_replay #(.TLP_W(TLP_W),.DEPTH(RETRY_DEPTH),.ND(ND),.PIPE_WIDTH(PIPE_WIDTH)) retry(
         .clk,.rst_n,.link_up(dl_up),.in_l0,.extended_sync,.symbol_step,
         .dllp_valid(dv),.dllp(dllps),.new_valid(|eligible),

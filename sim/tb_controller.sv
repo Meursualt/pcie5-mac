@@ -96,6 +96,7 @@ module tb_controller #(
     bit [1:0] inject_buffer;
     bit [2:0] buffer_code;
     int buffer_events[2], buffer_resets[2];
+    int updates[2][2];
     int root_vectors;
     bit [1:0] saw_control, doorbell;
     int eq_entries[2];
@@ -589,6 +590,12 @@ module tb_controller #(
                 "port%0d stage%0d cycle%0d errors=%b state=%0d bad_tlp/dllp/replay/protocol/flow/overflow/frame/rx=%b",
                 p,stage,cycles,errors[p],state[p],{dut.bad_tlp,dut.bad_dllp,dut.replay_timeout,
                 dut.protocol_error,dut.fc_error,dut.overflow,dut.framing_error,dut.rx_error});
+        end
+        if (MANAGE==17) for (genvar c=0;c<2;c++) begin : refresh
+            // Count only valid, correctly scaled UpdateFCs at the far end.
+            always @(posedge clk)
+                if (stage!=40 && stage!=41) updates[p][c]<=0;
+                else updates[p][c]<=updates[p][c]+$countones(dut.dl.flow.received[c].good);
         end
         always @(state[p] or dl[p]) begin
             last_progress=cycles;
@@ -1173,7 +1180,26 @@ module tb_controller #(
             issue(1,MRD,64'h42001000,32,0); receive_data(1,32,1,pattern[1023:0]);
             $display("PASS unidirectional lane loss: DL retained, Gen%0d x%0d, data preserved",gen[0],width[0]);
         end
-        if (MANAGE==16) begin
+        if (MANAGE==17) begin
+            // One millisecond spans 33 or 34 ordinary refreshes per pool,
+            // and 8 or 9 with Extended Synch. Neither may cause Recovery.
+            for (int ext=0;ext<2;ext++) begin
+                int minimum;
+                minimum=ext ? 8 : 33;
+                cfg(1,12'h070,ext<<7); csr(12'h070,ext<<7);
+                wait(!port[0].dut.outstanding && !port[1].dut.outstanding);
+                repeat(64) @(negedge clk);
+                stage=40+ext;
+                host_delay(1,L0,1);
+                for (int i=0;i<2;i++) for (int c=0;c<2;c++)
+                    if (updates[i][c]<minimum || updates[i][c]>minimum+1)
+                        $fatal(1,"p%0d pool%0d Extended Synch=%0d refreshes=%0d",i,c,ext,updates[i][c]);
+                $display("PASS UpdateFC per ms Extended Synch=%0d RP %0d/%0d EP %0d/%0d",ext,
+                    updates[0][0],updates[0][1],updates[1][0],updates[1][1]);
+                stage=4;
+            end
+            cfg(1,12'h070,0); csr(12'h070,0);
+        end else if (MANAGE==16) begin
             wait(!port[0].dut.outstanding && !port[1].dut.outstanding);
             for (int k=0;k<3;k++) for (int p=0;p<2;p++) begin
                 repeat(32) @(negedge clk);

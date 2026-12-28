@@ -29,17 +29,20 @@ module pcie_pipe_bus #(
     // transaction group that writes the same byte more than once.
     function automatic logic [4:0] reg_index(input logic [11:0] addr);
         if (addr<14) return addr[4:0];
-        if (addr>=12'h400 && addr<=12'h404) return 5'd14+5'(addr[2:0]);
-        return 19;
+        // Sections 7.2.18-21 repeat the Gen3/4 FS and LF fields
+        // from 7.2.7-10. Both address pairs access the same limits.
+        if (addr>=12'h400 && addr<=12'h406)
+            return (addr[2:0]<3 ? 5'd14 : 5'd3)+5'(addr[2:0]);
+        return 5; // Reserved RX byte, always reads zero.
     endfunction
     typedef enum logic [1:0] {CMD,ADDRESS,VALUE} rx_state_t;
     typedef enum logic [2:0] {IDLE,WRITE_CMD,WRITE_ADDR,WRITE_DATA,READ_DATA} tx_state_t;
     rx_state_t rx_state;
     tx_state_t tx_state;
-    logic [3:0] opcode;
-    logic [11:0] address;
-    logic [159:0] shadow, live;
-    logic [19:0] dirty;
+    logic [3:0] opcode, page;
+    logic [4:0] idx;
+    logic [135:0] shadow, live;
+    logic [16:0] dirty;
     logic ack_pending, read_pending, waiting, bus_ready;
     localparam logic [2:0] NONE=0, FOM=1, MARGIN=2, CLEAR=3, PRESET=4;
     logic [2:0] posted;
@@ -49,19 +52,19 @@ module pcie_pipe_bus #(
     // high, then the simultaneous deassertion and next evaluation.
     wire evaluating=eval_req && !clear_eval && !eval_reject && (!invalid || prev_eval[2]);
     logic [7:0] read_byte;
-    wire [4:0] idx=reg_index(address);
-    wire [19:0] written=dirty | (20'd1<<idx);
+    wire [4:0] incoming=reg_index({page,p2m});
+    wire [16:0] written=dirty | (17'd1<<idx);
     wire commit_in=rx_state==VALUE && opcode==COMMIT;
     wire ack_in=rx_state==CMD && p2m[7:4]==ACK;
     wire read_in=rx_state==ADDRESS && opcode==READ;
     wire ack_out=tx_state==IDLE && ack_pending;
     wire read_out=tx_state==IDLE && !ack_pending && read_pending;
-    logic [159:0] updated;
+    logic [135:0] updated;
     always @* begin
         updated=shadow;
         if (!dirty[0]) updated[1:0]=0;
         if (!dirty[3]) updated[24]=0;
-        if (idx!=19) updated[8*idx+:8]=p2m;
+        if (idx!=5) updated[8*idx+:8]=p2m;
     end
     assign samples=live[14:8];
     assign errors=live[21:16];
@@ -70,7 +73,7 @@ module pcie_pipe_bus #(
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            rx_state<=CMD; shadow<=0; live<=0; dirty<=0; opcode<=0; address<=0;
+            rx_state<=CMD; shadow<=0; live<=0; dirty<=0; opcode<=0; page<=0; idx<=0;
             ack_pending<=0; read_pending<=0; read_byte<=0;
             eval_done<=0; margin_status<=0; clear_done<=0; bus_ready<=0;
         end else if (bus_ready || !phy_status) begin
@@ -82,12 +85,12 @@ module pcie_pipe_bus #(
             live[1:0]<=0; live[24]<=0;
             case (rx_state)
                 CMD: if (p2m[7:4]==WRITE || p2m[7:4]==COMMIT || p2m[7:4]==READ) begin
-                    opcode<=p2m[7:4]; address[11:8]<=p2m[3:0]; rx_state<=ADDRESS;
+                    opcode<=p2m[7:4]; page<=p2m[3:0]; rx_state<=ADDRESS;
                 end
                 ADDRESS: begin
-                    address[7:0]<=p2m;
+                    idx<=incoming;
                     if (opcode==READ) begin
-                        read_byte<=live[8*reg_index({address[11:8],p2m})+:8];
+                        read_byte<=live[8*incoming+:8];
                         rx_state<=CMD;
                     end else rx_state<=VALUE;
                 end

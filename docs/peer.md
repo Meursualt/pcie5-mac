@@ -500,6 +500,15 @@ python sim/peer.py --pipe --gen 5 --root-port --lanes 2 --dynamic --invert --pre
 
 测试 PHY 对奇偶物理通道提供不同的全摆幅、低频摆幅和预设系数。参考端按布线顺序还原物理通道号，逐一核对 Phase 0、Phase 1 和 P6 反馈。上述两种角色实测在 Gen3、Gen4、Gen5 分别共同空闲 1172、804、802 ns。测试 PHY 在 Gen3 的查询耗时增加了空闲时间。
 
+从 v0.198.0 起，测试 PHY 在偶数引脚用 RX Status 地址，在奇数引脚用 TX Status 地址上报 Gen3、Gen4 的两项摆幅参数。Gen5 均用 00Ch、00Dh。[地址对照和复位时序](phy.md#由-phy-提供均衡参数)列出了这两套写法的依据。
+
+```sh
+python sim/peer.py --pipe --gen 5 --lanes 16 --width 32 --dynamic --reverse --renumber --invert --reject --precode both --all-rates --traffic
+python sim/peer.py --pipe --gen 5 --lanes 8 --port-lanes 16 --first-pin 7 --root-port --width 32 --dynamic --reject --precode tx --all-rates --invert --credit-window
+```
+
+两个用例都在 Gen3、Gen4、Gen5 依次拒绝一次 P7，核对再次选择 P6 后的实际系数。×16 EP 在反接改号后完成双向预编码、每方向 96 次写和读回，最长 ACK 等待 48 个符号时间，参考端上限 144。×16 RP 接通引脚 7 至 14，按 ×8 工作，完成 36 次写、4 次零头部额度下的重放和 17 个 Non-Posted 请求，含 5 个 I/O 写。
+
 ### 保留预设与拒绝反馈
 
 ```sh

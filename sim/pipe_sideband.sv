@@ -23,7 +23,10 @@ module pipe_sideband #(
     // Distinct full-swing models for each data rate and alternating pins.
     wire [5:0] fs=6'(32+8*(gen-3)+4*(PIN%2));
     wire [5:0] lf=6'(10+2*(gen-3)+2*(PIN%2));
-    wire [7:0] limit_addr=gen==3 ? 6 : gen==4 ? 8 : 12;
+    // Odd pins use the alternative Gen3/4 TX status addresses.
+    wire [11:0] limit_addr=gen==5 ? 12'h00c :
+                           PIN%2!=0 ? (gen==3 ? 12'h403 : 12'h405) :
+                                      (gen==3 ? 12'h006 : 12'h008);
     bit [2:0] announced, announcing;
     bit [3:0] queries;
     bit reply;
@@ -123,7 +126,8 @@ module pipe_sideband #(
                 waiting<=1;
                 if (!limits_ready) begin
                     // Advertise both limits as one group before PhyStatus.
-                    response<={2'b0,lf,limit_addr+8'd1,8'h20,2'b0,fs,limit_addr,8'h10};
+                    response<={2'b0,lf,limit_addr[7:0]+8'd1,4'h2,limit_addr[11:8],
+                               2'b0,fs,limit_addr[7:0],4'h1,limit_addr[11:8]};
                     left<=6; announcing<=gen; queries<=0;
                 end else if (reply) begin
                     response<={2'b0,answer[17:12],8'h02,8'h24,2'b0,answer[11:6],8'h01,8'h14,

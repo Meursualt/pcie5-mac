@@ -3,7 +3,7 @@
 // The alternative x1 test starts at the post-descrambler boundary.
 module tb_peer #(
     parameter bit ROOT_PORT=0, PIPE=0, PRECODE=0, REVERSE=0, DYNAMIC=0, REJECT=0, PHASE1_ONLY=0,
-    parameter int LANES=1, TAGS=8, PAYLOAD=512, PIPE_WIDTH=32,
+    parameter int LANES=1, PINS=LANES, FIRST_PIN=0, TAGS=8, PAYLOAD=512, PIPE_WIDTH=32,
     parameter int F1=0, F2=0, F3=0, F4=0, parameter bit ALL_RATES=0
 );
     timeunit 1ps;
@@ -20,8 +20,9 @@ module tb_peer #(
     wire [36*LANES-1:0] output_lanes;
     bit [2:0] gen;
     wire [31:0] csr_rdata;
-    wire [PIPE_WIDTH*LANES-1:0] tx_data;
-    wire [B*LANES-1:0] tx_k;
+    wire [PIPE_WIDTH*PINS-1:0] tx_data;
+    wire [B*PINS-1:0] tx_k;
+    wire repeat_detect;
     wire [2:0] mps, tx_valid, tx_ready, rx_tlp_valid, rx_ready;
     wire [3*T-1:0] tx_tlp, rx_tlp;
     wire [32:0] tx_dwords, rx_dwords;
@@ -88,20 +89,23 @@ module tb_peer #(
         wire [4:0] pclk_rate;
         wire clock_request, pclk_change_ack;
         bit pclk_change_ok, clock_switched;
-        wire [8*LANES-1:0] m2p, p2m;
-        wire [PIPE_WIDTH*LANES-1:0] rx_data;
-        wire [B*LANES-1:0] rx_k;
-        wire [2*LANES-1:0] headers, rx_header;
-        wire [LANES-1:0] rx_data_valid, rx_start_block;
-        wire [3*LANES-1:0] status;
-        wire [LANES-1:0] idle, step, start, detecting, invert, clock_ack, limits_ready;
-        assign tx_header=headers[1:0];
+        // The Python peer exchanges symbols only on the attached pins.
+        // Unconnected pairs still participate in PCLK and power changes.
+        localparam logic [PINS-1:0] CONNECTED=PINS'({LANES{1'b1}})<<FIRST_PIN;
+        wire [8*PINS-1:0] m2p, p2m;
+        wire [PIPE_WIDTH*PINS-1:0] rx_data;
+        wire [B*PINS-1:0] rx_k;
+        wire [2*PINS-1:0] headers, rx_header;
+        wire [PINS-1:0] rx_data_valid, rx_start_block, termination;
+        wire [3*PINS-1:0] status;
+        wire [PINS-1:0] idle, step, start, detecting, invert, clock_ack, limits_ready;
+        assign tx_header=headers[2*FIRST_PIN+:2];
         assign tx_idle=&idle;
-        assign tx_step=step[0];
-        assign tx_start_block=start[0];
-        assign detect=detecting[0];
-        assign polarity=invert[0];
-        assign pclk_change_ack=clock_ack[0];
+        assign tx_step=step[FIRST_PIN];
+        assign tx_start_block=start[FIRST_PIN];
+        assign detect=detecting[FIRST_PIN];
+        assign polarity=invert[FIRST_PIN];
+        assign pclk_change_ack=clock_ack[FIRST_PIN];
         wire [2:0] trained_gen;
         bit [3:0] previous_power, previous_rate, idle_rate;
         bit prev_detect, phy_status, wait_limits;
@@ -117,7 +121,8 @@ module tb_peer #(
         // between the qualifying symbols and physical RxElecIdle.
         bit [2:0] eios_progress;
         wire eios_seen=eios_progress==4;
-        wire eios_word=rx_data[0+:PIPE_WIDTH]=={B{8'h66}};
+        wire [PIPE_WIDTH-1:0] first_word=rx_data[PIPE_WIDTH*FIRST_PIN+:PIPE_WIDTH];
+        wire eios_word=first_word=={B{8'h66}};
         wire receiver_idle=stimulus[160] || eios_seen;
         // With unchanged PCLK, a rate command can complete without
         // a clock handshake. In both modes wait for the new PHY limits.
@@ -125,8 +130,8 @@ module tb_peer #(
             if (!rst_n || stimulus[160]) eios_progress<=0;
             else if (!stimulus[161] && !eios_seen) begin
                 if (rate<2 && B==1) begin
-                    if (rx_k[0] && rx_data[7:0]==COM) eios_progress<=1;
-                    else if (eios_progress && rx_k[0] && rx_data[7:0]==IDL)
+                    if (rx_k[B*FIRST_PIN] && first_word[7:0]==COM) eios_progress<=1;
+                    else if (eios_progress && rx_k[B*FIRST_PIN] && first_word[7:0]==IDL)
                         eios_progress<=eios_progress==2 ? 4 : 2;
                     else eios_progress<=0;
                 end else if (rate>=2) begin
@@ -162,23 +167,34 @@ module tb_peer #(
                 end
             end
         end
-        for (genvar i=0;i<LANES;i++) begin : lane
-            localparam int J=REVERSE ? LANES-1-i : i;
-            wire [4:0] adjust=stimulus[168+36*LANES+5*J+:5];
-            assign status[3*i+:3]=rx_status | {1'b0,adjust[4:3]};
-            assign rx_header[2*i+:2]=stimulus[163:162] | adjust[2:1];
-            assign rx_start_block[i]=|rx_header[2*i+:2];
-            assign rx_data_valid[i]=!stimulus[161] && !adjust[0];
-            assign rx_data[PIPE_WIDTH*i+:PIPE_WIDTH]=stimulus[164+36*J+:PIPE_WIDTH];
-            assign rx_k[B*i+:B]=stimulus[196+36*J+:B];
-            assign output_lanes[36*J+:36]={4'(tx_k[B*i+:B]),32'(tx_data[PIPE_WIDTH*i+:PIPE_WIDTH])};
+        for (genvar i=0;i<PINS;i++) begin : lane
+            localparam int J=REVERSE ? FIRST_PIN+LANES-1-i : i-FIRST_PIN;
+            if (CONNECTED[i]) begin : attached
+                wire [4:0] adjust=stimulus[168+36*LANES+5*J+:5];
+                assign status[3*i+:3]=rx_status | {1'b0,adjust[4:3]};
+                assign rx_header[2*i+:2]=stimulus[163:162] | adjust[2:1];
+                assign rx_start_block[i]=|rx_header[2*i+:2];
+                assign rx_data_valid[i]=!stimulus[161] && !adjust[0];
+                assign rx_data[PIPE_WIDTH*i+:PIPE_WIDTH]=stimulus[164+36*J+:PIPE_WIDTH];
+                assign rx_k[B*i+:B]=stimulus[196+36*J+:B];
+                assign output_lanes[36*J+:36]={4'(tx_k[B*i+:B]),32'(tx_data[PIPE_WIDTH*i+:PIPE_WIDTH])};
+            end else begin : absent
+                assign status[3*i+:3]=0;
+                assign rx_header[2*i+:2]=0;
+                assign rx_start_block[i]=0;
+                assign rx_data_valid[i]=0;
+                assign rx_data[PIPE_WIDTH*i+:PIPE_WIDTH]=0;
+                assign rx_k[B*i+:B]=0;
+                always @(posedge clk) if (rst_n && (!idle[i] || start[i] || clock_ack[i]!=pclk_change_ack))
+                    $fatal(1,"unconnected pin %0d left idle or missed clock change",i);
+            end
             localparam int LOW_SCORES=REJECT && J==0 ? 3 : 0;
             pipe_sideband #(.PIN(i),.DYNAMIC_PRESETS(DYNAMIC),.REJECT_EVALS(LOW_SCORES)) bus(
                 .clk,.rst_n,.link_up,.gen(active_rate+3'd1),.limits_ready(limits_ready[i]),
                 .m2p(m2p[8*i+:8]),.p2m(p2m[8*i+:8]),.polarity(invert[i]));
             wire [17:0] expected_taps=bus.preset(PHASE1_ONLY ? 4 : 6,
                                                  DYNAMIC ? bus.fs : 40,DYNAMIC ? bus.lf : 12);
-            always @(posedge clk) if (rst_n) begin
+            always @(posedge clk) if (rst_n && CONNECTED[i]) begin
                 if (bus.phase==2 && bus.commit && bus.addr==8 && m2p[8*i+1])
                     $fatal(1,"unexpected elastic buffer reset on lane %0d",J);
                 if (power_down==3 && !tx_idle) begin
@@ -195,18 +211,23 @@ module tb_peer #(
                     $fatal(1,"lane %0d taps=%h evaluations=%0d",J,bus.taps,bus.evaluations[trained_gen]);
             end
         end
-        pcie_controller #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.MAX_PAYLOAD(PAYLOAD),.ROOT_PORT(ROOT_PORT),.TAGS(TAGS),
+        pcie_controller #(.LANES(PINS),.PIPE_WIDTH(PIPE_WIDTH),.MAX_PAYLOAD(PAYLOAD),.ROOT_PORT(ROOT_PORT),.TAGS(TAGS),
             .PCLK_GEN1_KHZ(F1),.PCLK_GEN2_KHZ(F2),.PCLK_GEN3_KHZ(F3),.PCLK_GEN4_KHZ(F4),
             .HANDSHAKE_ALL_RATES(ALL_RATES),.DYNAMIC_PRESETS(DYNAMIC),.MIN_FOM(8'd160),.REQUEST_PRECODE(PRECODE),.ROOT_ID(16'h0008)) dut(
             .clk,.rst_n,.enable(1'b1),.wake(stimulus[164+36*LANES]),.pclk_stop_ok,.pclk_wake_req,
-            .phy_status({LANES{phy_status}}),.rx_status(status),
-            .rx_elec_idle({LANES{stimulus[160]}}),.rx_valid({LANES{!stimulus[160] && power_down==0}}),
+            .phy_status({PINS{phy_status}}),.rx_status(status),.rx_termination(termination),
+            .rx_elec_idle({PINS{stimulus[160]}} | ~CONNECTED),
+            .rx_valid({PINS{!stimulus[160] && power_down==0}} & CONNECTED),
             .rx_data_valid,.rx_start_block,.rx_header,.rx_data,.rx_k,
             .tx_data,.tx_k,.tx_detect_rx(detecting),.tx_elec_idle(idle),.tx_data_valid(step),
             .tx_start_block(start),.tx_header(headers),
-            .power_down,.rate,.pclk_rate,.pclk_change_ok({LANES{pclk_change_ok}}),
+            .power_down,.rate,.pclk_rate,.pclk_change_ok({PINS{pclk_change_ok}}),
             .clock_switched,.clock_request,.pclk_change_ack(clock_ack),
             .m2p,.p2m,.gen(trained_gen),.link_up,.in_l0,.dl_active,.errors,`APP_PORTS);
+        assign repeat_detect=dut.state==pcie_pkg::DET_WAIT;
+        always @(posedge clk) if (in_l0 &&
+            (dut.link_width!==LANES || dut.active!==CONNECTED || termination!==(ROOT_PORT ? '1 : CONNECTED)))
+            $fatal(1,"negotiated x%0d, active %h, terminated %h",dut.link_width,dut.active,termination);
         // Count actual transfers after the first received Idle.
         // Exclude SKPs, header gaps and the symbols occupied by EDS.
         int idle_sent;
@@ -229,6 +250,7 @@ module tb_peer #(
         assign recovery_req=dut.recovery_req;
         assign fc_timeout=dut.dl.fc_timeout;
     end else begin : stream
+        assign repeat_detect=0;
         assign output_lanes={tx_k,tx_data};
         assign tx_start_block=0;
         assign tx_header=0;
@@ -298,6 +320,13 @@ module tb_peer #(
         if (!$value$plusargs("gen=%d",gen)) gen=5;
         repeat(4) @(negedge clk); rst_n=1;
         while ($fscanf(32'h80000000,"%h",stimulus)==1) begin
+            if (repeat_detect) begin
+                // Hold the input over the entire timer, clocking real RTL.
+                time began;
+                began=$time;
+                do @(negedge clk); while (repeat_detect);
+                if ($time-began<12ms || $time-began>12ms+16ns) $fatal(1,"Detect wait %0t",$time-began);
+            end
             #1;
             $display("%h %h %0d %0h %h",output_lanes,
                 {root_irq,intx,errors[3],fc_error,protocol_error,bad_dllp,fc_timeout,errors[2],system_error,errors[1],in_l0,pclk_wake_req,parity_mismatch,mem_np_valid,turn_off_ack,pclk_stop_ok,power_down,replay_timeout,tx_start_block,tx_header,

@@ -241,6 +241,46 @@ Gen1 ×1 EP 和 Gen5 ×2 RP 在 Polling 阶段分别发出 1064 和 1062 个 TS1
 python sim/peer.py --pipe --gen 5 --lanes 16 --reverse --dynamic --poll-variation --direct short --precode both --power
 ```
 
+### 宽端口只接部分通道
+
+`--port-lanes` 指定控制器实现的物理通道总数，缺省与 `--lanes` 相同。`--lanes` 指定接通的连续通道数，`--first-pin` 指定其中编号最低的引脚，默认从 0 开始。加 `--reverse` 时，独立主机把编号顺序反接到受测 EP。`--invert` 单独模拟差分极性反转。
+
+例如，下方第一条命令使用 ×16 RP，实际只接引脚 8 至 15。参考端读到 Link Capabilities 的最大宽度为 ×16，Link Status 为 ×8。第二条命令只连接 ×16 EP 的引脚 15，链路按 ×1 工作，逐代完成均衡，分别拒绝一次 P7 请求后以 P6 工作。
+
+```sh
+python sim/peer.py --pipe --gen 5 --port-lanes 16 --lanes 8 --first-pin 8 --width 32 --root-port --invert --dynamic --all-rates --credit-window
+python sim/peer.py --pipe --gen 5 --port-lanes 16 --lanes 1 --first-pin 15 --dynamic --reject --invert --messages
+```
+
+按 Base 5.0 §4.2.6.1–3，接线不满时执行两次接收器检测。测试平台在中间的 12 ms 内保持输入，逐拍运行状态机，检查实际时间，随后再交互。未连接的引脚没有有效输入，保持发送空闲，仍参与时钟握手。进入 L0 后逐拍核对活动位图、协商宽度和端接。RP 保留全部端接，EP 只保留已连接的端接。电源管理用例在进入低功耗前读出宽度。
+
+| 物理端口 | 连接引脚 | 实际链路 | 另外核对的内容 |
+| --- | --- | --- | --- |
+| ×4 RP | 1 | Gen1 ×1 | 每向 96 笔写，最长 ACK 等待 44 个符号时间，上限 237 |
+| ×2 RP | 0 | Gen2 ×1 | 每向 96 笔写，最长 ACK 等待 56 个符号时间，上限 288 |
+| ×2 EP | 1 | Gen3 ×1 | 按物理引脚取均衡系数、双向重传、配置与 DMA |
+| ×4 EP | 1 至 2 | Gen3 ×2 | 反接、错误预设、物理通道表读回、DMA 和 MSI |
+| ×8 EP | 6 至 7 | Gen4 ×2 | 反接，时间、电压裕量和控制 SKP 错误定位到引脚 7 |
+| ×16 RP | 8 至 11 | Gen4 ×4 | 时间、电压裕量和控制 SKP 错误定位到引脚 11 |
+| ×4 RP | 2 至 3 | Gen4 ×2 | L1 唤醒，L2 停钟和逻辑通道 0 上的 Beacon |
+| ×8 EP | 3 至 4 | Gen5 ×2 | 16 位 PIPE 反接，L1 退出后 2 和 6 个符号时间启动两类更新，从引脚 4 发出 Beacon |
+| ×16 EP | 15 | Gen5 ×1 | 引脚 15 作为逻辑通道 0，核对 22 条管理消息 |
+| ×16 EP | 12 至 15 | Gen5 ×4 | 反接、直升、双向预编码、错误消息与两路写入竞争 |
+| ×16 RP | 8 至 15 | Gen5 ×8 | 36 笔写、零包头额度下 4 次重放、17 笔 Non-Posted 请求 |
+
+×2 端口的两个用例使用 Icarus。较宽端口也用 Verilator 5.055 定时模型驱动同一套 PIPE 交互。以下为重现接线条件的部分命令。
+
+```sh
+python sim/peer.py --pipe --gen 3 --lanes 1 --port-lanes 2 --first-pin 1 --dynamic --invert
+python sim/peer.py --pipe --gen 2 --lanes 1 --port-lanes 2 --root-port --dlf plain --traffic
+python sim/peer.py --pipe --gen 3 --port-lanes 4 --lanes 2 --first-pin 1 --reverse --reserved --invert --dynamic
+python sim/peer.py --pipe --gen 4 --port-lanes 8 --lanes 2 --first-pin 6 --dynamic --reverse --margin
+python sim/peer.py --pipe --gen 4 --port-lanes 16 --lanes 4 --first-pin 8 --root-port --dynamic --margin
+python sim/peer.py --pipe --gen 4 --lanes 2 --port-lanes 4 --first-pin 2 --width 32 --root-port --invert --power --dlf plain
+python sim/peer.py --pipe --gen 5 --lanes 2 --port-lanes 8 --first-pin 3 --reverse --width 16 --invert --dynamic --precode both --power
+python sim/peer.py --pipe --gen 5 --port-lanes 16 --lanes 4 --first-pin 12 --width 32 --reverse --invert --dynamic --direct full --precode both --traffic
+```
+
 ### 每条通道的位宽
 
 `--width` 选择每拍每条通道传输的数据位，`--lanes` 选择通道数。默认按[原生 PCLK](../README.md#pipe-参数)逐拍交换信号。每个有效拍承载 1、2 或 4 个符号，单次应用请求只在一个时钟沿提交。×1 和 ×2 的单个 DW 可以跨多拍，参考端按线上顺序保存符号及各自的 K 标志。Gen3 起每 64 个有效拍留出一次数据传输的时间补偿同步头，按各方向的块起点独立计数。

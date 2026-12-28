@@ -63,12 +63,15 @@ python sim/host_probe.py
 | Gen1 ×1 | 32 位 | 62.5 MHz 下每拍 16,000 ps。两轮枚举各等 100 ms，进入和离开 D3hot 各等 10 ms。两次读到相同的 4 KiB BAR，EP 共送达 35 次 MSI |
 | Gen2 ×1 | 16 位 | 从 125 MHz 切至 500 MHz，完成降速、恢复和 L2 远端唤醒 |
 | 反接 Gen3 ×4 | 16 位 | 1 GHz 下两段 1 ms 各经过 1,000,000 拍。RP 和 EP 每端的 Posted 和 Non-Posted 更新各 33 次，启用 Extended Synch 后各 8 次 |
+| Gen4 ×1 | 32 位 | 500 MHz 下三次裕量采样各经过 10 ms。EP 在 L1 计满 50,000,000 拍即 100 ms 后退出，保持 Gen4 和 D3hot。模拟关机响应超时 1 ms 后复位并重新枚举，主机收到 67 次 MSI |
 | 反接 Gen5 ×2 | 8 位 | 从 Gen1 的 500 MHz 至 Gen5 的 4 GHz，核对速率切换、双向写入、损坏包恢复及 L2 远端唤醒 |
 
 ```powershell
 ./sim/run.ps1 controller -CompileOnly -Parameters @{G=1; N=1; W=32; POWER=1; POWER_CYCLE=1; HOST_ENUM=1; HOST_TIMING=1; PM_RESTART=1; WRITE_COUNT=33; STREAM_MSI=1; TRACE=1}
 python sim/host_probe.py
 ./sim/run.ps1 controller -Parameters @{G=3; N=4; W=16; F1=125000; F2=500000; F3=1000000; POWER=0; ALL_RATES=1; REVERSE=1; MANAGE=17; TRACE=1; RP_INVERT=5; EP_INVERT=10}
+./sim/run.ps1 controller -CompileOnly -Parameters @{G=4; N=1; W=32; F1=62500; F2=125000; F3=250000; F4=500000; POWER=1; L1_TIMER_PORT=1; POWER_CYCLE=2; MARGIN_DWELL=1; WRITE_COUNT=65; STREAM_MSI=1; HOST_ENUM=1; TRACE=1}
+python sim/host_probe.py
 ```
 
 ### Gen5 全宽端口的完整等待

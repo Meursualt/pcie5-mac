@@ -60,46 +60,8 @@ module pcie_os_rx #(
                 collected=window[8*i+:128];
                 collected_k=window_k[i+:16];
             end
-        if (!legacy) begin
-            // All block boundaries and all legal SKP tails are aligned
-            // to a PIPE word. Advance the entire word in one decision.
-            if (start_block) begin
-                if (mode!=WAIT_HDR && !(mode==STREAM && count==16)) event_d=1;
-                count_d=0;
-                if (header==HDR_DATA) mode_d=STREAM;
-                else if (header==HDR_OS) mode_d=raw[7:0]==skp_id(gen) ? SKIP_RUN : COLLECT;
-                else begin mode_d=WAIT_HDR; event_d=1; end
-            end
-            // SKP sets bypass the scrambler and Gen5 precoder.
-            if (mode_d==SKIP_RUN) begin
-                if (count_d>=4 && count_d[1:0]==0 && (raw[7:0]==SKP_END ||
-                    (gen>=4 && raw[7:0]==SKP_CTL))) begin
-                    mode_d=SKIP_END; count_d=0;
-                end else if (raw!={B{skp_id(gen)}} || count_d>=20) begin
-                    event_d=1; mode_d=WAIT_HDR;
-                end
-            end
-            if (mode_d!=WAIT_HDR) count_d=count_d+5'(B);
-            case (mode_d)
-                STREAM: begin
-                    if (count_d<=16) keep={B{step && !idle}};
-                    else begin event_d=1; mode_d=WAIT_HDR; end
-                end
-                SKIP_END: if (count_d==4) begin
-                    event_d=1; mode_d=WAIT_HDR;
-                    kind_d=last_dw[7:0]==SKP_CTL ? OS_CTL : OS_SKP;
-                    margin_d={last_dw[31:24],last_dw[22:16]};
-                    margin_ok=kind_d==OS_CTL && !(^{last_dw[31:16],last_dw[12:8]})
-                        && margin_crc(margin_d)==last_dw[12:8];
-                end
-                COLLECT: begin
-                    if (count_d==4 && last_dw=={4{EIOS}}) begin
-                        event_d=1; kind_d=OS_EIOS; mode_d=WAIT_HDR;
-                    end else if (count_d==16) begin full=1; mode_d=WAIT_HDR; end
-                end
-                default: ;
-            endcase
-        end else for (int i=0;i<B;i++) begin
+        // Select the block decoder only after scanning all byte positions.
+        for (int i=0;i<B;i++) begin
             sym=raw[8*i+:8]; k=data_k[i]; short_kind=OS_DATA;
             recent=control_bytes[8*i+:32];
             keys=window_k[13+i+:4];
@@ -162,6 +124,48 @@ module pcie_os_rx #(
                 if (event_d) tail_d=short_kind;
                 else begin event_d=1; kind_d=short_kind; end
             end
+        end
+        if (!legacy) begin
+            mode_d=mode; count_d=count; idl_needed_d=idl_needed;
+            keep=0; event_d=0; kind_d=OS_BAD; tail_d=OS_DATA; full=0;
+            // All block boundaries and all legal SKP tails are aligned
+            // to a PIPE word. Advance the entire word in one decision.
+            if (start_block) begin
+                if (mode!=WAIT_HDR && !(mode==STREAM && count==16)) event_d=1;
+                count_d=0;
+                if (header==HDR_DATA) mode_d=STREAM;
+                else if (header==HDR_OS) mode_d=raw[7:0]==skp_id(gen) ? SKIP_RUN : COLLECT;
+                else begin mode_d=WAIT_HDR; event_d=1; end
+            end
+            // SKP sets bypass the scrambler and Gen5 precoder.
+            if (mode_d==SKIP_RUN) begin
+                if (count_d>=4 && count_d[1:0]==0 && (raw[7:0]==SKP_END ||
+                    (gen>=4 && raw[7:0]==SKP_CTL))) begin
+                    mode_d=SKIP_END; count_d=0;
+                end else if (raw!={B{skp_id(gen)}} || count_d>=20) begin
+                    event_d=1; mode_d=WAIT_HDR;
+                end
+            end
+            if (mode_d!=WAIT_HDR) count_d=count_d+5'(B);
+            case (mode_d)
+                STREAM: begin
+                    if (count_d<=16) keep={B{step && !idle}};
+                    else begin event_d=1; mode_d=WAIT_HDR; end
+                end
+                SKIP_END: if (count_d==4) begin
+                    event_d=1; mode_d=WAIT_HDR;
+                    kind_d=last_dw[7:0]==SKP_CTL ? OS_CTL : OS_SKP;
+                    margin_d={last_dw[31:24],last_dw[22:16]};
+                    margin_ok=kind_d==OS_CTL && !(^{last_dw[31:16],last_dw[12:8]})
+                        && margin_crc(margin_d)==last_dw[12:8];
+                end
+                COLLECT: begin
+                    if (count_d==4 && last_dw=={4{EIOS}}) begin
+                        event_d=1; kind_d=OS_EIOS; mode_d=WAIT_HDR;
+                    end else if (count_d==16) begin full=1; mode_d=WAIT_HDR; end
+                end
+                default: ;
+            endcase
         end
         // At most one sixteen-symbol set ends in a beat. Decode it
         // once, regardless of the byte offset of its last symbol.

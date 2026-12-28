@@ -27,7 +27,7 @@ module tb_alignment #(parameter int W=32);
         pcie_lane_codec #(.PIPE_WIDTH(W)) tx(.clear_parity(1'b0),.clk,.rst_n,.step,.gen,.idle(1'b0),
             .seed_index(3'(i)),.disable_scramble(1'b0),.precode(gen==5),.start_block(start),
             .header,.data_k({B{1'b0}}),.data_in(plain),.data_out(data[W*i+:W]),
-            .controls(header==HDR_DATA ? '0 : {B'(0),plain}));
+            .skp_check(4'b0),.controls(header==HDR_DATA ? '0 : {B'(0),plain}));
     end
     pcie_phy_rx #(.LANES(2),.PIPE_WIDTH(W)) rx(.clk,.rst_n,.state,.gen,.disable_scramble(1'b0),
         .precode(gen==5),.check_pattern(1'b0),.seed_index({3'd1,3'd0}),.rx_valid(2'b11),

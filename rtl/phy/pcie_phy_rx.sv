@@ -46,6 +46,7 @@ module pcie_phy_rx #(
         wire step=rx_data_valid[i] && !idle;
         wire [B-1:0] keys=legacy ? rx_k[B*i+:B] : '0;
         wire [79:0] ts;
+        wire [3:0] skp_check;
         wire parity_fault;
         wire [1:0] retimer_error;
         wire normal=active[i] && state!=POLL_COMPLIANCE && state!=LB_ACTIVE;
@@ -54,7 +55,7 @@ module pcie_phy_rx #(
         assign second_parity_error[i]=retimer_error[1] && normal;
         wire pl,pn;
         pcie_lane_codec #(.PIPE_WIDTH(PIPE_WIDTH),.RX(1)) codec(
-            .clear_parity(state==RC_SPEED || state==DET_QUIET),
+            .clear_parity(state==RC_SPEED || state==DET_QUIET),.skp_check,
             .clk, .rst_n, .idle, .step, .gen, .seed_index(seed_index[3*i+:3]),
             .disable_scramble, .precode, .start_block(rx_start_block[i]),
             .header(rx_header[2*i+:2]), .data_k(keys),
@@ -84,7 +85,7 @@ module pcie_phy_rx #(
             .raw(rx_data[i*PIPE_WIDTH+:PIPE_WIDTH]),.data_k(keys),.keep(keep[B*i+:B]),.os_valid(raw_valid),
             .os_kind(os_kind[4*i+:4]), .os_tail(os_tail[4*i+:4]),
             .ts, .pad_link(pl), .pad_lane(pn), .inverted(inverted[i]),
-            .margin(margin[15*i+:15]), .margin_valid(margin_valid[i]));
+            .margin(margin[15*i+:15]), .margin_valid(margin_valid[i]),.skp_check);
         pcie_loop_exit #(.PIPE_WIDTH(PIPE_WIDTH)) loop_monitor(
             .clk,.rst_n,.enable(state==LB_ACTIVE && active[i]),.step,.gen,
             .start_block(rx_start_block[i]),.header(rx_header[2*i+:2]),

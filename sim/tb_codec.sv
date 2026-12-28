@@ -11,6 +11,10 @@ module codec_scenario #(parameter int W = 32) (input logic clk, output logic don
     logic [127:0] actual, result, packet;
     logic fault;
     bit clear_parity;
+    wire [3:0] skp_check;
+    pcie_os_rx #(.PIPE_WIDTH(W)) parser(
+        .clk,.rst_n,.idle,.step,.gen,.start_block,.header,.data_k,.symbol_error(1'b0),
+        .data_in(decoded),.raw(encoded),.skp_check);
     pcie_lane_codec #(.PIPE_WIDTH(W)) tx (.*, .data_in(din), .data_out(encoded),
         .controls(header==HDR_DATA ? '0 : {data_k,din}),
         .lfsr(tx_lfsr), .parity(tx_par), .parity_error(),.retimer_error());

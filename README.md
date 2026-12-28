@@ -90,7 +90,7 @@ yosys-smtbmc -s bitwuzla -i -t 3 build/legacy.smt2
 yosys -s formal/skp.ys
 yosys-smtbmc -s bitwuzla -t 4 build/skp.smt2
 yosys-smtbmc -s bitwuzla -i -t 4 build/skp.smt2
-yosys-smtbmc -s bitwuzla -c -t 13 build/skp.smt2
+yosys-smtbmc -s bitwuzla -c -t 23 build/skp.smt2
 yosys -s formal/deskew.ys
 yosys-smtbmc -s bitwuzla -t 4 build/deskew.smt2
 yosys-smtbmc -s bitwuzla -i -t 4 build/deskew.smt2

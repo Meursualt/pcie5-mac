@@ -16,10 +16,10 @@ module codec_words #(parameter int W=32) (output bit done);
     wire clear_parity=idle;
     int balance, beats, singles, doubles, high_hits, low_hits;
     pcie_lane_codec #(.PIPE_WIDTH(W)) tx(.*, .data_out(encoded),.lfsr(tx_state),
-        .controls(header==HDR_DATA ? '0 : {data_k,data_in}),
+        .skp_check(4'b0),.controls(header==HDR_DATA ? '0 : {data_k,data_in}),
         .parity(tx_par),.parity_error(),.retimer_error());
     pcie_lane_codec #(.PIPE_WIDTH(W),.RX(1)) rx(.*, .data_in(encoded),.data_out(decoded),
-        .controls({data_k,encoded}),
+        .skp_check(4'b0),.controls({data_k,encoded}),
         .lfsr(rx_state),.parity(rx_par),.parity_error(),.retimer_error());
 
     task automatic tick;

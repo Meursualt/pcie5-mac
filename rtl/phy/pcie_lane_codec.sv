@@ -5,6 +5,8 @@ module pcie_lane_codec #(
     parameter bit RX = 0
 ) (
     input  logic clk, rst_n, idle, step, clear_parity,
+    // Complete applicable SKP, followed by local, first and second parity.
+    input  logic [3:0] skp_check,
     input  logic [2:0] gen, seed_index,
     input  logic disable_scramble, precode,
     input  logic start_block,
@@ -24,7 +26,7 @@ module pcie_lane_codec #(
     logic [2:0] kind, kind_d;
     logic [4:0] pos, pos_d;
     logic [22:0] lfsr_d;
-    logic prev, prev_d, parity_d, check_parity, check_d, after_data;
+    logic prev, prev_d, parity_d, after_data;
     logic [1:0] correct;
     logic reduce_ones;
     wire legacy = gen < 3;
@@ -77,10 +79,10 @@ module pcie_lane_codec #(
         logic [7:0] sym, mask;
         logic [PIPE_WIDTH-1:0] symbols, apply_mask, scrambled, prefix;
         logic k, use_mask;
-        k=0; mask=0; use_mask=0; apply_mask=0;
+        sym=0; k=0; mask=0; use_mask=0; apply_mask=0;
         symbols=data_in; scrambled=0; prefix=0; data_out=0;
         kind_d=kind; pos_d=pos; lfsr_d=lfsr; prev_d=prev;
-        parity_d=parity; check_d=check_parity; parity_error=0; retimer_error=0;
+        parity_d=parity;
         if (legacy) begin
             for (int i=0;i<B;i++) begin
                 sym=controls[8*i+:8]; k=controls[PIPE_WIDTH+i];
@@ -96,8 +98,6 @@ module pcie_lane_codec #(
             if (start_block) begin
                 pos_d=0;
                 prev_d=1;
-                // A truncated SKP may end just after its marker on 8-bit PIPE.
-                check_d=0;
                 if (header==HDR_DATA) kind_d=DATA;
                 else if (controls[7:0]==TS1 || controls[7:0]==TS2) kind_d=TRAIN;
                 else if (controls[7:0]==skp_id(gen)) kind_d=SKIPS;
@@ -109,7 +109,6 @@ module pcie_lane_codec #(
             end
             if (kind_d!=SKIPS) lfsr_d=word[PIPE_WIDTH+:23];
             for (int i=0;i<B;i++) begin
-                sym=controls[8*i+:8];
                 use_mask=kind_d==DATA || (kind_d==TRAIN && pos_d!=0);
                 // A DC correction bypasses both scrambling and precoding.
                 if (!RX && kind_d==TRAIN && (pos_d==14 || pos_d==15) && correct[pos_d[0]]) begin
@@ -118,14 +117,6 @@ module pcie_lane_codec #(
                                                  (reduce_ones ? 8'h08 : 8'hf7);
                 end
                 apply_mask[8*i+:8]={8{use_mask}};
-                if (kind_d==SKIPS) begin
-                    if (check_d) begin
-                        parity_error=RX && step && (gen>=4 || after_data) && sym[7]!=parity_d;
-                        if (RX && step && gen>=4) retimer_error={sym[5],sym[6]} ^ {2{parity_d}};
-                        parity_d=0;
-                    end
-                    check_d=pos_d[1:0]==0 && (gen==3 ? sym==SKP_END : sym==SKP_CTL);
-                end
                 if (kind_d==EXIT_IDLE && pos_d==15) lfsr_d=seed(seed_index);
                 pos_d=pos_d+1'b1;
             end
@@ -152,11 +143,14 @@ module pcie_lane_codec #(
         end
     end
 
-    // Base 5.0 4.2.7.2. Retain parity across L1. Recovery.Speed
-    // clears it, as do SDS and the applicable SKP in the transform.
+    // Base 5.0 4.2.7.2. Compare and clear only on the final accepted
+    // word. A malformed or interrupted set has no parity event.
+    assign parity_error=RX && skp_check[3] && (gen>=4 || after_data) && skp_check[2]!=parity;
+    assign retimer_error=RX && skp_check[3] && gen>=4 ?
+                         {skp_check[0],skp_check[1]} ^ {2{parity}} : 0;
     always_ff @(posedge clk or negedge rst_n)
         if (!rst_n) parity<=0;
-        else if (clear_parity) parity<=0;
+        else if (clear_parity || skp_check[3]) parity<=0;
         else if (step && !idle) parity<=parity_d;
 
     // Count an accepted TS word from a register, off the stream data
@@ -183,14 +177,13 @@ module pcie_lane_codec #(
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             kind<=OTHER; pos<=0; lfsr<=23'hffff; prev<=1;
-            check_parity<=0; after_data<=0; measured<=0;
+            after_data<=0; measured<=0;
         end else if (idle) begin
             kind<=OTHER; pos<=0; lfsr<=legacy ? 23'hffff : seed(seed_index);
-            check_parity<=0; after_data<=0; measured<=0;
+            after_data<=0; measured<=0;
         end else if (step) begin
             if (start_block) after_data<=kind==DATA;
             kind<=kind_d; pos<=pos_d; lfsr<=lfsr_d; prev<=prev_d;
-            check_parity<=check_d;
             if (!legacy && start_block && kind==DATA && kind_d==EXIT_IDLE) measured<=0;
             else if (!RX && !legacy && kind_d==TRAIN) measured<=1;
         end

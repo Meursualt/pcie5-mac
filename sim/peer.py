@@ -1885,7 +1885,7 @@ class PipeLink(Link):
         base = (237, 128, 73, 67, 48) if mps == 128 else (559, 289, 154, 86, 86)
         return base[self.lanes.bit_length()-1] + (0, 51, 96, 96, 96)[self.speed-1]
 
-    def pm_config(self, state):
+    def pm_config(self, state, recycle=True):
         # Request a D-state change from either side of the PIPE model.
         if not self.root:
             self.cfg(0x44, state, first=bool(state), hold=(156 << (self.speed-1)) if state else 0)
@@ -1893,13 +1893,15 @@ class PipeLink(Link):
         req = self.trigger(2, command(3, 0x44, state))
         assert req.fmt_type == T.CFG_WRITE_0 and (req.requester_id, req.completer_id) == (ROOT, EP)
         assert req.address == 0x44 and req.data == state.to_bytes(4, "little")
-        self.release(req)
+        if recycle:
+            self.release(req)
         c = Tlp.create_completion_for_tlp(req, EP)
         c.byte_count = 4
         self.request(c)
         self.result(0x44, 0, 0)
+        return req
 
-    def sleep(self, l2):
+    def sleep(self, l2, pending=None):
         # Monitor the gap in logical idles only. Other DLLPs and SKP
         # ordered sets do not use the idle allowance in section 5.3.2.1.
         self.eios = self.pm_count = self.pm_gap = self.max_gap = 0
@@ -1916,6 +1918,11 @@ class PipeLink(Link):
             else:
                 self.tick()
         assert self.pm_count >= 3 and not self.eios, (self.pm_expected, self.pm_count, self.flags)
+        if pending is not None:
+            if self.root:
+                self.hold_req = pending
+            else:
+                self.request(pending)
         if self.root:
             # Keep the remote transmitter active beyond the gap limit.
             # The Root Port must keep sending Ack until it sees EIOS.
@@ -1949,7 +1956,7 @@ class PipeLink(Link):
                 break
         else:
             raise TimeoutError(f"P{power-1} not reached: {self.flags:x}")
-        for _ in range(64):
+        for _ in range(64 if pending is None else 0):
             self.wire(self.IDLE)
             assert self.flags & 0x80 and (self.flags >> 17) & 15 == power
         assert self.eios == (2 if self.speed == 2 else 1)
@@ -2004,7 +2011,7 @@ class PipeLink(Link):
         self.until(lambda: self.limits == self.expected)
         print(f"PIPE DLLP silence: Recovery after {delay}/{limit} symbol times, P/NP gaps {gaps}, 128 B preserved")
 
-    def resume(self, sleeping=True):
+    def resume(self, sleeping=True, autonomous=False):
         self.recovery = self.waking = True
         self.wake_start, self.wake_updates = None, {}
         self.sending_cfg = False
@@ -2016,8 +2023,9 @@ class PipeLink(Link):
             self.sent = 0
             if self.speed >= 3:
                 self.reset_blocks()
+            stimulus = self.IDLE | (1 << (164+36*self.lanes)) if self.root else 1 << 161
             for _ in range(512):
-                self.wire(self.IDLE | (1 << (164+36*self.lanes)) if self.root else 1 << 161)
+                self.wire(self.IDLE if autonomous else stimulus)
                 if not self.flags & 0x80:
                     break
             else:
@@ -2058,6 +2066,76 @@ class PipeLink(Link):
         reason = "L1 exit" if sleeping else "Recovery"
         print(f"PIPE {reason}: UpdateFC P/NP after {delays[0]}/{delays[1]} symbol times, 1 us = {limit}")
         self.recovery = self.waking = False
+
+    def queued_wake(self):
+        # Base 5.0 sections 5.3.1.4.1 and 5.3.2.1-2. Neither wake is
+        # requested at PIPE. Keep the remote transmitter idle until the
+        # blocked packet causes the port under test to start Recovery.
+        self.power_check = True
+        if self.root:
+            self.register(0x18, 0x30200)
+            self.register(4, 7)
+            seed = self.pm_config(3, recycle=False)
+            pending = 1 << 33 | command(2, 0x44)
+        else:
+            address = self.memory_window()+0x384
+            self.cfg(0x68, 0x281a)
+            write = Tlp()
+            write.fmt_type, write.requester_id = T.MEM_WRITE_64, ROOT
+            write.set_addr_be_data(address, b"keep")
+            self.request(write)
+            self.until(lambda: self.writes == 1)
+            # Hold the sole Posted header so that the EP must keep
+            # serving Configuration while waiting for PM entry credits.
+            seed = self.trigger(2, command(1, 0x42001000, 0x1234))
+            assert seed.fmt_type == T.MEM_WRITE and seed.requester_id == EP
+            self.pm_config(3)
+            assert self.cfg(0x44) == 11 and self.cfg(4) & 6 == 6
+            self.expected_fault = 129  # Unsupported Request and Non-Fatal
+            write.set_addr_be_data(address, b"lost")
+            self.request(write)
+            self.until(lambda: not self.expected_fault)
+            assert self.writes == 1 and self.cfg(0x68) == 0xa281a
+            assert not self.tlps and not any(d.type == D.PM_ENTER_L1 for d in self.dllps)
+            self.release(seed)
+            msg = self.receive()
+            assert msg.fmt_type == T.MSG_TO_RC and msg.code == 0x31
+            self.release(msg)
+            pending = Tlp()
+            pending.fmt_type, pending.requester_id, pending.tag = T.MEM_READ_64, ROOT, 0x2a9
+            pending.set_addr_be(address, 4)
+
+        self.sleep(False, pending)
+        self.resume(autonomous=True)
+        if self.root:
+            for _ in range(16):
+                self.tick()
+            assert self.hold_req and not self.tlps, "Configuration escaped without an NP header"
+            self.release(seed)
+            req = self.receive()
+            assert not self.hold_req and req.fmt_type == T.CFG_READ_0 and req.address == 0x44
+            assert req.requester_id == ROOT and req.completer_id == EP
+            self.release(req)
+            c = Tlp.create_completion_data_for_tlp(req, EP)
+            c.byte_count = 4
+            c.set_data((11).to_bytes(4, "little"))
+            self.request(c)
+            self.result(0x44, 11, 1)
+        else:
+            check_ur(self.receive(), pending, EP, address, 4)
+        self.pm_config(0)
+        if not self.root:
+            pending.tag += 1
+            self.request(pending)
+            data = self.receive()
+            assert data.fmt_type == T.CPL_DATA and data.status == CplStatus.SC and data.tag == pending.tag
+            assert data.data == b"keep" and self.writes == 1 and self.cfg(0x44) == 8
+            self.cfg(0x68, 0xa281a)
+            assert self.cfg(0x68) == 0x281a
+        self.until(lambda: self.limits == self.expected)
+        assert not self.tlps and not self.bad
+        print("PIPE autonomous L1 exit:", "Configuration with NPH=0" if self.root else
+              "UR retained in L1, D3hot error reported, BAR data preserved")
 
     def power_exchange(self):
         self.power_check = True
@@ -3007,6 +3085,7 @@ if __name__ == "__main__":
     modes.add_argument("--wrap", action="store_true", help="Wrap both sequence and flow-credit spaces on PIPE")
     modes.add_argument("--traffic", action="store_true", help="Concurrent writes and cumulative ACK deadlines")
     modes.add_argument("--margin", action="store_true", help="Lane margining commands, status and Control SKP")
+    modes.add_argument("--queued-wake", action="store_true", help="Wake L1 for a TLP blocked during PCI-PM entry")
     modes.add_argument("--power", action="store_true", help="PCI-PM D3hot, L1 wake and L2/L3 Ready")
     parser.add_argument("--rcb-128", action="store_true",
                         help="Set the Endpoint's Link Control RCB to 128 bytes for --reads")
@@ -3020,7 +3099,7 @@ if __name__ == "__main__":
     parser.add_argument("--reserved", action="store_true",
                         help="Send a reserved initial preset and a rejected adjustment to the Endpoint")
     args = parser.parse_args()
-    if not args.pipe and (args.traffic or args.credit_window or args.wrap or args.page or args.timing or args.power or
+    if not args.pipe and (args.traffic or args.credit_window or args.wrap or args.page or args.timing or args.power or args.queued_wake or
                           args.reads or args.poison or args.errors or args.sequence or args.ack_window or args.elastic or args.digest):
         parser.error("The selected traffic scenario requires --pipe")
     if args.enumerate and (not args.pipe or args.root_port):
@@ -3157,6 +3236,8 @@ if __name__ == "__main__":
                 link.wrap()
             elif args.traffic:
                 link.traffic()
+            elif args.queued_wake:
+                link.queued_wake()
             elif args.power:
                 link.power_exchange()
             else:
@@ -3189,6 +3270,7 @@ if __name__ == "__main__":
                "TLP sequence gaps, duplicates and cancellation" if args.sequence else
                "bidirectional sequence and FC counter wrap" if args.wrap else
                "continuous writes, readback and ACK latency" if args.traffic else
+               "L1 entry with queued traffic and autonomous exit" if args.queued_wake else
                "D3hot, L1, D0, PME_Turn_Off/Ack, L2/L3 Ready and Beacon" if args.power else
                "both replay directions, configuration, DMA")
     print(f"PASS Gen{gen} x{lanes} W{args.width} {'RP' if root else 'EP'}: next sequence peer/DUT {link.seq}/{link.dut_seq}, "

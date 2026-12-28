@@ -142,7 +142,7 @@ yosys-smtbmc -s bitwuzla -c -t 6 build/config.smt2
 
 按 Base 5.0 §7.5.1.1.7，两种角色的偏移 `0Ch` 都保留软件写入的 8 位值，初始为零。它用于兼容传统软件，传输仍按 MPS、MRRS 和完成边界分段。相邻的 Latency Timer 与 BIST 保持零，Header Type 在 EP 上为 0，在 RP 上为 1。
 
-`tb_tl` 走 EP 配置包和 RP 本地寄存器，遍历全部 16 种字节使能。只有选中最低字节时才更新。`tb_config` 检查 D3hot 保留与复位清零。`tb_controller` 在次级总线复位和链路禁用后核对 EP 恢复默认值和 RP 保留原值，断电复位后两端都清零。
+`tb_tl` 走 EP 配置包和 RP 本地寄存器，遍历全部 16 种字节使能。只有选中最低字节时才更新。`tb_config` 检查 D3hot 保留与复位清零。`tb_controller` 在次级总线复位和链路禁用后核对 EP 恢复默认值和 RP 保留原值，断电复位后两端都清零。使用[外部主机枚举](peer.md#外部主机枚举双端控制器)时，主机也先完成两端 0Ch 的编程，随后在 Gen5 ×16 远端唤醒后核对 RP 保留、EP 清零。
 
 ## 主机端口双向地址判断
 

@@ -14,6 +14,19 @@ python sim/peer.py --gen 5 --root-port
 
 `--gen` 可以选择 1 至 5。Gen1 和 Gen2 交换数据字节和 K 标志，Gen3 至 Gen5 交换定界 Token 和数据。软件端依次在每拍第 0、1、2、3 字节开始送包，部分包头跨越拍边界。运行时保留 Python 断言。脚本自行编译并启动仿真器。
 
+## 通过独立 PIPE 对端枚举设备
+
+`--enumerate` 让 [PciHostBridge 的配置访问](../sim/host_probe.py)经过 [Python 对端](../sim/peer.py)发往单独的 RTL Endpoint。主机把直连总线设为 02h，只向设备号 0 发送 Type 0 配置请求。每次访问按偏移和长度生成字节使能，接收完成包后核对 Tag、状态、设备号和返回长度。参考端负责训练、加扰、定界、序号、校验和确认。
+
+主机自动发现 `02:00.0`，读取两条能力链，分配 4 KiB 的 64 位可预取 BAR0，打开内存译码与总线主控，配置 MSI。随后读取 Link Status，核对实际速率和宽度。主机在分配出的 BAR0 偏移 780h 写入 128 B 并完整读回。验证中预留了向量 0。EP 必须在地址 `0xfee00000` 发送数据为 2 的一笔 32 位 MSI 写入，交给主机中断地址空间后，只有目标向量的事件置位。
+
+```sh
+python sim/peer.py --pipe --enumerate --width 8 --gen 5 --lanes 2 --precode tx --reverse --dynamic
+python sim/peer.py --pipe --enumerate --width 16 --gen 5 --lanes 16 --pclk-khz 500000 500000 1000000 1000000 --all-rates --precode rx --invert --reverse --direct edge
+```
+
+本版在 Gen1 ×1、Gen2 ×2、Gen3 ×4、Gen4 ×8 和 Gen5 ×16 完成了独立枚举、BAR0 数据与非零 MSI 验证。增加配置头 0Ch 字节读写后，Gen5 ×2 的 8 位接口与 Gen5 ×16 的 16 位接口均在枚举程序内执行了 76 次 Type 0 访问。此计数截止到读取 Link Status 之前，另外的链路训练、特性与均衡状态查询单独计算。
+
 ## 外部主机枚举双端控制器
 
 [host_probe.py](../sim/host_probe.py) 使用 cocotbext-pcie 0.2.16 的 `PciHostBridge`、`PciDevice` 和 `MsiRegion` 直接操作 [tb_controller](../sim/tb_controller.sv)。两端都运行本项目的 RTL，使用各自的 PIPE 接口和数字 PHY。主机程序控制枚举与资源分配。若需由独立对端产生物理层和数据链路层的符号，见下文的 `peer.py --pipe`。
@@ -22,6 +35,7 @@ python sim/peer.py --gen 5 --root-port
 
 - 读回两侧的厂商 ID、设备 ID、头类型、端口类型、标准能力链与按速率排列的扩展能力链。
 - 探测 EP 的 64 位可预取 BAR0，核对大小为 4 KiB，基址为 `0x1_90000000`。主机设置桥的转发窗口并开启内存译码和总线主控。
+- 在 RP 与 EP 分别检查 Cache Line Size 上电初值为零，逐字节写入 16，读回整个配置头 DWORD 核对 Header Type 保持不变。
 - 保持 MSI 关闭，向 64 位 MSI 地址的高 DWORD 逐字节写入 `12h`、`34h`、`56h`、`78h`。每次都读回整个 DWORD，检查其他三个字节保持原值。分配向量并启用 MSI 后再次检查地址。
 - 用上述结果运行 BAR 读写、DMA 和中断。主机模型接收 EP 的真实写包，检查分配给设备的向量事件仅到达一次。当前主机资源池给 EP 分配地址 `0xfee00000`、数据 `0x20`。
 
@@ -53,6 +67,13 @@ python sim/host_probe.py build/host/Vtb_controller
 | Gen4 | ×8 | 16 位 | 67 | 73 | 反接、反相、地址窗口检查、双向各 16 KiB 写入 |
 | Gen5 | ×4 | 32 位 | 68 | 74 | 反接、反相、写请求越过停顿的读、双向各 16 KiB 写入 |
 | Gen5 | ×8 | 16 位 | 68 | 74 | 反接、反相、NPH 用尽、两笔并发整页读、双向各 64 KiB 写入、MSI 和 L1/L2 唤醒 |
+| Gen5 | ×16 | 16 位 | 71 | 77 | 逐级升速并每次握手，双向各 64 KiB 写入，远端 Beacon 后重新枚举与双向读写 |
+
+前六行记录增加 Cache Line Size 操作前的测量值。v0.168.0 起，每端多执行初值读、单字节写和整字读各一次。×16 的 RP 到 EP 连续写入用了 2,717 拍，反向 2,603 拍。两笔 4 KiB 读取共交付 64 份返回。EP 通过物理引脚 15 的 Beacon 唤醒后，测试平台重新配置设备，并通过 BAR0 和 DMA 各完成一次写入和读回。对应的 Verilator 参数如下。
+
+```sh
+-GHOST_ENUM=1 -GG=5 -GN=16 -GW=16 -GREVERSE=1 -GRP_INVERT=21845 -GEP_INVERT=17035 -GF1=500000 -GF2=500000 -GF3=1000000 -GF4=1000000 -GALL_RATES=1 -GSEQUENTIAL=1 -GPOSTED_BYPASS=1 -GSTRESS=1 -GPOWER=1 -GREMOTE_WAKE=1 -GWRITE_COUNT=512
+```
 
 v0.154.0 的 ×8 场景选用每通道 16 位，最低 PCLK 500 MHz。Gen5 的 PCLK 为 2 GHz。在仿真模型中 RP 发往 EP 的 512 笔写入耗时 5,237 拍，反向为 5,218 拍。两笔 4 KiB 读共收到 64 份完成包。沿用上面的 Verilator 命令，将配置换成以下选项。
 

@@ -1,4 +1,4 @@
-"""Have cocotbext-pcie enumerate the two connected RTL ports in tb_controller."""
+"""Enumerate a PIPE Endpoint or two connected RTL ports with cocotbext-pcie."""
 import asyncio
 import logging
 from pathlib import Path
@@ -13,8 +13,8 @@ from cocotbext.pcie.core.utils import PcieId
 
 
 class Host:
-    def __init__(self, proc):
-        self.proc = proc
+    def __init__(self, port):
+        self.port = port
         self.log = logging.getLogger("host")
         self.mem_address_space = AddressSpace(1 << 64)
         self.msi = MsiRegion(self)
@@ -23,22 +23,24 @@ class Host:
         self.accesses = [0, 0]
 
     def transfer(self, dev, addr, size, data=None):
-        # Only slot 1 is populated on the host bus. The enumerator
-        # discovers the secondary bus by programming the real Type 1 header.
-        if not dev.bus and int(dev) != 8:
-            return b"\xff"*size
         offset = addr & 3
         assert size and offset + size <= 4
         mask = ((1 << size)-1) << offset
-        word = int.from_bytes(data, "little") << (8*offset) if data is not None else 0
-        cmd = ((data is not None) << 64 | int(dev) << 48 | (addr & ~3) << 36 |
-               mask << 32 | word)
-        self.proc.stdin.write(f"{cmd:x}\n")
-        self.proc.stdin.flush()
-        for line in self.proc.stdout:
+        word = int.from_bytes(data, "little") << (8*offset) if data is not None else None
+        value = self.config_dw(dev, addr & ~3, mask, word)
+        return value.to_bytes(4, "little")[offset:offset+size]
+
+    def config_dw(self, dev, addr, mask, word):
+        # The dual-port model has one Root Port in slot 1.
+        if not dev.bus and int(dev) != 8:
+            return 0xffffffff
+        cmd = ((word is not None) << 64 | int(dev) << 48 | addr << 36 | mask << 32 | (word or 0))
+        self.port.stdin.write(f"{cmd:x}\n")
+        self.port.stdin.flush()
+        for line in self.port.stdout:
             if line.startswith("CFG "):
                 self.accesses[bool(dev.bus)] += 1
-                return int(line[4:], 16).to_bytes(4, "little")[offset:offset+size]
+                return int(line[4:], 16)
             print(line, end="")
         raise RuntimeError("Simulation ended during configuration")
 
@@ -55,23 +57,24 @@ class Host:
     async def config_write(self, dev, addr, data, timeout=0, timeout_unit="ns"):
         self.transfer(dev, addr, len(data), data)
 
-    async def run(self):
+    async def probe(self, bus=0):
         bridge = PciHostBridge(self)
+        bridge.bus.bus_num = bus
         bridge.io_limit = 0x1000
         bridge.mem_limit = 0xc0000000
         bridge.prefetchable_mem_limit = 0x1_90000000
         await bridge.probe()
-        rp = bridge.find_device(PcieId(0, 1, 0))
-        ep = bridge.find_device(PcieId(1, 0, 0))
-        assert rp.header_type == 1 and rp.pcie_type() == 4
-        assert ep.header_type == 0 and ep.pcie_type() == 0
-        assert ep.upstream_bridge() is rp
-        assert await rp.config_read_dword(0x18) == 0x10100
+        rp = None if bus else bridge.find_device(PcieId(0, 1, 0))
+        ep = bridge.find_device(PcieId(bus or 1, 0, 0))
+        assert ep.header_type == 0 and ep.pcie_type() == 0 and ep.upstream_bridge() is rp
+        if not bus:
+            assert rp.header_type == 1 and rp.pcie_type() == 4
+            assert await rp.config_read_dword(0x18) == 0x10100
         assert ep.bar_size[0] == 4096 and ep.bar_addr[0] == 0x1_90000000
         assert await ep.config_read_qword(0x10) == ep.bar_addr[0] | 12
         await ep.enable_device()
         await ep.set_master()
-        for dev in (rp, ep):
+        for dev in ((ep,) if bus else (rp, ep)):
             assert (dev.vendor_id, dev.device_id) == (0x1234, 5)
             assert dev.capabilities == [(1, 0x40), (5, 0x50), (16, 0x60)]
             speed = (await dev.config_read_dword(0x6c)) & 15
@@ -86,6 +89,10 @@ class Host:
                 caps.append((0x27, 0x1e0))
             assert dev.ext_capabilities == caps, dev.ext_capabilities
             assert await dev.config_read_word(4) & 6 == 6
+            # The bench checks RP retention and EP reset at re-enumeration.
+            assert await dev.config_read_byte(0x0c) == 0
+            await dev.config_write_byte(0x0c, 16)
+            assert await dev.config_read_dword(0x0c) == (dev.header_type << 16 | 16)
             # Exercise every byte enable while MSI is still disabled.
             upper = dev.get_capability_offset(PciCapId.MSI) + 8
             expected = 0
@@ -95,17 +102,21 @@ class Host:
                 assert await dev.config_read_dword(upper) == expected
             assert await dev.enable_msi_range(1, 1) == 1
             assert await dev.config_read_dword(upper) == dev.msi_vectors[0].addr >> 32
-        print(f"Probe {rp.pcie_id} -> {ep.pcie_id}: BAR0={ep.bar_addr[0]:#x}, "
+        print(f"Probe {rp.pcie_id if rp else 'PIPE'} -> {ep.pcie_id}: BAR0={ep.bar_addr[0]:#x}, "
               f"size={ep.bar_size[0]}, CSR/Type0={self.accesses}")
-        self.proc.stdin.close()
+        return ep
+
+    async def run(self):
+        ep = await self.probe()
+        self.port.stdin.close()
         received = []
-        for line in self.proc.stdout:
+        for line in self.port.stdout:
             print(line, end="")
             if line.startswith("MSI "):
                 _, address, data = line.split()
                 await self.mem_address_space.write(int(address, 16), int(data, 16).to_bytes(4, "little"))
                 received.append(int(data, 16))
-        assert self.proc.wait() == 0
+        assert self.port.wait() == 0
         assert received == [ep.msi_vectors[0].data] and ep.msi_vectors[0].event.is_set()
         print("PASS host enumeration, resource assignment, bus mastering and MSI delivery")
 

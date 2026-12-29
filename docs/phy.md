@@ -945,6 +945,23 @@ Recovery.RcvrCfg 也按每条已配置通道记录 TS1 或 TS2。Gen1 和 Gen2 �
 ./sim/run.ps1 link -Parameters @{MAX_GEN=5; PEER_GEN=5; N=4; W=32; SILENCE=2; REVERSE=1}
 ```
 
+## 从连续八组 TS2 记录速率
+
+Configuration.Complete 和 Recovery.RcvrCfg 正常进入 Idle 时，所有已配置通道都要各自收到连续 8 组符合条件的 TS2。本端还要完成规定的发送次数。Base 5.0 §4.2.6.3.5 和 §4.2.6.4.4 允许从任一已配置通道记录速率。这里固定取物理编号最小的活动通道，即使只连接高半组引脚或通道顺序反转，也沿用这一选择。
+
+假设选中通道已经连续 8 次通告 Gen3，本端还在发 TS2。此时收到一组带 Gen5 标志的 TS2，仍按 Gen3 处理。若又连续收齐 8 组符合条件的新通告，则采用新值，包括第 8 组和本端最后一组 TS2 同拍的情形。Gen5 直达均衡还要逐通道检查同一组连续序列的 Gen5 位和增强训练控制。带变速请求进入 Recovery.Speed 的路径单独保存协商结果。
+
+高速下因 2 ms 或 48 ms 超时试进 Idle 时，保留此前的速率记录。这两条超时路径按各自的退出条件处理。测试中的短尾和改报用于检查异常输入的影响。
+
+[速率记录功能用例](../sim/tb_rate_history.sv)把逐通道训练序列计数器接到状态机，检查首次配置、恢复、本次速率、历史最高速率、直达均衡和带变速请求的协商。已覆盖 16 条物理通道中使用高 8 条的 RP 和反接 EP、8 条中使用高 4 条的 RP，以及 2 条中只使用高 1 条的 EP。
+
+```powershell
+./sim/run.ps1 rate_history -Parameters @{N=16; ROOT=0}
+./sim/run.ps1 rate_history -Parameters @{N=16; ROOT=1}
+./sim/run.ps1 rate_history -Parameters @{N=8; ROOT=1}
+./sim/run.ps1 rate_history -Parameters @{N=2; ROOT=0}
+```
+
 ## 仅部分通道收到 TS2
 
 按 Base 5.0 §4.2.6.4.4，速率协商需要同一条通道的连续 8 个合格 TS2。普通 TS2 有一条通道满足即可。带预设的 EQ TS2 可以在所有已配置通道都合格后继续，或在首条通道合格后等满 1 ms。端口采用合格通道提供的速率、去加重或自主变化信息。没有收到新预设的通道从 P4 开始训练。

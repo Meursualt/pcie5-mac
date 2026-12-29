@@ -169,7 +169,7 @@ module pcie_ltssm #(
         logic [6:0] previous;
         logic last_window;
         wire capable=^last_ts[80*i+46+:2];
-        wire vote=capable && &previous;
+        wire vote=last_ts[80*i+37] && capable && &previous;
         wire sample_ts2=new_ts[i] && any_ts2[i];
         always_ff @(posedge clk) begin
             if (sample_ts2) previous<={previous[5:0],capable};
@@ -470,7 +470,15 @@ module pcie_ltssm #(
     wire fallback=state!=RC_CONFIG || speed_abort;
     wire [2:0] negotiated_rate=fallback ? (changed_rate ? stable_gen : 3'd1) : agreed;
     wire negotiated_speed=state==RC_CONFIG && next==RC_EIOS && !fallback;
-    wire [2:0] advert=negotiated_speed ? max_rate(speed_offer[4:0] & rate_mask(MAX_GEN[2:0])) : common;
+    // Base 5.0 4.2.6.3.5 and 4.2.6.4.4. Any configured Lane suffices.
+    // all_trained guarantees the lowest active pin has a qualifying
+    // window on this visit, including one completed on the exit edge.
+    wire [INDEX-1:0] sample_lane=INDEX'(lane_base);
+    logic [4:0] saved_rates;
+    always_ff @(posedge clk)
+        if (idle_cfg[sample_lane]) saved_rates<=ts2_rates[sample_lane][4:0];
+    wire [4:0] idle_rates=idle_cfg[sample_lane] ? ts2_rates[sample_lane][4:0] : saved_rates;
+    wire [2:0] advert=max_rate((negotiated_speed ? speed_offer[4:0] : idle_rates) & rate_mask(MAX_GEN[2:0]));
     wire peer_auto=last_ts[80*lane_base+38];
     logic local_auto, width_repair;
     logic [1:0] speed_event;
@@ -960,7 +968,7 @@ module pcie_ltssm #(
         end else begin
             if (state==CFG_COMPLETE && next==CFG_IDLE && !link_up) begin
                 if (MAX_GEN==5) bypass<=!disable_bypass && (!ROOT_PORT || target_speed==5) &&
-                    common==5 && &(accepts_bypass | ~active);
+                    &(accepts_bypass | ~active);
             end
             if (ROOT_PORT ? (state==L0 && (gen==capped || retry_blocked)) : received_dllp)
                 initial_speed<=0;
@@ -1107,8 +1115,7 @@ module pcie_ltssm #(
                 if (!link_up)
                     for (int i=0;i<LANES;i++) seed_index[3*i+:3]<=lane_id[8*i+:3];
             end
-            if ((state==CFG_COMPLETE && next==CFG_IDLE) || negotiated_speed ||
-                    (state==RC_CONFIG && next==RC_IDLE && config_complete)) begin
+            if (negotiated_speed || (config_complete && (next==CFG_IDLE || next==RC_IDLE))) begin
                 best_gen<=advert;
                 if (advert>fastest_seen) fastest_seen<=advert;
             end

@@ -1,0 +1,14 @@
+read_slang -Wno-unconnected-output-port --top proof_p1 -G ROOT=0 rtl/pcie_pkg.sv rtl/phy/pcie_compliance.sv rtl/phy/pcie_ltssm.sv rtl/phy/pcie_pipe.sv formal/p1.sv
+script formal/p1.ys proof
+write_smt2 build/p1_ep.smt2
+design -reset
+read_slang -Wno-unconnected-output-port --top proof_p1 -G ROOT=1 rtl/pcie_pkg.sv rtl/phy/pcie_compliance.sv rtl/phy/pcie_ltssm.sv rtl/phy/pcie_pipe.sv formal/p1.sv
+proof:
+prep -top proof_p1 -flatten
+async2sync
+chformal -lower
+opt_clean
+check -assert
+dffunmap
+default_output:
+write_smt2 build/p1_rp.smt2

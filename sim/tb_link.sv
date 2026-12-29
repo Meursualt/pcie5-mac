@@ -6,11 +6,12 @@ module tb_link #(
     timeprecision 1ps;
     import pcie_pkg::*;
     localparam int D=N*W, B=D/8;
-    bit clk, rst_n, wake, retrain, unplug_rx, sleep_req, pm_abort, hot_reset, link_disable;
+    bit shared_clk, rst_n, wake, retrain, unplug_rx, sleep_req, pm_abort, hot_reset, link_disable;
     bit [1:0] hot_done;
     time hot_idle_at[2];
     bit stuck_busy;
-    always #(HOT>=3 ? 8 : 5) clk=!clk;
+    if (HOT!=5) always #(HOT>=3 ? 8 : 5) shared_clk=!shared_clk;
+    wire clk=port[0].pclk;
     logic [2:0] target;
     wire [N-1:0] detect[2], tx_idle[2], tx_valid[2], tx_start[2], eval_req[2];
     wire [D-1:0] tx_data[2], dout[2];
@@ -34,14 +35,36 @@ module tb_link #(
         wire [4:0] pclk_rate;
         wire clock_request, got_eios;
         logic clock_switched;
-        always @(posedge clk) clock_switched<=clock_request;
+        bit pclk;
+        if (HOT==5) begin : local_clock
+            // Both dividers start in phase. Switch on an edge common to
+            // the old and new PCLK, even when the ports switch separately.
+            int half_ps, phase_ps;
+            bit [4:0] applied; // Gen1 starts at 62.5 MHz in this scenario
+            initial begin
+                #8ns; pclk=1;
+                forever begin
+                    #1ps; // sample the committed code after the rising edge
+                    if (dut.timer_pclk!==applied) $fatal(1,"p%0d PCLK code %0d, expected %0d",p,dut.timer_pclk,applied);
+                    half_ps=8000>>applied;
+                    #((half_ps-1)*1ps); pclk=0;
+                    phase_ps=(phase_ps+2*half_ps)%16000;
+                    clock_switched=clock_request && phase_ps%(16000>>pclk_rate)==0;
+                    if (clock_switched) applied=pclk_rate;
+                    #(half_ps*1ps); pclk=1;
+                end
+            end
+        end else begin
+            assign pclk=shared_clk;
+            always @(posedge pclk) clock_switched<=clock_request;
+        end
         wire [N*3-1:0] rx_status;
         wire [D-1:0] rx_data;
         wire [B-1:0] rx_k;
         wire [N*2-1:0] rx_header;
         // Higher rates can report idle before the last EIOS symbols.
         bit [1:0] idle_glitch;
-        always @(posedge clk)
+        always @(posedge pclk)
             if (state[p]!=DISABLED) idle_glitch<=0;
             else if (DISABLE==6 && p==1 && got_eios) idle_glitch<=1;
             else if (idle_glitch!=0) idle_glitch<=idle_glitch+1'b1;
@@ -61,20 +84,23 @@ module tb_link #(
             rx_header[2*PIN+:2]==HDR_OS && first==skp_id(gen[p]) : skip_body;
         wire legacy_skp=rx_k[PIN*(W/8)] && (first==COM || first==SKP);
         wire hide=mask_skip && (gen[p]<3 ? legacy_skp : block_skp);
-        always @(posedge clk)
+        always @(posedge pclk)
             if (!mask_skip) skip_body<=0;
             else if (rx_data_valid[PIN]) skip_body<=block_skp;
+        // Rate changes can precede PCLK handover. Keep carrier visible
+        // while discarding words sampled at a different clock frequency.
+        wire aligned=HOT!=5 || dut.timer_pclk==port[R].dut.timer_pclk;
         pipe_channel #(.N(N),.W(W),.REVERSE(REVERSE)) channel(
-            .clk,.rst_n,.wake(wake || (p==0 && stuck_busy)),.present({N{1'b1}}),.local_rate(rate[p]),.local_power(power[p]),
+            .clk(pclk),.rst_n,.wake(wake || (p==0 && stuck_busy)),.present({N{1'b1}}),.local_rate(rate[p]),.local_power(power[p]),
             .pclk_rate,.pclk_change_ok,.pclk_change_ack,
             .remote_rate(rate[R]),.remote_power(power[R]),.detect(detect[p]),
-            .tx_idle(tx_idle[R]),.tx_valid(tx_valid[R]),.tx_start(tx_start[R]),
+            .tx_idle(tx_idle[R]),.tx_valid(aligned ? tx_valid[R] : '0),.tx_start(aligned ? tx_start[R] : '0),
             .tx_header(tx_header[R]),.tx_data(tx_data[R]),.tx_k(tx_k[R]),.eval_req(eval_req[p]),
             .phy_status,.rx_valid,.rx_data_valid,.rx_start,.rx_idle,.eval_done,.rx_status,.rx_data,.rx_k,.rx_header);
 
         pcie_phy #(.LANES(N),.PIPE_WIDTH(W),.MAX_GEN(p==0 ? MAX_GEN : PEER_GEN),
             .PCLK_MIN_KHZ(FLOOR),.ROOT_PORT(p==0),.REQUEST_PRECODE(1)) dut(
-            .clk,.rst_n,.enable(1'b1),.target_speed(target),.retrain(retrain && p==0),
+            .clk(pclk),.rst_n,.enable(1'b1),.target_speed(target),.retrain(retrain && p==0),
             .link_disable(p==0 && link_disable),.hot_reset(p==0 && hot_reset),.dl_active(&link_up),.received_dllp(1'b0),.recovery_req(p && pm_abort),
             .framing_lane({N{1'b0}}),.framing_error(1'b0),
             .disable_bypass(!BYPASS),.auto_speed_disable(1'b0),.extended_sync(1'b0),
@@ -99,7 +125,7 @@ module tb_link #(
         if (DISABLE!=0) begin : check_disable
             logic [3:0] prev_power;
             logic [N-1:0] prev_rx_idle, prev_tx_idle;
-            always @(posedge clk) begin
+            always @(posedge pclk) begin
                 if (rst_n && power[p]==2 && prev_power==0) begin
                     $display("%m P1 cycle=%0d RX_idle=%h TX_idle=%h state=%0d peer=%0d",cycles,
                              prev_rx_idle,prev_tx_idle,state[p],state[R]);
@@ -113,16 +139,25 @@ module tb_link #(
         if (HOT!=0) begin : check_reset
             localparam int BYTES=W/8;
             int symbols, elapsed;
+            realtime last_pair;
             bit last_ts1, started;
-            always @(posedge clk) begin
+            always @(posedge pclk) begin
                 if (state[p]==HOT_RESET) begin
                     started=1;
-                    if (dut.training.reset_pair && p==1) elapsed=0;
+                    if (dut.training.reset_pair && p==1) begin
+                        elapsed=0;
+                        last_pair=$realtime;
+                    end
                     else elapsed++;
                     if (gen[p]!=COMMON || power[p]!=0 || |tx_idle[p] || link_up[p])
                         $fatal(1,"%m changed link before EIOSQ");
                     if (&tx_valid[p]) begin
                         if (dut.sent==OS_EIOS) begin
+                            if (HOT==5 && p==1 && symbols==0) begin
+                                if (last_pair==0 || $realtime-last_pair<2032us || $realtime-last_pair>2032us+128ns)
+                                    $fatal(1,"EP Hot Reset TS1 duration %.3f ns",$realtime-last_pair);
+                                $display("EP Gen%0d last Hot Reset pair to EIOS %.3f ns",COMMON,$realtime-last_pair);
+                            end
                             if (!last_ts1 || ((p==1 || HOT==2) && elapsed<(125000<<pclk_rate)))
                                 $fatal(1,"%m early EIOSQ");
                             for (int i=0;i<N;i++) begin
@@ -153,7 +188,7 @@ module tb_link #(
         end
         int consecutive;
         bit boundary_lost;
-        always @(posedge clk) begin
+        always @(posedge pclk) begin
             if (state[p]==L0) entered[p][gen[p]-1]<=1;
             if (state[p]!=(p==0 ? EQ2 : EQ3) || (dut.finished && dut.sent==OS_EIEOS))
                 consecutive<=0;
@@ -351,6 +386,8 @@ module tb_link #(
         $display("PASS Disable Gen%0d x%0d W%0d early=%b P1 and bidirectional traffic",COMMON,N,W,DISABLE==1);
     endtask
     initial begin
+        if (HOT>=3 && (W!=32 || FLOOR!=62500 || (HOT==5 ? COMMON<=1 : COMMON!=1)))
+            $fatal(1,"Hot Reset needs 32-bit PIPE, 62.5 MHz floor and HOT=5 for Gen2+");
         target=COMMON; drive[0]=0; drive[1]=0;
         repeat (4) @(negedge clk);
         rst_n=1; wake=1;
@@ -365,11 +402,23 @@ module tb_link #(
                 hot_reset=0;
             end
             if (HOT>=3) begin
-                // Gen1, 32-bit PIPE, 62.5 MHz. The EP is still sending
-                // TS1s when the RP enters Detect.Quiet.
-                if (COMMON!=1 || W!=32 || FLOOR!=62500) $fatal(1,"requires Gen1 32-bit PIPE at 62.5 MHz");
                 wait(hot_done[0]);
                 if (!(&port[0].rx_valid)) $fatal(1,"missing EP traffic");
+                if (HOT==5) begin
+                    wait(gen[0]==1 && port[0].dut.rate_ready);
+                    @(negedge clk);
+                    if (state[1]!=HOT_RESET || gen[1]!=COMMON ||
+                        port[0].dut.timer_pclk>=port[1].dut.timer_pclk)
+                        $fatal(1,"no split-rate Hot Reset interval");
+                    $display("RP Gen1 %0d kHz, EP Gen%0d %0d kHz",62500<<port[0].dut.timer_pclk,
+                             gen[1],62500<<port[1].dut.timer_pclk);
+                    while (!hot_done[1]) begin
+                        if (|port[0].rx_idle || |port[0].rx_valid || power[0]!=0 ||
+                            state[0]!=DET_QUIET || |detect[0] || !(&tx_idle[0]))
+                            $fatal(1,"RP lost high-rate carrier or started detection early");
+                        @(negedge clk);
+                    end
+                end
                 // HOT=4 holds the RP's EI detector busy beyond the 12 ms
                 // timeout. Only the LTSSM may advance before real idle.
                 stuck_busy=HOT==4;
@@ -388,10 +437,13 @@ module tb_link #(
                 // RP reaches the 12 ms timeout before the EP. Its Polling
                 // TS1s should wake the EP without an injected idle exit.
                 wait(&detect[0]);
+                if ($time-hot_idle_at[0]<12ms || $time-hot_idle_at[0]>18ms)
+                    $fatal(1,"RP Detect.Quiet duration %0d ns",$time-hot_idle_at[0]);
                 wait(&detect[1]);
-                if ($time-hot_idle_at[1]>=12ms || state[0]!=POLL_ACTIVE || |tx_idle[0] || &port[1].rx_idle)
+                if ($time-hot_idle_at[1]>=12192us || state[0]!=POLL_ACTIVE || |tx_idle[0] || &port[1].rx_idle)
                     $fatal(1,"EP did not wake on RP traffic");
-                wait(&l0);
+                if (HOT==5) exchange(COMMON);
+                else wait(&l0);
             end
             // Check the RP release or missing reply at the negotiated rate.
             // Gen1 also follows the EP for 2 ms after the last reset pair.
@@ -417,7 +469,8 @@ module tb_link #(
                  N,W,COMMON,REVERSE,eq_done[0]);
         $finish;
     end
-    always @(posedge clk) begin
+    if (HOT==5) initial #20ms $fatal(1,"Hot Reset timeout: states %0d/%0d",state[0],state[1]);
+    else always @(posedge clk) begin
         cycles++;
         if (DISABLE!=0 ? cycles>300000 : HOT!=0 ? cycles>(HOT>=3 ? 900000 : 300000+(140000<<port[0].pclk_rate)) :
             cycles>(SILENCE ? 1500000 : 240000) ||

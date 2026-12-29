@@ -996,6 +996,23 @@ Gen1 的 PIPE 切换完成后留出两拍，供顶层同步接收空闲指示。
 ./sim/run.ps1 controller -Parameters @{G=4; N=4; W=32; MANAGE=10; REVERSE=1; EP_INVERT=10; RP_INVERT=5; ALL_RATES=1; POWER=0; TRACE=1}
 ```
 
+### 从 Disabled 到首次接收检测的形式验证
+
+[双通道证明](../formal/p1.sv)把训练状态机直接接到 32 位原生时钟的 PIPE。EP 和 RP 均从本端已发完禁用序列、发送空闲且处于 P0 的时刻开始。首拍让任意活动通道收到 EIOS，起始速率任选 Gen2 至 Gen5。保持 Disabled 时，模型检查收到 EIOS 后一拍计时仍为零，随后按旧 PCLK 累计满标称 20.5 ns 才请求 Gen1。RP 可随时解除禁用。另从已回到 Gen1 的 Detect.Quiet 第 63,499 或 761,999 个计数开始，检查 1 ms 和 12 ms 门限（标称 1.016 ms、12.192 ms）两侧的行为。
+
+模型保持端口使能，模拟两级接收空闲同步。各通道可独立给出换钟许可，保持到换钟确认后本通道返回 PhyStatus。换速、P1 和接收检测各自重新记录应答，每轮每通道最多返回一次，等待时间任意。模型逐拍核对换钟确认、P1 命令和 TxDetectRx。即使等待 P1 时对端恢复活动，也要保持命令，等齐应答后才允许引脚发起检测。检测结果按各通道应答当拍的 RxStatus 汇总。
+
+[验证脚本](../formal/p1.ys)对两种端口分别完成 4 拍基础检查和时序归纳。EP 的 9 个覆盖点和 RP 的 6 个覆盖点全部到达。步数从各自的起点按 0 计。EP 第 10 步覆盖首个可信采样中有、无 EIOS 的通道分别唤醒，第 11 步覆盖后续单通道退出空闲。两种端口均在第 18 步找到三轮应答全部错开、P1 等待期间恢复活动、最终仅通道 0 检出接收器的完整路径。第 22 步覆盖 Gen5 退回 Gen1 的请求。
+
+```powershell
+yosys -s formal/p1.ys
+foreach ($role in 'ep','rp') {
+    yosys-smtbmc -s bitwuzla --presat -t 4 build/p1_$role.smt2
+    yosys-smtbmc -s bitwuzla -i -t 4 build/p1_$role.smt2
+    yosys-smtbmc -s bitwuzla -c -t 24 build/p1_$role.smt2
+}
+```
+
 ## 热复位计时
 
 Base 5.0 表 4-20 规定 RP 和 EP 在 Hot Reset 期间都清除 LinkUp。按 §4.2.6.11，RP 发出的热复位需要同一条已配置通道的两个连续 TS1 确认。它们都要置位热复位标志，链路号与通道号都要匹配。确认后即使应答消失，软件仍可保持复位。没有有效确认时，RP 在 2 ms 后开始退出。
@@ -1040,6 +1057,22 @@ Detect.Quiet 的 12 ms 计时继续运行。若到期时接收端仍有活动，
 ```powershell
 ./sim/run.ps1 link -Parameters @{N=4; W=32; REVERSE=1; MAX_GEN=1; PEER_GEN=1; FLOOR=62500; HOT=3}
 ./sim/run.ps1 link -Parameters @{N=8; W=32; REVERSE=1; MAX_GEN=1; PEER_GEN=1; FLOOR=62500; HOT=4}
+```
+
+### 热复位期间两端分别切换时钟
+
+`HOT=5` 给两端分别生成 32 位 PIPE 时钟。两端同速时采样沿对齐，各自在换钟请求后选择新旧时钟共有的边沿切换。测试台按已确认的频率更新分频器，并逐拍检查控制器使用的频率码。线路上仍有信号时，已回到 62.5 MHz 的 RP 应保持 P0，接收端报告线路有活动，数据无效。这里用同一参考时钟模拟切速，未加入独立晶振频差。
+
+| 场景 | EP 最后一对热复位 TS1 至 EIOS | RP 等待接收空闲 |
+| --- | ---: | ---: |
+| Gen4 ×4，通道反接、允许均衡旁路 | 2,032,008 ns | 2,032,038 ns |
+| Gen5 ×1，逐级训练 | 2,032,003 ns | 2,032,023 ns |
+
+RP 的 Detect.Quiet 到期后发起检测。EP 收到 RP 发出的 Polling TS1，在自己的计时到期前醒来。两组均恢复至原速率和宽度，随后双向各核对 96 拍数据。Gen5 组采用首版时钟驱动，按控制器已确认的频率码切换。Gen4 组采用独立分频器。
+
+```powershell
+./sim/run.ps1 link -Parameters @{N=4; W=32; REVERSE=1; MAX_GEN=4; PEER_GEN=4; FLOOR=62500; HOT=5; BYPASS=1}
+./sim/run.ps1 link -Parameters @{N=1; W=32; MAX_GEN=5; PEER_GEN=5; FLOOR=62500; HOT=5}
 ```
 
 ## 接收静默与切速回退

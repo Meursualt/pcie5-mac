@@ -33,16 +33,18 @@ module pcie_replay #(
     wire [11:0] offset=cursor-ack_d-1'b1;
     wire progress=|delta;
     wire [16:0] limit=extended_sync ? 17'd90000 : 17'd27000;
-    wire tick=symbol_step && in_l0 && timer_on;
-    wire expired=tick && (timer>=limit-17'(PIPE_WIDTH/8) && !progress);
+    wire counting=in_l0 && timer_on;
+    wire tick=counting && symbol_step;
+    wire deadline=counting && timer>=limit-17'(PIPE_WIDTH/8) && !progress;
+    wire expired=deadline && symbol_step;
     // A NAK can wait for the pass to finish or a later ACK to supersede
     // it. Expiry can wait only for the frame already on the wire (3.6.2.1).
-    wire requested=(nak || (deferred && !progress) || expired) && live!=0;
+    wire nak_due=(nak || (deferred && !progress)) && live!=0;
+    wire expiry_due=(deadline && live!=0) && symbol_step;
     // A Nak during the final replay frame still waits for its last
     // Symbol. Without a retry request a new TLP can share that beat.
-    wire retry_due=requested && (!replaying || expired);
-    wire start_retry=retry_due && (!replay_tail || expired);
-    wire can_issue=link_up && in_l0 && !retrain && !retry_due;
+    wire start_retry=expiry_due || (nak_due && !replaying && !replay_tail);
+    wire can_issue=link_up && in_l0 && !retrain && (replaying || !nak_due);
     wire room=used<12'(DEPTH);
     wire accepted=grant && valid;
     wire fresh=accepted && !replaying;
@@ -54,8 +56,9 @@ module pcie_replay #(
     wire [31:0] new_crc;
     wire [11:0] read_seq=offset<live ? cursor : ack_d+1'b1;
     wire [TLP_W+42:0] saved=ram[read_seq[A-1:0]];
-    assign valid=can_issue && (replaying ? live!=0 : new_valid && room);
-    assign new_ready=can_issue && !replaying && room && grant;
+    // A symbol-step deadline vetoes an otherwise eligible transfer.
+    assign valid=can_issue && (replaying ? live!=0 : new_valid && room) && !expiry_due;
+    assign new_ready=can_issue && !replaying && room && grant && !expiry_due;
     assign outstanding=used!=0;
     assign seq=replaying ? read_seq : next_seq;
     assign {lcrc,dwords,packet}=replaying ? saved : {new_crc,new_len,new_tlp};
@@ -107,7 +110,7 @@ module pcie_replay #(
             protocol_error<=invalid;
             // A NAK outside replay resets the timer even at its deadline (3.6.2.1).
             timeout<=expired && (!nak || replaying || replay_tail);
-            deferred<=requested && !start_retry;
+            deferred<=nak_due && !start_retry;
             if (start_retry || live==0 || accepted || sent_tlp)
                 replay_tail<=accepted && replaying && !new_end && read_seq+12'd1==next_seq;
             acked<=ack_d;

@@ -52,7 +52,7 @@ module pcie_margin #(
     wire [7:0] response={2'b00,kind,RX_ID};
     assign tx_cmd=ROOT_PORT ? {arg,control[6:0]} : {8'h9c,7'h38};
     logic [1:0] phase, execution;
-    logic have_step, clearing, cleared, ended, limit_set;
+    logic have_step, clearing, cleared, clear_pending, ended, limit_set;
     wire setting=have_step && execution==SETUP;
     logic [7:0] info;
     always @* begin
@@ -76,6 +76,7 @@ module pcie_margin #(
     wire changed=!have_step || last_step!={timing,offset};
     wire enabled=in_l0 && gen>=4;
     wire local_cmd=enabled && addressed;
+    wire clear_req=local_cmd && clear && !cleared;
     wire new_step=local_cmd && step && changed && !ended;
     wire terminate=have_step && (gen!=start_gen || !(in_l0 || in_recovery));
     wire expired=setting && tick_us && elapsed==99998 && !new_step;
@@ -89,14 +90,14 @@ module pcie_margin #(
     always_ff @(posedge clk) begin
         if (!rst_n || !dl_active) begin
             phase<=!rst_n || margin_idle ? IDLE : STOP;
-            execution<=SETUP; have_step<=0; clearing<=0; cleared<=0;
+            execution<=SETUP; have_step<=0; clearing<=0; cleared<=0; clear_pending<=0;
             start_gen<=0; ended<=0; limit_set<=0;
             phy_control<=0; status<=0; limit<=4; elapsed<=0; snapshot<=0; last_step<=0;
         end else if (terminate) begin
             // A retained control register must not restart the previous
             // step after a sleep transition or a change of line rate.
             phy_control<=0; status<=0; have_step<=0; ended<=step && !changed;
-            clearing<=0; cleared<=0; limit_set<=0;
+            clearing<=0; cleared<=0; clear_pending<=0; limit_set<=0;
             phase<=STOP;
         end else begin
             // A step retained through Recovery keeps its limit. A new
@@ -106,6 +107,9 @@ module pcie_margin #(
             phy_control[3:2]<=0;
             if (!clear || !addressed) cleared<=0;
             if (clearing && clear_done) begin clearing<=0; cleared<=1; snapshot<=0; end
+            // The Retimer can acknowledge a broadcast Clear before the
+            // local PHY has finished Start or Stop (Base 5.0 4.2.13.2).
+            if (clear_req && !settled) clear_pending<=1;
             // Recovery.Idle also carries a Control SKP just before SDS.
             if (gen>=4 && remote) begin
                 if (rx_valid) status<={rx_cmd[14:7],1'b0,rx_cmd[6:0]};
@@ -143,11 +147,15 @@ module pcie_margin #(
                     phase<=STOP; phy_control<=0; execution<=NAK;
                 end else if (phy_status[0]) begin phase<=RUN; execution<=ACTIVE; end
             end else if (settled && !clearing) begin
-                if (new_step || setting) begin
+                // A later step can be rejected or cancelled before Start.
+                // Complete the older Clear first, resuming it in L0.
+                if (clear_pending || clear_req) begin
+                    if (enabled) begin
+                        phy_control[2]<=1; clearing<=1; clear_pending<=0;
+                    end
+                end else if (new_step || setting) begin
                     phy_control<={request[7:0],2'b11,request[8],1'b1};
                     phase<=START;
-                end else if (local_cmd && clear && !cleared) begin
-                    phy_control[2]<=1; clearing<=1;
                 end else if (phase==RUN && errors>limit) begin
                     execution<=EXCEEDED; phy_control<=0; phase<=STOP;
                 end

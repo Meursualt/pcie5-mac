@@ -16,7 +16,8 @@ module proof_margin #(parameter bit ROOT=0) (
     wire [11:0] phy_control;
     pcie_margin #(.ROOT_PORT(ROOT)) dut(.*);
 
-    logic started=0, tracked, check_stop, over, setting;
+    logic started=0, tracked, check_stop, check_clear, over, setting;
+    logic owed, eligible;
     logic [5:0] next_limit, current_limit;
     logic [16:0] remaining;
     wire local_set=in_l0 && gen>=4 && control[6:3]==4'b0010 &&
@@ -24,6 +25,14 @@ module proof_margin #(parameter bit ROOT=0) (
     wire interrupted=!rst_n || !dl_active || dut.terminate;
     wire running=dut.phase==2 && dut.execution==2;
     wire normal=dut.local_cmd && dut.normal;
+    // Track a valid Clear at the command register until the independent
+    // error reset pulse. A Start resets both counters and cannot pay it.
+    wire enabled=in_l0 && gen>=4;
+    wire busy=dut.phase==1 || dut.phase==3;
+    wire accept=enabled && busy && !dut.cleared && control[15:8]==8'h55 &&
+                control[6:3]==4'b0010 && (control[2:0]==0 || control[2:0]==(ROOT ? 1 : 6));
+    wire issued=phy_control[3:2]==2'b01;
+    wire waiting=owed && !issued;
     wire [6:0] magnitude=control[5:3]==3 ? {1'b0,control[13:8]} : control[14:8];
     wire observe=!interrupted && tracked && running && !dut.clearing &&
                  !dut.new_step && !(dut.local_cmd && control[5:3]==2);
@@ -46,7 +55,11 @@ module proof_margin #(parameter bit ROOT=0) (
             remaining<=99999;
         end else if ((dut.phase==1 && |phy_status) || (tick_us && remaining==1)) setting<=0;
         else if (tick_us && setting) remaining<=remaining-1'b1;
-        check_stop<=observe;
+        check_stop<=observe && !dut.clear_pending;
+        eligible<=enabled;
+        owed<=!interrupted && (accept || waiting);
+        check_clear<=!interrupted && waiting && enabled && !busy && !dut.clearing &&
+                     !dut.new_step && !dut.expired && !normal;
         over<=errors>current_limit;
     end
     always_comb if (!started) assume(!rst_n);
@@ -54,6 +67,13 @@ module proof_margin #(parameter bit ROOT=0) (
         assert(next_limit==(dut.limit_set ? dut.limit : 4));
         if (tracked) assert(dut.have_step && dut.limit==current_limit);
         assert(phy_control[0]==(dut.phase==1 || dut.phase==2));
+        if (waiting) assert(dut.clear_pending);
+        if (issued) assert(eligible && dut.clearing && !dut.clear_pending);
+        if (check_clear) assert(issued);
+        cover(check_clear && running);
+        cover(check_clear && dut.phase==0);
+        cover(check_clear && dut.have_step && dut.execution==3);
+        cover(waiting && in_recovery && !in_l0 && dut.phase==0);
         if (check_stop) begin
             if (over) assert(dut.phase==3 && dut.execution==0 && phy_control==0);
             else assert(running);

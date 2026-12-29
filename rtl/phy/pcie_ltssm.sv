@@ -328,7 +328,8 @@ module pcie_ltssm #(
     wire directed_change=ROOT_PORT && retrain && fastest_seen>1 && target_speed!=gen;
     wire [2:0] step_up=gen<3 ? 3 : gen+1'b1;
     wire need_lower=gen>capped && capped>=3 && !eq_done[capped-3];
-    wire [2:0] desired=need_lower ? 1 : bypass && !disable_bypass && capped==5 ? 5 :
+    wire direct_gen5=bypass && !disable_bypass;
+    wire [2:0] desired=need_lower ? 1 : direct_gen5 && capped==5 ? 5 :
                     (capped>step_up && gen<5) ? step_up : capped;
     // Section 6.11. A directed retrain must still set speed_change.
     // Freeze the lower offer for that exchange if an ordinary upgrade
@@ -343,6 +344,13 @@ module pcie_ltssm #(
     wire rate_limited=ROOT_PORT && retry_time>30'(step_time) && desired>gen &&
                       desired>retry_cap && !for_eq;
     wire [2:0] goal=rate_limited ? gen : desired;
+    // Advertise the continuous run of cached rates. Include the first
+    // untrained rate only from its EQ starting speed (4.2.3).
+    wire [2:0] eq_limit=!eq_done[0] ? (gen<3 ? 3 : 2) :
+                        !eq_done[1] ? (gen==3 ? 4 : 3) :
+                        !eq_done[2] && gen!=4 ? 4 : 5;
+    wire [2:0] peer_limit=direct_gen5 && target_speed==5 && (gen<3 || gen==5) ? 5 :
+                          target_speed<eq_limit ? target_speed : eq_limit;
     // Polling and initial lane numbering announce every supported speed.
     // Freeze the selected mask through each TS2 and Recovery exchange.
     wire apply_cap=state==CFG_COMPLETE || state==RC_LOCK || state==RC_CONFIG || in_eq;
@@ -452,7 +460,8 @@ module pcie_ltssm #(
         if (!rst_n) rate_cap<=MAX_GEN[2:0];
         else if (state!=CFG_COMPLETE && next==CFG_COMPLETE) rate_cap<=target_speed;
         else if (state!=RC_LOCK && !in_eq && next==RC_LOCK)
-            rate_cap<=speed_change || limit_rates ? proposed_gen : target_speed;
+            rate_cap<=state==RC_SPEED && use_initial ? change_to :
+                      speed_change || limit_rates ? proposed_gen : peer_limit;
         if (state==L0) local_auto<=role_speed && !retrain && !directed_steps;
         if (state!=RC_EIOS && next==RC_EIOS)
             speed_event<=negotiated_rate==gen ? 0 : !fallback && (local_auto || speed_offer[5]) ? 2 : 1;
@@ -1098,6 +1107,9 @@ module pcie_ltssm #(
             if (state==RC_LOCK && (|(speed_peer & active) || (lock_speed && next==RC_CONFIG))) begin
                 speed_change<=1;
                 if (!ROOT_PORT) proposed_gen<=common;
+                // EQ TS2 uses prior support since Detect, capped by our
+                // RcvrLock offer. Received TS2s decide the actual speed.
+                else if (!speed_change) proposed_gen<=fastest_seen<rate_cap ? fastest_seen : rate_cap;
                 if (!ROOT_PORT && |(redo_peer & active)) pending_redo<=1;
             end
             if (next==L0) begin limit_rates<=0; pending_redo<=0; end

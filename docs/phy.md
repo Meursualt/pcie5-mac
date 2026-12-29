@@ -900,6 +900,33 @@ Base 5.0 §4.2.6.4.1、§4.2.6.4.4 允许 RcvrLock 在接收八组 TS2 后完成
 ./sim/run.ps1 recovery_entry -Parameters @{EQ_REQUEST=1}
 ```
 
+### 对端重新通告速率
+
+按 Base 5.0 §6.11，关闭 RP 的自主变速后，EP 仍可重新通告曾经撤回的速率并请求切换。RP 的 Target Link Speed 给出上限。按 §4.2.6.4.4，RP 准备均衡 TS2 时考虑自退出 Detect 以来对端通告过的档位，实际切速则取本轮合格 TS2 的最高共同档。
+
+表 4-6、4-7 要求速率位图连续。RP 响应对端请求时，先找出从低速起连续完成均衡的档位。若可以从当前速率启动下一档均衡，就再开放这一档。依据 §4.2.3，双方仍启用直升 Gen5 且目标为 Gen5 时，从 Gen1、Gen2 或已在 Gen5 的恢复保留该通告。开始一次新均衡后，本轮通告上限保持在实际协商的档位。
+
+[训练模块功能场景](../sim/tb_recovery_entry.sv)连接 ×1 链路状态机和训练序列接收器。表中前两行的最高历史通告不同，最终速率相同。
+
+| 场景 | 结果 |
+| --- | --- |
+| 对端最高只报过 Gen2，撤回再请求 Gen2 | 普通 TS2，最终 Gen2 |
+| 对端曾报 Gen3，撤回后只请求 Gen2 | 按历史准备 Gen3 均衡 TS2，最终 Gen2 |
+| 对端重新请求 Gen3，RP 上限分别为 Gen3、Gen5 | 各发出 33 组均衡 TS2，均衡期间通告到 Gen3，各报告一次带宽变化 |
+| 已完成 Gen3 和 Gen4 均衡，从 Gen4 回到 Gen1 再请求 Gen4 | 对端请求直接回 Gen4，软件请求经 Gen3 回 Gen4。两条路径复用系数，分别有 2 和 3 次带宽变化 |
+| 曾直升 Gen5，关闭直升后降到 Gen1，随后对端请求 Gen4 | 先完成 Gen3 均衡，再到 Gen4，三档均衡记录齐全 |
+| 直升后仍在 Gen5，先普通恢复，再执行同速变速握手 | 均保持 Gen5，带宽变化 0 次。软件再切至 Gen2 并返回 Gen5，沿用已保存的系数 |
+| 初始目标为 Gen2，仅 EP 报告直升，软件再选择 Gen5 | 完成 Gen3、Gen4、Gen5 三次均衡 |
+
+```powershell
+./sim/run.ps1 recovery_entry -Parameters @{RESTORE=5; HISTORY=2}
+./sim/run.ps1 recovery_entry -Parameters @{RESTORE=5; HISTORY=3; RETURN_GEN=2}
+3,5 | ForEach-Object { ./sim/run.ps1 recovery_entry -Parameters @{RESTORE=$_} }
+0,1 | ForEach-Object { ./sim/run.ps1 recovery_entry -Parameters @{RESTORE=5; HISTORY=4; SOFTWARE=$_} }
+./sim/run.ps1 recovery_entry -Parameters @{RESTORE=5; HISTORY=5}
+0,1 | ForEach-Object { ./sim/run.ps1 recovery_entry -Parameters @{RESTORE=5; HISTORY=5; RETURN_GEN=5; SOFTWARE=$_} }
+```
+
 ### 同时收到不同的速率提议
 
 从 v0.176.0 起，每条通道在检查 TS2 时并行计算双方共同支持的最高速率。多条通道同拍满足条件时，有标准 TS2 则优先采用标准 TS2，同类取物理编号最低的通道。选定后保留速率通告，只有相同目标速率的新提议可以更新预设。这是本实现处理冲突通告的选择。连续接收、发送计数、预设等待和预编码条件分别依据 Base 5.0 §4.2.6.4.4 和 §4.2.2.5。

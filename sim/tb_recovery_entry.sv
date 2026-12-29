@@ -1,9 +1,20 @@
 // RcvrLock can finish on TS2. RcvrCfg must then distinguish a new TS2
 // from an EIOS or silence immediately following the last lock sequence.
-module tb_recovery_entry #(parameter bit ROOT=1, EQ_REQUEST=0);
+module tb_recovery_entry #(parameter bit ROOT=1, EQ_REQUEST=0, parameter int RESTORE=0,
+                           HISTORY=3, RETURN_GEN=HISTORY==5 ? 4 : HISTORY, parameter bit SOFTWARE=0);
     import pcie_pkg::*;
-    localparam int G=EQ_REQUEST ? 3 : 2;
-    bit clk, rst_n, upgrade;
+    localparam bit REUSE=RESTORE!=0 && HISTORY==4;
+    localparam bit CACHE=RESTORE!=0 && HISTORY==5;
+    localparam bit SAME=CACHE && RETURN_GEN==5;
+    localparam int G=RESTORE!=0 ? (CACHE ? 3 : RETURN_GEN) : EQ_REQUEST ? 3 : 2;
+    localparam int LIMIT=RESTORE!=0 ? RESTORE : G;
+    bit clk, rst_n, upgrade, recover, retrain;
+    bit [2:0] target_speed=SAME && SOFTWARE ? 2 : LIMIT;
+    bit [2:0] request_at, offer=CACHE || REUSE ? HISTORY : RESTORE!=0 ? 1 : G;
+    wire [2:0] proposed_gen, eq_done;
+    wire [1:0] bw_event;
+    wire [7:0] rates;
+    wire preset_exchange;
     bit [2:0] gen=1;
     bit [1:0] beat, fault;
     wire [5:0] state;
@@ -14,12 +25,17 @@ module tb_recovery_entry #(parameter bit ROOT=1, EQ_REQUEST=0);
     wire ts2, link_pad, lane_pad, disable_pair;
     wire polling=state==POLL_ACTIVE || state==POLL_CONFIG;
     wire width_pad=state==CFG_WIDTH_START || (ROOT && state==CFG_WIDTH_ACCEPT);
-    wire peer_ts2=request==OS_TS2 || (state==RC_LOCK && gen==G) ||
+    wire direct=CACHE && offer==5;
+    wire command=retrain || (REUSE && SOFTWARE && offer==4);
+    wire change=RESTORE!=0 ? rates[7] || (!command && gen==request_at) : upgrade && gen==1;
+    wire peer_ts2=request==OS_TS2 || (state==RC_LOCK && (RESTORE!=0 ? !change : gen==G)) ||
                   (!ROOT && (state==CFG_LANE_WAIT || state==CFG_LANE_ACCEPT));
-    wire [7:0] rate={upgrade && gen==1,1'b0,rate_mask(G[2:0]),1'b0};
+    wire [2:0] cap=RESTORE!=0 && state<CFG_COMPLETE ? HISTORY[2:0] : offer;
+    wire [7:0] rate={change,1'b0,rate_mask(cap),1'b0};
     wire [31:0] fields=gen<3 ? {4{peer_ts2 ? TS2_ID : TS1_ID}} :
-                       peer_ts2 ? 32'h45454580 : state==EQ1 ? 32'h000c2821 : 32'h80280023;
-    wire [79:0] ts={fields,8'd0,rate,8'd32,16'd0,COM};
+                       peer_ts2 ? 32'h45454580 : state==EQ1 ? 32'h000c2821 :
+                       state==RC_LOCK ? 32'h00280020 : 32'h80280023;
+    wire [79:0] ts={fields,direct && state<=CFG_COMPLETE ? 8'h40 : 8'd0,rate,8'd32,16'd0,COM};
     wire finished=tx_enable && (beat==3 || (gen<3 && request==OS_DATA));
     wire cut=state==RC_CONFIG && gen==2 && fault!=0;
     wire eios=state==RC_WAIT || (cut && fault==1);
@@ -35,10 +51,10 @@ module tb_recovery_entry #(parameter bit ROOT=1, EQ_REQUEST=0);
         .clk,.rst_n,.clear(clear_runs),.legacy(gen<3),.check_retimers(1'b0),.state,
         .os_valid,.inverted(1'b0),.pad_link(polling),.pad_lane(polling || width_pad),
         .os_kind,.ts,.keep(4'b0),.run,.ts2,.link_pad,.lane_pad,.disable_pair,.last(last_ts));
-    pcie_ltssm #(.LANES(1),.MAX_GEN(G),.ROOT_PORT(ROOT)) dut(
-        .clk,.rst_n,.enable(1'b1),.target_speed(G[2:0]),.retrain(ROOT && upgrade),
-        .link_disable(1'b0),.hot_reset(1'b0),.dl_active(link_up),.recovery_req(!ROOT && upgrade),
-        .received_dllp(1'b0),.disable_bypass(1'b1),.auto_speed_disable(1'b1),
+    pcie_ltssm #(.LANES(1),.MAX_GEN(LIMIT),.ROOT_PORT(ROOT)) dut(
+        .clk,.rst_n,.enable(1'b1),.target_speed,.retrain(command ? recover : ROOT && upgrade),
+        .link_disable(1'b0),.hot_reset(1'b0),.dl_active(link_up),.recovery_req((recover && !command) || (!ROOT && upgrade)),
+        .received_dllp(1'b0),.disable_bypass(!direct),.auto_speed_disable(1'b1),
         .extended_sync(1'b0),.force_eq(1'b0),.select_deemphasis(1'b0),
         .enter_compliance(1'b0),.modified_compliance(1'b0),.compliance_sos(1'b0),
         .compliance_preset(4'b0),.tx_margin(3'b0),.loop_end(1'b0),
@@ -47,8 +63,97 @@ module tb_recovery_entry #(parameter bit ROOT=1, EQ_REQUEST=0);
         .rx_valid(1'b1),.os_valid,.inverted(1'b0),.ts2,.link_pad,.lane_pad,.disable_pair,
         .os_kind,.os_tail(4'b0),.run,.idles(4'd8),.last_ts,.finished,.stream_paused(stop_stream),
         .packet_start(1'b0),.sent(request),.eq_accepted(1'b1),.setting_error(1'b0),
-        .state,.target_gen,.detect,.tx_enable,.link_up,.in_l0,.clear_runs,.request,.stop_stream,.eq_event);
+        .state,.target_gen,.detect,.tx_enable,.link_up,.in_l0,.clear_runs,.request,.stop_stream,.eq_event,
+        .rates,.proposed_gen,.preset_exchange,.eq_done,.bw_event);
     initial begin
+        if (SAME) begin
+            // Keep the negotiated bypass through ordinary Recovery, a
+            // same-rate handshake and software changes to Gen2 and back.
+            repeat(3) @(negedge clk); rst_n=1;
+            if (SOFTWARE) begin
+                // Only the peer offered bypass at boot. Raising Target Link
+                // Speed later must still train all intermediate rates.
+                wait(in_l0 && gen==2); repeat(4) @(negedge clk);
+                target_speed=5; retrain=1; recover=1;
+                for (int g=3;g<=5;g++) begin
+                    @(negedge clk); recover=0;
+                    wait(in_l0); @(negedge clk);
+                    if (gen!=g || eq_done!=(1<<(g-2))-1)
+                        $fatal(1,"expected Gen%0d, got Gen%0d EQ=%b",g,gen,eq_done);
+                end
+                $display("PASS no initial bypass at Target Gen2, Gen3/4/5 EQ=%b",eq_done);
+                $finish;
+            end
+            wait(in_l0 && gen==5); @(negedge clk);
+            if (eq_done!==3'b100) $fatal(1,"initial bypass EQ=%b",eq_done);
+            for (int n=0;n<4;n++) begin
+                int events;
+                bit speed;
+                events=0; speed=0;
+                target_speed=n==2 ? 2 : 5; retrain=n>=2;
+                request_at=n==1 ? 5 : 0;
+                recover=1; @(negedge clk); recover=0;
+                while (!in_l0) begin
+                    if (state==RC_SPEED) begin request_at=0; speed=1; end
+                    if ((state==RC_LOCK || state==RC_CONFIG) && rates[5:1]!==rate_mask(target_speed))
+                        $fatal(1,"Gen%0d Recovery %0d advertised %h",gen,n,rates);
+                    if (!link_up || preset_exchange || (state>=EQ0 && state<=EQ3))
+                        $fatal(1,"lost Gen5 cache");
+                    if (|bw_event) events++;
+                    @(negedge clk);
+                end
+                if (gen!==target_speed || eq_done!=4 || speed!=(n!=0) || events!=(n>=2))
+                    $fatal(1,"Recovery %0d Gen%0d speed=%b events=%0d",n,gen,speed,events);
+            end
+            $display("PASS Gen5 Recovery with/without speed change and Gen5 -> Gen2 -> Gen5, EQ=%b",eq_done);
+            $finish;
+        end
+        if (RESTORE!=0) begin
+            int sets, events;
+            repeat(3) @(negedge clk); rst_n=1;
+            wait(in_l0 && gen==(CACHE || REUSE ? HISTORY : 1)); @(negedge clk);
+            if (REUSE && eq_done!=3) $fatal(1,"expected Gen3 and Gen4 cached");
+            if (CACHE && eq_done!=4) $fatal(1,"expected only Gen5 cached");
+            // Withdraw a higher offer, then restore it on a peer-initiated
+            // upgrade. After bypass the withdrawal first returns us to Gen1.
+            for (int n=CACHE || REUSE ? 1 : 0;n<(CACHE ? 4 : 3);n++) begin
+                offer=n==0 ? HISTORY : n==1 ? 1 : RETURN_GEN;
+                request_at=CACHE || REUSE || n==2 ? gen : 0;
+                sets=0;
+                recover=1; @(negedge clk); recover=0;
+                // A local Retrain takes two cached steps. A peer request
+                // has only one Recovery while autonomous changes are off.
+                while (!in_l0 || (command && gen==3)) begin
+                    if (!link_up) $fatal(1,"Link dropped on offer %0d",n);
+                    if (state==RC_CONFIG && finished && n>=2 && (gen==request_at || (command && gen==3 && rates[7]))) begin
+                        logic [2:0] expected;
+                        expected=REUSE && !(command && gen==1) ? 4 : n+1;
+                        if (!rates[7] || rates[5:1]!==rate_mask(expected) ||
+                            preset_exchange!==(!REUSE && HISTORY>=3) ||
+                            proposed_gen!==(HISTORY>=3 ? expected : 2))
+                            $fatal(1,"wrong TS2 rates=%h preset=%b proposed=%d",rates,preset_exchange,proposed_gen);
+                        sets++;
+                    end
+                    if (state>=EQ0 && state<=EQ3 && (REUSE || rates[5:1]!==rate_mask(gen)))
+                        $fatal(1,"EQ advertised %h",rates);
+                    if (|bw_event) begin
+                        if ((!CACHE && !REUSE && n!=2) || bw_event!=1) $fatal(1,"unexpected bandwidth event %b",bw_event);
+                        events++;
+                    end
+                    @(negedge clk);
+                end
+                if (gen!=(n<2 ? 1 : n==2 ? G : 4)) $fatal(1,"offer %0d Gen%0d",n,gen);
+                if (n>=2 && sets<(command ? 160 : n==2 ? 32 : 128)) $fatal(1,"short TS2 run %0d",sets);
+                repeat(16) begin
+                    @(negedge clk);
+                    if (!in_l0) $fatal(1,"unexpected autonomous recovery");
+                end
+            end
+            if (events!=(CACHE || command ? 3 : REUSE ? 2 : 1) || eq_done!==(CACHE ? 7 : REUSE ? 3 : G==3 ? 1 : 0))
+                $fatal(1,"BW=%0d EQ=%b",events,eq_done);
+            $display("PASS RP%0d SW=%b peer %0d -> 1 -> %0d, Gen%0d, TS2=%0d BW=%0d EQ=%b",LIMIT,SOFTWARE,HISTORY,RETURN_GEN,gen,sets,events,eq_done);
+            $finish;
+        end
         if (EQ_REQUEST) begin
             int fresh, events, sent_after;
             repeat(3) @(negedge clk); rst_n=1;

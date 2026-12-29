@@ -34,7 +34,7 @@ $config="build/$top.cfg"
     'generation:xtypes'
     'generation:shared-loop-index'
     'iwidth:32'
-    'widthcap:65536'
+    'widthcap:131072'
     "out:build/$top.vvp"
     foreach ($entry in $Parameters.GetEnumerator()) {
         "defparam:$top.$($entry.Key)=$([int]$entry.Value)"

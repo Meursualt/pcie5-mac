@@ -31,7 +31,7 @@ module tb_completer;
 
     pcie_completer #(.BAR0_BYTES(512)) dut(.*, .np_oversize(1'b0), .rx_posted_cfg({3'b0,memory_enable,bar0,65'b0}),
         .bdf(16'h0210), .rx_np_upstream(1'b0),
-        .mps(3'b0), .cfg_rdata(32'h00051234));
+        .next_mps(3'd0),.mps(3'b0), .cfg_rdata(32'h00051234));
 
     task automatic request(input logic [127:0] hdr, input int size,
         input logic [31:0] value, input logic [3:0] events);

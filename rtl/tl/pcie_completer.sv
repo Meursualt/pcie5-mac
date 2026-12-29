@@ -9,7 +9,7 @@ module pcie_completer #(
     input  logic [15:0] bdf,
     input  logic memory_enable, rx_np_upstream,
     input  logic [63:0] bar0,
-    input  logic [2:0] mps,
+    input  logic [2:0] mps, next_mps,
     input  logic [pcie_tlp_pkg::POST_CFG_W-1:0] rx_posted_cfg,
     input  logic [1:0] rx_valid,
     output logic [1:0] rx_ready,
@@ -48,10 +48,13 @@ module pcie_completer #(
 );
     import pcie_tlp_pkg::*;
     localparam logic [63:0] BAR_MASK=~(64'(BAR0_BYTES)-1'b1);
-    localparam logic [1:0] IDLE=0, ISSUE=1, WAIT_DATA=2, RETURN=3;
-    logic [1:0] state;
+    // Only an RP can change MPS locally while a read occupies the NP port.
+    localparam bit RESIZE=ROOT_PORT && MAX_PAYLOAD>128;
+    localparam logic [2:0] IDLE=0, ISSUE=1, WAIT_DATA=2, RETURN=3, REALIGN=4;
+    logic [2:0] state;
     logic [63:0] address;
-    logic [10:0] left, completed, capacity;
+    logic [10:0] left, completed, offered;
+    logic [2:0] saved_mps;
     logic [12:0] remaining;
     logic [6:0] lower;
     logic [3:0] first_be, last_be;
@@ -135,10 +138,18 @@ module pcie_completer #(
 
     // Base 5.0 section 2.3.1.1. Each non-final fragment ends on a
     // 128-byte boundary. Aligned reads can fill the entire configured MPS.
+    wire [2:0] limit_mps=state==ISSUE ? mps : next_mps;
+    wire [10:0] capacity=11'd32<<(RESIZE ? limit_mps : saved_mps);
     wire [10:0] boundary=capacity-11'(address[6:2]);
-    wire [10:0] portion=left<boundary ? left : boundary;
+    wire [10:0] span=left<boundary ? left : boundary;
+    // Keep each application command stable. If MPS falls afterwards,
+    // one response can supply several Completions from the same buffer.
+    wire [10:0] portion=RESIZE && offered!=0 ? offered : span;
+    wire repack=RESIZE && state==REALIGN;
+    wire failed=!repack && mem_abort;
+    wire [10:0] payload=failed || io_write ? 0 : RESIZE && span<portion ? span : portion;
     wire [3:0] end_be=portion==left ? last_be : 4'hf;
-    wire [12:0] consumed={portion,2'b0}-13'(lower[1:0]);
+    wire [12:0] consumed={completed,2'b0}-13'(lower[1:0]);
     assign mem_p_valid=(dl_up || ROOT_PORT) && post_request;
     assign mem_p_addr=pa;
     assign mem_p_len=plen;
@@ -163,7 +174,7 @@ module pcie_completer #(
             IDLE: if (take_np && !bad_np) begin
                 original<=np[63:0];
                 address<=na; left<=nlen; first_be<=nf; last_be<=nl;
-                capacity<=11'd32<<mps;
+                saved_mps<=mps; offered<=0;
                 remaining<=requested_bytes;
                 lower<=first_address;
                 io<=ioreq; io_write<=ioreq && np[6]; io_data<=np[127:96];
@@ -181,22 +192,33 @@ module pcie_completer #(
                     state<=RETURN;
                 end else state<=ISSUE;
             end
-            ISSUE: if (mem_np_ready) state<=WAIT_DATA;
-            WAIT_DATA: if (mem_rsp_valid) begin
-                completed<=mem_abort || io_write ? 0 : portion;
-                cpl_len<=mem_abort || io_write ? 3 : 3+portion;
-                cpl<=TLP_W'({mem_rdata,completion_header(original,bdf,mem_abort ? CA : SC,
-                    mem_abort || io_write ? 0 : portion,remaining,lower)});
-                state<=RETURN;
+            ISSUE: begin
+                offered<=portion;
+                if (mem_np_ready) state<=WAIT_DATA;
+            end
+            WAIT_DATA, REALIGN: begin
+                if (repack && completed!=0) begin
+                    // Only the resize path shifts. Use fixed 128 B and DW
+                    // steps instead of a full-payload variable barrel shifter.
+                    cpl[TLP_W-1:96]<=completed>=32 ? cpl[TLP_W-1:96]>>1024 : cpl[TLP_W-1:96]>>32;
+                    completed<=completed-(completed>=32 ? 32 : 1);
+                end else if (repack || mem_rsp_valid) begin
+                    completed<=payload;
+                    cpl_len<=3+payload;
+                    if (!repack) cpl[TLP_W-1:96]<={64'd0,mem_rdata};
+                    cpl[95:0]<=completion_header(original,bdf,failed ? CA : SC,payload,remaining,lower);
+                    state<=RETURN;
+                end
             end
             RETURN: if (cpl_ready) begin
                 if (completed!=0 && completed<left) begin
-                    address<=address+64'(portion)*4;
-                    left<=left-portion;
+                    address<=address+64'(completed)*4;
+                    left<=left-completed;
                     remaining<=remaining-consumed;
                     lower<=0;
                     first_be<=4'hf;
-                    state<=ISSUE;
+                    offered<=offered-completed;
+                    state<=RESIZE && completed<offered ? REALIGN : ISSUE;
                 end else state<=IDLE;
             end
             default: state<=IDLE;

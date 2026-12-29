@@ -101,7 +101,7 @@ module pcie_tl #(
     wire memory_enable, bus_master, io_enable, isa_enable, serr_enable, msi_enable, timeout_disable, rcb_128;
     wire [1:0] window_enable;
     wire [3:0] report_enable;
-    wire [2:0] mrrs;
+    wire [2:0] mrrs, next_mps;
     wire [63:0] msi_address;
     wire [15:0] msi_data;
     wire [9:0] slot_power;

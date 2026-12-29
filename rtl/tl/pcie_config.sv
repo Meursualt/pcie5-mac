@@ -43,7 +43,7 @@ module pcie_config #(
     output logic memory_enable, bus_master, io_enable, serr_enable, isa_enable, timeout_disable, rcb_128,
     output logic [1:0] window_enable,
     output logic [3:0] report_enable,
-    output logic [2:0] mps, mrrs, target_speed,
+    output logic [2:0] mps, next_mps, mrrs, target_speed,
     output logic retrain, link_disable, bridge_reset, extended_sync, d3hot,
     output logic force_eq, disable_bypass, enter_compliance, modified_compliance, compliance_sos,
     output logic [3:0] compliance_preset,
@@ -117,6 +117,8 @@ module pcie_config #(
     assign serr_enable=command[8];
     assign report_enable=dev_ctl[3:0];
     assign mps=dev_ctl[7:5];
+    // A new Completion registered on the write edge uses the new limit.
+    assign next_mps=write && offset==12'h068 && be[0] && wdata[7:5]<=MPS_CAP ? wdata[7:5] : mps;
     assign mrrs=dev_ctl[14:12];
     assign rcb_128=link_ctl[3];
     assign extended_sync=link_ctl[7];
@@ -320,6 +322,7 @@ module pcie_config #(
                 end
             end
             if (!dl_active) margin_control<={LANES{16'h9c38}};
+            dev_ctl[7:5]<=next_mps;
             dev_status<=(dev_status & ~(offset==12'h068 ? clear_bits[19:16] : 4'h0)) | errors;
             // Base 5.0 7.5.3.7-8. A write during training is serviced
             // by that training. Report completion on return to L0.
@@ -364,7 +367,6 @@ module pcie_config #(
                     12'h068: begin
                         dev_ctl[4:0]<=merged[4:0];
                         dev_ctl[11]<=merged[11];
-                        if (merged[7:5]<=MPS_CAP) dev_ctl[7:5]<=merged[7:5];
                         if (merged[14:12]<=5) dev_ctl[14:12]<=merged[14:12];
                     end
                     12'h070: link_ctl<=(merged[15:0] & lnk_mask) | (ROOT_PORT ? 16'h0008 : 16'h0000);

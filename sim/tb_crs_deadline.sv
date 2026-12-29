@@ -1,5 +1,5 @@
 // ENDING selects A's last attempt: 0 success, 1 CRS, 2 no reply, 3 DL_Down,
-// 4 another CRS followed by a retry on the final tick of the host budget.
+// 4 retry on the last host tick, 5/6 queued reply on/after the wire deadline.
 module tb_crs_deadline #(parameter int ENDING=0);
     import pcie_tlp_pkg::*;
     bit clk, rst_n, dl_up, tick_us, req_valid, cpl_valid, rsp_ready;
@@ -15,6 +15,11 @@ module tb_crs_deadline #(parameter int ENDING=0);
     wire [7:0] tx_tag=tx_tlp[1184+48+:8];
     wire [15:0] rsp_cookie;
     wire [2:0] rsp_status;
+    // Three unrelated packets arrive together. The head is driven below.
+    bit [6:0] queued;
+    bit [1:0] arrivals;
+    wire [6:0] rx_cpl_level=queued+arrivals-(queued!=0 && cpl_valid && cpl_ready);
+    always @(posedge clk) queued<=rx_cpl_level;
     always #5 clk=!clk;
     pcie_requester #(.ROOT_PORT(1),.TAGS(4)) dut (
         .clk,.rst_n,.tick_us,.dl_active(dl_up),.dl_up,.bdf(16'd0),
@@ -25,7 +30,7 @@ module tb_crs_deadline #(parameter int ENDING=0);
         .req_valid,.req_op,.req_addr(64'd0),.req_target(16'h0200),.req_cookie,
         .req_len(11'd1),.req_first_be(4'hf),.req_last_be(4'h0),.req_data(1024'd0),
         .req_ready,.req_error,.rsp_valid,.rsp_ready,.rsp_cookie,.rsp_status,.rsp_last,
-        .tx_valid,.tx_ready,.tx_tlp,.cpl_valid,.rx_cpl_level(7'd0),.cpl_ready,.cpl,
+        .tx_valid,.tx_ready,.tx_tlp,.cpl_valid,.rx_cpl_level,.rx_cpl_prior(4'd0),.rx_post_pop(1'b0),.cpl_ready,.cpl,
         .cpl_len(cpl[6] ? 11'd4 : 11'd3),.transactions_pending,.unexpected_cpl,.malformed_cpl,.cpl_timeout);
 
     always @(posedge clk) begin
@@ -43,11 +48,14 @@ module tb_crs_deadline #(parameter int ENDING=0);
         @(negedge clk);
         req_valid=0;
     endtask
-    task automatic complete(input int tag, input logic [2:0] status);
+    task automatic present(input int tag, input logic [2:0] status);
         cpl=0; cpl[7:0]=status==SC ? CPLD : CPL; cpl[31:24]=status==SC;
         cpl[47:32]=16'h0002; cpl[55:53]=status; cpl[63:56]=4; cpl[87:80]=tag;
         cpl_valid=1; #1;
-        if (!cpl_ready || unexpected_cpl || malformed_cpl) $fatal(1,"completion Tag %0d",tag);
+    endtask
+    task automatic complete(input int tag, input logic [2:0] status, input bit stale=0);
+        present(tag,status);
+        if (!cpl_ready || unexpected_cpl!==stale || malformed_cpl) $fatal(1,"completion Tag %0d",tag);
         @(negedge clk);
         cpl_valid=0;
     endtask
@@ -56,7 +64,33 @@ module tb_crs_deadline #(parameter int ENDING=0);
             $fatal(1,"expected cookie %0d status %0d, got %0d/%0d",key,status,rsp_cookie,rsp_status);
     endtask
 
-    initial begin
+    initial if (ENDING==5 || ENDING==6) begin
+        @(negedge clk);
+        rst_n=1; dl_up=1; tx_ready=2;
+        issue(0,10);
+        tx_ready=0; tick_us=1; complete(0,CRS);
+        tx_ready=2; tick_us=0;
+        if (elapsed_us!=1 || !tx_valid[1] || tx_tag!==0) $fatal(1,"retry at 1 us");
+        @(negedge clk);
+        tick_us=1; repeat (999998) @(negedge clk);
+        arrivals=3; @(negedge clk); // Host deadline, three unrelated replies queued.
+        if (elapsed_us!=1000000 || queued!=3 || rsp_valid) $fatal(1,"host cutoff");
+        arrivals=ENDING==5; complete(1,SC,1); // Wire deadline, two older replies remain.
+        tick_us=0; arrivals=ENDING==6; complete(2,SC,1);
+        arrivals=0; complete(3,SC,1);
+        present(0,SC);
+        if (queued!=1 || cpl_ready || rsp_valid) $fatal(1,"host timeout arbitration");
+        expect_cto=ENDING==6 ? 1000001 : 0;
+        @(negedge clk);
+        expect_cto=0; rsp_ready=1;
+        check_result(10,TIMEOUT);
+        if (!cpl_ready || malformed_cpl || unexpected_cpl!==(ENDING==6))
+            $fatal(1,"wire cutoff, unexpected=%b",unexpected_cpl);
+        @(negedge clk); cpl_valid=0;
+        if (queued || rsp_valid || transactions_pending || tx_valid[1]) $fatal(1,"duplicate or leaked A");
+        $display("PASS ENDING=%0d: one host timeout, wire timeout and late reply=%b",ENDING,ENDING==6);
+        $finish;
+    end else begin
         @(negedge clk);
         rst_n=1; dl_up=1; tx_ready=2;
         issue(0,10); issue(1,11,1); issue(2,12);

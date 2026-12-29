@@ -23,13 +23,14 @@ module tb_pme;
     wire [pcie_tlp_pkg::POST_CFG_W-1:0] posted_cfg, rx_posted_cfg;
     wire rx_np_master, old_post;
     wire [6:0] rx_cpl_level;
+    wire [2:0] rx_cpl_prior;
     pcie_rx_queues #(.POST_CFG_W(pcie_tlp_pkg::POST_CFG_W),.ROOT_PORT(1),.NT(2),.DEPTH(4),.CPL_DEPTH(64)) fifo(
-        .posted_cfg,.rx_posted_cfg,.rx_np_master,.old_post,.rx_cpl_level,
+        .posted_cfg,.rx_posted_cfg,.rx_np_master,.old_post,.rx_cpl_level,.rx_cpl_prior,
         .clk,.rst_n,.link_up(up),.posted_full,.accept,.packets,.sizes({2{11'd4}}),
         .valid(rx_tlp_valid),.ready(rx_ready),.data(rx_tlp),.dwords(rx_dwords),
         .overflow,.malformed_tlp(malformed));
-    pcie_tl #(.ROOT_PORT(1),.LANES(1)) rp(
-        .posted_cfg,.rx_posted_cfg,.rx_np_master,.old_post,.rx_cpl_level,
+    pcie_tl #(.ROOT_PORT(1),.LANES(1),.RX_DEPTH(4)) rp(
+        .posted_cfg,.rx_posted_cfg,.rx_np_master,.old_post,.rx_cpl_level,.rx_cpl_prior,
         .clk,.rst_n,.aspm_reject(1'b0),.tick_us(1'b0),.link_up(up),.dl_active(up),.dl_up(up),.outstanding(1'b0),
         .state(pcie_pkg::L0),.gen(3'd5),.link_width(5'd1),.tx_precode(1'b0),.feature_valid(1'b0),
         .eq_status(12'hfff),.retimers(2'b0),.remote_features(23'd0),.lane_error(1'b0),
@@ -64,11 +65,11 @@ module tb_pme;
         packets[0+:128]=message_header(16'h0300,0,8'h18);
         packets[T+:128]={32'h00008108,completion_header(request,16'h0100,SC,1,4,0)};
         accept=3; @(negedge clk); accept=0;
-        if (rx_tlp_valid!==1 || !rx_ready[0]) $fatal(1,"overflow PME blocked ordered Completion");
+        // The PME retires on the same edge that checks the Completion.
+        if (rx_tlp_valid!==5 || !rx_ready[0] || !rx_ready[2] || rx_cpl_prior!==1 || rsp_valid)
+            $fatal(1,"overflow PME or PMCSR Completion stalled");
         @(negedge clk);
-        if (rx_tlp_valid!==4 || !rx_ready[2]) $fatal(1,"PMCSR return stalled");
-        @(negedge clk);
-        if (!rsp_valid || rsp_status!=SC || rsp_data[31:0]!==32'h8108 || csr_rdata!==32'h30100)
+        if (rx_tlp_valid || !rsp_valid || rsp_status!=SC || rsp_data[31:0]!==32'h8108 || csr_rdata!==32'h30100)
             $fatal(1,"completion or retained requester ID");
         write_csr(12'h080,32'h10000);
         if (csr_rdata!==32'h10200) $fatal(1,"pending PME overwritten");

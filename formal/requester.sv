@@ -15,6 +15,9 @@ module proof_requester #(
     input logic [63:0] req_addr,
     input logic [10:0] req_len, cpl_len,
     input logic [6:0] rx_cpl_level,
+    input logic [3:0] rx_cpl_prior,
+    input logic rx_post_pop,
+    input logic [5:0] watch_slot,
     input logic [$clog2(TAGS)-1:0] watch_tag,
     input logic [3:0] req_first_be, req_last_be,
     input logic [1183:0] cpl
@@ -112,6 +115,90 @@ module proof_requester #(
         end
     end
 
+    // The RX FIFO resets on Link Down. Its level on the next edge
+    // includes every admission and excludes the current dequeue.
+    logic [6:0] rx_level;
+    always_ff @(posedge clk)
+        if (!rst_n || !dl_up) rx_level<=0;
+        else rx_level<=rx_cpl_level;
+    always_comb if (started && dl_up) begin
+        assume(cpl_valid==(rx_level!=0));
+        assume(rx_cpl_level<=64 && rx_cpl_level>=rx_level-dequeue);
+    end
+
+    // Count down from each transmitted request. A Configuration retry
+    // gets its own wire budget while the caller keeps its original one.
+    wire on_cfg=dut.op[watched]==CFG_RD || dut.op[watched]==CFG_WR;
+    wire [19:0] limit=on_cfg ? 1000000 : 20000;
+    logic [19:0] host_left, wire_left;
+    wire sent=tx_valid[1] && tx_ready[1] && tx_id==watched;
+    always_ff @(posedge clk) begin
+        if (issue && tx_id==watched) begin
+            host_left<=req_op==CFG_RD || req_op==CFG_WR ? 1000000 : 20000;
+            wire_left<=req_op==CFG_RD || req_op==CFG_WR ? 1000000 : 20000;
+        end else begin
+            if (timeout_disable) host_left<=limit;
+            else if (tick_us && host_left!=0) host_left<=host_left-1'b1;
+            if (sent || timeout_disable) wire_left<=limit;
+            else if (tick_us && wire_left!=0) wire_left<=wire_left-1'b1;
+        end
+    end
+
+    // Compare two counts of remaining entries with the circular FIFO
+    // offsets. Stop at the recorded tail even if arrivals continue.
+    logic [6:0] at_host, at_wire;
+    always_ff @(posedge clk) begin
+        if (tick_us && host_left!=0) at_host<=rx_cpl_level;
+        else if (dequeue && at_host!=0) at_host<=at_host-1'b1;
+        if (tick_us && wire_left!=0) at_wire<=rx_cpl_level;
+        else if (dequeue && at_wire!=0) at_wire<=at_wire-1'b1;
+    end
+    always_comb if (started && dut.busy[watched] && !dut.cancel) begin
+        assert(dut.age[watched]<=limit && host_left==limit-dut.age[watched]);
+        assert(wire_left==host_left+dut.restart[watched] && wire_left<=limit);
+        if (host_left==0) begin
+            if (dut.slots[watched]!=0) begin
+                assert(at_host==dut.cutoff[watched]-dut.consumed && at_host<=rx_level);
+                assert(dut.expired[watched]==(dut.cancelled[watched] ||
+                       (!timeout_disable && (dut.retry[watched] || at_host==0))));
+            end else assert(dut.expired[watched]==(!timeout_disable && wire_left==0 && at_wire==0));
+            if (ROOT_PORT && wire_left==0) begin
+                assert(at_wire==dut.wire_cutoff[watched]-dut.consumed && at_wire<=rx_level);
+                if (dut.slots[watched]!=0) assert(at_host<=at_wire);
+            end
+            if (dut.expire && dut.timeout_id==watched)
+                assert(dut.cpl_timeout==(!dut.retry[watched] &&
+                       (!ROOT_PORT || (wire_left==0 && at_wire==0))));
+        end
+    end
+
+    // Select a response slot. Count Posted departures until the recorded
+    // predecessor has passed, including a departure on the enqueue edge.
+    logic [5:0] slot;
+    logic [3:0] posts, release_at;
+    logic blocked;
+    wire [5:0] distance=slot-dut.rp;
+    always_ff @(posedge clk) begin
+        if (!started) slot<=watch_slot;
+        if (!rst_n) posts<=0;
+        else if (rx_post_pop) posts<=posts+1'b1;
+        if (dut.enqueue && dut.wp==slot) begin
+            release_at<=posts+rx_cpl_prior;
+            blocked<=dut.good && rx_cpl_prior>rx_post_pop;
+        end else if (rx_post_pop && posts+4'd1==release_at) blocked<=0;
+    end
+    always_comb cover(started && rst_n && dut.enqueue && dut.wp==slot &&
+                      dut.good && rx_post_pop && rx_cpl_prior==1);
+    always_comb if (started && distance<dut.queued) begin
+        if (!consume || distance!=0) assert(!dut.enqueue || dut.wp!=slot);
+        if (blocked) assert(posts!=release_at);
+        assert(dut.prior[slot]==(blocked ? release_at-posts : 4'd0));
+        if (distance==0) begin
+            assert(rsp_valid==(!blocked && (ROOT_PORT || dl_up)));
+            cover(blocked && rx_post_pop && posts+4'd1==release_at);
+        end
+    end
+
     if (ROOT_PORT) begin : crs
         // A CRS leaves the original request pending until the actual
         // NP header is accepted, or its local timeout/abort is delivered.
@@ -132,13 +219,16 @@ module proof_requester #(
                     assert(dut.cfg_packet[i][55:48]==8'(i));
                     assert(dut.slots[i]==owed[i]);
                     assert(dut.restart[i]<=dut.age[i] && dut.age[i]<=1000000);
-                end else assert(!pending[i] && owed[i] && dut.restart[i]==0);
-                if (!owed[i]) assert(!pending[i] && dut.restart[i]==0);
+                end else begin
+                    assert(!pending[i] && owed[i] && dut.restart[i]==0);
+                    if (dut.age[i]!=0) assert(dut.cutoff[i]==dut.wire_cutoff[i]);
+                end
+                if (!owed[i]) assert(!pending[i]);
             end
         always_comb if (started) begin
             assert(dut.retry==pending);
             assert((owed & ~dut.busy)==0);
-            if (dut.push) assert(owed[dut.finish_id]);
+            if (dut.push && !dut.expire) assert(owed[dut.finish_id]);
             if (dut.expire) begin
                 assert(dut.push==owed[dut.timeout_id]);
                 if (pending[dut.timeout_id]) assert(!dut.cpl_timeout && dut.retire);
@@ -183,7 +273,7 @@ module proof_requester #(
         always_comb if (started) begin
             assert({1'b0,prefix[i+1]}=={1'b0,prefix[i]}+cost);
             if (dut.busy[i]) begin
-                if (!ROOT_PORT) assert(dut.op[i]==MRD && !dut.retry[i]);
+                if (!ROOT_PORT) assert(dut.op[i]==MRD && !dut.retry[i] && dut.restart[i]==0);
                 if (!ROOT_PORT || (dut.op[i]!=CFG_RD && dut.op[i]!=CFG_WR)) assert(cost!=0);
                 assert(dut.bytes_left[i]>=1 && dut.bytes_left[i]<=4096);
                 assert(dut.words[i]<=1024 && span[13:2]==dut.words[i]);

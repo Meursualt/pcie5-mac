@@ -561,6 +561,8 @@ module tb_controller #(
                 end
             end
             if (!rst_n || (mem_rsp_valid && mem_rsp_ready)) mem_rsp_valid<=0;
+            if (p==0 && ((stage==35 && drained<8) || (stage==36 && drained<9)) && rsp_valid[p]!==1'b0)
+                $fatal(1,"configuration response after %0d of nine Posted writes",drained);
             if (mem_p_valid && mem_p_ready) begin
                 if (stage==36) begin
                     if (p!=0 || dl[p]!=(drained!=0) || !dut.old_post || mem_p_addr!==64'h42001800+4*drained ||
@@ -624,6 +626,9 @@ module tb_controller #(
                 if (p==1 && dut.dl.ack_grant && dut.dl.ack_dllp[7:0]==8'h10) naks++;
                 if (p==1 && dut.dl.duplicate) duplicates++;
             end
+            if (stage==42 && p==1 && dut.rx_tlp_valid[2] &&
+                (!dut.tl.got_cpl || dut.rx_cpl_prior!==dut.dl.store.posted_level))
+                $fatal(1,"Completion stalled or lost its Posted predecessors");
             if (stage==19 && (!dl[p] || !link[p])) $fatal(1,"lost DL during width recovery p%0d",p);
             // When expected, only the named surviving lanes may fill
             // up once during receiver lock (Base 5.0 section 4.2.4.8).
@@ -641,7 +646,6 @@ module tb_controller #(
                     $fatal(1,"incorrect PIPE receiver error p%0d",p);
                 if (inject) buffer_events[p]<=buffer_events[p]+1;
             end else if (stage==14 && p==1 && dut.bad_tlp && errors[p]==1) bad_packets++;
-            else if (stage==42 && p==1 && dut.tl.cpl_timeout && errors[p]==2) timeouts++;
             else if (stage==15 && p==0 && dut.bad_dllp && errors[p]==1) bad_controls++;
             else if (stage==15 && p==0 && (dut.replay_timeout || dut.replay_rollover) && errors[p]==1) begin
                 if (dut.replay_timeout) timeouts++;
@@ -1024,65 +1028,52 @@ module tb_controller #(
         issue(0,MRD,BASE,1,0); receive_data(0,1,1,32'h87654321);
         $display("PASS Gen%0d x%0d RP D3hot: local UR, posted reject, no downstream TLP, D0 configuration and BAR",COMMON,CONNECTED);
     endtask
-    // Two independent reads expire while their replies sit behind a
-    // Posted write. Use application backpressure and the real PCLK.
-    task automatic timeout_reuse;
-        localparam int H=2*(APP_W+160);
+    // Reuse Tags 0/1 while their earlier replies still wait for the
+    // application. Only the second pair depends on both Posted writes.
+    task automatic ordered_replies;
         localparam logic [63:0] A=64'h42001000;
-        time began, elapsed;
+        time began, checked, released;
         for (int i=0;i<4;i++) issue(1,MWR,A+128*i,1,32'h5a000000+i);
         wait(!port[1].dut.outstanding && !port[0].dut.outstanding);
         @(negedge clk); stage=42;
-        issue(0,MWR,BASE+640,1,32'hfeedcafe);
-        wait(port[1].mem_p_valid);
-        // Launch just after a timer tick to share the 20 ms deadline.
-        do @(posedge clk); while (!port[1].dut.tick_us);
-        @(negedge clk); began=$time;
-        issue(1,MRD,A,1,0);
-        issue(1,MRD,A+128,1,0);
-        host_cycles+=1250000<<port[1].pclk_rate;
-        while (!rsp_valid[1]) begin
-            @(negedge clk); last_progress=cycles;
-            if (!(&dl) || !(&l0)) $fatal(1,"link changed during completion wait");
-        end
-        elapsed=$time-began;
-        if (elapsed<19999us || elapsed>20001us || timeouts!=1 ||
-            port[1].dut.dl.store.queue[2].count!=2 || port[1].dut.rx_tlp_valid[2])
-            $fatal(1,"queued replies at first timeout, elapsed=%0d ps",elapsed);
-        // Offer the replacement as the second timeout retires.
-        issue(1,MRD,A+256,1,0);
-        if (!port[1].dut.tl.requester.busy[2] || timeouts!=2)
-            $fatal(1,"replacement reused an expired Tag");
-        for (int i=1;i<=2;i++) begin
-            if (!rsp_valid[1] || rsp_status[1]!==TIMEOUT || rsp_cookie[1]!==i ||
-                rsp_len[1]!=0 || !rsp_last[1]) $fatal(1,"timeout cookie %0d",i);
-            rsp_ready[1]=1; @(negedge clk); rsp_ready[1]=0;
-        end
-        wait(port[1].dut.dl.store.queue[2].count==3);
-        @(negedge clk); stage=43;
-        wait(port[1].dut.tl.unexpected_cpl); @(negedge clk);
-        for (int i=0;i<2;i++) begin
-            if (!port[1].dut.tl.unexpected_cpl || rsp_valid[1] ||
-                port[1].dut.rx_tlp[H+80+:8]!==i || port[1].dut.rx_tlp[H+96+:32]!==32'h5a000000+i)
-                $fatal(1,"stale Completion %0d",i);
+        for (int pair=0;pair<2;pair++) begin
+            issue(0,MWR,BASE+640+4*pair,1,32'hfeedcafe+pair);
+            wait(port[1].dut.dl.store.posted_level==pair+1);
+            if (!pair) began=$time;
             @(negedge clk);
+            for (int i=0;i<2;i++) begin
+                issue(1,MRD,A+128*(2*pair+i),1,0);
+                if (!port[1].dut.tl.requester.busy[i]) $fatal(1,"expected Tag %0d",i);
+            end
+            while (port[1].dut.transactions_pending) begin
+                @(negedge clk);
+                if ($time-began>=4us) $fatal(1,"late Completion for pair %0d",pair);
+            end
+            if (rsp_valid[1] || port[1].dut.tl.requester.queued!=2*(pair+1))
+                $fatal(1,"response escaped before Posted write %0d",pair);
         end
-        // Tag zero is reusable with the newer reply still at the FIFO head.
-        if (port[1].ram[160]!==32'hfeedcafe || port[1].dut.tl.unexpected_cpl)
-            $fatal(1,"Posted release or fresh Completion");
-        issue(1,MRD,A+384,1,0);
-        if (!port[1].dut.tl.requester.busy[0]) $fatal(1,"Tag 0 not returned");
-        receive_data(1,1,1,32'h5a000002,4,1);
-        receive_data(1,1,1,32'h5a000003,4);
-        if (rsp_valid[1] || port[1].dut.transactions_pending) $fatal(1,"extra response");
-        $display("PASS Gen%0d x%0d W%0d: two timeouts after %0d ps, stale Tags 0/1 discarded, reads 2/0",
-                 COMMON,CONNECTED,W,elapsed);
+        checked=$time-began;
+        for (int pair=0;pair<2;pair++) begin
+            stage=43;
+            do @(posedge clk); while (!port[1].mem_p_ready);
+            if (!port[1].mem_p_valid || rsp_valid[1] || !(&dl) || !(&l0))
+                $fatal(1,"response passed Posted write %0d",pair);
+            released=$time-began;
+            @(negedge clk); stage=42;
+            if (released>4us || port[1].ram[160+pair]!==32'hfeedcafe+pair || !rsp_valid[1])
+                $fatal(1,"Posted write %0d or response release at %0d ps",pair,released);
+            for (int i=0;i<2;i++)
+                receive_data(1,1,1,32'h5a000000+2*pair+i,4,3-2*pair-i);
+            if (rsp_valid[1]) $fatal(1,"extra response after pair %0d",pair);
+        end
+        $display("PASS Gen%0d x%0d W%0d: four Completions checked by %0d ps, Tags 0/1 reused, writes retired by %0d ps",
+                 COMMON,CONNECTED,W,checked,released);
     endtask
     initial begin
         logic [1023:0] pattern;
         for (int i=0;i<32;i++) pattern[32*i+:32]=32'h01020304+32'h01010101*i;
         start_ports();
-        if (MANAGE==20) begin timeout_reuse(); $finish; end
+        if (MANAGE==20) begin ordered_replies(); $finish; end
         if (MANAGE==21) begin bridge_pm(); $finish; end
         if (CHECK_HINTS) lane_hints();
         if (COMMON==2) cfg(0,12'h090,32'h00010000 | EP_MAX);
@@ -1513,11 +1504,8 @@ module tb_controller #(
                 if (!port[0].mem_p_valid || port[1].mem_p_valid || |dl ||
                     port[0].dut.dl.store.posted_level!=8+pass || port[1].dut.dl.store.posted_level!=0)
                     $fatal(1,"posted queues on link loss %0d",pass);
-                if (pass) begin
-                    if (!rsp_valid[0] || rsp_status[0]!=UR || rsp_cookie[0]!=cookie[0] || !rsp_last[0])
-                        $fatal(1,"missing local UR for interrupted configuration");
-                    rsp_ready[0]=1; @(negedge clk); rsp_ready[0]=0;
-                end
+                if (pass && port[0].dut.tl.requester.queued!=2)
+                    $fatal(1,"lost validated configuration responses on DL_Down");
                 csr(4,2);
                 csr(12'h070,0);
                 wait(state[0]==DET_QUIET); wake=1;
@@ -1541,26 +1529,34 @@ module tb_controller #(
                 csr(4,6);
                 host_delay(100,L0);
                 if (!pass) begin
-                    // The completion waits behind the eight earlier writes.
-                    // An enabled EP can use the one advertised Posted slot.
+                    // Fence the ninth write between two received Completions.
                     issue(0,CFG_WR,4,1,6);
-                    wait(port[1].dut.tl.bus_master); @(negedge clk);
+                    wait(port[0].dut.tl.requester.queued==1); @(negedge clk);
                     issue(1,MWR,64'h42001820,1,32'hdead8008);
                     wait(port[0].dut.dl.posted_full && !port[1].dut.outstanding);
                     @(negedge clk);
-                    if (rsp_valid[0] || port[0].dut.dl.store.queue[2].count!=1 ||
-                        port[1].dut.dl.credit_ok[0])
-                        $fatal(1,"Completion order or reserve slot");
+                    if (port[1].dut.dl.credit_ok[0]) $fatal(1,"reserve slot over-advertised");
+                    issue(0,CFG_RD,0,1,0);
+                    wait(port[0].dut.tl.requester.queued==2 && !port[1].dut.outstanding);
+                    @(negedge clk);
                 end
             end
             stage=36;
+            wait(drained==8); @(negedge clk); stage=35;
+            if (!rsp_valid[0]) $fatal(1,"configuration write still blocked after eight writes");
+            receive_data(0,0,1,0,0,1);
+            if (rsp_valid[0]) $fatal(1,"configuration read passed the ninth write");
+            stage=36;
             wait(drained==9); @(negedge clk);
+            if (!rsp_valid[0]) $fatal(1,"configuration read still blocked after nine writes");
             if (port[0].mem_p_valid || port[0].dut.old_post) $fatal(1,"old RP writes");
             wait(port[1].dut.dl.flow.pool[0].h_limit==8);
             @(negedge clk);
             if (port[1].dut.dl.flow.pool[0].d_limit!=(PAYLOAD>=4096 ? 2047 : PAYLOAD/2))
                 $fatal(1,"posted data credit after drain");
             stage=37;
+            receive_data(0,1,1,32'h00051234);
+            if (rsp_valid[0]) $fatal(1,"duplicate configuration response after DL_Down");
             enumerate_ep();
             issue(1,MRD,64'h42001800,9,0);
             for (int i=0;i<9;i++) pattern[32*i+:32]=32'hdead8000+i;
@@ -1568,7 +1564,7 @@ module tb_controller #(
             issue(1,MWR,64'h42001800,9,~pattern);
             issue(1,MRD,64'h42001800,9,0);
             receive_data(1,9,1,~pattern);
-            $display("PASS DL_Down twice: 9 acknowledged writes in order, blocked Completion, DMA resumed");
+            $display("PASS DL_Down twice: successful Completions after writes 8 and 9, DMA resumed");
         end else if (MANAGE==12) begin
             int tx1, tx2;
             if (COMMON!=1 || FASTEST<2) $fatal(1,"requires BOOT_SPEED 1 and Gen2 support");

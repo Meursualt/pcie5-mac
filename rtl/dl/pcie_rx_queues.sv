@@ -1,6 +1,5 @@
-// Three VC0 receive queues. Each NP or Completion records how many earlier
-// Posted packets must retire. Newer Posted traffic can pass a blocked NP
-// without making the older NP wait for the newer Posted traffic.
+// NP waits here for earlier Posted packets. A Completion carries the
+// same dependency to the requester so it can validate the reply now.
 module pcie_rx_queues #(
     parameter int TLP_W=1184, NT=1, DEPTH=8, CPL_DEPTH=32, POST_CFG_W=1,
     parameter bit ROOT_PORT=0
@@ -17,6 +16,7 @@ module pcie_rx_queues #(
     output logic [32:0] dwords,
     output logic [26:0] returned,
     output logic [$clog2(CPL_DEPTH):0] rx_cpl_level,
+    output logic [$clog2(DEPTH):0] rx_cpl_prior,
     output logic rx_np_master, old_post, posted_full, overflow, malformed_tlp
 );
     import pcie_dl_pkg::*;
@@ -75,9 +75,12 @@ module pcie_rx_queues #(
         wire [A:0] space=(A+1)'(N)-count+pop[c];
         wire [A:0] added=(A+1)'($countones(pushes[c]));
         wire [A:0] next_count=count+added-pop[c];
-        if (c==COMPLETION) assign rx_cpl_level=next_count;
+        if (c==COMPLETION) begin
+            assign rx_cpl_level=next_count;
+            assign rx_cpl_prior=prior[read_ptr];
+        end
         assign full[c]=|(offered & ~pushes[c]);
-        assign valid[c]=live && count!=0 && (c==POSTED || prior[read_ptr]==0);
+        assign valid[c]=live && count!=0 && (c!=NONPOSTED || prior[read_ptr]==0);
         assign {dwords[c*11+:11],data[c*TLP_W+:TLP_W]}=mem[read_ptr][TLP_W+10:0];
         assign returned[9*c+:9]=data_credits(data[c*TLP_W+:32]);
         wire [A-1:0] dest[0:NT-1];

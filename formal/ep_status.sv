@@ -21,7 +21,7 @@ module proof_ep_status (
     wire [15:0] bdf;
     wire req_ready, irq_ready;
     pcie_tl #(.ROOT_PORT(0),.LANES(1),.TAGS(2)) dut(
-        .clk,.rst_n,.tick_us('0),.link_up,.dl_up,.dl_active,.outstanding('0),.aspm_reject('0),.rx_np_master(1'b0),.rx_cpl_level('0),
+        .clk,.rst_n,.tick_us('0),.link_up,.dl_up,.dl_active,.outstanding('0),.aspm_reject('0),.rx_np_master(1'b0),.rx_cpl_prior('0),.rx_cpl_level('0),
         .state,.gen(3'd1),.link_width(5'd1),.tx_precode('0),.feature_valid('0),
         .eq_status('0),.eq_event('0),.enhanced_rx('0),.bw_event('0),.gen2_deemphasis('0),
         .retimers('0),.remote_features('0),.lane_error(fault),.parity_error('0),.first_parity_error('0),

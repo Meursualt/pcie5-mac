@@ -18,6 +18,7 @@ module dl_scenario #(parameter int N=1, G=1, parameter bit BOTH_FEATURES=1)
     wire [TW*3-1:0] rx_packets[2];
     logic [32:0] sizes[2];
     wire [32:0] lengths[2];
+    wire [2:0] rx_cpl_prior[2];
     wire sending_tlp=G<3 ? keys[0][0] && line[0][7:0]==8'hfb : line[0][3:0]==4'hf;
     logic injected;
     int errors, delivered, cpl_seen, np_seen;
@@ -43,7 +44,10 @@ module dl_scenario #(parameter int N=1, G=1, parameter bit BOTH_FEATURES=1)
             delivered++;
         end
         if (rx_ready[1][1] && rx_valid[1][1]) np_seen++;
-        if (rx_ready[1][2] && rx_valid[1][2]) cpl_seen++;
+        if (rx_ready[1][2] && rx_valid[1][2]) begin
+            if (!cpl_seen && rx_cpl_prior[1]!==4) $fatal(1,"%m missing Posted dependency");
+            cpl_seen++;
+        end
     end
     for (genvar p=0;p<2;p++) begin : partner
         pcie_dl #(.LANES(N),.PIPE_WIDTH(W),.RX_DEPTH(4),.CPL_DEPTH(4),.RETRY_DEPTH(8)) dut(
@@ -55,7 +59,7 @@ module dl_scenario #(parameter int N=1, G=1, parameter bit BOTH_FEATURES=1)
             .link_disable(1'b0),.feature_enable(BOTH_FEATURES || p==0),.extended_sync(1'b0),.mps(3'd0),
             .dl_up(dl_up[p]),.dl_active(dl_active[p]),.scaled(scaled[p]),
             .tx_valid(tx_valid[p]),.tx_tlp(tx_packets[p]),.tx_dwords(sizes[p]),.tx_ready(tx_ready[p]),
-            .rx_tlp_valid(rx_valid[p]),.rx_tlp(rx_packets[p]),.rx_dwords(lengths[p]),.rx_ready(rx_ready[p]),
+            .rx_tlp_valid(rx_valid[p]),.rx_tlp(rx_packets[p]),.rx_dwords(lengths[p]),.rx_ready(rx_ready[p]),.rx_cpl_prior(rx_cpl_prior[p]),
             .aspm_reject(1'b0),.pm_valid(1'b0),.block_tlp(1'b0),.ack_only(1'b0),.pm_type(8'b0),
             .recovery_req(recover[p]),.outstanding(outstanding[p]),
             .bad_tlp(bad_tlp[p]),.bad_dllp(bad_dllp[p]),.replay_timeout(timeout[p]),
@@ -125,7 +129,7 @@ module dl_scenario #(parameter int N=1, G=1, parameter bit BOTH_FEATURES=1)
         send(1,0); send(2,55);
         rx_ready[1]=3'b100;
         repeat (24) @(negedge clk);
-        if (cpl_seen!=0 || rx_valid[1]!==1) $fatal(1,"%m bypassed earlier P");
+        if (cpl_seen!=1 || rx_valid[1]!==1) $fatal(1,"%m Cpl validation or NP ordering");
         rx_ready[1]=3'b101;
         wait (delivered==4 && cpl_seen==1);
         @(negedge clk);

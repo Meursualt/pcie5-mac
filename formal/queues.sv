@@ -13,7 +13,7 @@ module proof_queues #(parameter bit ROOT_PORT=0) (
     import pcie_dl_pkg::*;
     localparam int T=1184;
     wire [2:0] valid;
-    wire [2:0] rx_cpl_level;
+    wire [2:0] rx_cpl_level, rx_cpl_prior;
     wire [132:0] rx_posted_cfg;
     wire [3*T-1:0] data;
     wire [32:0] dwords;
@@ -34,7 +34,8 @@ module proof_queues #(parameter bit ROOT_PORT=0) (
     // debt counts earlier writes in FIFO order, independent of RAM addresses.
     for (genvar c=0;c<3;c++) begin : model
         localparam int N=capacity(2'(c));
-        wire available=used[c]!=0 && (c==POSTED ? link_up || ROOT_PORT : link_up && debt[c][0]==0);
+        wire available=used[c]!=0 && (link_up || (ROOT_PORT && c==POSTED)) &&
+                       (c!=NONPOSTED || debt[c][0]==0);
         assign pop[c]=available && ready[c];
         wire [2:0] distance=watched>=head[c] ? watched-head[c] : watched-head[c]+N;
         wire occupied=owner==c && watched<N && distance<used[c];
@@ -117,6 +118,8 @@ module proof_queues #(parameter bit ROOT_PORT=0) (
     always_comb if (!started) assume(!rst_n);
     always_comb if (started) begin
         assert(rx_cpl_level==fill[COMPLETION]);
+        if (valid[COMPLETION]) assert(rx_cpl_prior==debt[COMPLETION][0]);
+        cover(rst_n && pop[COMPLETION] && pop[POSTED] && rx_cpl_prior==1);
         assert(posted_full==(ROOT_PORT && used[POSTED]==5));
         if (ROOT_PORT) begin
             assert(old<=used[POSTED] && dut.queue[0].posted.prior_link==old);

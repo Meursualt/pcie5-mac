@@ -1,7 +1,7 @@
 module pcie_tl #(
     parameter bit ROOT_PORT=0, REQUEST_PRECODE=0,
     parameter int LANES=4, MAX_GEN=5, MAX_PAYLOAD=128, BAR0_BYTES=4096,
-    parameter int TAGS=8, CPL_DEPTH=64,
+    parameter int TAGS=8, CPL_DEPTH=64, RX_DEPTH=8,
     parameter logic [15:0] VENDOR_ID=16'h1234, DEVICE_ID=16'h0005, ROOT_ID=0,
     parameter logic [23:0] CLASS_CODE=24'hff0000,
     localparam int W=MAX_PAYLOAD*8, TLP_W=W+160
@@ -37,6 +37,7 @@ module pcie_tl #(
     input  logic [pcie_tlp_pkg::POST_CFG_W-1:0] rx_posted_cfg,
     input  logic rx_np_master, old_post,
     input  logic [$clog2(CPL_DEPTH):0] rx_cpl_level,
+    input  logic [$clog2(RX_DEPTH):0] rx_cpl_prior,
     input  logic [2:0] rx_tlp_valid,
     output logic [2:0] rx_ready,
     input  logic [3*TLP_W-1:0] rx_tlp,
@@ -178,11 +179,11 @@ module pcie_tl #(
         .target_id(cfg_target),.rdata(cfg_rdata),.signaled_ca(aborted));
 
     pcie_requester #(.ROOT_PORT(ROOT_PORT),.MAX_PAYLOAD(MAX_PAYLOAD),
-        .TAGS(TAGS),.CPL_DEPTH(CPL_DEPTH)) requester(
+        .TAGS(TAGS),.CPL_DEPTH(CPL_DEPTH),.RX_DEPTH(RX_DEPTH)) requester(
         .*,.req_valid(req_valid && !stop_app),.req_ready(rq_can_take),
         .memory_enable(window_enable[1]),.io_enable(window_enable[0]),
         .tx_valid(rq_valid),.tx_ready(rq_ready),.tx_tlp(rq_tlp),.tx_len(rq_len),
-        .cpl_valid(rx_tlp_valid[2]),.cpl_ready(rx_ready[2]),
+        .cpl_valid(rx_tlp_valid[2]),.cpl_ready(rx_ready[2]),.rx_post_pop(rx_tlp_valid[0] && rx_ready[0]),
         .cpl(rx_tlp[2*TLP_W+:TLP_W]),.cpl_len(rx_dwords[32:22]));
     pcie_completer #(.ROOT_PORT(ROOT_PORT),.MAX_PAYLOAD(MAX_PAYLOAD),
         .BAR0_BYTES(BAR0_BYTES)) completer(

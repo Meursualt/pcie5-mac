@@ -90,19 +90,25 @@ python sim/host_probe.py
 ./sim/run.ps1 controller -Parameters @{G=1; N=2; W=32; MANAGE=21; HOST_TIMING=1}
 ```
 
-### 两笔读请求同时超时
+### 写入和读回复的交付顺序
 
-[双端控制器测试](../sim/tb_controller.sv)的 `MANAGE=20` 通过应用接口注入接收阻塞故障。Base 5.0 §2.3.1（第 166 页）规定正常运行时 EP 接受 Posted 请求的时限为 10 μs。本用例故意延长阻塞以触发超时，检查故障后的数据归属。Gen1 ×1、32 位 PIPE 时，PCLK 为 62.5 MHz，20 ms 对应 1,250,000 拍。测试保留控制器原有计时器、链路训练和流控。
+[双端控制器测试](../sim/tb_controller.sv)的 `MANAGE=20` 让 EP 暂停接收两笔来自 RP 的写入。EP 在收到第一笔写后发出两笔读，在收到第二笔写后又发出两笔读。四个地址相隔 128 B，数据从 `5A000000h` 到 `5A000003h`。
 
-1. EP 在主机侧写入四个相隔 128 B 的不同数据。RP 向 EP 发一笔写入，EP 应用暂时拉低 `mem_p_ready`。
-2. EP 在同一微秒内连续发出两笔读请求。RP 正常返回两份完成包，接收队列按 Base 5.0 §2.4.1 表 2-40 D2a 保持先前写入的顺序。两笔请求达到 §2.8 的本地超时值后，测试检查各自的 Cookie 和超时结果。
-3. 处理第二份超时结果时，EP 继续用 Tag 2 发起新读。等三份完成包都排进队列后，应用接收先前的写入。测试按序核对 Tag 0 和 1 及其旧数据，要求两份均按 Unexpected Completion 丢弃。随后 EP 复用 Tag 0 发出第四笔读，并核对两份新读的返回值为 `5A000002h` 和 `5A000003h`。
+第二批读复用 Tag 0 和 1。四份返回数据都已校验时，应用仍在等待第一笔写入。第一笔写握手后只放行前两份，第二笔写握手后再放行后两份。应用逐份核对编号、字节数、地址低位和数据。这里的时间从第一笔 Posted 进入接收队列起算，测试为写入交付留出 4 μs，§2.3.1 的正常接收要求还包括[额度返回](transaction.md#处理对端访问)。
+
+| 链路 | 每通道 PIPE | 四份回复校验完毕 | 两笔写入均已交付 |
+| --- | ---: | ---: | ---: |
+| Gen3 ×1 | 8 位 | 217.5 ns | 225 ns |
+| 反接 Gen5 ×8 | 32 位 | 41.5 ns | 49 ns |
 
 ```powershell
-./sim/run.ps1 controller -Parameters @{G=1; N=1; W=32; POWER=0; MANAGE=20; TRACE=1}
+./sim/run.ps1 controller -Parameters @{G=3; N=1; W=8; MANAGE=20; RP_INVERT=1; ALL_RATES=1}
+./sim/run.ps1 controller -Parameters @{G=5; N=8; W=32; MANAGE=20; REVERSE=1; RP_INVERT=51; EP_INVERT=170; ALL_RATES=1}
 ```
 
-实测从选定的微秒计时沿后的下降沿，到首份超时结果有效共 20.000016 ms。两份超时结果均仅上报一次，旧完成包依次丢弃，两笔新读的数据均与预写值一致。
+### 两笔读请求同时超时
+
+[v0.221.0 的原场景](https://github.com/Meursualt/pcie5-mac/blob/v0.221.0/docs/integration.md#两笔读请求同时超时)故意让 EP 应用阻塞超过 20 ms。当时连已到达的回复也会等待前一笔写。现在 `MANAGE=20` 按上节检查已到达的回复。两笔请求真正缺少回复时的超时仲裁、迟到包丢弃和 Tag 再分配见[同时超时后的 Tag 复用](transaction.md#同时超时后的-tag-复用)。
 
 ## 关机和重新上电
 
@@ -381,15 +387,14 @@ Gen5 ×16 使用每通道 16 位 PIPE、2 GHz 时钟参数和 512 B 载荷，两
 
 `MANAGE=13` 检查 RP 收到但主机应用尚未取走的写入。场景从两端各积压八笔单 DW 写开始，确认双方重试缓存排空后，通过 Link Disable 断开链路。EP 清空接收队列，RP 保留八笔。
 
-1. 首次重连时主机继续暂停接收。RP 先给一个 Posted 包头和一个最大包的数据额度。主机开启 EP 的总线主控，配置完成包按序等待八笔旧写。EP 再写一个 DW，实际占用第九个物理位置。对端此时已用完包头额度。
-2. 再次禁用链路。那笔尚未交付的配置请求在主机收到本地 UR。两边重新交换链路特性。RP 在实际位置全部占用时保持 InitFC1-P 待发。主机只取走第一笔旧写，释放的空间允许 RP 启动流控，双方进入 DL_Active。
-3. 主机按地址、数据、顺序逐笔接收余下八笔写入。对端收到的包头额度恢复到八份，数据额度恢复到对应上限。重新枚举 EP，使用 DMA 读回九个 DW，写入反码并再次核对。
+1. 首次重连时主机继续暂停接收。RP 先给一个 Posted 包头和一个最大包的数据额度。主机开启 EP 的总线主控。配置写的成功回复已通过校验，应用响应等待八笔旧写。EP 再写一个 DW，实际占用第九个物理位置。对端此时已用完 Posted 包头额度。RP 再发配置读，收到设备和厂商编号。
+2. 再次禁用链路。RP 保留两份已校验的配置响应和九笔写入。两边重新交换链路特性。RP 在实际位置全部占用时保持 InitFC1-P 待发。主机只取走第一笔旧写，释放的空间允许 RP 启动流控，双方进入 DL_Active。
+3. 主机按地址和数据逐笔接收余下八笔写入。第八笔写入握手后，主机暂停第九笔，先取走配置写的成功响应。配置读的结果此时仍在等待。第九笔交付后，主机读到 `00051234h`。两份结果分别核对原编号和成功状态，并检查没有重复。对端收到的包头额度恢复到八份，数据额度恢复到对应上限。重新枚举 EP，使用 DMA 读回九个 DW，写入反码并再次核对。
 
-Gen1 ×1 和反接 Gen5 ×2 都完成上述过程。Gen5 ×2 每通道 32 位、最大载荷 4096 B，另验证两端各发送 32 笔整页写、窗口切换、L1 休眠和 L2 唤醒。本场景使用仿真主机的压缩等待时间。接入要求见[主机的写入通道](transaction.md#链路断开)和[流控初始化](data-link.md#带着待交付写入重连)。
+反接 Gen4 ×4 的双端场景使用 16 位 PIPE 和压缩的主机等待。接入要求见[主机的写入通道](transaction.md#链路断开)和[流控初始化](data-link.md#带着待交付写入重连)。
 
 ```powershell
-./sim/run.ps1 controller -Parameters @{G=1; N=1; W=32; POWER=0; MANAGE=13}
-./sim/run.ps1 controller -Parameters @{G=5; N=2; W=32; POWER=1; MANAGE=13; REVERSE=1; EP_INVERT=1; RP_INVERT=2; WINDOW_GUARD=1; PAYLOAD=4096; WRITE_COUNT=32; POSTED_BYPASS=1}
+./sim/run.ps1 controller -Parameters @{G=4; N=4; W=16; POWER=0; MANAGE=13; REVERSE=1; RP_INVERT=9; EP_INVERT=6; ALL_RATES=1; TRACE=1}
 ```
 
 ### 双向持续写入

@@ -3,7 +3,7 @@
 // may stall at any time, including while the link is down.
 module proof_restart #(parameter int PAYLOAD=4096) (
     input logic clk, rst_n, link_up, link_disable, in_l0, feature_enable,
-    input logic send_fc, drop_fc, send_write, take_write, dllp_valid,
+    input logic send_fc, drop_fc, send_write, send_cpl, take_write, dllp_valid,
     input logic [31:0] dllp,
     input logic [$clog2(PAYLOAD/4)-1:0] size_m1
 );
@@ -27,15 +27,18 @@ module proof_restart #(parameter int PAYLOAD=4096) (
     wire [7:0] free_h=granted_h-spent_h;
     wire [11:0] free_d=granted_d-spent_d;
     wire accept=announced && dl_up && in_l0 && send_write && free_h>0 && free_d>=units;
+    wire cpl=dl_active && in_l0 && !send_write && send_cpl;
+    wire [2:0] rx_cpl_prior;
 
     pcie_rx_queues #(.ROOT_PORT(1),.NT(1),.DEPTH(4),.CPL_DEPTH(2),.TLP_W(T)) rx(
-        .clk,.rst_n,.link_up(dl_up),.accept,.packets(T'(header)),.sizes(words+11'd3),
-        .posted_cfg(1'b0),.rx_posted_cfg(),.valid(heads),.ready({2'b00,take_write}),
+        .clk,.rst_n,.link_up(dl_up),.accept(accept || cpl),
+        .packets(cpl ? T'(8'h0a) : T'(header)),.sizes(cpl ? 11'd3 : words+11'd3),
+        .posted_cfg(1'b0),.rx_posted_cfg(),.valid(heads),.ready({2'b10,take_write}),.rx_cpl_prior,
         .data(),.dwords(),.returned,.old_post,.posted_full,.overflow,.malformed_tlp());
     pcie_flow #(.RX_DEPTH(4),.MAX_PAYLOAD(PAYLOAD)) fc(
         .clk,.rst_n,.link_up,.link_disable,.in_l0,.tx_enabled(in_l0),.feature_enable,.extended_sync(1'b0),
-        .pclk_rate(5'd0),.mps(3'd0),.dllp_valid,.dllp,.received_tlp(accept),
-        .old_post,.posted_full,.consume('0),.released({2'b0,pop}),.costs('0),.returned,
+        .pclk_rate(5'd0),.mps(3'd0),.dllp_valid,.dllp,.received_tlp(accept || cpl),
+        .old_post,.posted_full,.consume('0),.released({heads[2],1'b0,pop}),.costs('0),.returned,
         .grant,.credit_ok(),.valid,.dl_up,.dl_active,.scaled(),.feature_valid(),
         .fc_error(),.have_fc(),.remote_features(),.packet);
 
@@ -61,6 +64,14 @@ module proof_restart #(parameter int PAYLOAD=4096) (
     wire [2:0] head=rx.queue[0].read_ptr;
     wire [2:0] prior=rx.queue[0].posted.prior_link;
     wire [2:0] current=level-prior;
+    // An always-ready requester sees the entire Posted prefix, including
+    // retained writes from older links, before this cycle's write retires.
+    logic pending;
+    logic [2:0] ahead;
+    always_ff @(posedge clk) begin
+        pending<=rst_n && cpl;
+        ahead<=level-pop;
+    end
     wire [11:0] sum[0:N];
     assign sum[0]=0;
     for (genvar i=0;i<N;i++) begin : slots
@@ -83,6 +94,10 @@ module proof_restart #(parameter int PAYLOAD=4096) (
     always_comb if (started) begin
         assert(fc.state<=4 && fc.cls<=2);
         assert(level<=N && prior<=level && head<N);
+        assert(rx.queue[2].count==pending);
+        assert(rx.queue[2].write_ptr==(rx.queue[2].read_ptr ^ pending));
+        assert(heads[2]==(dl_up && pending));
+        if (heads[2]) assert(rx_cpl_prior==ahead);
         assert(rx.queue[0].count==level && rx.queue[0].write_ptr==(int'(head)+level)%N);
         assert(!overflow);
         assert(free_h<=4 && free_d<=4*UNIT);
@@ -123,6 +138,7 @@ module proof_restart #(parameter int PAYLOAD=4096) (
         if (rst_n) begin
             cover(grant && !drop_fc && second_p && !announced);
             cover(dl_active && prior==4 && accept && units==UNIT);
+            cover(heads[2] && prior==4 && rx_cpl_prior==5 && pop);
             cover(!link_up && level==5 && pop);
             cover(dl_active && prior==0 && fc.restart && update_p && grant && current!=0);
             cover(dl_active && free_h==0 && pop && grant && update_p && current==4);

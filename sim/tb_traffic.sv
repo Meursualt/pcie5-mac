@@ -8,11 +8,12 @@ module tb_traffic;
     bit [3*T-1:0] packets;
     bit [32:0] sizes;
     wire [2:0] valid;
+    wire [1:0] rx_cpl_prior;
     wire [3*T-1:0] data;
     wire overflow, malformed_tlp;
     always #5 clk=!clk;
     pcie_rx_queues #(.NT(3),.DEPTH(2),.CPL_DEPTH(2)) queue(
-        .clk,.rst_n,.link_up(rst_n),.accept,.packets,.sizes,.valid,.ready,.data,.overflow,.malformed_tlp);
+        .clk,.rst_n,.link_up(rst_n),.accept,.packets,.sizes,.rx_cpl_prior,.valid,.ready,.data,.overflow,.malformed_tlp);
     task automatic offer(input logic [2:0] tc, input int invalid_slot=3);
         logic [127:0] wr,rd;
         logic [95:0] cpl;
@@ -29,11 +30,14 @@ module tb_traffic;
         if (malformed_tlp!==(invalid_slot<3) || overflow) $fatal(1,"TC classification");
         @(negedge clk); accept=0;
         if (invalid_slot==0) begin
-            if (valid!==6) $fatal(1,"dropped Posted packet still blocks");
+            if (valid!==6 || rx_cpl_prior!==0) $fatal(1,"dropped Posted packet still blocks");
         end else begin
-            if (valid!==1 || data[127:0]!==wr) $fatal(1,"Posted order or data");
+            if (valid!==(invalid_slot==2 ? 1 : 5) || data[127:0]!==wr ||
+                (valid[2] && (rx_cpl_prior!==1 || data[2*T+:96]!==cpl)))
+                $fatal(1,"Posted order or early Completion");
             ready=1; @(negedge clk); ready=0;
-            if (valid!==(invalid_slot==1 ? 4 : invalid_slot==2 ? 2 : 6)) $fatal(1,"queue release %b",valid);
+            if (valid!==(invalid_slot==1 ? 4 : invalid_slot==2 ? 2 : 6) ||
+                (valid[2] && rx_cpl_prior!==0)) $fatal(1,"queue release %b",valid);
         end
         if ((valid[1] && data[T+:96]!==rd[95:0]) || (valid[2] && data[2*T+:96]!==cpl))
             $fatal(1,"TC or 10-bit Tag damaged");

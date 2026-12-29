@@ -130,6 +130,7 @@ module pcie_controller #(
     wire [2:0] tx_valid, tx_ready, rx_tlp_valid, rx_ready;
     wire rx_np_master, old_post;
     wire [$clog2(CPL_DEPTH):0] rx_cpl_level;
+    wire [$clog2(RX_DEPTH):0] rx_cpl_prior;
     wire [pcie_tlp_pkg::POST_CFG_W-1:0] posted_cfg, rx_posted_cfg;
     wire [TLP_W*3-1:0] tx_tlp, rx_tlp;
     wire [32:0] tx_dwords, rx_dwords;
@@ -220,6 +221,6 @@ module pcie_controller #(
         .reply_ready(tx_ready[0]),.idle_reached(state==L1_ENTRY || state==L2_IDLE));
     pcie_tl #(.ROOT_PORT(ROOT_PORT),.REQUEST_PRECODE(REQUEST_PRECODE),.LANES(LANES),
         .MAX_GEN(MAX_GEN),.MAX_PAYLOAD(MAX_PAYLOAD),.BAR0_BYTES(BAR0_BYTES),
-        .TAGS(TAGS),.CPL_DEPTH(CPL_DEPTH),.VENDOR_ID(VENDOR_ID),.DEVICE_ID(DEVICE_ID),
+        .TAGS(TAGS),.CPL_DEPTH(CPL_DEPTH),.RX_DEPTH(RX_DEPTH),.VENDOR_ID(VENDOR_ID),.DEVICE_ID(DEVICE_ID),
         .ROOT_ID(ROOT_ID),.CLASS_CODE(CLASS_CODE)) tl(.*);
 endmodule

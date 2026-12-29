@@ -31,7 +31,7 @@ module tb_bridge_pm;
         .rsp_valid,.rsp_ready,.rsp_cookie,.rsp_len,.rsp_data,.rsp_status,
         .rsp_byte_count,.rsp_lower,.rsp_last,.rsp_poisoned,
         .tx_valid,.tx_tlp,.tx_ready(3'b111),.rx_tlp_valid,.rx_ready,.rx_tlp,.rx_dwords,
-        .rx_cpl_level(7'd0),.turn_off(1'b0),.aspm_reject(1'b0),.irq_valid(1'b0),
+        .rx_cpl_prior('0),.rx_cpl_level(7'd0),.turn_off(1'b0),.aspm_reject(1'b0),.irq_valid(1'b0),
         .correctable(2'd0),.fatal_error(2'd0),.old_post(1'b0));
     task automatic wr(input logic [11:0] a,input logic [31:0] data,input logic [3:0] be);
         csr_addr=a; csr_wdata=data; csr_be=be; csr_write=1;

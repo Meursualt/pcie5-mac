@@ -26,6 +26,7 @@ module pcie_dl #(
     output logic [POST_CFG_W-1:0] rx_posted_cfg,
     output logic rx_np_master, old_post,
     output logic [$clog2(CPL_DEPTH):0] rx_cpl_level,
+    output logic [$clog2(RX_DEPTH):0] rx_cpl_prior,
     output logic [2:0] rx_tlp_valid,
     output logic [3*TLP_W-1:0] rx_tlp,
     output logic [32:0] rx_dwords,
@@ -153,7 +154,7 @@ module pcie_dl #(
     pcie_rx_queues #(.TLP_W(TLP_W),.NT(NT),.DEPTH(RX_DEPTH),.CPL_DEPTH(CPL_DEPTH),
         .POST_CFG_W(POST_CFG_W),.ROOT_PORT(ROOT_PORT)) store(
         .clk,.rst_n,.link_up(dl_up),.accept,.packets,.sizes,.posted_cfg,.rx_posted_cfg,.rx_np_master,.old_post,.posted_full,
-        .valid(rx_tlp_valid),.rx_cpl_level,
+        .valid(rx_tlp_valid),.rx_cpl_level,.rx_cpl_prior,
         .ready(rx_ready),.data(rx_tlp),.dwords(rx_dwords),.returned,.overflow,.malformed_tlp);
     pcie_flow #(.MAX_PAYLOAD(MAX_PAYLOAD),.RX_DEPTH(RX_DEPTH),.ND(ND)) flow(
         .clk,.rst_n,.link_up,.link_disable,.in_l0,.tx_enabled,.feature_enable,.extended_sync,.pclk_rate,.mps,

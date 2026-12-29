@@ -16,6 +16,7 @@ module tb_aspm_restart;
     wire [32:0] rx_dwords, tx_dwords;
     wire [POST_CFG_W-1:0] posted_cfg, rx_posted_cfg;
     wire [6:0] rx_cpl_level;
+    wire [1:0] rx_cpl_prior;
     wire [3:0] errors;
     wire [7:0] pm_type;
     wire rx_np_master, old_post, dl_up, dl_active, outstanding, have_fc, block_tlp, pm_valid, ack_only;
@@ -33,7 +34,7 @@ module tb_aspm_restart;
         .rx_data(dl_active ? incoming : tx_data),.rx_k(32'd0),.link_disable(1'b0),
         .feature_enable(1'b0),.extended_sync(1'b0),.dl_up,.dl_active,
         .tx_valid,.tx_tlp,.tx_dwords,.tx_ready,.rx_ready,.rx_tlp,.rx_tlp_valid,.rx_dwords,
-        .posted_cfg,.rx_posted_cfg,.rx_np_master,.old_post,.rx_cpl_level,
+        .posted_cfg,.rx_posted_cfg,.rx_np_master,.old_post,.rx_cpl_prior,.rx_cpl_level,
         .pm_valid,.pm_type,.block_tlp,.ack_only,.aspm_reject,.rx_pm_l1,.rx_pm_l23,
         .rx_pm_ack,.rx_pm_aspm,.outstanding,.have_fc);
     pcie_pm #(.ROOT_PORT(1)) pm(
@@ -42,8 +43,8 @@ module tb_aspm_restart;
         .rx_pm_l1,.rx_pm_l23,.rx_pm_ack,.rx_pm_aspm,.got_eios(1'b0),.idle_reached(1'b0),
         .pclk_rate(5'd4),.reply_ready(tx_ready[0]),.aspm_reject,.block_tlp,.pm_valid,.ack_only,
         .enter_sleep,.enter_l2,.pm_type);
-    pcie_tl #(.ROOT_PORT(1),.LANES(8)) rp(
-        .posted_cfg,.rx_posted_cfg,.rx_np_master,.old_post,.rx_cpl_level,
+    pcie_tl #(.RX_DEPTH(2),.ROOT_PORT(1),.LANES(8)) rp(
+        .posted_cfg,.rx_posted_cfg,.rx_np_master,.old_post,.rx_cpl_prior,.rx_cpl_level,
         .clk,.rst_n,.aspm_reject,.tick_us(1'b0),.link_up(rst_n),.dl_active,.dl_up,.outstanding,
         .state(in_l0 ? pcie_pkg::L0 : pcie_pkg::RC_LOCK),.gen(3'd5),.link_width(5'd8),.tx_precode(1'b0),.feature_valid(1'b0),
         .eq_status(12'hfff),.retimers(2'b0),.remote_features(23'd0),.lane_error(8'd0),

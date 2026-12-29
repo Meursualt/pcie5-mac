@@ -3,7 +3,7 @@
 // for Completions; it simply prevents the next reservation.
 module pcie_requester #(
     parameter bit ROOT_PORT=0,
-    parameter int MAX_PAYLOAD=128, TAGS=8, CPL_DEPTH=64,
+    parameter int MAX_PAYLOAD=128, TAGS=8, CPL_DEPTH=64, RX_DEPTH=8,
     localparam int W=MAX_PAYLOAD*8, TLP_W=W+160
 ) (
     input  logic clk, rst_n, tick_us, dl_active, dl_up,
@@ -35,6 +35,8 @@ module pcie_requester #(
     output logic [21:0] tx_len,
     input  logic cpl_valid,
     input  logic [$clog2(CPL_DEPTH):0] rx_cpl_level,
+    input  logic [$clog2(RX_DEPTH):0] rx_cpl_prior,
+    input  logic rx_post_pop,
     output logic cpl_ready,
     input  logic [TLP_W-1:0] cpl,
     input  logic [10:0] cpl_len,
@@ -60,14 +62,14 @@ module pcie_requester #(
     logic [6:0] lower[0:TAGS-1];
     logic [SLOT_W-1:0] slots[0:TAGS-1];
     localparam logic [19:0] CFG_US=20'd1000000;
-    // Before an application's deadline, age measures its total wait.
-    // A CRS ends that wire attempt (Base 2.3.2). Timestamp each reissue
-    // so its own Completion Timeout (2.8) can outlive the application.
+    // CRS ends the prior attempt (2.3.2). At the application deadline,
+    // the time of the latest retry is exactly its remaining budget (2.8).
     logic [19:0] age[0:TAGS-1], restart[0:TAGS-1];
     logic [127:0] cfg_packet[0:TAGS-1];
     logic [Q:0] reserved, queued;
     logic [Q-1:0] rp, wp;
     logic [W+51:0] responses[0:CPL_DEPTH-1];
+    logic [$clog2(RX_DEPTH):0] prior[0:CPL_DEPTH-1];
     wire posted=req_op==MWR;
     wire mem=req_op==MRD || posted;
     wire cfg=req_op==CFG_RD || req_op==CFG_WR;
@@ -111,9 +113,16 @@ module pcie_requester #(
     endfunction
     // A CRS retry is a new request. Leave other in-flight Tags intact.
     wire [TAGS-1:0] cancelled=cancel ? busy : bridge_asleep ? retry : '0;
-    for (genvar i=0;i<TAGS;i++)
-        assign expired[i]=cancelled[i] || (busy[i] && !timeout_disable &&
-                          age[i]>=(op[i]==CFG_RD || op[i]==CFG_WR ? CFG_US : 20'd20000));
+    // A Completion accepted by the deadline may be behind another
+    // Completion. Stop at that FIFO tail, even under continuous arrivals.
+    logic [Q:0] consumed, cutoff[0:TAGS-1], wire_cutoff[0:TAGS-1];
+    wire [TAGS-1:0] due, wire_done;
+    for (genvar i=0;i<TAGS;i++) begin
+        assign due[i]=age[i]>=(op[i]==CFG_RD || op[i]==CFG_WR ? CFG_US : 20'd20000);
+        assign wire_done[i]=!ROOT_PORT || (restart[i]==0 && consumed==wire_cutoff[i]);
+        assign expired[i]=cancelled[i] || (busy[i] && !timeout_disable && due[i] &&
+            (ROOT_PORT && slots[i]==0 ? wire_done[i] : retry[i] || consumed==cutoff[i]));
+    end
     logic [TAGS-1:0] held;
     logic [Q:0] older;
     wire [TAGS-1:0] available=~(busy | held);
@@ -185,6 +194,7 @@ module pcie_requester #(
     wire expire=|expired;
     assign cpl_ready=dl_up && !expire;
     wire take=cpl_valid && cpl_ready;
+    wire [Q:0] tail=consumed+take+rx_cpl_level;
     // Section 2.3.2, note 28. A Memory Read Completion with only
     // Byte Count / Lower Address mismatches can be a late fragment.
     assign malformed_cpl=take && (bad_packet || (matched && malformed));
@@ -195,19 +205,21 @@ module pcie_requester #(
     wire draining=ROOT_PORT && slots[finish_id]==0;
     wire deadline=expire && !cancelled[timeout_id];
     wire outstanding=deadline && !retry[timeout_id];
-    wire extend_wire=ROOT_PORT && outstanding && restart[timeout_id]!=0;
+    wire extend_wire=outstanding && !wire_done[timeout_id];
     wire retry_cfg=good && status==CRS && !draining;
     wire push=!draining && (expire || (good && status!=CRS));
     wire enqueue=push || local_ur;
     wire retire=(expire && !extend_wire) || (good && !retry_cfg && final_part);
     wire [SLOT_W-1:0] freed=retire ? slots[finish_id] : SLOT_W'(push);
-    assign rsp_valid=queued!=0 && (dl_up || ROOT_PORT);
+    // Keep delivery behind older Posted traffic (Table 2-40, D2a).
+    // An accepted Completion can be validated while its response waits.
+    assign rsp_valid=queued!=0 && prior[rp]==0 && (dl_up || ROOT_PORT);
     assign {rsp_cookie,rsp_status,rsp_len,rsp_byte_count,rsp_lower,rsp_last,rsp_poisoned,
             rsp_data}=responses[rp];
     assign cpl_timeout=outstanding && !extend_wire;
-    // Old Completions may still be behind a Posted write. Keep expired
+    // Old Completions can arrive during timeout arbitration. Keep expired
     // Tags out of allocation until that FIFO prefix has retired (2.3.2).
-    // A later timeout includes arrivals on its own edge, even if hidden.
+    // Each timeout includes arrivals on its own edge.
     always_ff @(posedge clk) begin
         if (!rst_n || !dl_up) begin
             held<=0; older<=0;
@@ -227,10 +239,11 @@ module pcie_requester #(
 
     always_ff @(posedge clk) begin
         if (!rst_n || (!ROOT_PORT && !dl_up)) begin
-            busy<=0; retry<=0; rp<=0; wp<=0; queued<=0; reserved<=0; cancel_all<=0;
+            busy<=0; retry<=0; rp<=0; wp<=0; queued<=0; reserved<=0; cancel_all<=0; consumed<=0;
         end else begin
             // On DL_Down only Tags still owing a response enqueue a UR.
             cancel_all<=cancel && |busy;
+            if (take) consumed<=consumed+1'b1;
             if (allocate) begin
                 busy[free_id]<=1;
                 partial[free_id]<=0;
@@ -250,20 +263,23 @@ module pcie_requester #(
                 if (timeout_disable || (allocate && free_id==A'(i))) begin
                     age[i]<=0;
                     restart[i]<=0;
-                end else if (tick_us && busy[i] && !expired[i]) age[i]<=age[i]+1'b1;
+                end else if (tick_us && busy[i]) begin
+                    if (!due[i]) begin
+                        age[i]<=age[i]+1'b1;
+                        cutoff[i]<=tail;
+                    end else if (restart[i]!=0) restart[i]<=restart[i]-1'b1;
+                    // The wire deadline can arrive while the earlier
+                    // application cutoff is still waiting for its turn.
+                    if (!due[i] || restart[i]!=0) wire_cutoff[i]<=tail;
+                end
             end
             if (have_retry && tx_valid[1] && tx_ready[1]) begin
                 retry[retry_id]<=0;
                 restart[retry_id]<=timeout_disable ? '0 : age[retry_id]+20'(tick_us);
             end
             if (retry_cfg) retry[id]<=1;
-            if (extend_wire) begin
-                // Keep the Tag, release its only reservation and continue
-                // counting from the most recent NP handshake.
-                slots[timeout_id]<=0;
-                age[timeout_id]<=CFG_US-restart[timeout_id]+20'(tick_us);
-                restart[timeout_id]<=0;
-            end else if (retire) begin busy[finish_id]<=0; retry[finish_id]<=0; end
+            if (extend_wire) slots[timeout_id]<=0;
+            else if (retire) begin busy[finish_id]<=0; retry[finish_id]<=0; end
             else if (push) begin
                 partial[id]<=1;
                 words[id]<=words[id]-count;
@@ -274,8 +290,12 @@ module pcie_requester #(
             reserved<=reserved+(allocate ? (Q+1)'(need) : '0)-(Q+1)'(freed);
             queued<=queued+enqueue-pop;
             if (pop) rp<=rp+1'b1;
+            if (rx_post_pop)
+                for (int i=0;i<CPL_DEPTH;i++)
+                    if (prior[i]!=0) prior[i]<=prior[i]-1'b1;
             if (enqueue) begin
                 wp<=wp+1'b1;
+                prior[wp]<=local_ur || expire ? '0 : rx_cpl_prior-(rx_post_pop && rx_cpl_prior!=0);
                 if (local_ur)
                     responses[wp]<={req_cookie,UR,11'b0,request_bytes,request_lower,1'b1,1'b0,
                                      req_op==CFG_RD ? ABSENT : {W{1'b0}}};

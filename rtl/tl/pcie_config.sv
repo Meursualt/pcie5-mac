@@ -67,10 +67,14 @@ module pcie_config #(
     logic [7:0] interrupt_line, primary_bus, cache_line_size;
     logic [1:0] bandwidth;
     logic [LANES-1:0] lane_status, local_parity, first_parity, second_parity;
-    logic [2:0] eq_requests;
-    logic eq_irq_enable, eq_phase_q, poll_config_q;
+    logic [2:0] saved_requests;
+    logic perform_eq, eq_irq_enable, eq_phase_q, poll_config_q;
+    // 4.2.6.4.2.1-2. The first cycle of equalization already reports
+    // the cleared command and request, alongside the new phase status.
     wire first_phase=state==(ROOT_PORT ? EQ1 : EQ0);
     wire [2:0] clear_eq=first_phase && !eq_phase_q ? 3'd1<<(gen-3) : 0;
+    wire [2:0] eq_requests=saved_requests & ~clear_eq;
+    assign force_eq=perform_eq && !(|clear_eq);
     logic was_l0, retrain_busy;
     logic active_q, active_changed, notify_change;
     logic [3:0] root_control;
@@ -141,7 +145,7 @@ module pcie_config #(
     assign root_msi_write=ROOT_PORT && msi_enable && |(causes & ~previous_causes);
     always_ff @(posedge clk)
         if (!rst_n || hot_reset || !msi_enable) previous_causes<=0;
-        else previous_causes<=causes & ~{clear_request | clear_eq,clear_bandwidth,clear_change,clear_pme};
+        else previous_causes<=causes & ~{clear_request,clear_bandwidth,clear_change,clear_pme};
 
     // Lay out the four per-lane tables in wire order. Short last
     // register words are zero-extended by the 32-bit read.
@@ -233,12 +237,12 @@ module pcie_config #(
     // must leave the affected physical lane numbers available to software.
     always_ff @(posedge clk) begin
         if (!rst_n) begin
-            lane_status<=0; local_parity<=0; first_parity<=0; second_parity<=0; eq_requests<=0;
+            lane_status<=0; local_parity<=0; first_parity<=0; second_parity<=0; saved_requests<=0;
             eq_phase_q<=0;
         end
         else begin
             eq_phase_q<=first_phase;
-            eq_requests<=(eq_requests & ~clear_eq & ~clear_request) | eq_event;
+            saved_requests<=(eq_requests & ~clear_request) | eq_event;
             lane_status<=(lane_status & ~(offset==12'h128 ? clear_bits[LANES-1:0] : '0)) |
                          lane_error | (gen==3 ? parity_error : '0);
             local_parity<=(local_parity & ~(offset==12'h170 ? clear_bits[LANES-1:0] : '0)) |
@@ -282,14 +286,14 @@ module pcie_config #(
             dev_ctl<=16'h2810; dev_status<=0; root_control<=0;
             pci_status<=0; pme_status<=0; pme_pending<=0; pme_source<=0; next_pme<=0;
             link_ctl<=ROOT_PORT ? 16'h0008 : 0;
-            retrain<=0; retrain_busy<=0; force_eq<=0; eq_irq_enable<=0;
+            retrain<=0; retrain_busy<=0; perform_eq<=0; eq_irq_enable<=0;
             was_l0<=0; bandwidth<=0;
             active_q<=0; active_changed<=0; notify_change<=0;
             msi_enable<=0; msi_address<=0; msi_data<=0;
             margin_control<={LANES{16'h9c38}};
         end else begin
             was_l0<=state==L0;
-            if (|clear_eq) force_eq<=0;
+            if (|clear_eq) perform_eq<=0;
             pci_status<=(pci_status & ~(offset==(ROOT_PORT ? 12'h01c : 12'h004) ?
                         clear_bits[31:16] : 16'b0)) | pci_events;
             if (ROOT_PORT) begin
@@ -361,7 +365,7 @@ module pcie_config #(
                     12'h07c: if (ROOT_PORT) root_control<=merged[3:0];
                     12'h078: if (ROOT_PORT) notify_change<=merged[12];
                     12'h088: if (!ROOT_PORT) timeout_disable<=merged[4];
-                    12'h124: if (ROOT_PORT && MAX_GEN>=3) {eq_irq_enable,force_eq}<=merged[1:0];
+                    12'h124: if (ROOT_PORT && MAX_GEN>=3 && be[0]) {eq_irq_enable,perform_eq}<=wdata[1:0];
                     default: if (MAX_GEN>=4 && dl_active && (gen>=4 || clear_margin))
                         for (int i=0;i<LANES;i++)
                             if (offset==12'h1e8+12'(4*i)) margin_control[16*i+:16]<=merged[15:0] & 16'hff7f;

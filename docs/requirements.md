@@ -102,6 +102,7 @@
 | §7.5.1.3、§6.12.1.1 | 32 位和 64 位窗口、命令位、单端口回指策略与[逐包配置](transaction.md#接收时的配置) | [tlp_pkg](../rtl/tl/pcie_tlp_pkg.sv)、[completer](../rtl/tl/pcie_completer.sv) | [windows](../sim/tb_windows.sv)、[controller](../sim/tb_controller.sv) |
 | §4.2.6.3.6、§4.2.6.4.5、§7.5.3.7–8、§7.7.3.2 | 训练期间再次请求重训练、L1 唤醒后的状态与中断、断链取消和独立清除 | [config](../rtl/tl/pcie_config.sv) | [唤醒和重训练](integration.md#从-l1-唤醒后发起重训练)、 [config](../sim/tb_config.sv)、[controller](../sim/tb_controller.sv) |
 | §7.7.3.4、§7.7.5.9、§7.7.6.9、§7.7.7.3–5 | 四组通道表的读回次序、尾部补零、控制字分字节写入与断链复位 | [config](../rtl/tl/pcie_config.sv) | [五十组配置证明](../formal/config.sv)、[脚本](../formal/config.ys)、[方法与结果](transaction.md#逐通道配置寄存器) |
+| §4.2.6.4.2.1–2、§7.7.3、§7.7.5–6 | 首拍清除均衡命令和本速率的请求，按字节使能更新寄存器 | [config](../rtl/tl/pcie_config.sv) | [寄存器、中断与连续重训练](transaction.md#均衡开始时的命令与中断) |
 | §4.2.7.2、§7.7.3、§7.7.5–6 | 逐通道预设、均衡请求、两级 Retimer 奇偶错误、带宽事件 | [config](../rtl/tl/pcie_config.sv)、[phy](../rtl/phy/pcie_phy.sv) | [lane_status](../sim/tb_lane_status.sv)、[截断 SKP 后的奇偶检查](phy.md#截断-skp-后的奇偶检查)、[eq_cache](../sim/tb_eq_cache.sv)、[controller](../sim/tb_controller.sv) |
 
 另有[独立参考端](peer.md)，执行 `python sim/peer.py` 从逻辑物理层与数据链路层的接口送入和接收线上字节。添加 `--pipe` 从 Gen1 的 Detect 开始，配合 `--lanes` 指定宽度、`--gen` 指定最终速率，`--width` 指定每通道 8、16 或 32 位，添加 `--root-port` 将受测端切到主机角色。Python 端控制流量、产生错误并核对结果。

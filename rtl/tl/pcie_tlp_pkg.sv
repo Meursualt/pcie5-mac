@@ -96,7 +96,9 @@ package pcie_tlp_pkg;
         h[7:0]=words!=0 ? CPLD : CPL;
         h[0]=original[4:0]==5'h01; // CplLk for MRdLk
         h[15:11]=original[15:11]; // Tag extension and TC. IDO is disabled.
-        h[21:20]=original[21:20];
+        h[21]=original[21];
+        // No Snoop is Reserved for Translation Completions (Base 5.0 10.2.3).
+        h[20]=original[20] && !(original[4:0]==0 && original[19:18]==1);
         h[17:16]=words[9:8]; h[31:24]=words[7:0];
         h[63:32]={remaining[7:0],status,1'b0,remaining[11:8],swap16(completer)};
         h[95:64]={1'b0,lower_addr,original[55:32]};

@@ -432,10 +432,10 @@ module pcie_ltssm #(
     wire idle_complete=!idle_after_timeout && idles[3] && idle_seen && sent_idle &&
                        sent_enough_idle && preamble==0;
     wire eq_ready= &(eq_accepted | ~active) && (gen==3 || &(no_extend | ~active));
-    // Autonomous EQ precedes feature exchange and FC initialization. The
-    // upstream component waits for the first downstream DLLP (4.2.3).
+    // After autonomous EQ the EP still waits for the first downstream
+    // DLLP if the RP withdrew Gen3+ during Recovery (4.2.3, 4.2.6.4.1).
     wire initial_eq=initial_speed && !retry_blocked && capped>=3 && gen!=capped;
-    assign hold_dllp=ROOT_PORT ? initial_eq : initial_speed && best_gen>=3;
+    assign hold_dllp=ROOT_PORT ? initial_eq : initial_speed;
     wire local_direct=ROOT_PORT && (hot_reset || link_disable);
     // Skip autonomous speed changes on the way to Disabled or Hot Reset.
     wire role_speed=ROOT_PORT && !local_direct && !retry_blocked && !rate_limited &&
@@ -977,13 +977,13 @@ module pcie_ltssm #(
 
     always_ff @(posedge clk) begin : status
         if (!rst_n || next==DET_QUIET) begin
-            bypass<=0; initial_speed<=1;
+            bypass<=0; initial_speed<=ROOT_PORT;
         end else begin
             if (state==CFG_COMPLETE && next==CFG_IDLE && !link_up) begin
+                if (!ROOT_PORT) initial_speed<=advert>=3;
                 if (MAX_GEN==5) bypass<=!disable_bypass && (!ROOT_PORT || target_speed==5) &&
                     &(accepts_bypass | ~active);
-            end
-            if (ROOT_PORT ? (state==L0 && (gen==capped || retry_blocked)) : received_dllp)
+            end else if (ROOT_PORT ? (state==L0 && (gen==capped || retry_blocked)) : received_dllp)
                 initial_speed<=0;
         end
     end

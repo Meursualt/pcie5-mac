@@ -893,14 +893,26 @@ class PipeLink(Link):
             self.end_stream()
             self.tx_stream = False
             self.exit_sequence()
-        # Only the initiator sets speed_change at first.
-        # Its link partner may respond with either TS1 or TS2.
-        for _ in range(128):
-            if self.last in (lock, cfg) and self.consecutive >= 8:
-                break
-            self.ts(self.TS1, self.number, 0, int(initiate))
+        if self.rc_trace is not None:
+            # Simultaneous directed change. Model late receiver lock at
+            # the peer, then qualify eight complete consecutive TS2 sets.
+            for _ in range(32):
+                if len(self.rc_trace) == 24:  # leading EIEOS + 23 TS
+                    self.consecutive = 0
+                if len(self.rc_trace) >= 32:
+                    break
+                self.ts(*lock)
+            assert len(self.rc_trace) == 32 and self.last == cfg and self.consecutive == 8
+            self.best_ts2 = 0  # reset the peer interval on its first RcvrCfg TS2
         else:
-            raise TimeoutError(f"speed agreement failed: {self.counts}")
+            # Only the initiator sets speed_change at first.
+            # Its link partner may respond with either TS1 or TS2.
+            for _ in range(128):
+                if self.last in (lock, cfg) and self.consecutive >= 8:
+                    break
+                self.ts(self.TS1, self.number, 0, int(initiate))
+            else:
+                raise TimeoutError(f"speed agreement failed: {self.counts}")
         required = 32 if self.speed < 3 else 128
         self.exchange_ts2(cfg, required)
         if self.speed < 3:
@@ -927,6 +939,19 @@ class PipeLink(Link):
         assert self.eios == 1 and self.flags & 0xc0 == 0xc0, "missing TxElecIdle after EIOS"
         sent = self.after_first
         assert sent >= required, sent
+        if self.rc_trace is not None:
+            # Each entry is a complete, lane-checked OS. Compare the end
+            # of the first transmitted TS2 to the DUT's 32nd TS tail.
+            ids = [code for code, _ in self.rc_trace]
+            assert ids[0] == 0 and ids[1] == 0x1e and ids[32] == 0x2d
+            assert all(code in (0x1e, 0x2d) for code in ids[1:33])
+            assert self.rc_trace[32][1] == self.cfg_end, "first peer TS2 missed local TS #32"
+            expected = [0x2d]*32 + [0]
+            groups, tail = divmod(sent-1, 32)
+            assert ids[33:] == expected*groups + [0x2d]*(tail+1) + [0x66], ids[33:]
+            print(f"PIPE Gen{self.speed}: peer TS2 on TS #32, {sent} TS2 and {groups} periodic EIEOS")
+            self.rc_rates.append(self.speed)
+            self.rc_trace = None
         while self.idle_q <= 4_000_000:
             self.wire(self.IDLE)
             if not self.flags & 0x80:
@@ -2976,6 +3001,8 @@ class BlockLink(PipeLink):
 
     def receive_block(self, blocks):
         raw = blocks[0]
+        if self.rc_trace is not None and raw[0] in (0, 0x1e, 0x2d, 0x66):
+            self.rc_trace.append((raw[0], self.time))
         assert not self.stream or self.ended
         if self.ended:
             assert raw[0] in (0x00, 0x66, self.decoder.skp), raw.hex()
@@ -3000,6 +3027,8 @@ class BlockLink(PipeLink):
             self.stream = self.sds_seen = True
             self.stream_skips = 0
             self.sds_at = self.time
+            if self.rc_interval and self.speed < self.target:
+                self.rc_trace = []
         elif raw[0] == self.decoder.skp:
             control = self.speed >= 4 and (bool(self.stream_skips % 2) if self.stream else raw[12] == 0x78)
             for i, (codec, block) in enumerate(zip(self.decoders, blocks)):
@@ -3341,6 +3370,15 @@ class BlockLink(PipeLink):
             assert not self.dllps
         self.expected_cfg = cfg = self.TS2, self.number, 0, 0
         self.best_ts2 = 0
+        if self.rc_interval and goal < self.target:
+            # Start the peer after one complete header compensation period
+            # so both PIPE directions have the same block and gap phase.
+            for _ in range(65*self.divider):
+                if not self.in_count:
+                    break
+                self.wire(self.IDLE)
+            assert not self.in_count
+            self.consecutive = 0
         self.exit_sequence()
         if self.root:
             self.phase(0, 1)
@@ -3816,6 +3854,7 @@ if __name__ == "__main__":
     modes.add_argument("--wrap", action="store_true", help="Wrap both sequence and flow-credit spaces on PIPE")
     modes.add_argument("--traffic", action="store_true", help="Concurrent writes and cumulative ACK deadlines")
     modes.add_argument("--skp-tail", action="store_true", help="Check LCRC and EDS sharing the last PIPE word before SKP")
+    modes.add_argument("--rc-interval", action="store_true", help="Align the first peer TS2 with RP training set 32")
     modes.add_argument("--margin-chain", action="store_true", help="RP Retimer broadcast, delayed Clear and Stop")
     modes.add_argument("--margin", action="store_true", help="Lane margining commands, status and Control SKP")
     modes.add_argument("--d3-reports", action="store_true", help="Check EP error notification timing across D3hot")
@@ -3890,6 +3929,8 @@ if __name__ == "__main__":
         parser.error("--idle-guard needs a multi-lane Gen1/2 link or Gen3+ with --pipe")
     if args.idle_timeout and (not pipe or gen != 3 or args.delay_idle):
         parser.error("--idle-timeout requires --pipe --gen 3 and replaces --delay-idle")
+    if args.rc_interval and not (pipe and root and gen >= 4 and not args.direct):
+        parser.error("--rc-interval requires a sequential Gen4 or Gen5 PIPE Root Port")
     if args.margin_chain and not (pipe and root and gen >= 4 and not args.disable):
         parser.error("--margin-chain requires --pipe --root-port and Gen4 or Gen5 with scrambling")
     if args.margin and not (pipe and gen >= 4):
@@ -3950,6 +3991,7 @@ if __name__ == "__main__":
             partner = Link if not pipe else PipeLink if gen < 3 else BlockLink
             link = partner(proc, gen, payload, args.dlf)
             if pipe:
+                link.rc_interval, link.rc_trace, link.rc_rates = args.rc_interval, None, []
                 link.margin_chain = args.margin_chain
                 link.late_gen3 = args.late_gen3
                 link.symbols, link.ratios = args.width//8, ratios
@@ -3989,6 +4031,8 @@ if __name__ == "__main__":
                 link.initialize(initiate=pipe and gen >= 3 and not root)
             if pipe and gen >= 3:
                 link.cross_skip()
+            if args.rc_interval:
+                assert link.rc_trace is None and link.rc_rates == list(range(3, gen)), link.rc_rates
             if pipe and gen == 2:
                 link.speed_change()
             if args.dlf != "scaled":
@@ -4023,6 +4067,9 @@ if __name__ == "__main__":
                 link.silence()
             elif args.timing == "overlap":
                 link.overlap()
+            elif args.rc_interval:
+                assert link.flags & (1 << 26) and link.flags & 1
+                assert link.register(0x70) >> 16 & 0x3ff == lanes << 4 | gen
             elif args.margin or args.margin_chain:
                 link.margining()
             elif args.posted_order:
@@ -4089,6 +4136,7 @@ if __name__ == "__main__":
                "initial DLLP timeout, Recovery, equalization, InitFC and configuration" if initial_silence else
                "DLLP inactivity and same-speed Recovery" if args.timing == "silence" else
                "4 KiB Completion overlap and replay" if args.timing == "overlap" else
+               "Recovery TS2 and EIEOS intervals" if args.rc_interval else
                "Retimer broadcasts, delayed PHY Clear and Stop" if args.margin_chain else
                "configuration and per-lane margining" if args.margin else
                "DMA response ordered after a stalled Posted write" if args.posted_order else

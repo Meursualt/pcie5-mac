@@ -583,6 +583,20 @@ python sim/peer.py --pipe --root-port --gen 3 --lanes 4 --late-gen3
 python sim/peer.py --pipe --root-port --gen 3 --lanes 1 --width 16 --late-gen3 --idle-guard --invert
 ```
 
+### 升速时核对首个 TS2 的间隔
+
+`--rc-interval` 用于逐级升速的 RP。参考端从 PIPE 收发字节还原训练序列，在发起变速前对齐双方的数据块和同步头空拍。模拟对端较晚取得接收锁定，连续确认 8 组 TS2 后才送出第一组 TS2。测试直接比较两端完整有序集的尾拍，要求对端这组 TS2 恰好和 RP 第 32 组训练序列一起结束。
+
+参考端检查 RP 后续的全部训练序列和 EIOS，并逐档记录检查完成的速率。目标为 Gen4 时要检查 Gen3 的间隔，目标为 Gen5 时还要检查 Gen4。升速后核对链路状态、宽度和数据链路初始化。在 Gen5 ×2、32 位 PIPE 上，修正前的 RP 紧跟第 32 组多发一个 EIEOS。修正后，两次升速都在对齐点之后发出 129 组 TS2，每 32 组之间插入一个 EIEOS，共 4 个，最后一个 TS2 后直接发 EIOS。
+
+以下三种配置分别覆盖 8、16 和 32 位 PIPE。[模块场景](phy.md#恢复时的首个-ts2-与-eieos)另检查 Gen2 的符号和 Gen5 的成对 EIEOS。
+
+```sh
+python sim/peer.py --pipe --root-port --gen 4 --width 8 --lanes 1 --invert --all-rates --rc-interval
+python sim/peer.py --pipe --root-port --gen 5 --width 16 --lanes 4 --dynamic --precode rx --rc-interval
+python sim/peer.py --pipe --root-port --gen 5 --width 32 --lanes 2 --invert --dlf plain --rc-interval
+```
+
 ### Gen4 分级升速
 
 ```sh

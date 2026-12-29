@@ -2,7 +2,8 @@
 // may be reversed. Odd lanes have one extra clock of propagation delay.
 module pipe_channel #(
     parameter int N=1, W=32,
-    parameter bit REVERSE=0, HANDSHAKE_ALL_RATES=0
+    parameter bit REVERSE=0, HANDSHAKE_ALL_RATES=0,
+    parameter int EXTRA_DELAY=0
 ) (
     input logic clk, rst_n, wake,
     input logic [N-1:0] present,
@@ -32,7 +33,10 @@ module pipe_channel #(
     wire changing=(local_rate!=rate_q && !handshake) || local_power!=power_q;
     for (genvar i=0;i<N;i++) begin : route
         localparam int J=REVERSE ? N-1-i : i;
-        logic [W+B+5:0] mid, delayed;
+        // Add the same flight time to every lane in P0. The PHY's
+        // status handshake and low-power carrier detector remain local.
+        localparam int LAST=EXTRA_DELAY+(i%2);
+        logic [W+B+5:0] flight[0:LAST];
         wire rx_active;
         logic response, found;
         // Electrical activity is visible before the receiver can decode
@@ -44,8 +48,8 @@ module pipe_channel #(
         always @(posedge clk) begin
             if (!rst_n || (phy_status[i] && pclk_change_ack[i])) pclk_change_ok[i]<=0;
             else if (handshake) pclk_change_ok[i]<=1;
-            mid<={active,on,tx_valid[J],tx_start[J],tx_header[J*2+:2],tx_k[J*B+:B],tx_data[J*W+:W]};
-            delayed<=mid;
+            flight[0]<={active,on,tx_valid[J],tx_start[J],tx_header[J*2+:2],tx_k[J*B+:B],tx_data[J*W+:W]};
+            for (int j=1;j<=LAST;j++) flight[j]<=flight[j-1];
             response<=reply;
             found<=detecting && present[i];
             phy_status[i]<=!rst_n || (pclk_change_ok[i] && pclk_change_ack[i] && !phy_status[i]) ||
@@ -53,7 +57,7 @@ module pipe_channel #(
             rx_status[3*i+:3]<= (i%2 ? found : detecting && present[i]) ? 3'b011 : 3'b000;
         end
         assign {rx_active,rx_valid[i],rx_data_valid[i],rx_start[i],rx_header[2*i+:2],
-            rx_k[i*B+:B],rx_data[i*W+:W]}= i%2 ? delayed : mid;
+            rx_k[i*B+:B],rx_data[i*W+:W]}=flight[LAST];
         assign rx_idle[i]=!wake && !(local_power==0 ? rx_active : active);
     end
 endmodule

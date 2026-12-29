@@ -11,7 +11,8 @@ module tb_controller #(
     parameter bit STREAM_MSI=0, POSTED_BYPASS=0, RP_PRECODE=!EQ_CHANGE, EP_PRECODE=!EQ_CHANGE, RETRY_EQ=0, REJOIN=0, LANE_LOSS=REJOIN,
     parameter bit MARGIN_DWELL=0,
     parameter int L1_TIMER_PORT=-1,
-    parameter bit EARLY_EB=0
+    parameter bit EARLY_EB=0,
+    parameter int RP_DELAY=0
 );
     timeunit 1ps;
     timeprecision 1ps;
@@ -320,7 +321,8 @@ module tb_controller #(
         bit [31:0] ram[0:1023];
         wire mem_p_ready=stage!=35 && (p==0 ? stage!=33 : stage!=23 && stage!=42) && cycles%7!=1 && cycles%7!=3;
         wire mem_np_ready=stage!=24 && cycles%5!=2;
-        pipe_channel #(.N(PINS),.W(W),.REVERSE(REVERSE),.HANDSHAKE_ALL_RATES(ALL_RATES)) channel(
+        pipe_channel #(.N(PINS),.W(W),.REVERSE(REVERSE),.HANDSHAKE_ALL_RATES(ALL_RATES),
+                      .EXTRA_DELAY(p==1 ? RP_DELAY : 0)) channel(
             .clk,.rst_n,.wake,.present(one_way_loss && p==0 ? HIGH_HALF : PRESENT),
             .local_rate(rate[p]),.local_power(power[p]),
             .pclk_rate,.pclk_change_ok,.pclk_change_ack,

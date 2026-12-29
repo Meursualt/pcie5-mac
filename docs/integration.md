@@ -811,6 +811,25 @@ python sim/host_probe.py
 ./sim/run.ps1 controller -Parameters @{G=5; N=16; W=32; REVERSE=1; LANE_LOSS=1; RP_INVERT=16988; EP_INVERT=43833; POWER=1; REMOTE_WAKE=1; WRITE_COUNT=512; SEQUENTIAL=1; TRACE=1; STRESS=1; POSTED_BYPASS=1; LOSS_OVERFLOW=21760}
 ```
 
+#### 缓存刚好填满和实际溢出
+
+`RP_DELAY` 设置[数字通道](../sim/pipe_channel.sv)在 P0 给 RP 到 EP 的所有通道增加的 PCLK 拍数。原有的偶数通道一拍、奇数通道两拍仍然保留。接收端检测、时钟切换握手及低功耗载波检测保持原时序。这个参数按拍计数，切换速率时每拍对应的时间也会变化。
+
+在 Gen4 ×8 反接、32 位、500 MHz 下，让 EP 至 RP 方向的物理通道 0 至 3 断开。给反方向增加 6 拍即 12 ns 的延迟，EP 晚些看到 RP 的训练序列，RP 因而继续收到更多数据。`LOSS_OVERFLOW` 给出期望的物理通道位图，测试平台只用它检查结果。
+
+| RP 到 EP 额外延迟 | RP 引脚 4、5 观察到的峰值 | 解偏斜结果 | RP → EP、EP → RP 传输周期 |
+| --- | --- | --- | --- |
+| 0 拍 | 64、64 | 刚好填满，全程无溢出 | 1,025、1,263 |
+| 6 拍 | 64、60 | 引脚 4、6 同拍溢出一次，位图 `0x0050` | 1,058、1,417 |
+
+两组在断线前每向传输 24,704 B，EP 在 193 笔写之间发送 193 次 MSI。两笔 4 KiB 读合计收到 64 份完成包。开发时逐拍观察到，第二组第 13,740 拍没有出队，引脚 4 和 5 各收到 4 个符号。引脚 4 已满，引脚 5 还有 4 个空位。测试平台核对故障引脚、Device Status 和写 1 清除。两组都保持数据链路，恢复到 Gen4 ×4 后读回原数据并继续双向访问。
+
+```powershell
+$traffic = @{G=4; N=8; W=32; REVERSE=1; LANE_LOSS=1; RP_INVERT=150; EP_INVERT=105; POWER=0; WRITE_COUNT=193; STRESS=1; POSTED_BYPASS=1; STREAM_MSI=1; SEQUENTIAL=1; TRACE=1; ALL_RATES=1}
+./sim/run.ps1 controller -Parameters $traffic
+./sim/run.ps1 controller -Parameters ($traffic + @{RP_DELAY=6; LOSS_OVERFLOW=80})
+```
+
 这些场景用 Verilator 5.055 的定时模型执行。仿真顶层有固定周期的抽象时钟，状态机依据各代际 PCLK 编码计时。在具备 Verilator 和 C++20 工具链的环境中，可以用下面的命令生成模型。测试平台省略部分无关的输出引脚，参数和任务实参的位宽也可能触发工具警告。
 
 ```sh

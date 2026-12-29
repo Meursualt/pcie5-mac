@@ -18,7 +18,7 @@ module tb_tx_stream #(parameter int W=32, PAYLOAD=128);
     int count, overlaps, retired, endings, shared_eds;
 
     pcie_tx_framer #(.LANES(16),.PIPE_WIDTH(W),.MAX_PAYLOAD(PAYLOAD)) dut(
-        .*,.link_up(rst_n));
+        .*,.dllp(packet[31:0]),.link_up(rst_n));
 
     task automatic offer(input int index);
         is_dllp=index%7==1 || index%7==2;

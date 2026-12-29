@@ -43,7 +43,7 @@ module tb_skp_tail #(parameter int W=32);
     bit [10:0] words;
     pcie_tx_framer #(.LANES(2),.PIPE_WIDTH(W),.MAX_PAYLOAD(4096)) frame(
         .clk,.rst_n,.link_up(transmit),.legacy(1'b0),.link_width(5'd2),
-        .valid(1'b1),.is_dllp(1'b0),.packet,.dwords(words+11'd4),.seq,.lcrc,
+        .valid(1'b1),.is_dllp(1'b0),.packet,.dllp(32'd0),.dwords(words+11'd4),.seq,.lcrc,
         .ready,.sent_tlp(done),.step(stream_step),.pause_req,.block_offset,.paused,.data);
     pcie_lane_map #(.LANES(2),.PIPE_WIDTH(W)) stripe(
         .link_width(5'd2),.lane_base(4'd0),.reversed(1'b0),.data_in(data),.k_in({B{1'b0}}),.data_out(striped));

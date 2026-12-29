@@ -26,7 +26,7 @@ module tb_rx_limits;
 
     pcie_tx_framer #(.LANES(1),.MAX_PAYLOAD(4096)) peer(
         .clk,.rst_n,.link_up(rst_n),.legacy,.link_width(5'd1),.valid(launch),.is_dllp(1'b0),
-        .packet,.dwords(words),.seq(number),.lcrc(crc),.ready,.sent_tlp,.step(rst_n),
+        .packet,.dllp(32'd0),.dwords(words),.seq(number),.lcrc(crc),.ready,.sent_tlp,.step(rst_n),
         .pause_req(1'b0),.block_offset(offset),.data(rx_data),.data_k(rx_k));
 
     // Loop local InitFC back during initialization, then take packets from peer.

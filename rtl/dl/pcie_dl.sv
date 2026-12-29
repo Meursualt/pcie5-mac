@@ -89,7 +89,7 @@ module pcie_dl #(
     wire want_fc=fc_due || (fill && fc_valid);
     wire want_pm=pm_valid && dl_active;
     wire control_valid=|{choose_ack,want_fc,want_pm};
-    wire send_control=|{ack_due,fc_due,want_pm,control_valid && !pending_tlp};
+    wire send_control=pending_tlp ? (ack_due || fc_due || want_pm) : control_valid;
     wire [31:0] control=choose_ack ? ack_dllp : want_fc ? fc_dllp : {24'b0,pm_type};
     // A replay pass starts at a fresh beat so the end of a preceding
     // TLP cannot start its retry timer.
@@ -175,7 +175,7 @@ module pcie_dl #(
     pcie_tx_framer #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.MAX_PAYLOAD(MAX_PAYLOAD)) frame(
         .clk,.rst_n,.link_up,.legacy,.link_width,
         .busy,.valid(offer && (control_valid || pending_tlp)),.is_dllp(send_control),
-        .packet(send_control ? TLP_W'(control) : packet),.dwords(length),.seq,.lcrc,
+        .packet,.dllp(control),.dwords(length),.seq,.lcrc,
         .ready,.sent_tlp,.new_end,.step(tx_take),.pause_req,.block_offset,.paused(stream_paused),
         .data(tx_data),.data_k(tx_k));
 endmodule

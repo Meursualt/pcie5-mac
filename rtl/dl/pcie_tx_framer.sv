@@ -8,6 +8,7 @@ module pcie_tx_framer #(
     input  logic [4:0] link_width,
     input  logic valid, is_dllp,
     input  logic [TLP_W-1:0] packet,
+    input  logic [31:0] dllp,
     input  logic [10:0] dwords,
     input  logic [11:0] seq,
     input  logic [31:0] lcrc,
@@ -51,9 +52,10 @@ module pcie_tx_framer #(
     assign paused=link_up && step && pause_req &&
                   (legacy ? remaining<=A'(beat_bytes) : (emit_eds && block_left==9'(beat_bytes)));
 
+    // Prepare the DLLP and its CRC while the TLP grant is resolved.
     wire [15:0] check;
-    pcie_crc #(.WIDTH(16),.SEED_ONES(1)) crc16(.data(packet[31:0]),.value(check));
-    wire [47:0] dl={~check,packet[31:0]};
+    pcie_crc #(.WIDTH(16),.SEED_ONES(1)) crc16(.data(dllp),.value(check));
+    wire [47:0] dl={~check,dllp};
     always @* begin : pack
         frame=0;
         if (is_dllp) frame[63:0]=legacy ? {END_K,dl,SDP} : {dl,SDP_TOKEN};

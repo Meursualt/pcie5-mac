@@ -25,7 +25,7 @@ module tb_sequence_space;
     pcie_lcrc tx_crc(.packet,.dwords(words),.seq(number),.lcrc);
     pcie_tx_framer #(.LANES(16)) tx(
         .clk,.rst_n,.link_up(rst_n),.legacy,.link_width(5'd16),.valid,.is_dllp(control),
-        .packet,.dwords(words),.seq(number),.lcrc,.ready,.sent_tlp(sent),.step(1'b1),
+        .packet,.dllp(packet[31:0]),.dwords(words),.seq(number),.lcrc,.ready,.sent_tlp(sent),.step(1'b1),
         .pause_req(1'b0),.block_offset(offset),.data,.data_k);
     pcie_rx_framer #(.LANES(16)) rx(
         .clk,.rst_n,.clear,.legacy,.link_width(5'd16),.valid(rst_n),

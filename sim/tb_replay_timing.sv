@@ -26,7 +26,7 @@ module tb_replay_timing #(parameter int N=1);
         .*,.link_up(rst_n),.in_l0(rst_n),.symbol_step(rst_n));
     pcie_tx_framer #(.LANES(N),.MAX_PAYLOAD(4096)) frame(
         .clk,.rst_n,.link_up(rst_n),.legacy(1'b1),.link_width(5'(N)),
-        .valid(valid && offer),.is_dllp(1'b0),.packet,.dwords,.seq,.lcrc,
+        .valid(valid && offer),.is_dllp(1'b0),.packet,.dllp(32'd0),.dwords,.seq,.lcrc,
         .ready,.sent_tlp,.new_end,.busy,.step(rst_n),.pause_req(1'b0),.block_offset(4'd0),
         .paused(),.data,.data_k);
     int cycles, last_end, expirations;

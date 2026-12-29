@@ -89,6 +89,13 @@ module proof_schedule #(parameter int WIDTH=32) (
         assert(dut.fc_burst==(burst==2 ? 3 : burst));
         // The DLLP candidate is independent of TLP eligibility.
         assert(dut.control_valid==(control_choice!=NONE));
+        // Even when data wins, the independent DLLP path already has
+        // the matching 32-bit word at both the CRC input and the packer.
+        assert(dut.frame.packet==dut.packet);
+        if (control_choice!=NONE) begin
+            assert(dut.frame.crc16.data==dut.control);
+            assert(dut.frame.dl[31:0]==dut.control);
+        end
         assert(dut.send_control==(choice!=DATA && choice!=NONE));
         case (control_choice)
             ACKNAK: assert(dut.control==dut.ack_dllp);
@@ -96,7 +103,8 @@ module proof_schedule #(parameter int WIDTH=32) (
             POWER:  assert(dut.control=={24'b0,pm_type});
             default: ;
         endcase
-        if (rst_n && link_up && grant && choice==DATA) begin
+        if (rst_n && link_up && grant && choice==DATA &&
+            dut.frame.packet[31:0]!=dut.frame.crc16.data) begin
             cover(control_choice==ACKNAK);
             cover(control_choice==CREDIT);
         end
@@ -115,11 +123,7 @@ module proof_schedule #(parameter int WIDTH=32) (
         assert(dut.frame.valid==(window && choice!=NONE));
         if (window && choice!=NONE) begin
             assert(dut.frame.is_dllp==(choice!=DATA));
-            if (choice==DATA) assert(dut.frame.packet==dut.packet);
-            else begin
-                assert(choice==control_choice);
-                assert(dut.frame.packet[31:0]==dut.control);
-            end
+            if (choice!=DATA) assert(choice==control_choice);
         end
         if (rst_n && link_up && grant && pm_valid && dut.dl_active && dut.ack_valid && dut.fc_valid) begin
             cover(choice==ACKNAK);

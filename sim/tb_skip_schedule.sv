@@ -19,7 +19,7 @@ module tb_skip_schedule #(parameter int N=1, W=32, parameter bit STOP=0);
     always #5 clk=!clk;
     pcie_tx_framer #(.LANES(N),.PIPE_WIDTH(W),.MAX_PAYLOAD(4096)) frame(
         .clk,.rst_n,.link_up(rst_n),.legacy(gen<3),.link_width(5'(N)),.valid(launch),
-        .is_dllp(1'b0),.packet,.dwords(11'd1028),.seq(12'd0),.lcrc(32'h6e3e1a54),
+        .is_dllp(1'b0),.packet,.dllp(32'd0),.dwords(11'd1028),.seq(12'd0),.lcrc(32'h6e3e1a54),
         .ready,.sent_tlp,.step(stream_step),.pause_req,.block_offset,.paused(stream_paused),
         .data(stream_data),.data_k(stream_k));
     pcie_phy_tx #(.LANES(N),.PIPE_WIDTH(W)) tx(

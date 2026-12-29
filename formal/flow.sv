@@ -9,7 +9,7 @@ module proof_flow (
     wire dl_up, feature_valid, fc_error, fc_timeout, valid;
     wire [22:0] remote_features;
     wire tx_enabled=in_l0 && !tx_hold;
-    pcie_flow #(.ND(8)) dut(.*,.old_post(1'b0),.posted_full(1'b0),.extended_sync(1'b0),.pclk_rate(5'(rate)),.mps(3'd0),
+    pcie_flow #(.ND(8)) dut(.*,.both_due(),.old_post(1'b0),.posted_full(1'b0),.extended_sync(1'b0),.pclk_rate(5'(rate)),.mps(3'd0),
         .consume(3'd0),.released(3'd0),.costs(27'd0),.returned(27'd0),
         .credit_ok(),.dl_active(),.scaled(),.have_fc(),.packet());
 

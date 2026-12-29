@@ -10,7 +10,7 @@ module tb_flow;
     wire [22:0] remote_features;
     wire [31:0] packet;
     always #5 clk=!clk;
-    pcie_flow #(.ND(3)) dut(.*,.tx_enabled(in_l0),.received_tlp(1'b0),.mps(3'd0),
+    pcie_flow #(.ND(3)) dut(.*,.both_due(),.tx_enabled(in_l0),.received_tlp(1'b0),.mps(3'd0),
         .old_post(1'b0),.posted_full(1'b0),.extended_sync,.pclk_rate);
     task automatic advance(input logic [7:0] kind);
         if (!valid || packet[7:0]!==kind) $fatal(1,"expected %h, received %h",kind,packet);

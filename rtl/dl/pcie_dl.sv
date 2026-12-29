@@ -54,7 +54,7 @@ module pcie_dl #(
     wire [31:0] ack_dllp, fc_dllp, lcrc;
     wire [2:0] credit_ok;
     wire [26:0] costs, returned;
-    wire fc_timeout;
+    wire fc_timeout, both_due;
     wire [TLP_W-1:0] packet;
     wire [10:0] length;
     wire [11:0] seq;
@@ -67,14 +67,14 @@ module pcie_dl #(
     // control immediately. The shortest Ack limit is 48 / 99 / 144
     // symbol times respectively (Base 5.0 Tables 3-7 through 3-9).
     logic [5:0] ack_age, fc_age;
-    logic [1:0] resume_fc;
+    logic [1:0] fc_burst;
     wire [5:0] budget=gen==1 ? 6'd12 : gen==2 ? 6'd24 : 6'd32;
     wire replaying, busy;
     // During replay a fresh duplicate Ack can wait one beat. A stream of
     // duplicate TLPs must not crowd out the replay STP (3.6.2.1).
     wire prompt=ack_dllp[7:0]==NAK || (duplicate && (!replaying || ack_age!=0));
     wire urgent=prompt || ack_age>=budget;
-    wire priority_fc=resume_fc[0] || fc_age>=budget;
+    wire priority_fc=fc_burst[0] || fc_age>=budget;
     // At x16 W32, each DLLP leaves three idle symbol times. Two
     // intervening DLLPs would make the legacy PM gap 9 instead of <=8.
     logic pm_turn;
@@ -111,14 +111,16 @@ module pcie_dl #(
         default: selected=eligible[2] ? 2 : eligible[0] ? 0 : 1;
     endcase
     always_ff @(posedge clk) begin
-        if (!rst_n || !link_up) begin rr<=0; fc_age<=0; ack_age<=0; pm_turn<=0; resume_fc<=0; end
+        if (!rst_n || !link_up) begin rr<=0; fc_age<=0; ack_age<=0; pm_turn<=0; fc_burst<=0; end
         else begin
             if (|tx_ready) rr<=selected==2 ? 0 : selected+1'b1;
             if (!pm_valid || tx_grant) pm_turn<=pm_valid && (choose_ack || want_fc);
-            // Flow schedules both finite pools when TX pauses. Let the
-            // two updates precede a long queued TLP on return (5.3.2.2).
-            if (!tx_enabled) resume_fc<={2{dl_active}};
-            else if (fc_grant) resume_fc<={1'b0,resume_fc[1]};
+            // When both pools wait, serve the other one before another
+            // long TLP, even if the first filled an idle slot (2.6.1.2).
+            // A second grant ends the pair even under continuous returns.
+            if (!tx_enabled) fc_burst<={2{dl_active}};
+            else if (!fc_valid) fc_burst<=0;
+            else if (fc_grant) fc_burst<={1'b0,fc_burst[1] || (!fc_burst[0] && both_due)};
             if (!fc_valid || fc_grant) fc_age<=0;
             else if (symbol_step && !priority_fc) fc_age<=fc_age+6'(PIPE_WIDTH/8);
             if (!ack_valid || ack_grant) ack_age<=0;
@@ -160,7 +162,7 @@ module pcie_dl #(
         .clk,.rst_n,.link_up,.link_disable,.in_l0,.tx_enabled,.feature_enable,.extended_sync,.pclk_rate,.mps,
         .old_post,.posted_full,.dllp_valid(dv),.dllp(dllps),.received_tlp(|tv),.consume(tx_ready),
         .released(rx_tlp_valid & rx_ready),.costs,.returned,.grant(fc_grant),
-        .credit_ok,.valid(fc_valid),.dl_up,.dl_active,.scaled,.feature_valid,.remote_features,
+        .credit_ok,.valid(fc_valid),.both_due,.dl_up,.dl_active,.scaled,.feature_valid,.remote_features,
         .fc_error,.fc_timeout,.have_fc,.packet(fc_dllp));
     pcie_replay #(.TLP_W(TLP_W),.DEPTH(RETRY_DEPTH),.ND(ND),.PIPE_WIDTH(PIPE_WIDTH)) retry(
         .clk,.rst_n,.link_up(dl_up),.in_l0(tx_enabled),.extended_sync,.symbol_step,

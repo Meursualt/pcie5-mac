@@ -13,7 +13,7 @@ module pcie_flow #(
     input  logic [26:0] costs, returned,
     input  logic grant,
     output logic [2:0] credit_ok,
-    output logic valid, dl_up, dl_active, scaled, feature_valid, fc_error, fc_timeout, have_fc,
+    output logic valid, both_due, dl_up, dl_active, scaled, feature_valid, fc_error, fc_timeout, have_fc,
     output logic [22:0] remote_features,
     output logic [31:0] packet
 );
@@ -185,6 +185,7 @@ module pcie_flow #(
         end
     end
     wire [1:0] selected=dl_active ? (due[cls[0]] ? cls : {1'b0,~cls[0]}) : cls;
+    assign both_due=dl_active && &due;
     assign valid=link_up && tx_enabled && state!=DOWN && !(state==FIRST && posted_full) && (!dl_active || |due);
     assign packet=state==DISCOVER ? {8'h01,8'h00,feature_valid,7'd0,FEATURE} :
                   local_advert[selected];

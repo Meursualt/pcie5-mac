@@ -16,8 +16,8 @@ flatten
 # Treat the producer requests and physical availability as free inputs.
 select -set producers */w:dut.pending_tlp */w:dut.ack_dllp */w:dut.ack_valid \
     */w:dut.duplicate */w:dut.fc_dllp */w:dut.fc_valid */w:dut.dl_active \
-    */w:dut.replaying */w:dut.busy */w:dut.ready */w:dut.packet
-select -assert-count 11 @producers
+    */w:dut.replaying */w:dut.busy */w:dut.ready */w:dut.packet */w:dut.both_due
+select -assert-count 12 @producers
 cutpoint @producers
 chformal -lower
 opt_clean -purge

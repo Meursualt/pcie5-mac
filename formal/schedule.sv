@@ -11,13 +11,13 @@ module proof_schedule #(parameter int WIDTH=32) (
         .clk,.rst_n,.link_up,.in_l0,.tx_hold,.symbol_step,.gen,.pm_valid,.ack_only,.pm_type);
 
     localparam logic [2:0] NONE=0, ACKNAK=1, CREDIT=2, POWER=3, DATA=4;
-    logic started=0, power_turn;
+    logic started=0, power_turn, early_pair;
     logic [5:0] ack, fc;
-    logic [1:0] wake;
+    logic [1:0] burst;
     // Count uninterrupted data beats while a normal Gen1 Ack waits.
     localparam int BURST=12/(WIDTH/8);
     logic [3:0] stream;
-    // Bound repeated Ack contention even if both wake credits are due.
+    // Bound repeated Ack contention even if both updates are due.
     // Count only consecutive available beats with a replay request.
     logic [2:0] blocked;
     wire [5:0] period=gen==1 ? 12 : gen==2 ? 24 : 32;
@@ -34,7 +34,7 @@ module proof_schedule #(parameter int WIDTH=32) (
             if (pm_valid && dut.dl_active) pick=POWER;
             else if (data_ready) pick=DATA;
         end else if (dut.ack_valid && (prompt || ack>=period)) pick=ACKNAK;
-        else if (dut.fc_valid && (wake!=0 || fc>=period || !dut.dl_active)) pick=CREDIT;
+        else if (dut.fc_valid && (burst!=0 || fc>=period || !dut.dl_active)) pick=CREDIT;
         else if (pm_valid && dut.dl_active) pick=POWER;
         else if (data_ready) pick=DATA;
         else if (!pm_valid && dut.fc_valid) pick=CREDIT;
@@ -48,35 +48,40 @@ module proof_schedule #(parameter int WIDTH=32) (
 
     always_ff @(posedge clk) begin
         started<=1;
+        early_pair<=rst_n && link_up && dut.dl_active && grant && choice==CREDIT &&
+                    burst==0 && fc<period && dut.both_due;
         if (!rst_n || !link_up || !offering || dut.retry.grant) blocked<=0;
         else blocked<=blocked+1'b1;
         if (rst_n && link_up && dut.dl_active && gen==1 && dut.ack_valid && !prompt &&
             !ack_only && symbol_step && grant && choice==DATA) stream<=stream+1'b1;
         else stream<=0;
         if (!rst_n || !link_up) begin
-            ack<=0; fc<=0; wake<=0; power_turn<=0;
+            ack<=0; fc<=0; burst<=0; power_turn<=0;
         end else begin
             if (!pm_valid) power_turn<=0;
             else if (grant) power_turn<=choice==ACKNAK || choice==CREDIT;
-            if (!enabled) wake<=dut.dl_active ? 2 : 0;
-            else if (grant && choice==CREDIT && wake!=0) wake<=wake-1'b1;
+            if (!enabled) burst<=dut.dl_active ? 2 : 0;
+            else if (!dut.fc_valid) burst<=0;
+            else if (grant && choice==CREDIT)
+                burst<=burst!=0 ? burst-1'b1 : 2'(dut.both_due);
             if (!dut.ack_valid || (grant && choice==ACKNAK)) ack<=0;
             else if (prompt) ack<=period;
             else if (symbol_step && ack<period) ack<=ack+6'(WIDTH/8);
             if (!dut.fc_valid || (grant && choice==CREDIT)) fc<=0;
-            else if (symbol_step && wake==0 && fc<period) fc<=fc+6'(WIDTH/8);
+            else if (symbol_step && burst==0 && fc<period) fc<=fc+6'(WIDTH/8);
         end
     end
     always_comb if (!started) assume(!rst_n);
     always_comb if (started) begin
-        cover(rst_n && link_up && in_l0 && tx_hold && dut.dl_active && wake==2);
+        cover(rst_n && link_up && in_l0 && tx_hold && dut.dl_active && burst==2);
+        cover(early_pair && rst_n && link_up && dut.dl_active && grant && choice==CREDIT && dut.pending_tlp);
         assert(blocked<=5);
         if (blocked==5 && offering) assert(dut.retry.grant);
         cover(rst_n && link_up && blocked==5 && offering && dut.retry.grant);
         assert(dut.ack_age==ack && dut.fc_age==fc);
         assert(stream<=BURST && stream*(WIDTH/8)<=ack);
-        assert(dut.pm_turn==power_turn && wake<=2);
-        assert(dut.resume_fc==(wake==2 ? 3 : wake));
+        assert(dut.pm_turn==power_turn && burst<=2);
+        assert(dut.fc_burst==(burst==2 ? 3 : burst));
         // The DLLP candidate is independent of TLP eligibility.
         assert(dut.control_valid==(control_choice!=NONE));
         assert(dut.send_control==(choice!=DATA && choice!=NONE));
@@ -105,7 +110,7 @@ module proof_schedule #(parameter int WIDTH=32) (
         end
         if (rst_n && link_up && grant && pm_valid && dut.dl_active && dut.ack_valid && dut.fc_valid) begin
             cover(choice==ACKNAK);
-            cover(choice==CREDIT && wake==1);
+            cover(choice==CREDIT && burst==1);
             cover(choice==POWER && power_turn && !ack_only);
             cover(choice==POWER && ack_only);
         end

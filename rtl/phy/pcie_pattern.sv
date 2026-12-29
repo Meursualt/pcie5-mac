@@ -151,6 +151,6 @@ module pcie_pattern_check #(
             window<=shifted[26:0];
             if (found) status[7]<=1;
             if (status[7] || (!legacy && found)) status[6:0]<=errors[7] ? 7'h7f : errors[6:0];
-        end
+        end else if (!aligned) window<=0; // A PIPE pause alone preserves the prefix.
     end
 endmodule

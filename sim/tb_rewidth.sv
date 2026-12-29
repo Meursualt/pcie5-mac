@@ -76,7 +76,7 @@ module tb_rewidth #(parameter bit FOREIGN=0, parameter int G=1, GAP=0);
         .modified_compliance(1'b0),.compliance_sos(1'b0),.compliance_preset(4'd0),
         .tx_margin(3'd0),.loop_end(4'd0),.enter_sleep(1'b0),.enter_l2(1'b0),
         .wake_link(1'b0),.clock_request(1'b0),.target_pclk(5'(gen-1)),
-        .pclk_rate(5'(gen-1)),.gen,.target_gen,.rates,.pipe_ready(1'b1),
+        .pclk_rate(5'(gen-1)),.gen,.target_gen,.rates,.at_p1(state<=pcie_pkg::DET_REPEAT),.pipe_ready(1'b1),
         .detect_done(detect),.detected(4'hf),.rx_elec_idle(4'd0),.rx_valid(4'hf),
         .os_valid(visible),.disable_pair(4'b0),.inverted(4'd0),.ts2({4{second}}),
         .link_pad({4{polling || resize}}),.lane_pad({4{polling || resize || offers}}),

@@ -32,7 +32,7 @@ module tb_disable_boundary #(parameter int W=32);
         .compliance_sos(1'b0),.compliance_preset(4'b0),.tx_margin(3'b0),.loop_end(1'b0),
         .enter_sleep(1'b0),.enter_l2(1'b0),.wake_link(1'b0),.clock_request(1'b0),.target_pclk(5'($clog2(4/B))),
         .pclk_rate(5'($clog2(4/B))),.gen(3'd1),
-        .pipe_ready(1'b1),.detect_done(detect),.detected(1'b1),.rx_elec_idle(1'b0),
+        .at_p1(state<=pcie_pkg::DET_REPEAT),.pipe_ready(1'b1),.detect_done(detect),.detected(1'b1),.rx_elec_idle(1'b0),
         .rx_valid(1'b1),.os_valid(polling),.inverted(1'b0),.ts2(second),.link_pad(polling),
         .lane_pad(polling),.disable_pair(1'b0),.os_kind(second ? pcie_pkg::OS_TS2 : pcie_pkg::OS_TS1),
         .os_tail(4'b0),.run(polling ? 4'd8 : 4'd0),.idles(4'b0),.last_ts(80'b0),.finished,

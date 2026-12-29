@@ -27,7 +27,7 @@ module pcie_ltssm #(
     input  logic [4:0] pclk_rate, target_pclk,
     input  logic clock_request,
     input  logic [2:0] gen,
-    input  logic pipe_ready, detect_done,
+    input  logic pipe_ready, at_p1, detect_done,
     input  logic [LANES-1:0] detected, rx_elec_idle, rx_valid,
     input  logic [LANES-1:0] os_valid, inverted, ts2, link_pad, lane_pad, disable_pair,
     input  logic [LANES*4-1:0] os_kind, os_tail, run,
@@ -90,7 +90,9 @@ module pcie_ltssm #(
     logic [2:0] best_gen, fastest_seen, stable_gen, change_to, rate_cap;
     logic changed_rate;
     logic speed_change, failed, need_eq, wait_gen1, received, idle_seen, retry_blocked;
-    logic bypass, initial_speed, hot_confirmed, disabled_eios, disabled_exit;
+    logic bypass, initial_speed, hot_confirmed, disabled_exit;
+    logic [LANES-1:0] lane_eios, disabled_seen;
+    wire disabled_eios=|disabled_seen;
     logic pending_redo, limit_rates, use_initial, directed_steps;
     logic [LANES-1:0] redo_peer, ec_nonzero;
     logic idle_sds;
@@ -268,7 +270,8 @@ module pcie_ltssm #(
         peer_reset=|reset_link;
         reset_pair=|hot_pair;
         peer_config=|(active & configure);
-        got_eios=|(observed & eios);
+        lane_eios=observed & eios;
+        got_eios=|lane_eios;
         got_train=|(observed & training);
         got_ts2=|(observed & received_ts2);
         got_exit=|(observed & eieos);
@@ -522,16 +525,6 @@ module pcie_ltssm #(
         exit_pending<=stay_idle && (state==L1_IDLE ? exit_pending || l1_exit :
                                     ticks>=4 && (exit_pending || wake_received));
     end
-    // The peer can keep transmitting Hot Reset TS1s for 2 ms. Observe
-    // the end of that burst at Gen1 in P0 before requesting P1 (PIPE 8.3).
-    logic hot_drain;
-    wire gen1_settled=!wait_gen1 || ticks>=62500 || state!=DET_QUIET;
-    always_ff @(posedge clk or negedge rst_n)
-        if (!rst_n) hot_drain<=0;
-        else if (state==HOT_RESET) hot_drain<=1;
-        else if (pipe_ready && gen1_settled && &rx_elec_idle) hot_drain<=0;
-    assign target_power=(state==L2_IDLE && ticks>=4) || state==L2_WAKE ? 4'd3 :
-                        (in_detect && !hot_drain) || state==L1_IDLE ? 4'd2 : 4'd0;
     // Downstream assigns Lane 0 to the lowest configured pin. Upstream
     // listens on every pin that could become Lane 0 after a new Detect.
     assign l2_listen=ROOT_PORT ? active & -active : '1;
@@ -546,8 +539,26 @@ module pcie_ltssm #(
     always_ff @(posedge clk or negedge rst_n)
         if (!rst_n) pclk_stop_ok<=0;
         else pclk_stop_ok<=state==L2_IDLE && next==L2_IDLE && ticks>=4 && pipe_ready;
+    // A Linkwidth.Start TS1 can finish after entry to Disabled. Allow
+    // its tail in count and still send 16 full Disable TS1s (4.2.6.9).
+    localparam logic [10:0] DISABLE_SETS=11'd17;
+    wire disable_sent=count>=DISABLE_SETS+(gen==2 ? 11'd2 : 11'd1);
+    // An EIOS can be recognized after four bytes. Allow the remaining
+    // 12 ns at Gen3 (less at other rates) and 8 ns to reach idle.
+    wire disabled_idle=state==DISABLED && disable_sent &&
+                       (gen==1 ? disabled_eios || got_eios : disabled_eios && quiet>=80);
+    // Only Gen1 provides reliable RxElecIdle entry. Allow the two input
+    // synchronizer stages to refill after PIPE completes a rate change.
+    logic [2:0] gen1_samples;
+    always_ff @(posedge clk) begin
+        if (!rst_n || gen!=1) gen1_samples<=0;
+        else if (pipe_ready || gen1_samples[1]) gen1_samples<={gen1_samples[1:0],1'b1};
+    end
+    wire gen1_settled=!wait_gen1 || ticks>=62500 || state!=DET_QUIET;
+    wire enter_p1=gen1_samples[1] && gen1_settled && &rx_elec_idle;
+    wire detect_power=(in_detect || disabled_idle) && (at_p1 || enter_p1);
     wire [2:0] requested_gen, test_gen;
-    assign target_gen=in_detect || state==POLL_RETURN ? 3'd1 :
+    assign target_gen=in_detect || disabled_idle || state==POLL_RETURN ? 3'd1 :
                       state==LB_CHANGE ? loop_rate : state==POLL_CHANGE ? test_gen :
                       state==RC_SPEED ? next_rate : gen;
     assign detect=state==DET_ACTIVE || state==DET_REPEAT;
@@ -559,10 +570,8 @@ module pcie_ltssm #(
                            active_ts2 && !received) ||
                           (state==(ROOT_PORT ? EQ2 : EQ3) && extend_training);
 
-    // A Linkwidth.Start TS1 can finish after entry to Disabled. Allow
-    // its tail in count and still send 16 full Disable TS1s (4.2.6.9).
-    localparam logic [10:0] DISABLE_SETS=11'd17;
-    wire disable_sent=count>=DISABLE_SETS+(gen==2 ? 11'd2 : 11'd1);
+    assign target_power=(state==L2_IDLE && ticks>=4) || state==L2_WAKE ? 4'd3 :
+                        detect_power || state==L1_IDLE ? 4'd2 : 4'd0;
     // In Hot Reset count starts with the final complete TS1, then the
     // EIOSQ at the current rate (Base 5.0 4.2.4.3 and 4.2.6.11).
     wire hot_release=ROOT_PORT && (hot_confirmed || reset_pair) ?
@@ -621,9 +630,11 @@ module pcie_ltssm #(
     wire forced, passive, from_peer;
     logic force_on_entry;
     logic [LANES-1:0] idle_q, qualified;
-    // A single configured Lane may leave Electrical Idle while other
-    // receivers never indicated entry. Retain its edge until TX drains.
-    wire leave_idle=(disabled_eios || got_eios) && |(active & idle_q & ~rx_elec_idle);
+    // The first valid Gen1 sample after a rate change has no trusted
+    // predecessor. Only a Lane that sent EIOS proves an early restart.
+    wire [LANES-1:0] prior_idle=gen1_samples[2] ? idle_q : disabled_seen;
+    wire leave_idle=(disabled_eios || got_eios) && gen1_samples[1] &&
+                    |(active & prior_idle & ~rx_elec_idle);
     wire [LANES-1:0] polling_match=qualified | (state==POLL_CONFIG ? poll_cfg : poll_good);
     wire test_entry=state==POLL_ACTIVE && (next==POLL_EIOS || next==POLL_CHANGE || next==POLL_COMPLIANCE);
     wire test_exit=forced ? (!enter_compliance || (!ROOT_PORT && got_eios)) :
@@ -680,9 +691,9 @@ module pcie_ltssm #(
             if (|(ts_any & ~ts2 & active)) saw_ts1<=1;
             if (ts2_sent && saw_ts1 && ts2_after_ts1<16) ts2_after_ts1<=ts2_after_ts1+1'b1;
         end
-        if (!rst_n || state!=DISABLED) begin disabled_eios<=0; disabled_exit<=0; end
+        if (!rst_n || state!=DISABLED) begin disabled_seen<=0; disabled_exit<=0; end
         else begin
-            if (got_eios) disabled_eios<=1;
+            disabled_seen<=disabled_seen | lane_eios;
             if (leave_idle) disabled_exit<=1;
         end
     end
@@ -729,7 +740,7 @@ module pcie_ltssm #(
         next=state; restart_eq=0; loop_from_config=0;
         case (state)
             DET_QUIET: if (enable && pipe_ready && &rx_termination && gen1_settled &&
-                         (ticks>=750000 || (!hot_drain && !(&rx_elec_idle)))) next=DET_ACTIVE;
+                         (ticks>=750000 || (at_p1 && !(&rx_elec_idle)))) next=DET_ACTIVE;
             DET_ACTIVE: if (detect_done) begin
                 if (&detected) next=POLL_ACTIVE;
                 else if (|detected) next=DET_WAIT;
@@ -1015,7 +1026,7 @@ module pcie_ltssm #(
                 idle_seen<=((next==RC_WAIT || next==PM_EIOS) && (idle_seen || got_eios)) ||
                            ((next==RC_EIOS || next==PM_EXIT) && got_eios);
             end else begin
-                if (state==RC_SPEED) quiet<=quiet_next;
+                if (state==RC_SPEED || (state==DISABLED && disabled_eios && quiet<80)) quiet<=quiet_next;
                 else if (activity) quiet<=0;
                 else if (!inferred_idle && (watch_skp || state==RC_CONFIG || state==RC_WAIT))
                     quiet<=quiet_next;
@@ -1088,7 +1099,8 @@ module pcie_ltssm #(
             eq_done<=0; force_exit<=0; preamble<=0;
         end else if (next==DET_QUIET) begin
             // Rate may already request Gen1 while the PHY is still changing.
-            if (state!=DET_QUIET) wait_gen1<=gen!=1 || ((speed_switch || poll_switch) && !pipe_ready);
+            if (state!=DET_QUIET) wait_gen1<=gen!=1 || ((speed_switch || poll_switch) && !pipe_ready) ||
+                (state==DISABLED && !gen1_samples[1]);
             present<=0; active<=0; exits<=0; rx_polarity<=0;
             link_id<=LINK_NUMBER; reversed<=0; seed_index<=0;
             best_gen<=1; fastest_seen<=1; stable_gen<=1; proposed_gen<=1; change_to<=1;

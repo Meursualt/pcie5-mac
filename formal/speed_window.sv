@@ -55,7 +55,7 @@ module proof_speed_window (
 
         pcie_ltssm #(.LANES(2),.PIPE_WIDTH(W)) dut(
             .clk,.rst_n(1'b1),.enable(1'b1),.gen,.pclk_rate({2'b0,applied}),.target_pclk({2'b0,target}),.clock_request,
-            .pipe_ready,.state,.tx_enable,.target_speed(gen),
+            .at_p1(state<=pcie_pkg::DET_REPEAT),.pipe_ready,.state,.tx_enable,.target_speed(gen),
             .retrain('0),.link_disable('0),.hot_reset('0),.dl_active('1),.recovery_req('0),
             .received_dllp('0),.disable_bypass('0),.auto_speed_disable('0),
             .extended_sync('0),.force_eq('0),.select_deemphasis('0),.enter_compliance('0),

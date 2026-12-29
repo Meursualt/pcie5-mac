@@ -930,11 +930,33 @@ v0.245.0 先比较通道编号的最高位，再每次比较两位，保留所�
 | 4 | ×16 | 本端仍在发送 TS1 时，对端一条通道短暂退出电气空闲 | 记住退出沿，发完本端 EIOS 后回到 Detect |
 | 5 | ×8 | 引脚 0 收到第一个 EIOS 的同一拍，引脚 7 退出电气空闲 | 捕获同拍的两个事件，回到 Detect |
 
-双端 Gen5 ×4 场景先执行热复位和重新枚举。禁用期间让反接 EP 只有物理引脚 0 观察到电气空闲，其他接收器始终报告活动。RP 解除禁用后检查 EP 响应，重新枚举并完成读写。
+### 进入 P1 前的通道检查
+
+按 PIPE 5.1 §6.1.3、§8.3、§8.6.1、§8.9，进入 P1 前发送和接收两侧都要空闲。Gen2 及更高代际的接收空闲入口需要逻辑判断。控制器在 Disabled 内发完本端的禁用序列，收到对端 EIOS 后给尾部符号和电气转换至少 20 ns，再请求切回 Gen1。这个时间包括 Gen3 下识别前 4 个字节后余下的 12 ns，以及发射器进入空闲的 8 ns。更早解除禁用时在 Detect 中完成回落。
+
+Gen1 的 PIPE 切换完成后留出两拍，供顶层同步接收空闲指示。首次可信采样没有可靠的前一拍，此时仅在已收到 EIOS 的活动通道上识别重新出现的活动。后续采样按每条活动通道从空闲到活动的变化判断。即使只唤醒一条通道，EP 也会退出 Disabled。其余通道一直报告活动时，控制器在 Detect 中继续等待双向空闲。
+
+在 Disabled 和 Detect 中，采到全部接收侧空闲且满足驻留时间后，才允许从工作状态切入 P1。`at_p1` 是 PIPE 接口已经发出 P1 命令的反馈。命令发出后，即使对端再次发送，控制器也会保持 P1 并等齐各通道的 PhyStatus，然后才能在引脚上执行接收检测。热复位后以及恢复变速超时后的 Detect 使用同一判断。
+
+[双通道场景](../sim/tb_pipe_pm_wake.sv)让链路宽度协商超时。RP 和 EP 均在 2,000,016 ns 回到 Detect。先只有一条通道空闲，20 拍后两条同时空闲一拍，随后对端恢复活动。两条通道分开返回 P1 应答，第二条推迟 8 拍。两端均等齐应答后再检测，最后回到 L0。
+
+[双端 PHY](../sim/tb_link.sv)的 `DISABLE=7` 在返回 Gen1 后的首个有效采样点，只让物理引脚 0 出现活动。该引脚收过 EIOS，EP 返回 Detect。`DISABLE=8` 屏蔽该引脚上的 EIOS，EP 保持 Disabled，直至另一条收过 EIOS 的通道退出空闲。两组均在 Gen3 ×2 上重新建链并双向各传输 96 拍。反接 Gen5 ×4 还检查了首个有效采样点的单通道唤醒。
+
+```powershell
+./sim/run.ps1 pipe_pm_wake -Parameters @{ROOT=0; BACKOFF=1}
+./sim/run.ps1 pipe_pm_wake -Parameters @{ROOT=1; BACKOFF=1}
+./sim/run.ps1 link -Parameters @{N=2; MAX_GEN=3; PEER_GEN=3; DISABLE=7}
+./sim/run.ps1 link -Parameters @{N=2; MAX_GEN=3; PEER_GEN=3; DISABLE=8}
+./sim/run.ps1 link -Parameters @{N=4; MAX_GEN=5; PEER_GEN=5; BYPASS=1; REVERSE=1; DISABLE=7}
+./sim/run.ps1 pipe_speed_idle -Parameters @{W=32; F1=250000; F2=125000; HOLD_NS=1040; RETURN_NS=1000120; CLK_ACK_DELAY=7; STATUS_DELAY=3; EXPECT_TIMEOUT=1; RX_RESTART=1}
+./sim/run.ps1 pipe_speed_idle -Parameters @{W=16; F1=125000; F3=500000; HOLD_NS=1420; RETURN_NS=1000020; CLK_WAIT=3; CLK_ACK_DELAY=9; STATUS_DELAY=1; EXPECT_TIMEOUT=1; RX_RESTART=1}
+```
+
+在两组恢复变速超时场景中，回到 Gen1 时对端仍有活动。两种位宽均保持发送空闲，等接收端安静后切到 P1，随后成功检测并重新发出 Polling TS1。完整控制器还覆盖了反接 Gen4 ×4 热复位和重新枚举，在禁用后只唤醒 EP 物理引脚 0，再次训练并完成读写。
 
 ```powershell
 ./sim/run.ps1 lane_numbers -Parameters @{N=4; DISABLE_TEST=2}
-./sim/run.ps1 controller -Parameters @{G=5; N=4; MANAGE=10; REVERSE=1; EP_INVERT=9; RP_INVERT=6; POWER=0; WRITE_COUNT=48}
+./sim/run.ps1 controller -Parameters @{G=4; N=4; W=32; MANAGE=10; REVERSE=1; EP_INVERT=10; RP_INVERT=5; ALL_RATES=1; POWER=0; TRACE=1}
 ```
 
 ## 热复位计时

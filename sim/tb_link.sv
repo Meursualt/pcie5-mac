@@ -1,12 +1,12 @@
 module tb_link #(
     parameter int N=1, W=32, MAX_GEN=5, PEER_GEN=5, FLOOR=62500,
-    parameter bit REVERSE=0, TRACE=0, BYPASS=0, parameter int SILENCE=0, ABORT_PM=0, HOT=0
+    parameter bit REVERSE=0, TRACE=0, BYPASS=0, parameter int SILENCE=0, ABORT_PM=0, HOT=0, DISABLE=0
 );
     timeunit 1ns;
     timeprecision 1ps;
     import pcie_pkg::*;
     localparam int D=N*W, B=D/8;
-    bit clk, rst_n, wake, retrain, unplug_rx, sleep_req, pm_abort, hot_reset;
+    bit clk, rst_n, wake, retrain, unplug_rx, sleep_req, pm_abort, hot_reset, link_disable;
     bit [1:0] hot_done;
     time hot_idle_at[2];
     bit stuck_busy;
@@ -39,7 +39,18 @@ module tb_link #(
         wire [D-1:0] rx_data;
         wire [B-1:0] rx_k;
         wire [N*2-1:0] rx_header;
+        // Higher rates can report idle before the last EIOS symbols.
+        bit [1:0] idle_glitch;
+        always @(posedge clk)
+            if (state[p]!=DISABLED) idle_glitch<=0;
+            else if (DISABLE==6 && p==1 && got_eios) idle_glitch<=1;
+            else if (idle_glitch!=0) idle_glitch<=idle_glitch+1'b1;
+        wire early_idle=(DISABLE==4 && p==0 && state[p]==DISABLED && &tx_idle[p]) || idle_glitch==1;
+        wire late_idle=(DISABLE==5 && state[p]==DISABLED && gen[p]>1) || idle_glitch==2;
+        wire one_busy=(DISABLE==7 || DISABLE==8) && p==1 && state[p]==DISABLED && gen[p]==1;
+        wire drop_eios=DISABLE==8 && p==1 && state[p]==DISABLED;
         wire missing=p==0 && ((unplug_rx && SILENCE==1) || (HOT==2 && state[p]==HOT_RESET));
+        wire [N-1:0] sensed_idle=missing || early_idle ? '1 : late_idle ? '0 : rx_idle & ~N'(one_busy);
         // Remove only the final physical lane's SKP words in an idle
         // data stream. Keep its valid indication and all other lanes.
         localparam int PIN=N-1;
@@ -64,7 +75,7 @@ module tb_link #(
         pcie_phy #(.LANES(N),.PIPE_WIDTH(W),.MAX_GEN(p==0 ? MAX_GEN : PEER_GEN),
             .PCLK_MIN_KHZ(FLOOR),.ROOT_PORT(p==0),.REQUEST_PRECODE(1)) dut(
             .clk,.rst_n,.enable(1'b1),.target_speed(target),.retrain(retrain && p==0),
-            .link_disable(1'b0),.hot_reset(p==0 && hot_reset),.dl_active(&link_up),.received_dllp(1'b0),.recovery_req(p && pm_abort),
+            .link_disable(p==0 && link_disable),.hot_reset(p==0 && hot_reset),.dl_active(&link_up),.received_dllp(1'b0),.recovery_req(p && pm_abort),
             .framing_lane({N{1'b0}}),.framing_error(1'b0),
             .disable_bypass(!BYPASS),.auto_speed_disable(1'b0),.extended_sync(1'b0),
             .force_eq(1'b0),.select_deemphasis(1'b0),
@@ -72,8 +83,8 @@ module tb_link #(
             .compliance_preset(4'd0),.tx_margin(3'd0),
             .got_eios,.enter_sleep(p ? sleep_req : ABORT_PM==2 && got_eios),.enter_l2(1'b0),.wake_link(1'b0),
             .phy_status,.rx_valid(missing ? {N{1'b0}} : rx_valid),
-            .rx_data_valid(rx_data_valid & ~(N'(hide)<<PIN)),
-            .rx_start_block(rx_start),.rx_elec_idle(missing ? {N{1'b1}} : rx_idle),
+            .rx_data_valid(rx_data_valid & ~(N'(hide)<<PIN) & ~N'(drop_eios)),
+            .rx_start_block(rx_start),.rx_elec_idle(sensed_idle),
             .pclk_rate,.pclk_change_ok,.pclk_change_ack,.clock_request,.clock_switched,
             .rx_header,.rx_data,.rx_k,.rx_status,.tx_data(tx_data[p]),.tx_k(tx_k[p]),
             .tx_header(tx_header[p]),.tx_detect_rx(detect[p]),.tx_elec_idle(tx_idle[p]),
@@ -85,6 +96,20 @@ module tb_link #(
             .data_out(dout[p]),.k_out(kout[p]),.data_valid(data_valid[p]),.rx_error(rx_error[p]),
             .state(state[p]),.gen(gen[p]),.link_width(width[p]),.link_up(link_up[p]),.in_l0(l0[p]),
             .eq_done(eq_done[p]),.reversed(reversed[p]),.tx_precode(precoded[p]));
+        if (DISABLE!=0) begin : check_disable
+            logic [3:0] prev_power;
+            logic [N-1:0] prev_rx_idle, prev_tx_idle;
+            always @(posedge clk) begin
+                if (rst_n && power[p]==2 && prev_power==0) begin
+                    $display("%m P1 cycle=%0d RX_idle=%h TX_idle=%h state=%0d peer=%0d",cycles,
+                             prev_rx_idle,prev_tx_idle,state[p],state[R]);
+                    if (gen[p]!=1 || !(&prev_rx_idle && &prev_tx_idle)) $fatal(1,"%m P1 before idle");
+                end
+                prev_rx_idle<=rx_idle;
+                prev_tx_idle<=tx_idle[p];
+                prev_power<=power[p];
+            end
+        end
         if (HOT!=0) begin : check_reset
             localparam int BYTES=W/8;
             int symbols, elapsed;
@@ -277,6 +302,54 @@ module tb_link #(
         end
     endtask
 
+    task automatic disable_link;
+        wait(&l0 && gen[0]==COMMON && gen[1]==COMMON);
+        @(negedge clk); link_disable=1;
+        wait(state[0]==DISABLED && state[1]==DISABLED);
+        stuck_busy=DISABLE==3;
+        if (DISABLE==5) begin
+            // Release while the Gen1 return is still pending.
+            wait(port[0].clock_request);
+        end else if (DISABLE!=1) begin
+            wait(&tx_idle[0] && &tx_idle[1]);
+            repeat(DISABLE>=4 ? 80 : 16) @(negedge clk);
+            if (DISABLE==6 && (state[1]!=DISABLED || power[1]!=2))
+                $fatal(1,"false high-rate wake at EP, state %0d",state[1]);
+            if (DISABLE==8) begin
+                if (state[1]!=DISABLED) $fatal(1,"false wake on Lane without EIOS");
+                wake=1; @(negedge clk); wake=0;
+                wait(state[1]==DET_QUIET);
+            end
+            if (DISABLE==7 && state[1]!=DET_QUIET)
+                $fatal(1,"missed restart at the first valid Gen1 sample");
+        end
+        @(negedge clk); link_disable=0;
+        wait(state[0]==DET_QUIET);
+        if (DISABLE==5) begin
+            wait(port[0].dut.rate_ready);
+            repeat(62000) begin
+                @(negedge clk);
+                if (state[0]!=DET_QUIET || power[0]!=0 || |detect[0])
+                    $fatal(1,"short Detect after pending Gen1 return");
+            end
+        end
+        if (DISABLE==3) begin
+            // Only one idle command slot before the partner restarts.
+            repeat(8) @(negedge clk);
+            if (power[0]!=0) $fatal(1,"P1 without idle");
+            stuck_busy=0;
+            @(negedge clk);
+            if (power[0]!=2 || port[0].dut.rate_ready) $fatal(1,"missed P1 slot");
+        end else begin
+            wait(power[0]==2);
+            repeat(8) @(negedge clk);
+        end
+        stuck_busy=1;
+        wait(state[0]==DET_ACTIVE);
+        @(negedge clk); stuck_busy=0;
+        exchange(COMMON);
+        $display("PASS Disable Gen%0d x%0d W%0d early=%b P1 and bidirectional traffic",COMMON,N,W,DISABLE==1);
+    endtask
     initial begin
         target=COMMON; drive[0]=0; drive[1]=0;
         repeat (4) @(negedge clk);
@@ -326,6 +399,7 @@ module tb_link #(
             $display("PASS Hot Reset Gen%0d x%0d W%0d RP timeout=%b EP checked=%b",COMMON,N,W,HOT==2,hot_done[1]);
             $finish;
         end
+        if (DISABLE!=0) begin disable_link(); $finish; end
         if (ABORT_PM!=0) begin abort_sleep(); $finish; end
         exchange(COMMON);
         if (SILENCE) lose_signal();
@@ -345,7 +419,7 @@ module tb_link #(
     end
     always @(posedge clk) begin
         cycles++;
-        if (HOT!=0 ? cycles>(HOT>=3 ? 900000 : 300000+(140000<<port[0].pclk_rate)) :
+        if (DISABLE!=0 ? cycles>300000 : HOT!=0 ? cycles>(HOT>=3 ? 900000 : 300000+(140000<<port[0].pclk_rate)) :
             cycles>(SILENCE ? 1500000 : 240000) ||
             cycles-last_change>(SILENCE ? 1100000 : 20000*(32/W)*(FLOOR>62500 ? FLOOR/62500 : 1)))
             $fatal(1,"timeout: states %0d/%0d, rates %0d/%0d, TS counts %0d/%0d, runs %h/%h",

@@ -123,7 +123,7 @@ module pcie_phy #(
     assign pipe_ready=rate_ready && (!DYNAMIC_PRESETS || &presets_ready);
     pcie_ltssm #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.MAX_GEN(MAX_GEN),
         .ROOT_PORT(ROOT_PORT),.LINK_NUMBER(LINK_NUMBER),.L1_100MS_TIMEOUT(L1_100MS_TIMEOUT)) training(
-        .*,.pclk_rate(timer_pclk),.target_pclk(pclk_rate),.packet_start(data_valid && |packet_mark),
+        .*,.at_p1(power_down==2),.pclk_rate(timer_pclk),.target_pclk(pclk_rate),.packet_start(data_valid && |packet_mark),
         .recovery_req(|{recover_after_idle,recovery_req,rx_error,active & ~rx_valid & ~rx_elec_idle}));
 
     for (genvar i=0;i<LANES;i++) begin : adapt

@@ -43,7 +43,7 @@ module tb_eq_retry;
         .compliance_preset(4'b0),.tx_margin(3'b0),.loop_end(1'b0),
         .enter_sleep(1'b0),.enter_l2(1'b0),.wake_link(1'b0),.clock_request(1'b0),.target_pclk(5'(gen-1)),
         .pclk_rate(5'(gen-1)),.gen,
-        .pipe_ready(1'b1),.detect_done(detect),.detected(1'b1),.rx_elec_idle(1'b0),
+        .at_p1(state<=pcie_pkg::DET_REPEAT),.pipe_ready(1'b1),.detect_done(detect),.detected(1'b1),.rx_elec_idle(1'b0),
         .rx_valid(1'b1),.os_valid,.inverted(1'b0),.ts2,.link_pad(polling),
         .lane_pad(polling || state==pcie_pkg::CFG_WIDTH_START),.disable_pair(1'b0),
         .os_kind,.os_tail(4'b0),.run,.idles(4'd8),.last_ts,.finished,.stream_paused(stop_stream),

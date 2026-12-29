@@ -2,7 +2,7 @@
 // The partner has already entered idle when the last EIOS completes.
 module tb_pipe_speed_idle #(
     parameter int W=8, F1=4000000, F2=4000000, F3=0, HOLD_NS=0,
-    parameter bit ALL_RATES=0, EXPECT_TIMEOUT=0,
+    parameter bit ALL_RATES=0, EXPECT_TIMEOUT=0, RX_RESTART=0,
     // Extra old clocks, new clocks before confirmation and clocks
     // beyond the first PhyStatus opportunity after PclkChangeAck.
     parameter int CLK_WAIT=0, CLK_ACK_DELAY=0, STATUS_DELAY=0, RETURN_NS=HOLD_NS
@@ -13,7 +13,7 @@ module tb_pipe_speed_idle #(
     localparam int B=W/8;
     localparam int G=F3 ? 3 : 2, FAST=F3 ? F3 : F2;
     localparam bit HANDSHAKE=ALL_RATES || F1!=FAST;
-    bit clk, rst_n, retrain, pclk_change_ok, clock_switched;
+    bit peer_idle, clk, rst_n, retrain, pclk_change_ok, clock_switched;
     wire clock_request, pclk_change_ack, rx_standby;
     wire [3:0] target_power, power_down, rate, request;
     int half_ps=500000000/F1;
@@ -76,7 +76,7 @@ module tb_pipe_speed_idle #(
         .enter_compliance(1'b0),.modified_compliance(1'b0),.compliance_sos(1'b0),
         .compliance_preset(4'd0),.tx_margin(3'd0),.loop_end(1'b0),
         .enter_sleep(1'b0),.enter_l2(1'b0),.wake_link(1'b0),.pclk_rate(timer_pclk),.clock_request,.target_pclk,.gen,
-        .pipe_ready,.detect_done,.detected,.rx_elec_idle(1'b0),.rx_valid(1'b1),
+        .pipe_ready,.at_p1(power_down==2),.detect_done,.detected,.rx_elec_idle(peer_idle),.rx_valid(!peer_idle),
         .os_valid(train || eios),.inverted(1'b0),.ts2,.link_pad(polling),
         .lane_pad(polling || state==CFG_WIDTH_START || state==CFG_WIDTH_ACCEPT),.disable_pair(1'b0),
         .os_kind(eios ? pcie_pkg::OS_EIOS : ts2 ? pcie_pkg::OS_TS2 : pcie_pkg::OS_TS1),
@@ -119,6 +119,22 @@ module tb_pipe_speed_idle #(
             while (!pipe_ready) begin
                 @(posedge clk);
                 if (!tx_elec_idle) $fatal(1,"resumed TX during expired handover");
+            end
+            if (RX_RESTART) begin
+                // A late switch loses the link. The partner has already
+                // resumed signaling at Gen1 when PIPE completes the return.
+                repeat (24) begin
+                    @(negedge clk);
+                    if (state!=DET_QUIET || power_down!=0 || !tx_elec_idle || tx_detect_rx)
+                        $fatal(1,"P1 or Detect before partner quiet: state=%0d power=%0d",state,power_down);
+                end
+                peer_idle=1;
+                wait(power_down==2);
+                @(negedge clk); peer_idle=0;
+                wait(tx_detect_rx);
+                if (power_down!=2 || !tx_elec_idle) $fatal(1,"invalid P1 receiver detection");
+                wait(state==POLL_ACTIVE && tx_step);
+                $display("PASS Recovery.Speed timeout to P1 after partner quiet and new Polling TS1");
             end
             $display("PASS PIPE late return to Detect at +%0d ps, TX still idle",duration);
         end else $display("PASS PIPE idle after negotiated speed and aborted return");

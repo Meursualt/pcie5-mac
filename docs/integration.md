@@ -340,6 +340,8 @@ Gen4 的 ×2 主机反接 ×4 设备时，设备端在 L0 及 L1 只接通高两
 ./sim/run.ps1 controller -Parameters @{N=1; G=5; MANAGE=2; POWER=0}
 ```
 
+在反接的 Gen4 ×4 双端控制器上，热复位、重新枚举和 BAR 读写完成后，RP 置位再清除 Link Disable。两端发出 P1 命令后只唤醒 EP 引脚 0，EP 退出 Disabled，重新训练至 Gen4 ×4 并完成后续访问。见[禁用后的通道检查](phy.md#进入-p1-前的通道检查)。
+
 `MANAGE=10` 保持协商速率发起热复位，恢复到原速率以后重新枚举和读写，再执行 Link Disable 与恢复。Gen5 ×2 反接、两端分别反转一对差分线的场景中，RP 和 EP 相隔 10 拍进入 Hot Reset，各自当拍清除 LinkUp 和 DL_Active。EP 等到最后一对有效 TS1 后的 2 ms 窗口结束再返回 Detect。两次重新建链都回到 Gen5 ×2，完成 BAR 读写。这里的数字 PHY 共用仿真节拍，分别依两端 PCLK 编码换算本地计时。测试主机使用短复位指令检验状态转移，平台软件应遵守 §7.5.1 与 §6.6 规定的复位持续时间及首次访问等待时间。
 
 ```powershell

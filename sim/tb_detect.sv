@@ -19,7 +19,7 @@ module tb_detect;
         .enter_sleep(1'b0),.enter_l2(1'b0),.wake_link(1'b0),
         .hot_reset(1'b0),.dl_active(1'b0),.recovery_req(1'b0),.clock_request(1'b0),.target_pclk(5'd0),
         .pclk_rate(5'd0),.gen(3'd1),
-        .pipe_ready(1'b1),.detect_done,.detected,.rx_elec_idle(4'h0),.rx_valid(4'h0),
+        .at_p1(state<=pcie_pkg::DET_REPEAT),.pipe_ready(1'b1),.detect_done,.detected,.rx_elec_idle(4'h0),.rx_valid(4'h0),
         .os_valid(4'b0),.disable_pair(4'b0),.inverted(4'b0),.ts2(4'b0),.link_pad(4'b0),.lane_pad(4'b0),
         .os_tail(16'b0),.os_kind(16'b0),.run(16'b0),.idles(4'b0),.last_ts(320'b0),.finished(1'b0),
         .stream_paused(1'b0),.packet_start(1'b0),.sent(4'b0),.eq_accepted(4'b0),.state,.detect,.tx_enable,

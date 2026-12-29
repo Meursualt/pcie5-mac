@@ -1821,21 +1821,23 @@ module tb_controller #(
                 issue(0,MWR,BASE+128,32,~pattern);
                 issue(0,MRD,BASE+128,32,0); receive_data(0,32,1,~pattern);
                 stage=11;
-                // Under MANAGE=10 only one configured EP receiver
-                // indicates Electrical Idle and its subsequent exit.
-                if (MANAGE==10 && CONNECTED>1)
-                    ep_activity=port[1].expected_lanes & ~(EP_LANES'(1)<<EP_PIN);
                 csr(12'h070,16);
                 wait(state[0]==DISABLED && state[1]==DISABLED);
                 wait(&tx_idle[0] && &tx_idle[1]);
                 repeat(16) @(negedge clk);
                 if (|link || |dl || state[1]!=DISABLED) $fatal(1,"disabled state");
                 csr(12'h070,0);
-                wait(state[0]==DET_QUIET); wake=1;
+                wait(state[0]==DET_QUIET);
+                if (MANAGE==10 && CONNECTED>1) begin
+                    // After both P1 commands, wake only one EP receiver.
+                    wait(power[0]==2 && power[1]==2);
+                    rp_activity='1;
+                    ep_activity=EP_LANES'(1)<<EP_PIN;
+                end else wake=1;
                 repeat(12) @(negedge clk); wake=0;
                 if (MANAGE==10 && CONNECTED>1) begin
                     if (state[1]==DISABLED) $fatal(1,"missed Electrical Idle exit on pin %0d",EP_PIN);
-                    ep_activity=0;
+                    rp_activity=0; ep_activity=0;
                     $display("PASS Gen%0d x%0d Disabled exit at EP pin %0d",COMMON,CONNECTED,EP_PIN);
                 end
                 wait(&dl && &l0 && (MANAGE!=10 || (gen[0]==COMMON && gen[1]==COMMON)));

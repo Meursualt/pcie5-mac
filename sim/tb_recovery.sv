@@ -58,7 +58,7 @@ module tb_recovery #(parameter bit TIMING=0, TAIL=0, POWER=0, HISTORY=0, IDLE_EX
         .compliance_preset(4'd0),.tx_margin(3'd0),.loop_end(1'b0),
         .enter_sleep,.enter_l2,.wake_link,.target_power,.pclk_stop_ok,
         .clock_request(1'b0),.target_pclk(pclk_rate),
-        .pclk_rate,.gen,.pipe_ready(1'b1),.detect_done(detect),.detected(1'b1),
+        .pclk_rate,.gen,.at_p1(state<=pcie_pkg::DET_REPEAT),.pipe_ready(1'b1),.detect_done(detect),.detected(1'b1),
         .rx_elec_idle((state==pcie_pkg::RC_WAIT && gen==1) || state==pcie_pkg::L1_IDLE ||
                       state==pcie_pkg::L2_IDLE),.rx_valid(1'b1),
         .os_valid(train || drop || skip || inject_exit || inject_ts || peer_idle),.disable_pair(1'b0),.inverted(1'b0),.ts2,

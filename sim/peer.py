@@ -393,25 +393,32 @@ class ElasticChannel:
         self.lanes, self.width = link.lanes, link.symbols
         self.legacy = link.speed < 3
         self.skp = 0x11c if self.legacy else link.encoder.skp
-        # Start with a different number of inactive PCLK slots on each
-        # lane. Keep the SKP size identical on all lanes (Base 4.2.7.4).
+        # Each tuple is the common on-wire length in SKP units and
+        # the local PHY adjustment. Two Retimers can leave 1 or 5.
+        self.edits = ((4, 1), (2, -1), (3, 1), (3, -1), (3, 0))
+        if self.legacy:
+            self.edits += ((5, 1), (1, -1))
+        elif link.speed >= 4:
+            self.edits *= 2
         self.delay = [spacing*(i % (2 if self.legacy else 4)) for i in range(self.lanes)]
         self.queue = [deque([(0, 1)]*(d*self.width)) for d in self.delay]
         self.count = self.skip_left = 0
+        self.paired = False
 
     def transfer(self, word, packed, *, adjust=True):
         header = word >> 162 & 3
         first = (packed & 255) | (packed >> 32 & 1) << 8
         start = first == 0x1bc if self.legacy else header == 1 and first == self.skp
         if start and adjust:
-            # Across the Retimer and the PHY, add/remove up to two
-            # groups in total. RxStatus reports the PHY's single edit.
-            groups = (5, 1, 4, 2, 3)[self.count % 5]
+            groups, edit = self.edits[self.count] if self.count < len(self.edits) else (3, 0)
             self.count += 1
-            status = 1 if groups > 3 else 2 if groups < 3 else 0
-            length = 1+groups if self.legacy else 4*groups
             self.skip_left = 4 if self.legacy else 12
-            for fifo in self.queue:
+            for lane, fifo in enumerate(self.queue):
+                # At the two Gen1/2 extremes, adjust only the last
+                # logical lane. Its status stays with the COM in FIFO.
+                delta = edit if groups not in (1, 5) or lane == self.lanes-1 else 0
+                status = 1 if delta > 0 else 2 if delta < 0 else 0
+                length = 1+groups+delta if self.legacy else 4*(groups+delta)
                 fifo.append((first, status << 3 | header << 1))
                 fifo.extend([(self.skp, 0)]*(length-1))
 
@@ -432,6 +439,11 @@ class ElasticChannel:
                 sym, mark = fifo.popleft()
                 flags |= mark
                 data |= ((sym & 255) << (8*j) | (sym >> 8) << (32+j)) << (36*lane)
+            if self.legacy and self.width == 4 and lane == self.lanes-1 and flags >> 3 == 2:
+                # Check COM SKP COM followed by K.STP (x1) or D (x2).
+                symbols = data >> (36*lane)
+                self.paired |= (symbols == 0xf_fbbc_1cbc if self.lanes == 1 else
+                                symbols & 0xf_00ff_ffff == 0x7_00bc_1cbc)
             word |= flags << (168+36*self.lanes+5*lane)
         if self.skip_left:
             self.skip_left -= self.width
@@ -1536,25 +1548,60 @@ class PipeLink(Link):
         assert not self.bad and not any(d.type == D.NAK for d in self.dllps)
         print(f"PIPE digest: {self.payload} B data, ignored ECRC changes, six TD errors and live Tag verified")
 
-    def elastic_data(self):
-        address = self.memory_window()+0x500
+    def elastic_pair(self, write):
+        # Base 4.2.7.3. Start four symbols before the next deadline.
+        # The write crosses two deadlines, so both sets follow END.
+        # Earlier insertions leave eight extra symbols on the last lane,
+        # aligning COM SKP COM D in one W32 beat (x1 ends in K.STP).
+        self.until(lambda: self.elastic.count == 3 and self.sent == 319)
+        assert len(self.elastic.queue[-1]) == self.elastic.delay[-1]*self.symbols+8
+        packet = frame(write.pack(), self.seq, True)
+        assert write.check() and len(packet) % self.size == 0
+        self.charge(write)
+        self.offset = 0
+        self.send(packet)
+        self.seq = (self.seq+1) % 4096
+        self.skip()
+        self.skip()
+        assert self.elastic.count == 5 and self.sent < 320
+        # The following read's cumulative ACK covers both requests.
+        self.offset = 0
+
+    def elastic_data(self, pair):
+        address = self.memory_window()
+        if pair:
+            self.register(0x68, 0x58b0)
+            # A 3DW header on x2 needs one fewer data DW for an exact beat.
+            size = 2048*self.lanes-(4 if self.root and self.lanes == 2 else 0)
+        else:
+            address += 0x500
+            size = 128
         source, dest = (EP, ROOT) if self.root else (ROOT, EP)
         self.elastic = ElasticChannel(self)
-        # At Gen4/5 the formats alternate. Drive every size for each.
-        sets = 10 if self.speed >= 4 else 5
-        for i in range(sets):
-            for _ in range(1600):
-                self.tick()
-                if self.elastic.count > i:
-                    break
-            else:
-                raise TimeoutError("missing SKP on the receive channel")
-            payload = bytes((i*31+k) % 256 for k in range(128))
+        if pair:
+            self.elastic.edits = ((5, 1), (5, 1), (5, 0), (1, 0), (1, -1), (1, -1))
+        sets = len(self.elastic.edits)
+        writes = 1 if pair else sets
+        for i in range(writes):
+            payload = bytes((i*31+k+17*(k >> 8)) % 256 for k in range(size))
             write = Tlp()
             write.requester_id = source
             write.fmt_type = T.MEM_WRITE if self.root else T.MEM_WRITE_64
             write.set_addr_be_data(address, payload)
-            self.request(write)
+            if pair:
+                self.elastic_pair(write)
+            else:
+                if self.legacy:
+                    self.until(lambda: self.sent == 320)
+                    self.offset = 0
+                else:
+                    for _ in range(1600):
+                        self.tick()
+                        if self.elastic.count > i:
+                            break
+                    else:
+                        raise TimeoutError("missing SKP on the receive channel")
+                self.request(write)
             read = Tlp()
             read.requester_id, read.tag = source, 0x310+i
             read.fmt_type = T.MEM_READ if self.root else T.MEM_READ_64
@@ -1563,12 +1610,16 @@ class PipeLink(Link):
             c = self.receive()
             assert c.fmt_type == T.CPL_DATA and c.status == CplStatus.SC and c.tag == read.tag
             assert c.requester_id == source and c.completer_id == dest and c.data == payload
+            assert c.byte_count == size and c.lower_address == 0
             assert self.writes == i+1 and not self.bad and not self.elastic.skip_left
-        self.until(lambda: self.limits == self.expected)
+        self.until(lambda: self.limits == self.expected and self.elastic.count >= sets)
         assert not any(d.type == D.NAK for d in self.dllps)
-        assert self.elastic.count == sets
+        assert self.writes == writes and not self.tlps and not self.bad
+        if pair and self.symbols == 4:
+            assert self.elastic.paired
+        assert pair or self.elastic.count == sets
         assert all(len(q) == d*self.symbols for q, d in zip(self.elastic.queue, self.elastic.delay))
-        print(f"PIPE elastic: {sets} variable SKP sets, {sets*128} bytes verified, delays {self.elastic.delay}")
+        print(f"PIPE elastic: {sets} variable SKP sets, {writes*size} bytes verified, delays {self.elastic.delay}")
 
     def credit_window(self):
         # The peer starts with PH=4, PD=32, NPH=16 and NPD=4. Count in
@@ -3940,7 +3991,8 @@ if __name__ == "__main__":
     modes.add_argument("--prefix", action="store_true", help="Reject unsupported TLP prefixes after Link checks")
     modes.add_argument("--digest", type=int, choices=(128, 256, 512, 1024, 2048, 4096), metavar="BYTES",
                         help="Exercise TLP Digest handling at the selected maximum payload")
-    modes.add_argument("--elastic", action="store_true", help="Vary SKP lengths and per-lane PIPE latency")
+    modes.add_argument("--elastic", nargs="?", const="normal", choices=("normal", "pair"),
+                       help="Vary SKP lengths and lane delays, or accumulate two SKPs behind a long Gen1/2 write")
     modes.add_argument("--credit-window", action="store_true", help="Exhaust scaled header and data credits independently")
     modes.add_argument("--ack-window", action="store_true", help="Exercise ACK validity and cumulative replay")
     modes.add_argument("--rx-disparity", action="store_true", help="Inject Gen1/2 disparity at STP and after END")
@@ -3986,7 +4038,9 @@ if __name__ == "__main__":
     if args.rcb_128 and (not args.reads or args.root_port):
         parser.error("--rcb-128 requires --reads on an Endpoint")
     tags = 32 if args.reads else 8
-    payload = 4096 if args.timing == "overlap" else 128 if args.wrap or args.credit_window else args.digest or 512
+    if args.elastic == "pair" and ((args.gen or 1) > 2 or args.lanes > 2):
+        parser.error("--elastic pair needs Gen1/2 x1 or x2 to defer two SKPs behind one TLP")
+    payload = 4096 if args.timing == "overlap" or args.elastic == "pair" else 128 if args.wrap or args.credit_window else args.digest or 512
     if (args.invert or args.poll_variation or args.delay_idle or args.lanes > 1 or args.width != 32) and not args.pipe:
         parser.error("--invert, --poll-variation, --delay-idle, narrow words and multiple lanes require --pipe")
     if (any(args.pclk_khz) or args.all_rates) and not args.pipe:
@@ -4181,7 +4235,7 @@ if __name__ == "__main__":
             elif args.digest:
                 link.digest()
             elif args.elastic:
-                link.elastic_data()
+                link.elastic_data(args.elastic == "pair")
             elif args.credit_window:
                 link.credit_window()
             elif args.ack_window:

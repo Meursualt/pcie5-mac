@@ -847,7 +847,7 @@ python sim/peer.py --pipe --gen 2 --lanes 4 --width 32 --reverse --invert --rx-d
 
 `--elastic` 在 L0 开始时给每条通道安排不同的到达时间。Gen1、Gen2 的通道轮流延迟 0、1 个有效数据拍。Gen3 至 Gen5 依次延迟 0、1、2、3 个有效数据拍。PCLK 高于最低频率时，每个数据拍之间仍保留原有的空拍。接收的同步头和 RxStatus 随各自的数据移动。
 
-按 Base 5.0 §4.2.7.1、§4.2.7.2、§4.2.7.4 和 PIPE 5.1 §8.14，参考端模拟一级 Retimer 与接收 PHY 各自增减 SKP 的结果。同一组在每条通道上的长度相同。依次送入 5、1、4、2、3 个 SKP 单位，每个单位在 Gen1 和 Gen2 为 1 个符号，在更高速率为 4 个符号。保留 COM 或各通道原有的四符号尾部。RxStatus 只反映最后一级的增减。Gen4 和 Gen5 交替发送标准和控制 SKP，两种格式分别覆盖这五种长度。
+按 Base 5.0 §4.2.7、§4.3.6.7 和 PIPE 5.1 §8.14，参考端先选定各条通道共同的线上长度，再模拟本地 PHY 的补偿。开始 5 组在 PIPE 依次呈现 5、1、4、2、3 个 SKP 单位。每个单位在 Gen1、Gen2 为一个符号，在更高速率为 4 个符号。接收状态只表示本地 PHY 的动作。Gen1/2 再让两级 Retimer 留下 5 个和 1 个 SKP，仅在最后一条逻辑通道上增加、减少一个，得到 6 个 SKP 或只剩 COM。Gen4 和 Gen5 交替发送标准和控制 SKP，两种格式分别覆盖前五种长度。
 
 每组之后写入再读回 128 B，核对完整数据、请求与完成方 ID、Tag、写入次数、奇偶校验、NAK 和额度。全程保持 L0 和数据链路激活，最后逐通道核对队列长度回到起始值。
 
@@ -857,7 +857,26 @@ python sim/peer.py --pipe --elastic --gen 3 --lanes 4 --width 8 --reverse --dyna
 python sim/peer.py --pipe --elastic --gen 5 --lanes 16 --width 32 --reverse --invert --precode both --direct full
 ```
 
-设备端覆盖 Gen1 ×4、Gen2 ×4、Gen3 ×4、Gen4 ×8 和 Gen5 ×16，主机端覆盖 Gen1 ×1、Gen2 ×2 和 Gen5 ×4。合计经过 55 组补偿序列，写入并读回 7,040 B。其中 Gen1 ×1、Gen2 ×4、Gen3 ×4 和 Gen5 ×16 还逐拍检查 L0、原始 SKP 前缀和收尾时的队列深度。
+最初的五种长度在设备端覆盖 Gen1 ×4、Gen2 ×4、Gen3 ×4、Gen4 ×8 和 Gen5 ×16，主机端覆盖 Gen1 ×1、Gen2 ×2 和 Gen5 ×4，合计 55 组补偿序列、7,040 B。扩展到七种长度后，Gen1 ×4 16 位主机端与 Gen2 ×16 反接 32 位设备端各写入并读回 896 B。
+
+#### 长写包之后的连续 SKP
+
+`--elastic pair` 在 Gen1/2 使用 ×1 或 ×2 和 4 KiB 最大载荷。在下次调度前 4 个符号时间启动内存写。按 Base 5.0 §4.2.7.3，包内跨过两个调度时点，发完 END 紧接着发送两组 SKP，再立即发读请求。此时两级 Retimer 让每组只保留一个 SKP，本地 PHY 在最后一条逻辑通道上再删去第二组的最后一个 SKP。
+
+在 32 位接口，参考端还从实际送出的数据拍检查 `COM SKP COM`、对应的 K 标记和 `RxStatus=010`。第 4 个字符在 ×1 是 STP，在 ×2 是另一条通道上 STP 同期的数据字符。核对累计 ACK、写入次数、读回的每个字节、完成包的请求方和完成方 ID、Tag、Byte Count、地址低位以及最终流控余额。
+
+| 模型 | 传输 | 确认的数据 |
+| --- | --- | ---: |
+| Gen2 ×1，32 位 RP | 3DW 写包 | 2048 B |
+| Gen1 ×2，16 位 EP | 反接，4DW 写包 | 4096 B |
+| Gen1 ×2，32 位 EP | ×4 端口的物理通道 2、3 反接，完整等待 12 ms | 4096 B |
+| Gen2 ×2，32 位 RP | 250 MHz，3DW 写包少一个 DW，使 END 落在最后一个字节 | 4092 B |
+
+```sh
+python sim/peer.py --pipe --elastic pair --gen 2 --lanes 1 --width 32 --root-port
+python sim/peer.py --pipe --elastic pair --gen 1 --lanes 2 --width 32 --reverse --port-lanes 4 --first-pin 2
+python sim/peer.py --pipe --elastic pair --gen 2 --lanes 2 --width 32 --root-port --pclk-khz 250000 250000 0 0
+```
 
 ### 连续帧和作废包
 

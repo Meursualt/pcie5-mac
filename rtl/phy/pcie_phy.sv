@@ -98,7 +98,8 @@ module pcie_phy #(
     end
     wire request_eq, preset_exchange, restore_eq, restart_eq;
     wire [LANES*3-1:0] rx_preset_gen;
-    assign tx_detect_rx=state==LB_ACTIVE ? active & ~tx_elec_idle : detect_pins;
+    // Keep loopback selected until TxElecIdle can be sampled (PIPE 5.1, 8.16).
+    assign tx_detect_rx=(state==LB_ACTIVE || state==LB_EXIT) ? active & ~tx_elec_idle : detect_pins;
     wire modified, sos;
     wire [7:0] link_id, rates, control;
     wire [LANES*8-1:0] lane_id;

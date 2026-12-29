@@ -869,7 +869,9 @@ module pcie_ltssm #(
                     (!legacy && &(loop_ts | ~active) && (!loop_eq || |loop_request))) next=LB_ACTIVE;
             end
             LB_ACTIVE: if (|(loop_end & active)) next=LB_EXIT;
-            LB_EXIT: if (ticks>=125000) next=DET_QUIET;
+            // The first valid PCLK edge can trail entry by 16 ns.
+            // Allow that tick before the 2 ms idle (Base 4.2.6.10.3).
+            LB_EXIT: if (ticks>125000) next=DET_QUIET;
             default: next=DET_QUIET;
         endcase
         if (!enable) begin next=DET_QUIET; restart_eq=0; end

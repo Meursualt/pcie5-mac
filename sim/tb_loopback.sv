@@ -1,7 +1,7 @@
 // A test instrument requests Loopback Slave before lane enumeration.
 // Exercise the Original PIPE bypass control, not a decoded-data echo.
 module tb_loopback #(parameter int G=3, N=1, TEST_LANE=0,
-                     parameter bit EQ=0, ROOT=0, FAST=0, NOISE=0, PHASE1_ONLY=0, MIXED=0);
+                     parameter bit EQ=0, ROOT=0, FAST=0, NOISE=0, PHASE1_ONLY=0, MIXED=0, EXIT_GAP=0);
     import pcie_pkg::*;
     localparam logic [N-1:0] SELECTED=N'(1)<<TEST_LANE;
     bit clk, rst_n, wake, inject, first;
@@ -35,7 +35,7 @@ module tb_loopback #(parameter int G=3, N=1, TEST_LANE=0,
     bit [1:0] exits;
     bit [6:0] pipe_beat;
     bit [3:0] eq_seen, ec0_count;
-    wire step=training && power==0 && (legacy || pipe_beat!=64);
+    wire step=training && power==0 && (EXIT_GAP && G==1 ? tx_data_valid[TEST_LANE] : legacy || pipe_beat!=64);
     wire send_exit=!legacy && exits<(gen==5 ? 2 : 1);
     wire [3:0] kind=send_exit ? OS_EIEOS : state==POLL_CONFIG ? OS_TS2 : OS_TS1;
     // Keep the other lanes in normal training. A single enhanced TS1
@@ -89,7 +89,7 @@ module tb_loopback #(parameter int G=3, N=1, TEST_LANE=0,
             mixed && i!=TEST_LANE && index==1 ? physical & 32'hffff00ff : physical;
     wire [N-1:0] valid_lanes=state==POLL_ACTIVE || state==POLL_CONFIG || mixed ? '1 :
                               (training || active ? SELECTED : 0);
-    pcie_phy #(.LANES(N),.ROOT_PORT(ROOT)) dut(
+    pcie_phy #(.LANES(N),.ROOT_PORT(ROOT),.PCLK_GEN1_KHZ(EXIT_GAP && G==1 ? 250000 : 0)) dut(
         .clk,.rst_n,.enable(1'b1),.target_speed(3'd5),.retrain(1'b0),.link_disable(1'b0),
         .hot_reset(1'b0),.dl_active(1'b0),.received_dllp(1'b0),.recovery_req(1'b0),.disable_bypass(1'b0),
         .auto_speed_disable(1'b0),.extended_sync(1'b0),.force_eq(1'b0),.select_deemphasis(1'b0),
@@ -124,7 +124,14 @@ module tb_loopback #(parameter int G=3, N=1, TEST_LANE=0,
             if (entry_sets>6) $fatal(1,"changing Link/Lane numbers held Loopback.Entry");
         end
         if (active && (detect_loop!=SELECTED || tx_idle[TEST_LANE] || align || link_up)) $fatal(1,"PHY loopback controls");
-        if (state==LB_EXIT && (detect_loop || !(&tx_idle))) $fatal(1,"loop exit controls");
+        if (state==LB_EXIT) begin
+            if (!idle_start && !tx_data_valid[TEST_LANE]) begin
+                if (detect_loop!==SELECTED || tx_idle[TEST_LANE]) $fatal(1,"early loop release");
+            end else begin
+                if (detect_loop || !(&tx_idle)) $fatal(1,"loop exit controls");
+                if (!idle_start) idle_start=cycles;
+            end
+        end
         if (state==LB_CHANGE && !(&tx_idle)) $fatal(1,"speed change while driving");
     end
     task automatic eios(input bit corrupt, partial);
@@ -148,9 +155,13 @@ module tb_loopback #(parameter int G=3, N=1, TEST_LANE=0,
             $fatal(1,"loop equalization %h",eq_seen);
         if (EQ && !ROOT && ec0_count!==(PHASE1_ONLY ? 8 : 2))
             $fatal(1,"phase %0d ended with %0d consecutive EC=00",PHASE1_ONLY ? 1 : 3,ec0_count);
-        if (!EQ && !FAST && G>=3 && tx_deemph[17:0]!=={6'd5,6'd30,6'd5}) $fatal(1,"loop preset");
-        if (G==2 && tx_deemph[17:0]!=1) $fatal(1,"loop de-emphasis");
-        repeat(NOISE ? 100 : 12) @(negedge clk);
+        if (!EQ && !FAST && G>=3 && tx_deemph[18*TEST_LANE+:18]!=={6'd5,6'd30,6'd5}) $fatal(1,"loop preset");
+        if (G==2 && tx_deemph[18*TEST_LANE+:18]!=1) $fatal(1,"loop de-emphasis");
+        if (EXIT_GAP && G>=3) begin
+            // The 25 injected words finish on Tx beat 64, just before the header gap.
+            while (tx_data_valid[TEST_LANE]) @(negedge clk);
+            repeat(40) @(negedge clk);
+        end else repeat(NOISE ? 100 : 12) @(negedge clk);
         if (G>1) begin
             eios(0,0); eios(0,0); eios(1,0);
             if (G==2) begin
@@ -160,11 +171,15 @@ module tb_loopback #(parameter int G=3, N=1, TEST_LANE=0,
             end
             repeat(3) eios(0,0);
         end
+        // Gen1 at 250 MHz leaves three throttled cycles after this EIOS.
+        if (G==1) while (!tx_data_valid[TEST_LANE]) @(negedge clk);
         eios(0,1); inject=0;
         if (state!=LB_EXIT) $fatal(1,"missed EIOS");
-        idle_start=cycles;
+        if (EXIT_GAP && tx_data_valid[TEST_LANE]) $fatal(1,"missed exit gap");
+
         wait(state==DET_QUIET);
-        if (cycles-idle_start<125000*(1<<(G-1))-1) $fatal(1,"short 2 ms exit");
+        if (!idle_start || cycles-idle_start<125000*(1<<pclk_rate) ||
+            cycles-idle_start>125001*(1<<pclk_rate)) $fatal(1,"loop idle duration %0d",cycles-idle_start);
         $display("PASS loopback Gen%0d x%0d lane=%0d ROOT=%b fast=%b EQ=%b noise=%b offers=%0d entry=%0d EC=00 count=%0d PIPE bypass, EIOS and 2 ms idle",G,N,TEST_LANE,ROOT,FAST,EQ,NOISE,offers,entry_sets,ec0_count);
         $finish;
     end

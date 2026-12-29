@@ -531,6 +531,18 @@ Gen1、Gen2 按每个可能的字节起点检查 COM 和紧随的三个符号，
 
 [环回退出形式验证](../formal/loop_exit.sv)保存最近 15 个符号的 COM 和 IDL 标志，与当前输入拼接。从原始窗口重新计算每组有效性，逐拍核对三种位宽下的退出请求。允许任意字节、K 位、暂停和中断。运行 `./sim/run.ps1 loopback -Parameters @{G=2; FAST=1}` 可重现四组退出序列前紧邻一个多余 COM 的场景，检查完整 PHY 的环回退出及 2 ms 电气空闲。
 
+### 在发送空拍中退出环回
+
+进入 Loopback.Exit 后，若 `TxDataValid` 为低，受测通道保持环回。首个有效拍同时释放 `TxDetectRx/Loopback` 并让所有通道的 `TxElecIdle` 置位。从进入状态到 PHY 采到命令，Gen1 至 Gen5 的最大等待依次为 16、8、8、4、2 ns，包含高代际的块头补偿。计时器多留一格 16 ns，使 PIPE 采到空闲命令至 Detect.Quiet 的间隔落在 2 ms 到 2 ms 加 16 ns 之间。依据为 Base 5.0 §4.2.5、§4.2.6.10.3 和 PIPE 5.1 §8.16、§8.19、§8.22。
+
+32 位 PIPE、250 MHz 下，Gen1 在三个空拍后转入空闲，从首个有效空闲拍到 Detect.Quiet 共 500,001 拍，即 2,000,004 ns。Gen3 在块头补偿空拍退出，共 500,003 拍，即 2,000,012 ns。×2 RP 另在物理通道 1 检查退出区间，发送预设也从受测通道读取。外接 PHY 在串行侧发出 EIOS、进入电气空闲的实际延迟需按其数据手册和测量结果核对。
+
+```powershell
+./sim/run.ps1 loopback -Parameters @{G=1; EXIT_GAP=1}
+./sim/run.ps1 loopback -Parameters @{G=3; EXIT_GAP=1}
+./sim/run.ps1 loopback -Parameters @{G=3; N=2; TEST_LANE=1; ROOT=1; EXIT_GAP=1}
+```
+
 `tb_loopback` 覆盖 Gen1、Gen2 快速进入、Gen3 预设调整、Gen5 两种端口方向的均衡和 2 ms 退出计时。Gen5 ×2 场景还检查非受测通道的 EIEOS、块同步头和修改型数据。测试对象为 MAC 的 PIPE 控制与接收判断。线上实际回送的比特完整性由外接 Original PIPE PHY 验证。
 
 当其他通道仍在正常训练时，按 §4.2.6.3.1 和 §4.2.6.10.1，选作测试通道的那条物理通道须连续收到两组请求。每组均为 TS1，Loopback 置位，增强控制字段为 01b，且支持 32 GT/s。控制器按通道保留前一组的指示。普通环回请求后跟单组增强请求时继续等待。

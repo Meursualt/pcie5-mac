@@ -264,6 +264,12 @@ python sim/host_probe.py
 ./sim/run.ps1 recovery -Parameters @{L1_GEN=5; L1_TIMER=0}
 ```
 
+带时钟余量的 Gen3 ×8 双端场景在 v0.272.0 的开发稿测得，使用反接、32 位 PIPE 和 250 MHz PCLK。EP 等待 25,400,000 拍，恰为 101.6 ms，退出后速率和 D3hot 保持。四次退出 L1 时两端都在 4 ns 内开始 UpdateFC，EP 在连续 27 次 PMCSR 读取期间再次进入 L1。主机另按 100、10、10 ms 三段实际等待，最终核对 L2 唤醒引脚。下列参数可用于相同场景。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{N=8; G=3; W=32; REVERSE=1; L1_TIMER_PORT=1; POWER=1; HOST_TIMING=1; PM_POLL=1; RP_INVERT=91; EP_INVERT=174; ALL_RATES=1; TRACE=1}
+```
+
 双端控制器用 `L1_TIMER_PORT=0` 单独打开 RP 的计时，设为 1 时单独打开 EP，默认 -1 时都关闭。以下 Gen3 ×1、Gen4 ×2 和 Gen5 ×1 的周期记录来自加入时钟余量之前的版本。在 Gen3 ×1 上，EP 于第 19,866 拍进入 L1.Idle，第 25,019,867 拍进入 Recovery.RcvrLock，RP 六拍后跟进。两端保留 DL_Active 和速率，EP 的 D3hot 状态保持，回到 L0 后 12 ns 内启动两类 UpdateFC。随后验证配置读唤醒、D0 返回和 L2 唤醒后的重新枚举、BAR 和 DMA。
 
 ```powershell
@@ -520,6 +526,20 @@ verilator --binary --timing -Wno-fatal --replication-limit 131072 --top-module t
   -GF1=250000 -GF2=250000 -GF3=500000 -GF4=500000 -GALL_RATES=1 \
   -f rtl/files.f sim/pipe_channel.sv sim/pipe_sideband.sv sim/tb_controller.sv
 ./build/page16/Vtb_controller
+```
+
+### 长延迟均衡和唤醒后的重新训练
+
+v0.286.0 调整了[双端仿真](../sim/tb_controller.sv)的总时限。长往返延迟下，EP 请求评估的阶段 2 和 RP 请求评估的阶段 3 可能反复出现。每次记录进展后，约第 1 μs 以内的周期正常计入总时限，之后只给处于上述评估阶段的实际等待拍另计预算。原有的单阶段超时和最早评估时刻检查继续生效。训练进入次数与模拟 PHY 的评估次数在同一条链路上累计，断链时一起清零。
+
+以下两组将往返延迟设为 99 μs，用 32 位 PIPE，PCLK 在 Gen3、Gen4 均为 500 MHz，Gen5 为 1 GHz，所有变速均握手。两组都使用反接和不同的接收极性掩码。
+
+- Gen5 ×4 从 Gen3 逐代升速，普通重训练保留 P5/P6，软件要求重新均衡时从 P4 开始。双向各写 11,648 B，在 D3hot 中连续读取 106 次 PMCSR。EP 在进入 P2 前只发一拍唤醒请求，随后从物理通道 3 发送 Beacon。两端在第 2,381,481 拍再次回到 Gen5 的 L0，完成重新枚举、BAR 和 DMA。原总预算为 1,800,000 拍。
+- Gen5 ×2 首次直升成功后，主机关闭直升，再依次指定 Gen1、Gen3、Gen4、Gen5。每次到达目标后分别读写 BAR 和执行 DMA。四个检查点的累计均衡次数依次为 1、2、3、4。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{G=5; W=32; N=4; RETRY_EQ=1; SEQUENTIAL=1; EQ_CHANGE=1; EQ_REPAIR=1; EQ_RTT=99000; POWER=1; REMOTE_WAKE=1; ALL_RATES=1; TRACE=1; F3=500000; REVERSE=1; RP_INVERT=9; EP_INVERT=6; CHECK_HINTS=1; PM_POLL=1; EARLY_WAKE=1; PM_RESTART=1; POSTED_BYPASS=1; WRITE_COUNT=91}
+./sim/run.ps1 controller -Parameters @{G=5; N=2; W=32; EQ_RTT=99000; F3=500000; F4=500000; REVERSE=1; RP_INVERT=1; EP_INVERT=2; CHECK_HINTS=1; RETRY_EQ=1; ALL_RATES=1; MANAGE=11; POWER=0; TRACE=1}
 ```
 
 ### 逐代均衡和共同空闲

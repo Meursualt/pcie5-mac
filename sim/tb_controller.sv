@@ -58,6 +58,7 @@ module tb_controller #(
     localparam int WAKE_WAITS=REMOTE_WAKE && POWER && !POWER_CYCLE ?
         int'(CONNECTED<RP_LANES)+int'(CONNECTED<EP_LANES) : 0;
     localparam int REDETECT=((RESET_TEST && CONNECTED<PINS ? 2 : 0)+WAKE_WAITS)*762000*SCALE;
+    localparam int INITIAL_VISITS=COMMON<3 ? 0 : COMMON==5 && !SEQUENTIAL ? 1 : COMMON-2;
     localparam logic [63:0] BASE=64'h1_90000000;
     // The external host assigns a 32-bit target. Exercise 4-DW MSI
     // writes in the directed setup by locating the vector above 4 GiB.
@@ -100,7 +101,7 @@ module tb_controller #(
     int drained=0, window_writes=0, cycles=0, stage=0, last_progress=0, msi_seen=0;
     bit [D-1:0] inject_idle;
     bit one_way_loss, received_off, loss_reported;
-    int rate_recovery_cycles, host_cycles;
+    int rate_recovery_cycles, host_cycles, eq_wait_cycles;
     int frame_faults;
     bit rollover_seen, recovered;
     logic [11:0] original_seq;
@@ -406,7 +407,6 @@ module tb_controller #(
                 end
                 // A repair at the same speed starts again at P4 even if
                 // this lane's first EQ visit finished at P5 or P6.
-                localparam int INITIAL_VISITS=COMMON==5 && !SEQUENTIAL ? 1 : COMMON-2;
                 wire repaired=EQ_CHANGE && EQ_REPAIR && gen[p]==COMMON && eq_entries[p]>INITIAL_VISITS;
                 always @(posedge clk) if (EQ_CHANGE && EQ_REPAIR && stage==1 && state[p]==EQ1 &&
                     (preset!==4 || dut.tx_deemph[18*j+:18]!=={6'd0,6'd40,6'd0}))
@@ -522,13 +522,14 @@ module tb_controller #(
             end
             if (!rst_n) begin
                 saw_control[p]<=0;
-                eq_entries[p]=0;
             end else if (dut.dl.tx_grant && dut.dl.send_control && !saw_control[p]) begin
                 if (COMMON>=3 && gen[p]!=COMMON) $fatal(1,"DLLP before autonomous EQ completed");
                 if (p==1 && COMMON>=3 && !saw_control[0]) $fatal(1,"EP sent first DLLP");
                 saw_control[p]<=1;
             end
-            if (state[p]==EQ1 && dut.phy.training.ticks==0 && dut.phy.training.prescale==0)
+            // Match the lifetime of the PHY's per-link FOM counts after Beacon.
+            if (!link[p]) eq_entries[p]=0;
+            else if (state[p]==EQ1 && dut.phy.training.ticks==0 && dut.phy.training.prescale==0)
                 eq_entries[p]++;
             if ((state[p]==EQ2 || state[p]==EQ3) &&
                 dut.eq_status[4*(gen[p]-3)+:4]!==(state[p]==EQ2 ? 4'h2 : 4'h6))
@@ -939,7 +940,7 @@ module tb_controller #(
         csr_addr=12'h070; #1;
         if (COMMON!=2 && csr_rdata[0][31:30]!=0) $fatal(1,"bandwidth event during initialization");
         @(negedge clk);
-        if (COMMON>=3 && (!(&saw_control) || eq_entries[0]!=(COMMON==5 && !SEQUENTIAL ? 1 : COMMON-2) ||
+        if (COMMON>=3 && (!(&saw_control) || eq_entries[0]!=INITIAL_VISITS ||
             eq_entries[0]!=eq_entries[1])) $fatal(1,"initial EQ count %0d/%0d",eq_entries[0],eq_entries[1]);
         for (int i=0;i<3;i++) begin
             logic [3:0] expected;
@@ -2111,7 +2112,12 @@ module tb_controller #(
     end
     always @(posedge clk) begin
         cycles<=cycles+1;
-        if (cycles>1800000*SCALE+REDETECT+host_cycles+rate_recovery_cycles || cycles-last_progress>
+        // During long-RTT EQ, charge the first microsecond after each
+        // progress event to the global timeout. Keep the phase guard below.
+        if (EQ_RTT>500 && (state[0]==EQ3 || state[1]==EQ2) &&
+            cycles-last_progress>(63<<port[0].pclk_rate))
+            eq_wait_cycles<=eq_wait_cycles+1;
+        if (cycles>1800000*SCALE+REDETECT+eq_wait_cycles+host_cycles+rate_recovery_cycles || cycles-last_progress>
             (stage==19 ? (1550000<<port[0].pclk_rate) :
              // Allow the initial preset, two retries and their feedback
              // even with a 99 us round trip at the fastest PCLK.

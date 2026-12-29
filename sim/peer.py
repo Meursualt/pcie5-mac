@@ -508,7 +508,7 @@ class PipeLink(Link):
 
     def wire(self, word, payload=None, idle_at=0):
         # Ordered sets and outgoing packets are built in groups of four
-        # symbols. Each command is sampled only once, on the last PCLK.
+        # symbols. The inline word command is sampled on the last PCLK.
         if word & (3 << 160):  # idle is sampled every PCLK, a header pause costs one data slot
             for _ in range(1 if word & self.IDLE else self.divider):
                 self.clock(word, 0)
@@ -1071,6 +1071,16 @@ class PipeLink(Link):
         self.skip()
         self.data_word(bytes(self.size), command=word)
 
+    def trigger(self, bit, fields=0):
+        # One tick spans several PCLKs. Keep valid asserted until the
+        # actual handshake, including clocks without a received PIPE word.
+        if bit == 1:
+            self.irq_left = 1
+        else:
+            self.hold_req = 1 << 33 | fields
+        self.until(lambda: not self.irq_left and not self.hold_req)
+        return self.receive()
+
     def send(self, data, command=0):
         self.send_frames([data], command)
 
@@ -1368,6 +1378,89 @@ class PipeLink(Link):
         self.until(lambda: self.limits == self.expected)
         assert not self.bad and not any(d.type == D.NAK for d in self.dllps)
         print(f"PIPE poison: {4*len(cases)} isolated non-fatal events, status, reporting and original data verified")
+
+    def prefix(self):
+        # Base 5.0 2.2.10, 2.3 and 3.6.3.1. Both roles support 3-bit
+        # Fmt but no prefixes. The DL still ACKs each intact frame.
+        address = self.memory_window()+0x640
+        source, dest = (EP, ROOT) if self.root else (ROOT, EP)
+        assert self.register(0x84) >> 20 & 3 == 1
+        local, end = bytes.fromhex("8e000000"), bytes.fromhex("9e000000")
+
+        def reject(pkt, prefix, retry=False):
+            assert pkt.check()
+            body = prefix + pkt.pack()
+            wire = frame(body, self.seq, self.legacy)
+            start = len(self.dllps)
+            replies = []
+            if retry:
+                self.send(frame(body, self.seq, self.legacy, nullify=True))
+                for _ in range((self.ack_limit(128)+35)//self.symbols):
+                    self.tick()
+                assert not self.bad and not any(d.type in (D.ACK, D.NAK) for d in self.dllps[start:])
+                damaged = bytearray(wire)
+                damaged[-2 if self.legacy else -1] ^= 1
+                self.send(damaged)
+                self.until(lambda: any(d.type == D.NAK for d in self.dllps[start:]))
+                replies.append((D.NAK, (self.seq-1) % 4096))
+            # Rejected frames never enter the FC queues. Do not charge
+            # the expected credit counters used by Link.accept().
+            self.expected_fault = 4
+            self.send(wire)
+            self.until(lambda: not self.expected_fault and self.ack_seq == self.seq)
+            replies.append((D.ACK, self.seq))
+            assert [(d.type, d.seq) for d in self.dllps[start:] if d.type in (D.ACK, D.NAK)] == replies
+            self.seq = (self.seq+1) % 4096
+            status = 0x42810 | int(retry) << 16 | int(pkt.is_completion()) << 21
+            assert self.register(0x68) == status
+            self.register(0x68, status)
+            assert not self.tlps and not self.results
+
+        if not self.root:
+            for kind in (T.CFG_WRITE_0, T.CFG_READ_0):
+                cfg = Tlp()
+                cfg.fmt_type, cfg.requester_id, cfg.completer_id, cfg.tag = kind, ROOT, EP, 0x301
+                cfg.set_addr_be(0x10, 4)
+                if kind == T.CFG_WRITE_0:
+                    cfg.set_data(bytes(4))
+                reject(cfg, local)
+                assert self.cfg(0x10) == (BASE & 0xffffffff) | 12
+
+        write, read = Tlp(), Tlp()
+        write.fmt_type, read.fmt_type = (T.MEM_WRITE, T.MEM_READ) if self.root else (T.MEM_WRITE_64, T.MEM_READ_64)
+        write.requester_id = read.requester_id = source
+        write.set_addr_be_data(address, b"keep")
+        self.request(write)
+        self.until(lambda: self.writes == 1 and self.limits == self.expected)
+        write.set_addr_be_data(address, b"lost")
+        if self.root:
+            reject(write, local)
+        reject(write, local+end, retry=True)
+        read.tag = 0x251
+        read.set_addr_be(address, 4)
+        reject(read, end)
+        assert not self.np_accesses and self.writes == 1
+        self.request(read)
+        c = self.receive()
+        assert c.fmt_type == T.CPL_DATA and c.status == CplStatus.SC and c.tag == read.tag
+        assert c.requester_id == source and c.completer_id == dest
+        assert c.byte_count == 4 and c.lower_address == address & 127 and c.data == b"keep"
+
+        remote = 0x80000000 if self.root else 0x42000000
+        req = self.trigger(2, command(0, remote))
+        assert req.fmt_type == T.MEM_READ and req.address == remote and req.requester_id == dest
+        self.release(req)
+        answer = Tlp.create_completion_data_for_tlp(req, source)
+        answer.set_data(b"lost")
+        answer.byte_count, answer.lower_address = 4, 0
+        reject(answer, end)
+        assert self.pending
+        answer.set_data(b"good")
+        self.request(answer)
+        self.result(remote, int.from_bytes(b"good", "little"), 1)
+        self.until(lambda: not self.pending)
+        assert self.register(0x68) == 0x2810 and self.bad == 1 and self.writes == 1
+        self.until(lambda: self.limits == self.expected)
 
     def digest(self):
         # Base 5.0 sections 2.2.3 and 2.7.1. This profile does not
@@ -3844,6 +3937,7 @@ if __name__ == "__main__":
     modes.add_argument("--page", action="store_true", help="Full-page read, in-flight NAK and masked write")
     modes.add_argument("--timing", choices=("normal", "extended", "overlap", "silence", "initial-silence"),
                         help="Measure replay or Recovery after missing DLLPs on PIPE")
+    modes.add_argument("--prefix", action="store_true", help="Reject unsupported TLP prefixes after Link checks")
     modes.add_argument("--digest", type=int, choices=(128, 256, 512, 1024, 2048, 4096), metavar="BYTES",
                         help="Exercise TLP Digest handling at the selected maximum payload")
     modes.add_argument("--elastic", action="store_true", help="Vary SKP lengths and per-lane PIPE latency")
@@ -3875,7 +3969,7 @@ if __name__ == "__main__":
                        help="Send FTS, a damaged SKP or an EIEOS with an invalid SyncHeader after two writes and EDS")
     args = parser.parse_args()
     if not args.pipe and (args.traffic or args.credit_window or args.wrap or args.page or args.timing or args.power or args.queued_wake or
-                          args.reads or args.poison or args.errors or args.messages or args.sequence or args.ack_window or args.elastic or args.digest):
+                          args.reads or args.poison or args.errors or args.messages or args.sequence or args.ack_window or args.elastic or args.digest or args.prefix):
         parser.error("The selected traffic scenario requires --pipe")
     if args.rx_disparity and (not args.pipe or (args.gen or 1) > 2):
         parser.error("--rx-disparity needs Gen1/2 PIPE")
@@ -4082,6 +4176,8 @@ if __name__ == "__main__":
                 link.reads(args.rcb_128)
             elif args.page:
                 link.page()
+            elif args.prefix:
+                link.prefix()
             elif args.digest:
                 link.digest()
             elif args.elastic:
@@ -4146,6 +4242,7 @@ if __name__ == "__main__":
                "page read replay, byte enables and split Completions" if args.page else
                "Message routing, INTx and slot power" if args.messages else
                "local and forwarded error reporting" if args.errors else
+               "prefix rejection, ACK/NAK, retained memory and live Tag" if args.prefix else
                "digest sizes, malformed TLPs and Completion data" if args.digest else
                "lane delays and elastic buffer adjustment" if args.elastic else
                "P and NP credit windows, rejected updates and replay" if args.credit_window else

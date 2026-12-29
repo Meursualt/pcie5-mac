@@ -1050,6 +1050,28 @@ python sim/peer.py --pipe --errors --gen 5 --lanes 16 --reverse --invert --direc
 
 设备端的 Gen1 ×1、Gen2 ×2、Gen5 ×16 各检查 8 种组合，收到 5 份预期消息。主机端的 Gen3 ×2、Gen4 ×8、Gen5 ×4 各检查 64 种组合，观察到 13 次预期系统错误。合计 216 种组合、54 次通知和 36 次 NAK 恢复。所有用例最终核对额度归还。
 
+### 不支持的 TLP 前缀
+
+`--prefix` 读取 Device Capabilities 2，确认支持三位 Fmt，未通告端到端前缀。参考端先写入 `keep`，再发带 Local 和 End-End 两个前缀的写请求，尝试把数据改成 `lost`。同一序号在线上出现三次。
+
+| 线上内容 | 预期链路应答 | 接收端检查 |
+| --- | --- | --- |
+| 正常撤销 | 无 ACK 或 NAK | 等过确认窗口，无坏包报告 |
+| LCRC 错误 | NAK 前一序号 | 记录一次坏包 |
+| LCRC 正确，带前缀 | ACK 当前序号 | 事务层报告 Malformed TLP，写入次数仍为 1 |
+
+带前缀的读请求也被拒收，随后用正常请求读回 `keep`。EP 额外检查带前缀的配置写和配置读，BAR0 保持原值。两端各主动发起一次读请求，先收到带前缀的完成包，再收到沿用原 Tag 的正确完成包。前一包到达后请求仍在途，应用最终只收到一次 `good`。各次错误都核对 Device Status 和写 1 清除，最后核对流控额度。
+
+```sh
+python sim/peer.py --pipe --prefix --gen 1 --lanes 2 --width 8 --pclk-khz 500000 1000000 0 0 --all-rates --reverse
+python sim/peer.py --pipe --prefix --gen 5 --lanes 16 --width 32 --reverse --invert --all-rates --vary-precode
+python sim/peer.py --pipe --prefix --gen 5 --lanes 1 --width 8 --root-port --invert --pclk-khz 1000000 1000000 2000000 2000000 --all-rates
+```
+
+Gen1 至 Gen4 的 EP 各用反接 ×2、8 位 PIPE，RP 各用 ×4、32 位 PIPE。Gen5 的 EP 用反接 ×4 和 ×16、32 位 PIPE，RP 用 ×2、16 位及 ×1、8 位 PIPE。12 组均通过。EP 结束时对端和控制器的下一个序号为 25 和 19，RP 为 7 和 2。
+
+在一个符号跨多个 PCLK 时，独立对端保持应用请求或中断有效，直到对应的时钟沿实际握手。Gen1 ×2、8 位、500 MHz 还通过主机枚举，完成 76 次配置访问、128 B 的 BAR0 写入读回和一次 MSI。
+
 ### 带摘要的请求和完成包
 
 `--digest BYTES` 同步设置最大载荷能力和生效值，覆盖 128、256、512、1024、2048、4096 B。参考端按 Base 5.0 §2.7.1 置位参与计算的可变字段，生成带摘要的写请求。随后在读请求和完成包中翻转一个 ECRC 位，并按实际内容重新计算外层 LCRC。对端未声明 ECRC 检查，仍须完整返回原始数据。短完成之后的输出高位也要为零。

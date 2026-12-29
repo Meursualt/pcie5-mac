@@ -93,7 +93,9 @@ module pcie_ltssm #(
     logic bypass, initial_speed, hot_confirmed, disabled_exit;
     logic [LANES-1:0] lane_eios, disabled_seen;
     wire disabled_eios=|disabled_seen;
-    logic pending_redo, limit_rates, use_initial, directed_steps;
+    logic limit_rates, use_initial, directed_steps;
+    logic [2:0] pending_redo;
+    wire [2:0] need_preset=~eq_done | pending_redo;
     logic [LANES-1:0] redo_peer, ec_nonzero;
     logic idle_sds;
     logic [LANES-1:0] accepts_bypass, disable_seen;
@@ -435,7 +437,7 @@ module pcie_ltssm #(
     // A software-directed EP can first advertise a rate in this Recovery
     // (4.2.3). Once eight TS2s qualify it, send a full EQ TS2 response.
     wire new_preset=ROOT_PORT && state==RC_CONFIG && speed_change && (have_offer || |speed_cfg) &&
-                    agreed>proposed_gen && agreed>=3 && !eq_done[agreed-3];
+                    agreed>proposed_gen && agreed>=3 && need_preset[agreed-3];
     wire speed_sent=!new_preset && |(speed_ready & (LANES'(1)<<source_lane));
     wire tx_after_rx=received && finished && sent==OS_TS2;
     // The first block to end after the partner's Idle may be partial.
@@ -453,8 +455,7 @@ module pcie_ltssm #(
     wire role_speed=ROOT_PORT && !local_direct && !retry_blocked && !rate_limited &&
                     (dl_active || initial_eq) &&
                     capped!=gen && best_gen>1 && (initial_speed || directed_steps || !auto_speed_disable);
-    assign preset_exchange=speed_change && proposed_gen>=3 &&
-        (!eq_done[proposed_gen-3] || pending_redo);
+    assign preset_exchange=speed_change && proposed_gen>=3 && need_preset[proposed_gen-3];
     assign restore_eq=gen>=3 && eq_done[gen-3] && !use_initial;
     wire wait_all= &(exits | ~present);
     wire exit_timeout=ticks>=24*MS;
@@ -677,6 +678,7 @@ module pcie_ltssm #(
     logic leave_test;
     logic [LANES*3-1:0] previous_seed;
     logic [LANES-1:0] previous_polarity;
+    wire recovery_entry=next==RC_LOCK && (state==RC_EXIT || state==L1_IDLE || state==PM_WAIT);
     pcie_compliance #(.LANES(LANES),.MAX_GEN(MAX_GEN)) settings(
         .*,.start(test_entry),.in_poll(state==POLL_ACTIVE),.poll_config(state==POLL_CONFIG));
     always_ff @(posedge clk) begin
@@ -691,8 +693,7 @@ module pcie_ltssm #(
         if (!rst_n || next==POLL_ACTIVE) drive_margin<=0;
         // Base 5.0 4.2.6.4.1. Keep the sampled value across internal
         // visits to RcvrLock, including the one after changing speed.
-        else if (test_entry || (next==RC_LOCK && (state==RC_EXIT || state==L1_IDLE || state==PM_WAIT)))
-            drive_margin<=tx_margin;
+        else if (test_entry || recovery_entry) drive_margin<=tx_margin;
         if (!rst_n || in_l0) begin
             for (int i=0;i<LANES;i++) begin
                 previous_seed[i*3+:3]<=rst_n && active[i] ? seed_index[i*3+:3] : 3'(i);
@@ -1203,8 +1204,6 @@ module pcie_ltssm #(
             if (state==L0 && (capped==gen || retry_blocked || rate_limited)) directed_steps<=0;
             if (state==L0 && next==RC_EXIT) begin
                 speed_change<=role_speed || directed_change;
-                need_eq<=ROOT_PORT && retrain && force_eq && target_speed==gen && gen>=3;
-                pending_redo<=ROOT_PORT && (retrain || directed_steps) && force_eq && goal==capped;
                 limit_rates<=goal>=3 && (role_speed || retrain);
                 proposed_gen<=goal;
                 if (retrain) begin
@@ -1220,7 +1219,7 @@ module pcie_ltssm #(
                 // EQ TS2 uses prior support since Detect, capped by our
                 // RcvrLock offer. Received TS2s decide the actual speed.
                 else if (!speed_change) proposed_gen<=fastest_seen<rate_cap ? fastest_seen : rate_cap;
-                if (!ROOT_PORT && |(redo_peer & active)) pending_redo<=1;
+                if (!ROOT_PORT && |(redo_peer & active)) pending_redo<='1;
             end
             if (new_preset && ts2_sent) proposed_gen<=agreed;
             if (next==L0) begin limit_rates<=0; pending_redo<=0; end
@@ -1237,10 +1236,19 @@ module pcie_ltssm #(
                     speed_change<=0;
                     if (fallback) retry_blocked<=1;
                     use_initial<=!fallback && agreed>=3 &&
-                        (ROOT_PORT ? !eq_done[agreed-3] || pending_redo : target_preset);
+                        (ROOT_PORT ? need_preset[agreed-3] : target_preset);
                     if (!fallback && agreed==5 && target_preset)
                         tx_precode<=&pre_next;
                 end
+            end
+            // Sample Perform Equalization on entry to Recovery, including L1 exit (4.2.6.4.1).
+            if (recovery_entry) begin
+                need_eq<=ROOT_PORT && force_eq && target_speed==gen && gen>=3;
+                // Redo belongs to this target even if the peer moves first.
+                // Restore cached settings if it ultimately offers a lower rate.
+                pending_redo<=ROOT_PORT && force_eq &&
+                    (target_speed==step_up || (gen<3 && direct_gen5 && target_speed==5)) ?
+                    3'd1<<(target_speed-3) : 0;
             end
             // An EP without an EQ TS2 waits for eight nonzero-EC TS1s
             // in RcvrLock, even if a previous attempt timed out (4.2.6.4.1).

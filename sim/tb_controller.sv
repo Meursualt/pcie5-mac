@@ -430,7 +430,7 @@ module tb_controller #(
             .GEN5_TIME_STEPS(63),.GEN5_TIME_RANGE(50),.GEN5_VOLT_STEPS(127),.GEN5_VOLT_RANGE(45),
             .ROOT_PORT(p==0),.ROOT_ID(HOST_ENUM ? 16'h0008 : 0),.TAGS(POSTED_BYPASS ? 16 : 8),
             .CPL_DEPTH(p==0 ? RP_CPL : 64),.REQUEST_PRECODE(p==0 ? RP_PRECODE : EP_PRECODE)) dut(
-            .clk,.rst_n,.enable(1'b1),.wake(restore_link && p==REMOTE_WAKE),
+            .clk,.rst_n,.enable(1'b1),.wake(restore_link && p==(MANAGE==18 || REMOTE_WAKE)),
             .phy_status(phy_status[S+:L]),.rx_valid(rx_valid[S+:L] | feedback),.rx_data_valid(valid_data),
             .rx_start_block(rx_start[S+:L]),.rx_elec_idle(rx_idle[S+:L] & ~activity),.rx_termination(term),
             .pclk_rate,.pclk_change_ok(pclk_change_ok[S+:L]),.pclk_change_ack(clock_ack),
@@ -963,20 +963,33 @@ module tb_controller #(
             @(negedge clk);
             csr(12'h124,1);
             csr(12'h070,32'h40000420);
-            // L1 exit reaches L0 before the RP launches the requested EQ.
+            // Perform Equalization applies on L1 exit. The pending Retrain
+            // Link still launches its own Recovery from the first L0.
             wait(l0[0]); @(negedge clk);
-            if (csr_rdata[0][30] || !csr_rdata[0][27] || root_irq[0])
-                $fatal(1,"premature L1 retrain notification %h",csr_rdata[0]);
-            wait(state[0]==EQ1);
+            if (csr_rdata[0][30] || !csr_rdata[0][27] || root_irq[0] || port[0].dut.force_eq ||
+                eq_entries[0]!=prior_eq+1 || eq_entries[1]!=eq_entries[0])
+                $fatal(1,"L1 exit EQ or retrain notification %h",csr_rdata[0]);
+            wait(!l0[0]);
             wait(l0[0]); @(negedge clk);
             if (!csr_rdata[0][30] || csr_rdata[0][27] || !root_irq[0] ||
                 eq_entries[0]!=prior_eq+1 || eq_entries[1]!=eq_entries[0] || !d3[1])
                 $fatal(1,"directed equalization after L1 %h",csr_rdata[0]);
             csr(12'h070,32'h40000400);
             if (root_irq[0] || csr_rdata[0][30]) $fatal(1,"LBMS clear");
+            // This time the EP wakes the link without an RP Retrain Link.
+            wait(state[0]==L1_IDLE && state[1]==L1_IDLE); @(negedge clk);
+            csr(12'h124,1);
+            if (!csr_rdata[0][0] || state[0]!=L1_IDLE) $fatal(1,"L1 EQ command");
+            restore_link=1; @(negedge clk); restore_link=0;
+            wait(&l0); @(negedge clk);
+            if (csr_rdata[0][0] || eq_entries[0]!=prior_eq+2 || eq_entries[1]!=eq_entries[0])
+                $fatal(1,"EP wake did not consume Perform Equalization");
+            csr_addr=12'h070; #1;
+            if (|csr_rdata[0][31:30] || csr_rdata[0][27] || root_irq[0])
+                $fatal(1,"unsolicited retrain or bandwidth event %h",csr_rdata[0]);
             cfg(1,12'h044,0);
             cfg(0,12'h044,8);
-            $display("PASS Gen%0d x%0d L1 wake, forced equalization, LBMS, INTx and D0",COMMON,CONNECTED);
+            $display("PASS Gen%0d x%0d RP and EP L1 wake, forced equalization, LBMS, INTx and D0",COMMON,CONNECTED);
             $finish;
         end
         if (HOST_ENUM) host_probe();

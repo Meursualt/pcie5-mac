@@ -1,15 +1,16 @@
 // RcvrLock can finish on TS2. RcvrCfg must then distinguish a new TS2
 // from an EIOS or silence immediately following the last lock sequence.
 module tb_recovery_entry #(parameter bit ROOT=1, EQ_REQUEST=0, parameter int RESTORE=0,
-                           HISTORY=3, RX_BEAT=3, RETURN_GEN=HISTORY==5 ? 4 : HISTORY, parameter bit SOFTWARE=0);
+                           HISTORY=3, RX_BEAT=3, RETURN_GEN=HISTORY==5 ? 4 : HISTORY, ARM_EQ=0,
+                           parameter bit SOFTWARE=0, WAKE_EQ=0);
     import pcie_pkg::*;
     localparam bit FRESH=RESTORE!=0 && HISTORY<3 && RETURN_GEN==3;
     localparam bit REUSE=RESTORE!=0 && HISTORY==4;
     localparam bit CACHE=RESTORE!=0 && HISTORY==5;
     localparam bit SAME=CACHE && RETURN_GEN==5;
-    localparam int G=RESTORE!=0 ? (CACHE ? 3 : RETURN_GEN) : EQ_REQUEST ? 3 : 2;
+    localparam int G=ARM_EQ ? ARM_EQ : RESTORE!=0 ? (CACHE ? 3 : RETURN_GEN) : EQ_REQUEST ? 3 : 2;
     localparam int LIMIT=RESTORE!=0 ? RESTORE : G;
-    bit clk, rst_n, upgrade, recover, retrain, loopback;
+    bit clk, rst_n, upgrade, recover, retrain, loopback, write_eq, peer_ts1;
     bit [2:0] target_speed=SAME && SOFTWARE ? 2 : LIMIT;
     bit [2:0] request_at, offer=CACHE || REUSE ? HISTORY : RESTORE!=0 ? 1 : G;
     wire [2:0] proposed_gen, eq_done;
@@ -30,15 +31,15 @@ module tb_recovery_entry #(parameter bit ROOT=1, EQ_REQUEST=0, parameter int RES
     wire width_pad=state==CFG_WIDTH_START || (ROOT && state==CFG_WIDTH_ACCEPT);
     wire direct=CACHE && offer==5;
     wire command=retrain || (REUSE && SOFTWARE && offer==4);
-    wire change=RESTORE!=0 ? rates[7] || (!command && gen==request_at) : upgrade && gen==1;
+    wire change=ARM_EQ ? rates[7] : RESTORE!=0 ? rates[7] || (!command && gen==request_at) : upgrade && gen==1;
     wire resize=loopback && state==RC_CONFIG;
-    wire peer_ts2=(request==OS_TS2 && !resize) || (state==RC_LOCK && (RESTORE!=0 ? !change : gen==G)) ||
+    wire peer_ts2=(request==OS_TS2 && !resize) || (!ARM_EQ && state==RC_LOCK && (RESTORE!=0 ? !change : gen==G)) ||
                   (!ROOT && (state==CFG_LANE_WAIT || state==CFG_LANE_ACCEPT));
     wire [2:0] cap=RESTORE!=0 && state<CFG_COMPLETE ? HISTORY[2:0] : offer;
     wire [7:0] rate={change,1'b0,rate_mask(cap),1'b0};
     wire [31:0] fields=gen<3 ? {4{peer_ts2 ? TS2_ID : TS1_ID}} :
-                       peer_ts2 ? 32'h45454580 : state==EQ1 ? 32'h000c2821 :
-                       state==RC_LOCK || resize || state==CFG_WIDTH_START || state==LB_ENTRY ? 32'h00280020 : 32'h80280023;
+                       peer_ts2 ? (ARM_EQ ? 32'h45454500 : 32'h45454580) : state==EQ1 ? 32'h000c2821 :
+                       peer_ts1 || state==RC_LOCK || resize || state==CFG_WIDTH_START || state==LB_ENTRY ? 32'h00280020 : 32'h80280023;
     // A corrupt symbol in every fourth set delays the first run of
     // eight. Earlier requests still advance the ordinary TS2 count.
     wire broken=FRESH && HISTORY==2 && state==RC_CONFIG && gen==1 &&
@@ -48,10 +49,23 @@ module tb_recovery_entry #(parameter bit ROOT=1, EQ_REQUEST=0, parameter int RES
     wire [79:0] ts={fields,ctrl,rate,8'd32,16'd0,COM};
     wire finished=tx_enable && (beat==3 || (gen<3 && request==OS_DATA));
     wire cut=state==RC_CONFIG && gen==2 && fault!=0;
-    wire eios=state==RC_WAIT || (cut && fault==1);
+    bit peer_l1, peer_eios, electrical_idle;
+    wire eios=state==RC_WAIT || (cut && fault==1) || peer_eios;
     wire [3:0] os_kind=eios ? OS_EIOS : broken ? OS_BAD : peer_ts2 ? OS_TS2 : OS_TS1;
     wire arrival=FRESH && state==RC_CONFIG && gen==1 ? beat==RX_BEAT : finished;
-    wire os_valid=eios || (!cut && arrival && (request==OS_TS1 || request==OS_TS2));
+    wire force_eq;
+    wire os_valid=eios || peer_ts1 || (!cut && arrival && (request==OS_TS1 || request==OS_TS2));
+    if (ARM_EQ) begin
+        pcie_config #(.ROOT_PORT(1),.LANES(1),.MAX_GEN(G)) cfg(
+            .clk,.rst_n,.hot_reset(1'b0),.write(write_eq),.addr(12'h124),.be(4'h1),
+            .wdata(32'd1),.state,.gen,.force_eq);
+    end else assign force_eq=0;
+    wire got_eios, sleep, ack_only;
+    if (WAKE_EQ) begin
+        pcie_pm #(.ROOT_PORT(1)) pm(
+            .clk,.rst_n,.in_l0,.dl_active(link_up),.outstanding(1'b0),.rx_pm_l1(peer_l1),
+            .rx_pm_l23(1'b0),.rx_pm_aspm(1'b0),.got_eios,.ack_only,.enter_sleep(sleep));
+    end else assign sleep=0;
     always #5 clk=!clk;
     always @(posedge clk) begin
         gen<=target_gen;
@@ -70,12 +84,12 @@ module tb_recovery_entry #(parameter bit ROOT=1, EQ_REQUEST=0, parameter int RES
         .clk,.rst_n,.enable(1'b1),.target_speed,.retrain(command ? recover : ROOT && upgrade),
         .link_disable(1'b0),.hot_reset(1'b0),.dl_active(link_up),.recovery_req((recover && !command) || (!ROOT && upgrade)),
         .received_dllp(1'b0),.disable_bypass(!direct),.auto_speed_disable(1'b1),
-        .extended_sync(1'b0),.force_eq(1'b0),.select_deemphasis(1'b0),
+        .extended_sync(1'b0),.force_eq,.select_deemphasis(1'b0),
         .enter_compliance(1'b0),.modified_compliance(1'b0),.compliance_sos(1'b0),
         .compliance_preset(4'b0),.tx_margin(3'b0),.loop_end(1'b0),
-        .enter_sleep(1'b0),.enter_l2(1'b0),.wake_link(1'b0),.clock_request(1'b0),.target_pclk(5'(gen-1)),
+        .enter_sleep(sleep),.got_eios,.enter_l2(1'b0),.wake_link(1'b0),.clock_request(1'b0),.target_pclk(5'(gen-1)),
         .pclk_rate(5'(gen-1)),.gen,
-        .at_p1(state<=pcie_pkg::DET_REPEAT),.pipe_ready(1'b1),.detect_done(detect),.detected(1'b1),.rx_elec_idle(1'b0),
+        .at_p1(state<=pcie_pkg::DET_REPEAT),.pipe_ready(1'b1),.detect_done(detect),.detected(1'b1),.rx_elec_idle(electrical_idle),
         .rx_valid(1'b1),.os_valid,.inverted(1'b0),.ts2,.link_pad,.lane_pad,.disable_pair,
         .os_kind,.os_tail(4'b0),.run,.idles(4'd8),.last_ts,.set_start(|tx_enable && beat==0),
         .finished,.stream_paused(stop_stream),
@@ -83,6 +97,45 @@ module tb_recovery_entry #(parameter bit ROOT=1, EQ_REQUEST=0, parameter int RES
         .state,.target_gen,.detect,.tx_enable,.link_up,.in_l0,.clear_runs,.request,.stop_stream,.eq_event,
         .rates,.proposed_gen,.preset_exchange,.eq_done,.bw_event);
     initial begin
+        if (ARM_EQ) begin
+            repeat(3) @(negedge clk); rst_n=1;
+            wait(in_l0 && gen==G); @(negedge clk);
+            for (int n=0;n<3;n++) begin
+                bit phase1;
+                phase1=0;
+                if (WAKE_EQ) begin
+                    peer_l1=1; @(negedge clk); peer_l1=0;
+                    wait(ack_only); repeat(4) @(negedge clk);
+                    peer_eios=1; @(negedge clk); peer_eios=0; electrical_idle=1;
+                    wait(state==L1_IDLE); repeat(64) @(negedge clk);
+                end
+                if (n==0) begin
+                    write_eq=1; @(negedge clk); write_eq=0;
+                    if (force_eq!==1 || state!==(WAKE_EQ ? L1_IDLE : L0)) $fatal(1,"Perform Equalization");
+                end
+                write_eq=n==1;
+                if (WAKE_EQ) begin
+                    electrical_idle=0; @(negedge clk);
+                    if (state!=RC_LOCK) $fatal(1,"remote L1 exit missed");
+                end else begin
+                    peer_ts1=1; @(negedge clk); peer_ts1=0;
+                    if (state!=RC_EXIT) $fatal(1,"peer TS1 missed");
+                end
+                write_eq=0;
+                while (!in_l0) begin
+                    if (!link_up || gen!=G || |bw_event) $fatal(1,"unexpected link change");
+                    if (state==EQ1) begin
+                        if (force_eq || dut.eq_status[4*(G-3)+:4]!==0) $fatal(1,"EQ1 entry status");
+                        phase1=1;
+                    end
+                    @(negedge clk);
+                end
+                if (phase1!=(n<2) || force_eq!==0 || dut.eq_status[4*(G-3)+:4]!==4'hf)
+                    $fatal(1,"Recovery %0d EQ=%0d command=%b",n,phase1,force_eq);
+            end
+            $display("PASS Gen%0d Perform Equalization on peer Recovery, L1 exit=%b",G,WAKE_EQ);
+            $finish;
+        end
         if (SAME) begin
             // Keep the negotiated bypass through ordinary Recovery, a
             // same-rate handshake and software changes to Gen2 and back.

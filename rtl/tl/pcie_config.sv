@@ -74,7 +74,7 @@ module pcie_config #(
     wire first_phase=state==(ROOT_PORT ? EQ1 : EQ0);
     wire [2:0] clear_eq=first_phase && !eq_phase_q ? 3'd1<<(gen-3) : 0;
     wire [2:0] eq_requests=saved_requests & ~clear_eq;
-    assign force_eq=perform_eq && !(|clear_eq);
+    wire eq_command=perform_eq && !(|clear_eq);
     logic was_l0, retrain_busy;
     logic active_q, active_changed, notify_change;
     logic [3:0] root_control;
@@ -94,6 +94,9 @@ module pcie_config #(
     wire [31:0] merged=(rdata & ~mask) | (wdata & mask);
     wire [31:0] clear_bits=write ? wdata & mask : 0;
     wire [11:0] offset={addr[11:2],2'b0};
+    // L1 can enter RcvrLock on the same edge as a local command write.
+    wire write_eq=ROOT_PORT && MAX_GEN>=3 && write && offset==12'h124 && be[0];
+    assign force_eq=write_eq ? wdata[0] : eq_command;
     // On L1 exit the first L0 launches the pending software retrain.
     wire trained=state==L0 && !was_l0 && !retrain;
     wire training=(state>=CFG_WIDTH_START && state<=CFG_IDLE) ||
@@ -214,7 +217,7 @@ module pcie_config #(
             12'h104: rdata=32'h80000001;
             12'h108: rdata={feature_valid,8'd0,remote_features};
             12'h120: if (MAX_GEN>=3) rdata={MAX_GEN>=4 ? 12'h160 : 12'h000,4'h1,16'h0019};
-            12'h124: if (MAX_GEN>=3) rdata={30'b0,eq_irq_enable,force_eq};
+            12'h124: if (MAX_GEN>=3) rdata={30'b0,eq_irq_enable,eq_command};
             12'h128: if (MAX_GEN>=3) rdata=32'(lane_status);
             12'h160: if (MAX_GEN>=4) rdata={MAX_GEN==5 ? 12'h1a0 : 12'h1e0,4'h1,16'h0026};
             12'h16c: if (MAX_GEN>=4) rdata={27'b0,eq_requests[1],eq_status[7:4]};
@@ -300,7 +303,8 @@ module pcie_config #(
             margin_control<={LANES{16'h9c38}};
         end else begin
             was_l0<=state==L0;
-            if (|clear_eq) perform_eq<=0;
+            if (write_eq) {eq_irq_enable,perform_eq}<=wdata[1:0];
+            else if (|clear_eq) perform_eq<=0;
             pci_status<=(pci_status & ~(offset==(ROOT_PORT ? 12'h01c : 12'h004) ?
                         clear_bits[31:16] : 16'b0)) | pci_events;
             if (ROOT_PORT) begin
@@ -374,7 +378,6 @@ module pcie_config #(
                     12'h07c: if (ROOT_PORT) root_control<=merged[3:0];
                     12'h078: if (ROOT_PORT) notify_change<=merged[12];
                     12'h088: if (!ROOT_PORT) timeout_disable<=merged[4];
-                    12'h124: if (ROOT_PORT && MAX_GEN>=3 && be[0]) {eq_irq_enable,perform_eq}<=wdata[1:0];
                     default: if (MAX_GEN>=4 && dl_active && (gen>=4 || clear_margin))
                         for (int i=0;i<LANES;i++)
                             if (offset==12'h1e8+12'(4*i)) margin_control[16*i+:16]<=merged[15:0] & 16'hff7f;

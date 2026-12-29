@@ -1151,6 +1151,23 @@ Base 5.0 第 349、356 页的 500 ns 从第二组请求在接收引脚结束算�
 ./sim/run.ps1 controller -Parameters @{G=5; N=8; W=32; EQ_CHANGE=1; EQ_REPAIR=1; RETRY_EQ=1; SEQUENTIAL=1; CHECK_HINTS=1; PM_RESTART=1; POWER=1; WRITE_COUNT=384; REVERSE=1}
 ```
 
+### 从对端发起的恢复中执行软件均衡
+
+依据 Base 5.0 §4.2.3、§4.2.6.4.1–2、§4.2.6.4.4 和表 7-56，RP 在 Link Control 3 的 `124h[0]` 保存 Perform Equalization。该命令可以比 Retrain Link 先写入。如果对端先发 TS1 或先唤醒链路，RP 在进入 Recovery.RcvrLock 时读取命令。配置写与 L1 退出同拍时，直接使用这拍写入的值，配置读回仍来自寄存器。与当前速率相同的 Gen3 至 Gen5 目标会在这次恢复中进入阶段 1，清除命令。没有新命令的下一次恢复沿用已训练的系数。
+
+变速时，每档各有一个重做标志。在允许的起始速率上发起重新均衡，控制器用软件选择的目标速率标记该请求，决定是否在 TS1 中请求重做、在 TS2 中交换预设，并在切换后使用起始预设。若对端改报已有训练结果的低档，RP 恢复低档的系数并保留软件命令。下次成功切至指定档位时再消耗命令。Gen3 到 Gen4、Gen4 到 Gen5 的软件流程都要求先处于相邻的较低速率，详见第 342–343 页。
+
+[同速恢复](../sim/tb_recovery_entry.sv)在三个速率下分别检查预先写入、和首个 TS1 同拍写入，以及命令清零后的恢复。`WAKE_EQ=1` 将发起方式换为对端从 L1 退出电气空闲，仍检查三种写入时机。双端的唤醒和中断先后见[唤醒后重训练](integration.md#从-l1-唤醒后发起重训练)。
+
+[变速场景](../sim/tb_eq_rate.sv)先训练目标档再降一档。主机只写目标和 Perform，8 拍后由对端发起变速。`TOGETHER=1` 让首个变速 TS1 与写 Perform 同拍到达。台架把实际发送字节解扰，逐组核对 Redo、速度通告和 P4 预设。两个速率组合各检查正常同步和 Extended Synch，另用 `LOWER=1` 让对端先拒绝升速，第二轮再同意。每轮观察到 129 个 EQ TS2，其中第一个与对端第一个 TS2 同时结束，随后又完整发送 128 个。延长同步时，每轮还检查了携带变速请求的 1,015 个 TS1。原实现回到高档时遗漏了预设交换，命令仍为 1。
+
+```powershell
+./sim/run.ps1 recovery_entry -Parameters @{ARM_EQ=3}
+./sim/run.ps1 recovery_entry -Parameters @{ARM_EQ=4; WAKE_EQ=1}
+./sim/run.ps1 eq_rate -Parameters @{G=4; EXT=0; LOWER=1}
+./sim/run.ps1 eq_rate -Parameters @{G=5; EXT=1; LOWER=1; TOGETHER=1}
+```
+
 ### 返回旧速率后由对端重新发起均衡
 
 Base 5.0 §4.2.3 和 §4.2.6.4.1–2 分别规定了恢复训练结果和进入均衡时的发送设置。EP 经过普通 TS2 回到已训练的速率，先在 RcvrLock 使用上次调好的均衡系数。若每条已配置通道随后都收到连续八组符合条件且 EC 非零的 TS1，进入 Phase 0 时改用起始预设和该预设对应的系数。此轮没有新的 EQ TS2，历史编号为保留值时选 P4。实际收到保留值时的回显与拒绝处理保持原样。

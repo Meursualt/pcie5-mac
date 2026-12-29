@@ -1,4 +1,4 @@
-module tl_events #(parameter bit ROOT=0, VDM=0, CPL_PARITY=0, REQ_PARITY=0, D0_READY=0)(input logic clk,output logic done);
+module tl_events #(parameter bit ROOT=0, VDM=0, CPL_PARITY=0, REQ_PARITY=0, D0_READY=0, HINTS=0)(input logic clk,output logic done);
     import pcie_tlp_pkg::*;
     localparam int T=1184;
     bit rst_n, csr_write, req_valid, irq_valid, turn_off, outstanding;
@@ -326,6 +326,44 @@ module tl_events #(parameter bit ROOT=0, VDM=0, CPL_PARITY=0, REQ_PARITY=0, D0_R
         end
         config_access(12'h068,1,32'h000f0000);
         $display("PASS D3hot: immediate UR, deferred link events and same-class merging");
+    endtask
+    // Base 5.0 Table 2-16. ST occupies byte 6 on writes and byte 7
+    // on reads. Ignore PH and ST while preserving TC and RO/No Snoop.
+    task automatic hints;
+        localparam logic [63:0] A=ROOT ? 64'h7c : 64'h1_0000007c;
+        localparam logic [15:0] SRC=ROOT ? 16'h0100 : 0;
+        logic [127:0] h;
+        if (!ROOT) config_access(12'h014,1,1);
+        config_access(4,1,6);
+        config_access(12'h068,1,0); // Disable local RO and No Snoop.
+        h=request_header(MWR,A|3,0,SRC,0,8'hb5,1,4'ha,0);
+        h[15:8]=8'h65; // TC6, IDO, TH
+        rx_tlp[127:0]=h;
+        rx_tlp[(ROOT ? 96 : 128)+:32]=32'hcade1234;
+        rx_dwords[10:0]=ROOT ? 4 : 5;
+        rx_tlp_valid=1; #1;
+        if (dut.mem_p_valid!==1 || dut.mem_p_addr!==A || dut.mem_p_data[31:0]!==32'hcade1234 ||
+            {dut.mem_p_last_be,dut.mem_p_first_be}!==8'h0a) $fatal(1,"%m write ST");
+        accept_rx(1,0);
+
+        h=request_header(MRD,A|3,0,SRC,0,8'hc7,2,4'h6,4'ha); // ST=A6h, implicit full BE
+        h[15:8]=8'hed; // Tag[9:8]=11, TC6, IDO, TH
+        h[21:20]=3;
+        rx_tlp[T+:128]=h;
+        rx_dwords[21:11]=ROOT ? 3 : 4;
+        accept_rx(2,0);
+        for (int i=0;i<2;i++) begin
+            if (dut.mem_np_valid!==1 || dut.mem_np_addr!==A+4*i || dut.mem_np_len!==1 ||
+                {dut.mem_np_last_be,dut.mem_np_first_be}!==8'h0f) $fatal(1,"%m read ST");
+            @(negedge clk);
+            mem_rsp_valid=1; mem_abort=i[0];
+            @(negedge clk);
+            mem_rsp_valid=0; mem_abort=0;
+            if (tx_valid!==4 || tx_tlp[2*T+:96]!=={i ? 8'h00 : 8'h7c,8'hc7,swap16(SRC),
+                i ? 16'h0480 : 16'h0800,swap16(bdf),i ? 32'h0030e80a : 32'h0130e84a})
+                $fatal(1,"%m split Completion %h",tx_tlp[2*T+:96]);
+            @(negedge clk);
+        end
     endtask
     // Tables 7-13/14. HOST_TIMING covers the software delay entering D3hot.
     // Here the first beat after the D0 write Completion carries a BAR write.
@@ -681,7 +719,8 @@ module tl_events #(parameter bit ROOT=0, VDM=0, CPL_PARITY=0, REQ_PARITY=0, D0_R
     endtask
     initial begin
         done=0; repeat(2) @(negedge clk); rst_n=1;
-        if (D0_READY) immediate_d0();
+        if (HINTS) hints();
+        else if (D0_READY) immediate_d0();
         else if (REQ_PARITY) request_parity();
         else if (CPL_PARITY) cpl_parity();
         else if (VDM) vdm_routes();
@@ -689,15 +728,16 @@ module tl_events #(parameter bit ROOT=0, VDM=0, CPL_PARITY=0, REQ_PARITY=0, D0_R
         done=1;
     end
 endmodule
-module tb_tl #(parameter bit VDM=0, CPL_PARITY=0, REQ_PARITY=0, D0_READY=0);
+module tb_tl #(parameter bit VDM=0, CPL_PARITY=0, REQ_PARITY=0, D0_READY=0, HINTS=0);
     bit clk;
     always #5 clk=!clk;
     wire [1:0] done;
-    tl_events #(0,VDM,CPL_PARITY,REQ_PARITY,D0_READY) ep(clk,done[0]);
-    tl_events #(1,VDM,CPL_PARITY,REQ_PARITY,D0_READY) rp(clk,done[1]);
+    tl_events #(0,VDM,CPL_PARITY,REQ_PARITY,D0_READY,HINTS) ep(clk,done[0]);
+    tl_events #(1,VDM,CPL_PARITY,REQ_PARITY,D0_READY,HINTS) rp(clk,done[1]);
     initial begin
         wait(&done);
-        if (D0_READY) $display("PASS first beat after D0: EP BAR write and MSI, RP Command read");
+        if (HINTS) $display("PASS EP and RP: steering tags, byte enables, split SC and CA attributes");
+        else if (D0_READY) $display("PASS first beat after D0: EP BAR write and MSI, RP Command read");
         else if (REQ_PARITY) $display("PASS EP and RP: 18 write cases, PCI parity and independent error reporting");
         else if (CPL_PARITY) $display("PASS EP and RP: 24 Completion faults, poison parity, fatal reports and live reads");
         else if (VDM) $display("PASS EP and RP: 288 VDM cases, parity and Device Status cleared independently");

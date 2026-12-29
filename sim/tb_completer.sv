@@ -29,7 +29,8 @@ module tb_completer;
     bit [63:0] bar0=BAR;
     always #5 clk=!clk;
 
-    pcie_completer #(.BAR0_BYTES(512)) dut(.*, .np_oversize(1'b0), .rx_posted_cfg('0), .bdf(16'h0210), .bus_master(1'b0),
+    pcie_completer #(.BAR0_BYTES(512)) dut(.*, .np_oversize(1'b0), .rx_posted_cfg({3'b0,memory_enable,bar0,65'b0}),
+        .bdf(16'h0210), .bus_master(1'b0),
         .io_enable(1'b0),.isa_enable(1'b0),.io_base(32'd0),.io_limit(32'd0),
         .mem_window(32'd0),.pref_window(32'd0),.pref_upper_base(32'd0),.pref_upper_limit(32'd0),
         .mps(3'b0), .cfg_rdata(32'h00051234));

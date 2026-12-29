@@ -116,9 +116,10 @@ module pcie_tl #(
     wire [2:0] remote_errors;
     wire [15:0] pme_id;
     wire pme, legacy_irq, completer_busy, rq_can_take;
-    // Capture MPS at receive time on both ports (Base 5.0 section 2.2.2).
+    // EP uses the first two RP window fields for its 64-bit BAR.
+    // Decode queued Posted writes with the policy in force on arrival.
     assign posted_cfg=ROOT_PORT ? {mps,memory_enable,mem_window,pref_window,
-                                  pref_upper_base,pref_upper_limit,bus_master} : {mps,{(POST_CFG_W-3){1'b0}}};
+                                  pref_upper_base,pref_upper_limit,bus_master} : {mps,memory_enable,bar0,65'b0};
     wire stop_app=turn_off_seen || (ROOT_PORT && turn_off);
     assign req_ready=rq_can_take && !stop_app;
     wire [11:0] cfg_addr;

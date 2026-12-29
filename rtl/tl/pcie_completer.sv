@@ -83,8 +83,10 @@ module pcie_completer #(
         end else begin
             // For sub-page BARs also check the exclusive end of the request.
             wire [12:0] page_end=i==0 ? p_end : np_end;
-            assign mem_hit[i]=memory_enable && (a & BAR_MASK)==bar0 &&
-                (BAR0_BYTES>=4096 || page_end<=13'(BAR0_BYTES)+13'(bar0[11:0]));
+            wire [63:0] base=i==0 ? {saved.mem_window,saved.pref_window} : bar0;
+            wire enabled=i==0 ? saved.memory_enable : memory_enable;
+            assign mem_hit[i]=enabled && (a & BAR_MASK)==base &&
+                (BAR0_BYTES>=4096 || page_end<=13'(BAR0_BYTES)+13'(base[11:0]));
         end
     end
     wire cfg=np[7:0]==8'h04 || np[7:0]==8'h44;

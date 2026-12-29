@@ -776,7 +776,9 @@ module pcie_ltssm #(
             // its EIOS. A broken negotiation restarts through Recovery.
             PM_WAIT: begin
                 if (got_eios) next=sleep_target;
-                else if (force_recovery) next=RC_LOCK;
+                // Allow 16 ns to sample TxElecIdle, 8 ns to settle and
+                // 20 ns in idle after the EIOSQ (Base 5.0 Table 8-7).
+                else if ((received || force_recovery) && ticks>=3) next=RC_LOCK;
             end
             L1_ENTRY: if (ticks>=4) next=L1_IDLE;
             L1_IDLE: if (pipe_ready && (gen==1 || ticks>=3) &&
@@ -1000,7 +1002,8 @@ module pcie_ltssm #(
                     if (idle_seen && sent_idle && post_count<32)
                         post_count<=legacy ? post_count+11'(B) : 11'd1;
                 end else begin
-                    if (sizing) received<=rx_first;
+                    if (state==PM_WAIT) received<=received || force_recovery;
+                    else if (sizing) received<=rx_first;
                     else if (rx_first) received<=1;
                     if (sizing && !rx_first) post_count<=0;
                     else if (state==RC_CONFIG && finished && sent==OS_EIEOS) post_count<=0;

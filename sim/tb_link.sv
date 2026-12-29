@@ -1,10 +1,10 @@
 module tb_link #(
     parameter int N=1, W=32, MAX_GEN=5, PEER_GEN=5, FLOOR=62500,
-    parameter bit REVERSE=0, TRACE=0, BYPASS=0, parameter int SILENCE=0
+    parameter bit REVERSE=0, TRACE=0, BYPASS=0, parameter int SILENCE=0, ABORT_PM=0
 );
     import pcie_pkg::*;
     localparam int D=N*W, B=D/8;
-    bit clk, rst_n, wake, retrain, unplug_rx;
+    bit clk, rst_n, wake, retrain, unplug_rx, sleep_req, pm_abort;
     always #5 clk=!clk;
     logic [2:0] target;
     wire [N-1:0] detect[2], tx_idle[2], tx_valid[2], tx_start[2], eval_req[2];
@@ -27,7 +27,7 @@ module tb_link #(
         wire [N-1:0] phy_status, rx_valid, rx_data_valid, rx_start, rx_idle, eval_done;
         wire [N-1:0] pclk_change_ok, pclk_change_ack;
         wire [4:0] pclk_rate;
-        wire clock_request;
+        wire clock_request, got_eios;
         logic clock_switched;
         always @(posedge clk) clock_switched<=clock_request;
         wire [N*3-1:0] rx_status;
@@ -59,13 +59,13 @@ module tb_link #(
         pcie_phy #(.LANES(N),.PIPE_WIDTH(W),.MAX_GEN(p==0 ? MAX_GEN : PEER_GEN),
             .PCLK_MIN_KHZ(FLOOR),.ROOT_PORT(p==0),.REQUEST_PRECODE(1)) dut(
             .clk,.rst_n,.enable(1'b1),.target_speed(target),.retrain(retrain && p==0),
-            .link_disable(1'b0),.hot_reset(1'b0),.dl_active(&link_up),.received_dllp(1'b0),.recovery_req(1'b0),
+            .link_disable(1'b0),.hot_reset(1'b0),.dl_active(&link_up),.received_dllp(1'b0),.recovery_req(p && pm_abort),
             .framing_lane({N{1'b0}}),.framing_error(1'b0),
             .disable_bypass(!BYPASS),.auto_speed_disable(1'b0),.extended_sync(1'b0),
             .force_eq(1'b0),.select_deemphasis(1'b0),
             .enter_compliance(1'b0),.modified_compliance(1'b0),.compliance_sos(1'b0),
             .compliance_preset(4'd0),.tx_margin(3'd0),
-            .enter_sleep(1'b0),.enter_l2(1'b0),.wake_link(1'b0),
+            .got_eios,.enter_sleep(p ? sleep_req : ABORT_PM==2 && got_eios),.enter_l2(1'b0),.wake_link(1'b0),
             .phy_status,.rx_valid(missing ? {N{1'b0}} : rx_valid),
             .rx_data_valid(rx_data_valid & ~(N'(hide)<<PIN)),
             .rx_start_block(rx_start),.rx_elec_idle(missing ? {N{1'b1}} : rx_idle),
@@ -175,12 +175,69 @@ module tb_link #(
         $display("PASS L0 silence: %0d PCLK, lanes with SKP %h, data both ways",quiet,observed);
     endtask
 
+    // Abort on the very first PM_WAIT clock, after the Endpoint has sent
+    // the complete EIOSQ. Check actual 32-bit PIPE words and idle samples.
+    task automatic abort_sleep;
+        int words=0, idle_cycles=0, idle_ps;
+        if (N!=1 || W!=32) $fatal(1,"PM abort fixture requires one 32-bit PIPE lane");
+        wait(&l0 && gen[1]==COMMON && gen[0]==COMMON);
+        repeat(8) @(negedge clk);
+        sleep_req=1; @(negedge clk); sleep_req=0;
+        wait(state[1]==PM_EIOS);
+        do begin
+            @(posedge clk);
+            if (tx_valid[1] && !tx_idle[1]) begin
+                if (COMMON<3 ? {tx_k[1],tx_data[1]}!=={4'hf,IDL,IDL,IDL,COM} :
+                    tx_data[1]!=={4{EIOS}} || tx_start[1]!=(words==0))
+                    $fatal(1,"invalid EIOS word %0d",words);
+                words++;
+            end
+            @(negedge clk);
+        end while (state[1]==PM_EIOS);
+        if (state[1]!=PM_WAIT || words!=(COMMON==1 ? 1 : COMMON==2 ? 2 : 4))
+            $fatal(1,"missing EIOSQ before PM_WAIT");
+        pm_abort=1;
+        if (ABORT_PM==2) begin
+            // Run Gen1 with FLOOR=250000 to return the real peer EIOS
+            // before the 48 ns hold expires.
+            @(negedge clk); pm_abort=0;
+            do @(posedge clk); while (state[1]==PM_WAIT && !port[1].got_eios);
+            if (state[1]!=PM_WAIT) $fatal(1,"late EIOS outside PM_WAIT");
+            @(negedge clk);
+            if (state[1]!=L1_ENTRY) $fatal(1,"lost EIOS after transient fault");
+            wait(power[0]==2 && power[1]==2);
+            $display("PASS PM abort pulse followed by partner EIOS to L1");
+        end else begin
+            do begin
+                @(posedge clk);
+                if (power[1]!=0 || !link_up[1]) $fatal(1,"lost P0 during PM abort");
+                if (tx_idle[1]) begin
+                    if (!tx_valid[1]) $fatal(1,"idle without TxDataValid");
+                    idle_cycles++;
+                end
+                @(negedge clk); pm_abort=0;
+            end while (!(tx_valid[1] && !tx_idle[1]));
+            idle_ps=idle_cycles*(16000>>port[1].pclk_rate);
+            $display("Gen%0d PCLK %0d kHz EIOSQ words %0d idle %0d ps, restart %h",COMMON,
+                62500<<port[1].pclk_rate,words,idle_ps,tx_data[1]);
+            if (idle_ps<20000 || state[1]!=RC_LOCK) $fatal(1,"short PM abort idle");
+            if (COMMON==1 ? tx_data[1][7:0]!=COM || !tx_k[1][0] :
+                COMMON==2 ? tx_data[1]!={EIE,EIE,EIE,COM} :
+                !tx_start[1] || tx_header[1]!=HDR_OS || tx_data[1]!=32'(exit_pattern(COMMON)))
+                $fatal(1,"wrong recovery prefix");
+            wait(&l0);
+            if (gen[0]!=COMMON || gen[1]!=COMMON) $fatal(1,"changed speed");
+            $display("PASS PM abort to Recovery and back to L0");
+        end
+    endtask
+
     initial begin
         target=COMMON; drive[0]=0; drive[1]=0;
         repeat (4) @(negedge clk);
         rst_n=1; wake=1;
         repeat (5) @(negedge clk);
         wake=0;
+        if (ABORT_PM!=0) begin abort_sleep(); $finish; end
         exchange(COMMON);
         if (SILENCE) lose_signal();
         if (!entered[0][0] || !entered[1][0]) $fatal(1,"initial link rate");

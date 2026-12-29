@@ -35,10 +35,10 @@ module pcie_replay #(
     wire [16:0] limit=extended_sync ? 17'd90000 : 17'd27000;
     wire tick=symbol_step && in_l0 && timer_on;
     wire expired=tick && (timer>=limit-17'(PIPE_WIDTH/8) && !progress);
-    // Finish this pass in order. An advancing ACK supersedes a NAK
-    // received during replay, even if the two arrive in different beats.
+    // A NAK can wait for the pass to finish or a later ACK to supersede
+    // it. Expiry can wait only for the frame already on the wire (3.6.2.1).
     wire requested=(nak || (deferred && !progress) || expired) && live!=0;
-    wire start_retry=requested && !replaying;
+    wire start_retry=requested && (!replaying || expired);
     wire can_issue=link_up && in_l0 && !retrain && !start_retry;
     wire room=used<12'(DEPTH);
     wire accepted=grant && valid;
@@ -104,7 +104,7 @@ module pcie_replay #(
             protocol_error<=invalid;
             // A NAK outside replay resets the timer even at its deadline (3.6.2.1).
             timeout<=expired && (!nak || replaying);
-            deferred<=replaying && requested;
+            deferred<=requested && !start_retry;
             acked<=ack_d;
             if (fresh) next_seq<=next_seq+1'b1;
             if (fresh || sent_tlp) unfinished<=fresh && !new_end;
@@ -127,7 +127,7 @@ module pcie_replay #(
             end else if (first_end) wait_first<=0;
             else if (accepted && replaying) first_started<=1;
 
-            if (start_retry || expired || !timed) begin
+            if (start_retry || !timed) begin
                 timer<=0;
                 timer_on<=0;
             end else if (progress || first_end || (sent_tlp && !timer_on && !wait_first)) begin

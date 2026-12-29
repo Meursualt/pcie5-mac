@@ -66,13 +66,13 @@ module proof_replay #(parameter int WIDTH=32) (
     // requires leaving L0 before the held replay can start on the wire.
     logic [3:0] attempts;
     logic recover;
-    wire begin_retry=request && todo==0;
+    wire begin_retry=request && (todo==0 || expired);
     wire sending=link_up && in_l0 && !recover;
     wire admit=sending && !replaying && !request && level<4;
     // An advancing ACK leaves an older complete original, or the
     // current frame must finish before it can be timed.
     wire waiting=finished>level-left || (left!=0 ? sent_tlp : issue && new_end);
-    wire retry_accepted=todo!=0 && sending && remaining!=0 && grant;
+    wire retry_accepted=sending && !begin_retry && remaining!=0 && grant;
     wire replay_tail=sent_tlp && (phase==AWAIT_TAIL || (phase==AWAIT_HEAD && retry_accepted));
     always_ff @(posedge clk) begin
         if (!rst_n || !link_up) begin
@@ -80,7 +80,7 @@ module proof_replay #(parameter int WIDTH=32) (
             attempts<=1; recover<=0;
         end else begin
             stamp<=after_tick;
-            elapsed_pulse<=expired && !(begin_retry && nak);
+            elapsed_pulse<=expired && (!nak || todo!=0);
             if (advanced) attempts<=1;
             else if (begin_retry) attempts<={attempts[2:0],attempts[3]};
             recover<=(begin_retry && !advanced && attempts[3]) || (recover && in_l0);
@@ -111,9 +111,8 @@ module proof_replay #(parameter int WIDTH=32) (
             else if (sent_tlp) finished<=left;
             else finished<=finished>level-left ? finished-(level-left) : 0;
             expected_error<=invalid;
-            retry_again<=replaying && request;
-            if (replaying) todo<=remaining-12'(grant && valid);
-            else todo<=request ? left : 0;
+            retry_again<=todo!=0 && request && !expired;
+            todo<=begin_retry ? left : remaining-12'(retry_accepted);
             if (issue && issued[1:0]==watched) saved<={lcrc,dwords,packet};
         end
     end
@@ -126,6 +125,8 @@ module proof_replay #(parameter int WIDTH=32) (
         assert(phase<=AWAIT_TAIL && dut.wait_first==(phase!=RUN));
         if (phase!=RUN) assert(dut.first_started==(phase==AWAIT_TAIL));
         assert(armed==dut.timer_on && timeout==elapsed_pulse);
+        // Even mid-pass, expiry restarts from the oldest live entry.
+        if (timeout) assert(dut.cursor==head && dut.wait_first && !dut.deferred && !armed);
         assert(dut.timer<90000 && dut.timer==(armed ? age : 0));
         assert(dut.expired==expired);
         assert(attempts==(4'b0001 << dut.retries));
@@ -142,7 +143,7 @@ module proof_replay #(parameter int WIDTH=32) (
         assert(replaying==(todo!=0));
         assert(dut.deferred==retry_again);
         assert(new_ready==(admit && grant));
-        assert(valid==(replaying ? (sending && remaining!=0) : (admit && new_valid)));
+        assert(valid==(replaying ? (sending && !begin_retry && remaining!=0) : (admit && new_valid)));
         if (replaying) begin
             // A stall keeps the cursor in place. An advancing Ack may
             // shorten the pass beyond it, including the current output.

@@ -17,7 +17,7 @@ module proof_deskew #(
     wire [B-1:0] idle_symbols;
     wire [N*W-1:0] data_out;
     wire [N*B-1:0] k_out;
-    pcie_deskew #(.LANES(N),.PIPE_WIDTH(W),.DEPTH(DEPTH)) dut(.*,.mixed_data(),.available());
+    pcie_deskew #(.LANES(N),.PIPE_WIDTH(W),.DEPTH(DEPTH)) dut(.*,.mixed_data(),.available(),.relative_space());
 
     logic started=0;
     logic [A-1:0] watched;

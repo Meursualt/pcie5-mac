@@ -52,10 +52,10 @@ module tb_eq_coeff_reply #(parameter bit ROOT=0);
         wire [31:0] raw=tx_data[32*i+:32], plain;
         wire [1:0] header=tx_header[2*i+:2];
         pcie_lane_codec #(.RX(1)) decode(
-            .clk,.rst_n,.idle,.step(!idle),.gen,.seed_index(3'(i)),.disable_scramble(1'b0),
+            .shortened('0),.clk,.rst_n,.idle,.step(!idle),.gen,.seed_index(3'(i)),.disable_scramble(1'b0),
             .precode(1'b0),.start_block(|header),.header,.data_k(4'd0),.data_in(raw),
             .controls({4'd0,raw}),.clear_parity(idle),.skp_check(4'b0),.data_out(plain));
-        pcie_os_rx parse(.clk,.rst_n,.idle,.step(!idle),.symbol_error(1'b0),.gen,
+        pcie_os_rx parse(.shortened('0),.extended(1'b0),.clk,.rst_n,.idle,.step(!idle),.symbol_error(1'b0),.gen,
             .start_block(|header),.header,.data_in(plain),.raw,.data_k(4'b0),.ts(out_ts[i]));
     end
 

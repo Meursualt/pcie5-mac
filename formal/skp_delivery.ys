@@ -1,0 +1,9 @@
+read_slang --top proof_skp_delivery -G W=32 rtl/pcie_pkg.sv rtl/phy/pcie_skp_resolve.sv formal/skp_delivery.sv
+prep -top proof_skp_delivery -flatten
+chformal -lower
+async2sync
+memory_map
+opt
+opt_clean -purge
+dffunmap
+write_smt2 build/skp_delivery.smt2

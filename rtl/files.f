@@ -13,6 +13,7 @@ rtl/phy/pcie_lane_map.sv
 rtl/phy/pcie_deskew.sv
 rtl/phy/pcie_equalizer.sv
 rtl/phy/pcie_ltssm.sv
+rtl/phy/pcie_skp_resolve.sv
 rtl/phy/pcie_phy_rx.sv
 rtl/phy/pcie_phy_tx.sv
 rtl/phy/pcie_phy.sv

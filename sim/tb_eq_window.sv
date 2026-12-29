@@ -19,7 +19,7 @@ module tb_eq_window #(parameter int G=5, RTT=1290, W=32, DIV=1, parameter bit RO
         #(PERIOD/2) clk=1;
         #(PERIOD-PERIOD/2) clk=0;
     end
-    pcie_os_rx #(.PIPE_WIDTH(W)) parser(.clk,.rst_n,.idle(1'b0),.step,.symbol_error(1'b0),.gen(G[2:0]),
+    pcie_os_rx #(.PIPE_WIDTH(W)) parser(.shortened('0),.extended(1'b0),.clk,.rst_n,.idle(1'b0),.step,.symbol_error(1'b0),.gen(G[2:0]),
         .start_block,.header(pcie_pkg::HDR_OS),.data_in(word_in),.raw(word_in),
         .data_k({W/8{1'b0}}),.os_valid,.os_kind,.ts);
     pcie_ts_watch #(.PIPE_WIDTH(W)) watch(.clk,.rst_n,.clear(1'b0),.legacy(1'b0),.check_retimers(1'b0),

@@ -91,6 +91,7 @@ module pcie_phy #(
     wire [LANES-1:0] loop_end, loop_noise, detect_pins, data_idle;
     wire [LANES-1:0] setting_error;
     wire [LANES-1:0] local_error;
+    wire [LANES-1:0] symbol_lock;
     logic recover_after_idle;
     always_ff @(posedge clk) begin
         if (!rst_n || in_l0 || state==RC_LOCK || state==DET_QUIET) recover_after_idle<=0;
@@ -128,7 +129,7 @@ module pcie_phy #(
     pcie_ltssm #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.MAX_GEN(MAX_GEN),
         .ROOT_PORT(ROOT_PORT),.LINK_NUMBER(LINK_NUMBER),.L1_100MS_TIMEOUT(L1_100MS_TIMEOUT),.ASYNC_DETECT(ASYNC_DETECT)) training(
         .*,.set_start(tx_step && block_offset==0),.at_p1(power_down==2),.pclk_rate(timer_pclk),.target_pclk(pclk_rate),.packet_start(data_valid && |packet_mark),
-        .recovery_req(|{recover_after_idle,recovery_req,rx_error,active & ~rx_valid & ~rx_elec_idle}));
+        .recovery_req(|{recover_after_idle,recovery_req,rx_error,active & ~symbol_lock & ~rx_elec_idle}));
 
     for (genvar i=0;i<LANES;i++) begin : adapt
         // PIPE 5.1 8.10. The PHY generates Beacon in P2. Keep the

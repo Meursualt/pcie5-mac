@@ -24,10 +24,10 @@ module proof_skp (
         wire [3:0] skp_check;
         wire [1:0] retimer_error;
         pcie_lane_codec #(.PIPE_WIDTH(W),.RX(1)) dut(
-            .*,.data_in(data[W-1:0]),.data_k('0),.disable_scramble(1'b0),
+            .shortened('0),.*,.data_in(data[W-1:0]),.data_k('0),.disable_scramble(1'b0),
             .controls({B'(0),data[W-1:0]}),.lfsr(),.data_out(decoded));
         pcie_os_rx #(.PIPE_WIDTH(W)) parser(
-            .clk,.rst_n,.idle,.step,.gen,.start_block,.header,.symbol_error(1'b0),
+            .shortened('0),.extended(1'b0),.clk,.rst_n,.idle,.step,.gen,.start_block,.header,.symbol_error(1'b0),
             .data_in(decoded),.raw(data[W-1:0]),.data_k('0),.skp_check,
             .keep(),.os_valid(),.os_kind(),.os_tail(),.ts(),.pad_link(),.pad_lane(),
             .inverted(),.margin(),.margin_valid());

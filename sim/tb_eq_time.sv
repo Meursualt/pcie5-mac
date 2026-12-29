@@ -114,10 +114,10 @@ module tb_eq_time #(parameter int G=3, ACK_NS=96, W=32, LATE_ACK=0,
         wire valid;
         wire [3:0] kind;
         pcie_lane_codec #(.RX(1),.PIPE_WIDTH(W)) decode(
-            .clk,.rst_n,.idle,.step,.gen(G[2:0]),.seed_index(3'(i)),.disable_scramble(1'b0),
+            .shortened('0),.clk,.rst_n,.idle,.step,.gen(G[2:0]),.seed_index(3'(i)),.disable_scramble(1'b0),
             .precode(1'b0),.start_block(|header),.header,.data_k({B{1'b0}}),.data_in(raw),
             .controls({{B{1'b0}},raw}),.clear_parity(idle),.skp_check(4'b0),.data_out(plain));
-        pcie_os_rx #(.PIPE_WIDTH(W)) parse(.clk,.rst_n,.idle,.step,.symbol_error(1'b0),.gen(G[2:0]),
+        pcie_os_rx #(.PIPE_WIDTH(W)) parse(.shortened('0),.extended(1'b0),.clk,.rst_n,.idle,.step,.symbol_error(1'b0),.gen(G[2:0]),
             .start_block(|header),.header,.data_in(plain),.raw,.data_k({B{1'b0}}),
             .ts(received),.os_valid(valid),.os_kind(kind));
         int arrivals=0;

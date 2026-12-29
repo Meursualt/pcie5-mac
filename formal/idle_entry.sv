@@ -47,7 +47,7 @@ module proof_idle_entry (
             end
         end
         pcie_os_rx #(.PIPE_WIDTH(B*8)) dut(
-            .clk,.rst_n,.idle,.step(advance),.symbol_error,.gen(high ? 3'd2 : 3'd1),
+            .shortened('0),.extended(1'b0),.clk,.rst_n,.idle,.step(advance),.symbol_error,.gen(high ? 3'd2 : 3'd1),
             .start_block(1'b0),.header(2'd0),.raw(word),.data_in(word),.data_k(keys),
             .keep,.drained,.past_eios,.os_valid(valid),.os_kind(kind),.os_tail(tail));
         wire [2:0] total=count+3'(valid && kind==OS_EIOS)+3'(valid && tail==OS_EIOS);

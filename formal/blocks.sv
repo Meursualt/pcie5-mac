@@ -66,7 +66,7 @@ module proof_blocks (
             wire [W-1:0] result;
             wire [22:0] state;
             pcie_lane_codec #(.PIPE_WIDTH(W),.RX(R)) dut(
-                .*,.data_in(data[W-1:0]),.data_k('0),.clear_parity(1'b0),.skp_check(4'b0),
+                .shortened('0),.*,.data_in(data[W-1:0]),.data_k('0),.clear_parity(1'b0),.skp_check(4'b0),
                 .controls({B'(0),data[W-1:0]}),.lfsr(state),.data_out(result),
                 .parity(),.parity_error(),.retimer_error());
 

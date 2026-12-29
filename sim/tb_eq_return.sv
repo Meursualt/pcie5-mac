@@ -108,7 +108,7 @@ module tb_eq_return #(parameter int W=32);
             .setting_error(setting_error[i]),.restore_eq,.restart_eq,.eq,.deemph(taps));
         wire [W-1:0] word;
         pcie_lane_codec #(.PIPE_WIDTH(W),.RX(1)) sink(
-            .clk,.rst_n,.idle(idle[i]),.step,.gen,.seed_index(3'(i)),.skp_check(4'b0),
+            .shortened('0),.clk,.rst_n,.idle(idle[i]),.step,.gen,.seed_index(3'(i)),.skp_check(4'b0),
             .clear_parity(1'b0),.disable_scramble(1'b0),.precode(1'b0),.start_block(offset==0),
             .header(tx_header[2*i+:2]),.data_k({W/8{1'b0}}),.controls({{W/8{1'b0}},tx_data[W*i+:W]}),
             .data_in(tx_data[W*i+:W]),.data_out(word));

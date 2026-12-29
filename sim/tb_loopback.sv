@@ -75,7 +75,7 @@ module tb_loopback #(parameter int G=3, N=1, TEST_LANE=0, ENTRY_KHZ=0, CLK_ACK_D
         .rates({1'b0,1'b1,rate_mask(3'(G)),1'b0}),.control(ctrl),.eq(eq_fields),
         .pad_link(padded),.pad_lane(padded),.lfsr(23'd0),.parity(1'b0),.after_data(1'b0),
         .margin(15'd0),.symbols,.data_k(symbol_k));
-    pcie_lane_codec codec(.clear_parity(1'b0),.clk,.rst_n,.idle(!training),.step,.gen,.seed_index(3'(TEST_LANE)),
+    pcie_lane_codec codec(.shortened('0),.clear_parity(1'b0),.clk,.rst_n,.idle(!training),.step,.gen,.seed_index(3'(TEST_LANE)),
         .disable_scramble(1'b0),.precode(1'b0),.start_block(index==0),
         .header(pcie_pkg::HDR_OS),.data_k(train_k),.data_in(symbols[32*index+:32]),
         .controls({train_k,symbols[32*index+:32]}),.data_out(physical));

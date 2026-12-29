@@ -38,7 +38,7 @@ module tb_eds_order #(parameter int W=32, G=5, parameter bit REVERSE=0, PRECODE=
             .link_id(8'd0),.lane_id(8'd0),.n_fts(8'd0),.rates(8'd0),.control(8'd0),.pad_link('0),.pad_lane('0),
             .eq(31'd0),.margin(15'd0),.symbols(skip[128*l+:128]),.data_k());
         assign seeds[3*l+:3]=REVERSE ? 3'(link_width-1-l) : 3'(l);
-        pcie_lane_codec #(.PIPE_WIDTH(W)) encode(.clk,.rst_n,.idle(1'b0),.step(step[l]),.gen(3'(G)),
+        pcie_lane_codec #(.PIPE_WIDTH(W)) encode(.shortened('0),.clk,.rst_n,.idle(1'b0),.step(step[l]),.gen(3'(G)),
             .seed_index(seeds[3*l+:3]),.disable_scramble(1'b0),.precode(PRECODE),.clear_parity(1'b0),.skp_check(4'b0),
             .start_block(first[l]),.header(headers[2*l+:2]),.data_k(B'(0)),
             .data_in(plain[W*l+:W]),.controls({B'(0),plain[W*l+:W]}),

@@ -37,7 +37,7 @@ module proof_ts_fault (
         wire valid;
         wire [3:0] kind;
         pcie_os_rx #(.PIPE_WIDTH(B*8)) dut(
-            .clk,.rst_n,.idle,.step(advance),.gen,.symbol_error,
+            .shortened('0),.extended(1'b0),.clk,.rst_n,.idle,.step(advance),.gen,.symbol_error,
             .start_block(!legacy && pos[3:0]==0),.header(HDR_OS),
             .raw(bytes_in),.data_in(bytes_in),.data_k(codes[pos+:B]),
             .os_valid(valid),.os_kind(kind));

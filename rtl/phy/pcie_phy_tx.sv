@@ -154,7 +154,7 @@ module pcie_phy_tx #(
         assign tx_header[2*i+:2]=!legacy && first ? hdr : 0;
         wire parity_end=finished && !idle[i] && (sent==OS_CTL || (gen==3 && sent==OS_SKP));
         pcie_lane_codec #(.PIPE_WIDTH(PIPE_WIDTH)) codec(
-            .skp_check({parity_end,3'b0}),
+            .shortened('0),.skp_check({parity_end,3'b0}),
             .clear_parity(state==RC_SPEED || state==DET_QUIET),
             .clk, .rst_n, .idle(idle[i]), .step, .gen, .seed_index(seed_index[3*i+:3]),
             .disable_scramble(disable_scramble || pattern_mode), .precode, .start_block(first), .header(hdr),

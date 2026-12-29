@@ -14,6 +14,7 @@ module pcie_deskew #(
     input  logic [LANES*PIPE_WIDTH/8-1:0] data_k, keep,
     output logic valid, block_start, os_boundary, error,
     output logic [LANES-1:0] mixed_data, available,
+    output logic [LANES*($clog2(DEPTH)+1)-1:0] relative_space,
     output logic [PIPE_WIDTH/8-1:0] idle_symbols,
     output logic [LANES*PIPE_WIDTH-1:0] data_out,
     output logic [LANES*PIPE_WIDTH/8-1:0] k_out
@@ -45,6 +46,8 @@ module pcie_deskew #(
         logic [A:0] space;
         wire [B-1:0] mask=keep[B*lane+:B];
         wire [A:0] n= $countones(mask);
+        // Compare lanes before the common retirement of this beat.
+        assign relative_space[(A+1)*lane+:(A+1)]=space;
         // Account for retiring words before the arriving symbols are counted.
         wire [A:0] room=space+(pop ? (A+1)'(B) : 0);
         assign no_room[lane]=active[lane] && n>space;

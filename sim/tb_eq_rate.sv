@@ -84,7 +84,7 @@ module tb_eq_rate #(parameter int G=5, parameter bit EXT=0, LOWER=0, TOGETHER=0)
         .precode(1'b0),.stream_data(32'd0),.stream_k(4'd0),
         .tx_data,.tx_header,.tx_k,.block_offset(offset),.finished,.sent);
     pcie_lane_codec #(.RX(1)) decode(
-        .clk,.rst_n,.idle(!tx_enable),.step(tx_enable),.clear_parity(1'b0),.skp_check(4'b0),
+        .shortened('0),.clk,.rst_n,.idle(!tx_enable),.step(tx_enable),.clear_parity(1'b0),.skp_check(4'b0),
         .gen,.seed_index(3'd0),.disable_scramble(1'b0),.precode(1'b0),.start_block(start_set),
         .header(tx_header),.data_k(tx_k),.data_in(tx_data),.controls({tx_k,tx_data}),.data_out(decoded));
 

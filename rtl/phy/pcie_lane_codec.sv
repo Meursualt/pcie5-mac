@@ -11,7 +11,7 @@ module pcie_lane_codec #(
     input  logic disable_scramble, precode,
     input  logic start_block,
     input  logic [1:0] header,
-    input  logic [PIPE_WIDTH/8-1:0] data_k,
+    input  logic [PIPE_WIDTH/8-1:0] data_k, shortened,
     input  logic [PIPE_WIDTH-1:0] data_in,
     // Ordered-set K bits and symbols, zero for TX packet traffic.
     input  logic [PIPE_WIDTH+PIPE_WIDTH/8-1:0] controls,
@@ -88,7 +88,8 @@ module pcie_lane_codec #(
                 sym=controls[8*i+:8]; k=controls[PIPE_WIDTH+i];
                 for (int j=0;j<8;j++) mask[j]=lfsr_d[15-j];
                 data_out[8*i+:8]=data_in[8*i+:8] ^ (!data_k[i] && pos_d==0 && !disable_scramble ? mask : 8'b0);
-                if (k && sym==COM) pos_d=15;
+                // Even a lone COM reseeds the LFSR below.
+                if (k && sym==COM) pos_d=RX && shortened[i] ? 0 : 15;
                 else if (k && (sym==SKP || sym==IDL || sym==FTS)) pos_d=0;
                 else if (pos_d!=0) pos_d=pos_d-1'b1;
                 lfsr_d=(k && sym==COM) ? 23'hffff :

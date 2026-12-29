@@ -3,12 +3,12 @@
 module pcie_os_rx #(
     parameter int PIPE_WIDTH = 32
 ) (
-    input  logic clk, rst_n, idle, step, symbol_error,
+    input  logic clk, rst_n, idle, step, symbol_error, extended,
     input  logic [2:0] gen,
     input  logic start_block,
     input  logic [1:0] header,
     input  logic [PIPE_WIDTH-1:0] data_in, raw,
-    input  logic [PIPE_WIDTH/8-1:0] data_k,
+    input  logic [PIPE_WIDTH/8-1:0] data_k, shortened,
     output logic [PIPE_WIDTH/8-1:0] keep, past_eios,
     output logic os_valid, truncated, drained,
     output logic [3:0] os_kind, os_tail,
@@ -108,12 +108,14 @@ module pcie_os_rx #(
                         else if (count_d==2 && idl2) idl_needed_d=1;
                         else short_kind=OS_BAD;
                     end
-                    mode_d=COLLECT; count_d=1;
+                    mode_d=shortened[i] ? SKIP_RUN : COLLECT;
+                    if (shortened[i]) short_kind=OS_SKP;
+                    count_d=1;
                 end
                 {2'b00,STREAM}: keep[i]=step && !idle;
                 {2'b00,SKIP_RUN}: if (k && sym==SKP) begin
-                    if (count_d>=6) short_kind=OS_BAD;
-                    else count_d=count_d+1'b1;
+                    if (count_d<{4'd3,extended}) count_d=count_d+1'b1;
+                    else short_kind=OS_BAD;
                 end else begin
                     mode_d=STREAM;
                     if (count_d==2 && idl3) idl_needed_d=1;

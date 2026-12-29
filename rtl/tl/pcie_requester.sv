@@ -158,7 +158,12 @@ module pcie_requester #(
     wire [12:0] covered={count,2'b0}-13'(lower[id][1:0]);
     // CRS retires the wire request. Its replacement becomes outstanding
     // when the retry is issued, even though it uses the same local tag.
-    wire matched=tag<10'(TAGS) && busy[id] && !retry[id] && swap16(cpl[79:64])==source[id];
+    // rx_cpl_level includes arrivals and excludes the dequeue on the
+    // issue edge. None of that FIFO prefix belongs to the new request.
+    logic [Q:0] ahead[0:TAGS-1];
+    wire [A-1:0] tx_id=have_retry ? retry_id : free_id;
+    wire matched=tag<10'(TAGS) && busy[id] && !retry[id] && ahead[id]==0 &&
+                 swap16(cpl[79:64])==source[id];
     wire bad_packet=malformed_packet(cpl[31:0],cpl_len,mps);
     wire bad_len=status==SC ? has_data==op[id][0] : has_data;
     // A PCI-X bridge may report just the first fragment's byte count.
@@ -231,9 +236,12 @@ module pcie_requester #(
                 lower[free_id]<=request_lower;
                 if (cfg) cfg_packet[free_id]<=outbound[127:0];
             end
-            for (int i=0;i<TAGS;i++)
+            for (int i=0;i<TAGS;i++) begin
+                if (tx_valid[1] && tx_ready[1] && tx_id==A'(i)) ahead[i]<=rx_cpl_level;
+                else if (take && ahead[i]!=0) ahead[i]<=ahead[i]-1'b1;
                 if (timeout_disable || (allocate && free_id==A'(i))) age[i]<=0;
                 else if (tick_us && busy[i] && !expired[i]) age[i]<=age[i]+1'b1;
+            end
             if (have_retry && tx_valid[1] && tx_ready[1]) retry[retry_id]<=0;
             if (retry_cfg) retry[id]<=1;
             if (retire) begin busy[finish_id]<=0; retry[finish_id]<=0; end

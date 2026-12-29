@@ -1,6 +1,6 @@
 // Keep two late replies behind a Posted write. Only timed-out Tags
 // must wait. A different Tag can be issued and completed in parallel.
-module tb_cpl_retire #(parameter bit ROOT=0);
+module tb_cpl_retire #(parameter bit ROOT=0, PREISSUE=0);
     import pcie_tlp_pkg::*;
     localparam int T=1184;
     bit clk, rst_n, up, tick_us, req_valid, rsp_ready, release_post;
@@ -36,10 +36,11 @@ module tb_cpl_retire #(parameter bit ROOT=0);
         .transactions_pending,.unexpected_cpl,.malformed_cpl,.cpl_timeout,
         .rsp_valid,.rsp_ready,.rsp_cookie,.rsp_status,.rsp_last,.rsp_data);
     int late, expired, malformed;
+    bit expect_retry;
     always @(posedge clk) if (!rst_n) begin
         late=0; expired=0; malformed=0;
     end else begin
-        if (overflow || req_error || (tx_valid[1] && !req_valid)) $fatal(1,"unexpected request or retry");
+        if (overflow || req_error || tx_valid[1]!=(req_valid || expect_retry)) $fatal(1,"request or retry");
         if (cpl_timeout) expired++;
         if (unexpected_cpl) late++;
         if (malformed_cpl) malformed++;
@@ -54,7 +55,7 @@ module tb_cpl_retire #(parameter bit ROOT=0);
         step();
     endtask
     task automatic offer(input int tag, value, input bit post=0, crs=0, broken=0);
-        packets=0; packets[7:0]=8'h40;
+        packets=96'h00100000_0f000002_01000040; // One DW MWr to 1000h
         packets[T+:32]=crs ? 32'h0000000a : 32'h0100004a;
         packets[T+32+:32]=crs ? 32'h04400002 : 32'h04000002;
         packets[T+64+:16]=16'h1000;
@@ -117,7 +118,55 @@ module tb_cpl_retire #(parameter bit ROOT=0);
             $fatal(1,"Tag or response leak");
         $display("PASS ROOT=%b prefix=%0d blocked=%b CRS=%b disconnect=%b",ROOT,depth,blocked,crs,disconnect);
     endtask
-    initial begin
+    // A stale success arrives behind a Posted write before the new
+    // request can possibly have reached the Completer.
+    task automatic preissue(input bit crs);
+        rst_n=0; up=0; release_post=0; step(); rst_n=1; up=1;
+        issue(1,0,crs ? CFG_RD : MRD);
+        if (crs) begin
+            offer(0,0,0,1); step();
+            offer(0,32'hdeadbeef,1); step();
+            expect_retry=1; #1;
+            if (tx_tlp[T+:8]!==4 || tx_tlp[T+48+:8]!==0) $fatal(1,"wrong retry");
+            step(); expect_retry=0;
+        end else begin
+            tick_us=1; repeat(20000) step(); tick_us=0;
+            step(); pop(1,TIMEOUT);
+            offer(0,32'hdeadbeef,1); issue(2,0);
+        end
+        issue(3,1);
+        if (valid[2] || !valid[0]) $fatal(1,"ordering");
+        release_post=1; offer(1,32'h12000003); step();
+        offer(0,32'h12000000+(crs ? 1 : 2)); step();
+        if (late!=1 || rsp_valid)
+            $fatal(1,"CRS=%b unexpected=%0d stale cookie=%0d data=%h",crs,late,rsp_cookie,rsp_data[31:0]);
+        step(); pop(3,SC); pop(crs ? 1 : 2,SC);
+        if (expired!=!crs || malformed || transactions_pending || rsp_valid || dut.reserved)
+            $fatal(1,"incorrect retirement");
+        $display("PASS ROOT=%b CRS=%b discarded old reply and returned both new results",ROOT,crs);
+    endtask
+    // Tag 0 starts behind a full queue. Tag 1 starts at the first
+    // dequeue and must also ignore the replacement on that edge.
+    task automatic full_prefix;
+        rst_n=0; up=0; release_post=0; step(); rst_n=1; up=1;
+        offer(0,32'hdeadbeef,1); step();
+        repeat(63) begin offer(0,32'hdeadbeef); step(); end
+        issue(1,0);
+        release_post=1; step();
+        offer(1,32'hdeadcafe); issue(2,1);
+        offer(0,32'h12000001); step();
+        offer(1,32'h12000002); repeat(63) step();
+        if (late!=65 || malformed || rsp_valid) $fatal(1,"prefix mismatch %0d",late);
+        step(); pop(1,SC); pop(2,SC);
+        if (transactions_pending || rsp_valid || dut.reserved) $fatal(1,"full prefix retirement");
+        $display("PASS ROOT=%b full prefix and replacement on issue",ROOT);
+    endtask
+    initial if (PREISSUE) begin
+        if (ROOT) preissue(1);
+        preissue(0);
+        full_prefix();
+        $finish;
+    end else begin
         run(1,0,0,0);
         run(2,1,0,0);
         run(64,1,0,0);

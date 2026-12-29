@@ -92,6 +92,26 @@ module proof_requester #(
         end
     end
 
+    // The FIFO level already accounts for a dequeue on the issue edge.
+    // Record the tail using the actual transmitted Tag, including retries.
+    logic [6:0] issue_tail;
+    logic prior;
+    wire dequeue=cpl_valid && dut.cpl_ready;
+    always_ff @(posedge clk)
+        if (!rst_n || !dl_up) prior<=0;
+        else if (tx_valid[1] && tx_ready[1] && tx_id==watched) begin
+            issue_tail<=departures+dequeue+rx_cpl_level;
+            prior<=rx_cpl_level!=0;
+        end else if (dequeue && departures+7'd1==issue_tail) prior<=0;
+    always_comb if (started && dut.busy[watched] && !dut.cancel) begin
+        assert((dut.ahead[watched]!=0)==prior);
+        if (prior) begin
+            assert(dut.ahead[watched]==issue_tail-departures);
+            if (id==watched) assert(!dut.matched);
+            cover(dequeue && id==watched && dut.unexpected_cpl);
+        end
+    end
+
     if (ROOT_PORT) begin : crs
         // A CRS leaves the original request pending until the actual
         // NP header is accepted, or its local timeout/abort is delivered.
@@ -150,6 +170,7 @@ module proof_requester #(
         always_comb if (started) begin
             assert({1'b0,prefix[i+1]}=={1'b0,prefix[i]}+cost);
             if (dut.busy[i]) begin
+                if (!ROOT_PORT) assert(dut.op[i]==MRD && !dut.retry[i]);
                 assert(cost!=0 && dut.bytes_left[i]>=1 && dut.bytes_left[i]<=4096);
                 assert(dut.words[i]<=1024 && span[13:2]==dut.words[i]);
             end

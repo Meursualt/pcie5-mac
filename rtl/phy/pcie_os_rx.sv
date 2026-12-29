@@ -33,7 +33,7 @@ module pcie_os_rx #(
     wire [PIPE_WIDTH+23:0] control_bytes={raw,history[127:104]};
     wire [127:0] latest=window[8*B+:128];
     wire [31:0] last_dw=latest[127:96];
-    logic finished, finished_d;
+    logic finished, finished_d, added;
     logic event_d, inverted_d, pad_link_d, pad_lane_d, margin_ok, damaged;
     logic [3:0] kind_d, tail_d;
     logic [79:0] ts_d;
@@ -44,6 +44,12 @@ module pcie_os_rx #(
     assign drained=gen==1 && mode==IDL_TAIL;
     // The next header exposes the missing end of the previous block.
     assign truncated=!legacy && start_block && mode!=WAIT_HDR && !(mode==STREAM && count==16);
+
+    // Above 5 GT/s the insertion indication can arrive on any PCLK
+    // through the end marker. The extra group is provisional until then.
+    always_ff @(posedge clk)
+        if (!rst_n || idle) added<=0;
+        else if (!legacy) added<=extended || (added && !(step && start_block));
 
     always @* begin : extract
         logic [7:0] sym, id;
@@ -160,15 +166,16 @@ module pcie_os_rx #(
                 if (truncated) event_d=1;
                 count_d=0;
                 if (header==HDR_DATA) mode_d=STREAM;
-                else if (header==HDR_OS) mode_d=raw[7:0]==skp_id(gen) ? SKIP_RUN : COLLECT;
+                else if (header==HDR_OS)
+                    mode_d=shortened[0] ? SKIP_END : raw[7:0]==skp_id(gen) ? SKIP_RUN : COLLECT;
                 else begin mode_d=WAIT_HDR; event_d=1; end
             end
             // SKP sets bypass the scrambler and Gen5 precoder.
             if (mode_d==SKIP_RUN) begin
-                if (count_d>=4 && count_d[1:0]==0 && (raw[7:0]==SKP_END ||
-                    (gen>=4 && raw[7:0]==SKP_CTL))) begin
+                if (count_d>=4 && count_d[1:0]==0 && (count_d<24 || added || extended) &&
+                    (raw[7:0]==SKP_END || (gen>=4 && raw[7:0]==SKP_CTL))) begin
                     mode_d=SKIP_END; count_d=0;
-                end else if (raw!={B{skp_id(gen)}} || count_d>=20) begin
+                end else if (raw!={B{skp_id(gen)}} || count_d>=24) begin
                     event_d=1; mode_d=WAIT_HDR;
                 end
             end
@@ -179,12 +186,16 @@ module pcie_os_rx #(
                     else begin event_d=1; mode_d=WAIT_HDR; end
                 end
                 SKIP_END: if (count_d==4) begin
+                    // In a 32-bit word an entire reduced SKP can coincide
+                    // with detection of an incomplete preceding block.
+                    short_kind=last_dw[7:0]==SKP_CTL ? OS_CTL : OS_SKP;
+                    if (event_d) tail_d=short_kind;
+                    else kind_d=short_kind;
                     event_d=1; mode_d=WAIT_HDR;
-                    kind_d=last_dw[7:0]==SKP_CTL ? OS_CTL : OS_SKP;
                     // Only a complete accepted tail compares and resets parity.
-                    skp_check[3]=step && !idle && (gen==3 || kind_d==OS_CTL);
+                    skp_check[3]=step && !idle && (gen==3 || short_kind==OS_CTL);
                     margin_d={last_dw[31:24],last_dw[22:16]};
-                    margin_ok=kind_d==OS_CTL && !(^{last_dw[31:16],last_dw[12:8]})
+                    margin_ok=short_kind==OS_CTL && !(^{last_dw[31:16],last_dw[12:8]})
                         && margin_crc(margin_d)==last_dw[12:8];
                 end
                 COLLECT: begin

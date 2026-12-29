@@ -101,7 +101,7 @@ module pcie_lane_codec #(
                 prev_d=1;
                 if (header==HDR_DATA) kind_d=DATA;
                 else if (controls[7:0]==TS1 || controls[7:0]==TS2) kind_d=TRAIN;
-                else if (controls[7:0]==skp_id(gen)) kind_d=SKIPS;
+                else if (controls[7:0]==skp_id(gen) || (RX && shortened[0])) kind_d=SKIPS;
                 else if (controls[7:0]==EIEOS) kind_d=EXIT_IDLE;
                 else begin
                     if (controls[7:0]==SDS) parity_d=0;
@@ -155,7 +155,9 @@ module pcie_lane_codec #(
 
     // Base 5.0 4.2.7.2. Compare and clear only on the final accepted
     // word. A malformed or interrupted set has no parity event.
-    assign parity_error=RX && skp_check[3] && (gen>=4 || after_data) && skp_check[2]!=parity;
+    // A four-symbol SKP can start and finish on this edge.
+    wire follows_data=start_block ? kind==DATA : after_data;
+    assign parity_error=RX && skp_check[3] && (gen>=4 || follows_data) && skp_check[2]!=parity;
     assign retimer_error=RX && skp_check[3] && gen>=4 ?
                          {skp_check[0],skp_check[1]} ^ {2{parity}} : 0;
     always_ff @(posedge clk or negedge rst_n)

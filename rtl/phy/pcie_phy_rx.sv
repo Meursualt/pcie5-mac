@@ -99,7 +99,7 @@ module pcie_phy_rx #(
             else if (queue_full[i]) resync<=1;
         assign symbol_lock[i]=locked;
         wire [PIPE_WIDTH-1:0] raw;
-        wire [B-1:0] keys, shortened;
+        wire [B-1:0] keys, removed;
         wire [2:0] status;
         wire peer_start=wide && i==first_pin;
         wire [6:0] free_after=relative_space[7*i+:7]+7'(B)-7'($countones(aligned[B*i+:B]));
@@ -113,7 +113,14 @@ module pcie_phy_rx #(
             .space(free_after),.reference_space(reference_space[peer_start]),
             .reference_done(reference_done[peer_start]),.markers(markers[peer_start]),
             .overflow(queue_full[i]),
-            .locked,.valid,.raw,.keys,.status,.shortened,.extended);
+            .locked,.valid,.raw,.keys,.status,.shortened(removed),.extended);
+        // PIPE 5.1 8.14. A final four-symbol removal exposes the
+        // tail at block start. E1 without that indication starts SDS.
+        wire [7:0] id=raw[7:0];
+        wire [1:0] sync=rx_header[2*i+:2];
+        wire bare=!legacy && rx_start_block[i] && sync==HDR_OS && status==3'b010 &&
+                  (id==SKP_END || (gen>=4 && id==SKP_CTL));
+        wire [B-1:0] shortened=legacy ? removed : B'(bare);
         wire idle=!locked || drained;
         wire step=valid && !drained;
         wire [79:0] ts;
@@ -138,7 +145,6 @@ module pcie_phy_rx #(
         // Base 5.0 4.2.2.2.1. Each receiver has to see a valid EIEOS
         // before TS traffic can qualify in Recovery. An EIEOS that
         // brought the port out of L0 also establishes this alignment.
-        wire [1:0] sync=rx_header[2*i+:2];
         wire block_starting=!legacy && rx_valid[i] && rx_data_valid[i] && rx_start_block[i];
         wire undefined_header=block_starting && sync!=HDR_DATA && sync!=HDR_OS;
         always_ff @(posedge clk) begin
@@ -160,7 +166,7 @@ module pcie_phy_rx #(
         wire decode_error=reported && !tail_only;
         pcie_os_rx #(.PIPE_WIDTH(PIPE_WIDTH)) parser(
             .clk,.rst_n,.idle(!locked),.step(valid),.drained,.past_eios,
-            .symbol_error(status[2]),.shortened,.extended,.gen,.start_block(rx_start_block[i]),
+            .symbol_error(status[2]),.shortened,.extended(legacy ? extended : status==3'b001),.gen,.start_block(rx_start_block[i]),
             .header(rx_header[2*i+:2]), .data_in(data[i*PIPE_WIDTH+:PIPE_WIDTH]),
             .raw,.data_k(keys),.keep(keep[B*i+:B]),.os_valid(raw_valid),.truncated,
             .os_kind(os_kind[4*i+:4]), .os_tail(os_tail[4*i+:4]),
@@ -177,10 +183,9 @@ module pcie_phy_rx #(
             .receive_error(decode_error),.raw,
             .decoded(data[i*PIPE_WIDTH+:PIPE_WIDTH]),.data_k(keys),.keep(keep[B*i+:B]),
             .status(pattern_status[8*i+:8]));
-        wire [7:0] id=raw[7:0];
         assign bad_sync[i]=data_stream[i] && undefined_header && !truncated;
         wire invalid_order=capture_data && ordered[i] && sync==HDR_OS &&
-                           id!=skp_id(gen) && id!=EIEOS && id!=EIOS;
+                           !bare && id!=skp_id(gen) && id!=EIEOS && id!=EIOS;
         // Gen3+ has no K codes. Carry the fault on the queued marker.
         // A leading lane may finish decoding this same set as OS_BAD
         // before the other lanes reach its marker, or after it retires.

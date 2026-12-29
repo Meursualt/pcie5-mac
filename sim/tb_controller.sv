@@ -357,13 +357,18 @@ module tb_controller #(
                         $fatal(1,"p%0d lane%0d missing evaluation on visit %0d",p,j,eq_entries[p]);
                 end
             end
-            if (MANAGE==7) begin : output_swing
+            if (MANAGE==7 || (MANAGE==22 && p==0 && LOCAL_PRESENT[j])) begin : output_swing
                 int elapsed;
                 bit [2:0] applied;
                 // Of the 192 ns in Base 5.0, PIPE 8.7 allows the PHY
                 // 128 ns. Observe the committed value on every lane.
                 wire [2:0] target=expected_swing[p];
-                always @(posedge clk) if (stage==25 || stage==6) begin
+                always @(posedge clk) if (!rst_n) begin
+                    elapsed<=0;
+                    applied<=0;
+                end else if (MANAGE==22 ? stage==0 : stage==25 || stage==6) begin
+                    if (MANAGE==22 && l0[p] && gen[p]==COMMON && applied!==target)
+                        $fatal(1,"RP lane%0d missing initial TxMargin commit",j);
                     if (state[p]==RC_LOCK && dut.drive_margin!==target)
                         $fatal(1,"p%0d wrong TxMargin entering RcvrLock",p);
                     if (bus.phase==2 && bus.addr==12'h408) begin
@@ -371,8 +376,8 @@ module tb_controller #(
                             (!elapsed && state[p]!=RC_LOCK))
                             $fatal(1,"p%0d lane%0d TxMargin commit",p,j);
                         applied<=m2p[8*j+:3];
-                        if (j==0) $display("TxMargin p%0d Gen%0d code %0d in %0d clocks",
-                            p,gen[p],target,elapsed+1);
+                        if (j==0 || MANAGE==22) $display("TxMargin p%0d lane%0d Gen%0d code %0d in %0d clocks",
+                            p,j,gen[p],target,elapsed+1);
                         elapsed<=0;
                     end else if (elapsed || (state[p]==RC_LOCK && applied!=target)) begin
                         if (elapsed+1>=(4<<pclk_rate)) $fatal(1,"TxMargin missed 64 ns");
@@ -871,6 +876,16 @@ module tb_controller #(
         if (BOOT_SPEED!=0) csr(12'h090,BOOT_SPEED);
         if (SEQUENTIAL) csr(12'h1a8,1);
         if (EQ_CHANGE && !HOST_ENUM) csr(12'h124,2);
+        if (MANAGE==22) begin
+            // The first complete Polling.Configuration cycle accepts a
+            // byte write without changing Target Link Speed (Base 5.0 4.2.6.2.3).
+            wait(state[0]==POLL_CONFIG); @(negedge clk);
+            expected_swing[0]=4;
+            cfg_be=2; csr(12'h090,32'h200); cfg_be=15;
+            if (state[0]!=POLL_CONFIG || csr_rdata[0][9:7]!==4 || port[0].dut.drive_margin ||
+                csr_rdata[0][3:0]!==4'(BOOT_SPEED ? BOOT_SPEED : RP_MAX))
+                $fatal(1,"RP TxMargin write during Polling.Configuration");
+        end
         if (MANAGE==14 || MANAGE==15) begin
             // The software write precedes physical LinkUp by a few TS2s.
             wait(state[0]==CFG_COMPLETE); @(negedge clk);
@@ -1744,7 +1759,7 @@ module tb_controller #(
             csr(12'h070,32'h40000000);
             if (root_irq[0]) $fatal(1,"directed status clear");
             cfg(0,12'h010,BASE[31:0] | 12);
-        end else if (MANAGE!=0) begin
+        end else if (MANAGE!=0 && MANAGE!=22) begin
             stage=8;
             if (RETIMER_TEST && COMMON>=4) begin
                 csr(RM,16'h880a);

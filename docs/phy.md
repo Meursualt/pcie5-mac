@@ -189,6 +189,20 @@ Base 5.0 §4.2.6.2.3 规定，进入 Polling.Configuration 时将 Transmit Margi
 
 Base 5.0 给出 192 ns 的引脚生效时限。按 PIPE 5.1 §8.7 给 PHY 留出最多 128 ns，数字仿真从进入 RcvrLock 起检查每条通道在 64 ns 内完成对 408h 的提交。期望值直接取自仿真主机写入的编码。实际引脚变化取决于 PHY 响应和电气特性，集成时需同时核对以上两段延迟。
 
+[双端功能场景](../sim/tb_controller.sv) `MANAGE=22` 使用首次自动升速，运行时将双方共同目标设为 Gen2 或更高。RP 在 Polling.Configuration 的第一个完整周期只写第二字节，设置电压档位 4。读回 090h 时目标速率保持原值，发送器仍用默认电平。首次进入 Recovery.RcvrLock 后，每条已连接的 RP 通道都要向 PHY 提交 `408h = 04h`。
+
+| 接线与目标 | 首次进入 Recovery 时的 PCLK | 逐通道结果 |
+| --- | --- | --- |
+| 双端 ×2 反接，Gen3，32 位 PIPE | 62.5 MHz | 两条通道各 4 拍，64 ns |
+| RP ×8 接 EP ×4，反接，Gen5，16 位 PIPE | 125 MHz | 四条通道各 4 拍，32 ns。断电复位后再次逐条测得 32 ns |
+
+两组都完成枚举、BAR 访问、读完成边界检查、DMA 和 MSI。第二组还覆盖部分接线下的两次 12 ms 接收器复测等待、休眠唤醒和重启后重新枚举，复位会清除上一轮提交记录。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{N=2; G=3; W=32; REVERSE=1; RP_INVERT=1; EP_INVERT=2; MANAGE=22; POWER=0; TRACE=1}
+./sim/run.ps1 controller -Parameters @{N=4; RP_LANES=8; EP_LANES=4; CONNECTED=4; G=5; W=16; REVERSE=1; RP_INVERT=5; EP_INVERT=10; MANAGE=22; POWER=1; POWER_CYCLE=1; ALL_RATES=1; TRACE=1}
+```
+
 `MANAGE=7` 先在 L0 编程，切速期间改写 RP 的寄存器，再从 L0 发起下一次训练。启用电源场景时还会在 L1 改写 RP，检查返回 L0 前再次采样。Gen2 ×2 反接用例在 Gen2 和 Gen1 均用 4 拍提交，按 125 MHz 和 62.5 MHz 分别为 32 ns 与 64 ns。反接 Gen5 ×16 使用 32 位 PIPE 时，0 号物理通道的 RP、EP 分别在 4 拍与 9 拍提交。每条通道都在时限内。降为 Gen1 后再次重训练和从 L1 唤醒时，0 号物理通道各用 4 拍。
 
 ```powershell

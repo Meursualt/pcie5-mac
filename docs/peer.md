@@ -712,6 +712,18 @@ python sim/peer.py --pipe --gen 5 --lanes 4 --reverse --direct full --invert --i
 
 [tb_skew](../sim/tb_skew.sv) 为反接的四条通道分别改变时延、停拍和 SKP 长度，在连续 7 个 Idle 时用一条通道打断，随后把第 8 个有效 Idle 移到一拍的各个符号位置。[tb_deskew_full](../sim/tb_deskew_full.sv) 在 ×2 的 8 位、×8 的 16 位和 ×16 的 32 位接口上检查连续读写、缓冲区回绕、空闲标志、K 位和通道标记冲突。
 
+### 包尾和时钟补偿相邻的三笔写入
+
+[独立 PIPE 对端](../sim/peer.py)使用 Gen3 至 Gen5 的 ×2、32 位 EP，在 372 块的调度间隔附近放入三笔 DMA 写。它在解扰、重组各通道并重算 LCRC 后，核对第二笔的 LCRC 位于前两个符号时间、EDS 位于同一拍的后两个符号时间。接下来逐通道检查一组完整 SKP，核对第三笔写的地址、数据、序号和确认。
+
+三笔实测载荷为 108、104、108 B。按进入当前速率后收到的有效 PIPE 传输计数，Gen3、Gen4、Gen5 的包尾与 EDS 分别同处第 2,988、4,476 和 5,964 拍，SKP 各在四拍后结束。Gen5 另以反接、极性反转、双向预编码和每次切速均握手运行，第三笔请求的受理和起发均晚于实际收到的 SKP 最后一拍。
+
+```powershell
+python sim/peer.py --pipe --gen 3 --lanes 2 --width 32 --skp-tail
+python sim/peer.py --pipe --gen 4 --lanes 2 --width 32 --skp-tail
+python sim/peer.py --pipe --gen 5 --lanes 2 --width 32 --skp-tail --precode both --reverse --invert --all-rates
+```
+
 ### SKP 与数据流结束重合
 
 Base 5.0 §4.2.2.3.2 规定 Gen3 至 Gen5 的数据流内发送 SKP 前，最后一个 DW 发送 EDS。若本端已为 SKP 发出 EDS，随后又收到退出请求，发送端先履行这次 SKP，然后插入带 EDS 的数据块，再发 EIEOS。同步头补偿导致的一拍暂停会保留尚未发出的 SKP。

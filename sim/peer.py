@@ -550,6 +550,7 @@ class PipeLink(Link):
             self.irq_left -= 1
         if self.hold_req and self.flags & 4:
             self.freed = len(self.results)
+            self.accepted_at = self.time
             self.hold_req = 0
         if self.offering and self.flags & 4:
             self.offer += 1
@@ -2734,11 +2735,14 @@ class BlockLink(PipeLink):
             if self.header == 1:
                 self.os_margin = self.out_margin.copy()
         self.in_count += self.symbols
+        self.rx_words += 1
         if self.header == 2:
             assert self.stream and not self.ended
             self.last = None
             self.accept_beat([decoder.word(value, receive=True, symbols=self.symbols)
                               for decoder, value in zip(self.decoders, words)])
+            if self.ended:
+                self.eds_at = self.rx_words, self.time
             return
         for block, value in zip(self.rx_blocks, words):
             block.extend(value.to_bytes(self.symbols, "little"))
@@ -2781,6 +2785,7 @@ class BlockLink(PipeLink):
                 if control:
                     self.checked_margin = self.os_margin
                 self.stream_skips += 1
+                self.skip_word, self.skip_end = self.rx_words, self.time
             else:
                 self.control_seen = control
             self.ended = False
@@ -2996,7 +3001,7 @@ class BlockLink(PipeLink):
                 assert (ts[7] & 63, ts[8], ts[9] & 0x7f) == expected, (lane, ts.hex())
 
     def reset_blocks(self):
-        self.in_count = self.exits = 0
+        self.in_count = self.exits = self.rx_words = 0
         self.out_margin = [0x9c38]*self.lanes
         self.in_margin = self.out_margin.copy()
         self.corrupt = None
@@ -3218,6 +3223,41 @@ class BlockLink(PipeLink):
         self.in_margin[lane] = idle
         reg(0x90, speed)
         print(f"PIPE margin: {self.lanes} lanes, timing, voltage, control CRC/parity faults on pin {pin}")
+
+    def skp_tail(self):
+        self.memory_window()
+        self.until(lambda: self.limits == self.expected)
+        # Count valid DUT words from electrical idle, excluding PIPE gaps.
+        # Each 372-block interval has 1488 words on a 32-bit PIPE.
+        due = ((self.rx_words + 32)//1488+1)*1488
+        for _ in range(1600):
+            if self.rx_words >= due-20:
+                break
+            self.tick()
+        # A peer SKP may advance tick() by several words. End write 1
+        # one block before due. Write 2 spans 124 bytes including framing.
+        first = 2*(due-4-self.rx_words)-5
+        assert 1 <= first <= 27
+        lengths = first, 26, 27
+        for i, size in enumerate(lengths):
+            self.hold_req = 1 << 33 | command(1, 0x42000000+256*i, 0xd7000000+i, words=size)
+            if i < 2:
+                self.until(lambda: not self.hold_req)
+        # Keep write 3 asserted across EDS and SKP. receive() verifies
+        # sequence numbers and ACKs each independently decoded packet.
+        for i, size in enumerate(lengths):
+            if i == 1:
+                # Capture the end before receive() sends an ACK and advances time.
+                self.until(lambda: self.tlps)
+                assert self.eds_at == (due+12, self.tlp_end+2), (self.eds_at, self.tlp_end)
+            pkt = self.receive()
+            assert pkt.fmt_type == T.MEM_WRITE and pkt.requester_id == EP
+            assert pkt.address == 0x42000000+256*i and pkt.length == size
+            assert pkt.data == (0xd7000000+i).to_bytes(4*size, "little")
+        assert self.skip_word == due+16 and not self.hold_req
+        assert self.accepted_at > self.skip_end and self.tlp_start > self.skip_end, (
+            self.accepted_at, self.skip_end, self.tlp_start)
+        print(f"PIPE SKP: MWr lengths {lengths} DW, LCRC + EDS word {due+12}, SKP ends {self.skip_word}")
 
     def cross_skip(self):
         count = 1 if self.speed == 3 else 2
@@ -3469,6 +3509,7 @@ if __name__ == "__main__":
     modes.add_argument("--sequence", action="store_true", help="Probe sequence gaps, duplicates and nullified TLPs")
     modes.add_argument("--wrap", action="store_true", help="Wrap both sequence and flow-credit spaces on PIPE")
     modes.add_argument("--traffic", action="store_true", help="Concurrent writes and cumulative ACK deadlines")
+    modes.add_argument("--skp-tail", action="store_true", help="Check LCRC and EDS sharing the last PIPE word before SKP")
     modes.add_argument("--margin", action="store_true", help="Lane margining commands, status and Control SKP")
     modes.add_argument("--d3-reports", action="store_true", help="Check EP error notification timing across D3hot")
     modes.add_argument("--queued-wake", action="store_true", help="Wake L1 for a TLP blocked during PCI-PM entry")
@@ -3530,6 +3571,8 @@ if __name__ == "__main__":
         parser.error("--timing initial-silence requires a Gen3+ PIPE Endpoint")
     if args.eds_order and (not pipe or root or gen < 3):
         parser.error("--eds-order requires a Gen3 or higher PIPE Endpoint")
+    if args.skp_tail and (not pipe or root or gen < 3 or lanes != 2 or args.width != 32):
+        parser.error("--skp-tail requires a Gen3+ x2 PIPE Endpoint at 32 bits")
     if args.idle_guard and (not pipe or (gen < 3 and lanes == 1)):
         parser.error("--idle-guard needs a multi-lane Gen1/2 link or Gen3+ with --pipe")
     if args.idle_timeout and (not pipe or gen != 3 or args.delay_idle):
@@ -3617,6 +3660,8 @@ if __name__ == "__main__":
                     link.high_speed(goal)
             if args.traffic:
                 link.grant[D.UPDATE_FC_P] = (link.BURST, link.BURST)
+            elif args.skp_tail:
+                link.grant[D.UPDATE_FC_P] = (3, 21)
             elif args.credit_window:
                 link.grant[D.UPDATE_FC_P] = (1, 2, 2, 3) if link.scale_code else (4, 32)
                 link.grant[D.UPDATE_FC_NP] = (1, 1, 3, 2) if link.scale_code else (16, 4)
@@ -3682,6 +3727,8 @@ if __name__ == "__main__":
                 link.wrap()
             elif args.traffic:
                 link.traffic()
+            elif args.skp_tail:
+                link.skp_tail()
             elif args.d3_reports:
                 link.d3_reports()
             elif args.queued_wake:
@@ -3731,6 +3778,7 @@ if __name__ == "__main__":
                "TLP sequence gaps, duplicates and cancellation" if args.sequence else
                "bidirectional sequence and FC counter wrap" if args.wrap else
                "continuous writes, readback and ACK latency" if args.traffic else
+               "DMA writes across shared LCRC/EDS and the next SKP" if args.skp_tail else
                "D3hot error notification and D0 delivery" if args.d3_reports else
                "L1 entry with queued traffic and autonomous exit" if args.queued_wake else
                "D3hot, L1, D0, PME_Turn_Off/Ack, L2/L3 Ready and Beacon" if args.power else

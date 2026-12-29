@@ -15,7 +15,7 @@ module tb_tx_stream #(parameter int W=32, PAYLOAD=128);
     bit [3:0] block_offset;
     wire sent_tlp, new_end, busy, ready, paused;
     bit [9:0] stream[$];  // last TLP byte, K, data
-    int count, overlaps, retired, endings;
+    int count, overlaps, retired, endings, shared_eds;
 
     pcie_tx_framer #(.LANES(16),.PIPE_WIDTH(W),.MAX_PAYLOAD(PAYLOAD)) dut(
         .*,.link_up(rst_n));
@@ -71,7 +71,7 @@ module tb_tx_stream #(parameter int W=32, PAYLOAD=128);
             if (pause_left==0 && beats%17==7 && stream.size()!=0) begin
                 // Finish the current packet, then reserve the last DW of
                 // a block with enough space for the complete EDS token.
-                pause_left=((stream.size()+span-1)/span)*span;
+                pause_left=legacy ? ((stream.size()+span-1)/span)*span : stream.size();
                 if (!legacy) begin
                     room=16*n-(block_offset*n+pause_left)%(16*n);
                     pause_left+=room<4 ? room+16*n : room;
@@ -101,7 +101,10 @@ module tb_tx_stream #(parameter int W=32, PAYLOAD=128);
             if (new_end!==(accepted && !is_dllp && occupied<=span))
                 $fatal(1,"x%0d new TLP end at beat %0d",n,beats);
             if (sent_tlp!==done) $fatal(1,"x%0d retirement beat %0d",n,beats);
-            if (paused && !legacy) endings++;
+            if (paused && !legacy) begin
+                endings++;
+                if (sent_tlp) shared_eds++;
+            end
             clk=1; #1; clk=0;
             if (step) begin
                 block_offset+=W/8;
@@ -120,8 +123,8 @@ module tb_tx_stream #(parameter int W=32, PAYLOAD=128);
             for (int n=1;n<=16;n*=2) run(n);
         end
         if (!overlaps || !endings) $fatal(1,"missing shared beats or EDS");
-        $display("PASS W%0d MPS %0d x1..16 legacy and block: %0d frames, %0d TLPs, %0d shared beats, %0d EDS",
-                 W,PAYLOAD,count,retired,overlaps,endings);
+        $display("PASS W%0d MPS %0d x1..16 legacy and block: %0d frames, %0d TLPs, %0d shared beats, %0d EDS, %0d with TLP tail",
+                 W,PAYLOAD,count,retired,overlaps,endings,shared_eds);
         $finish;
     end
 endmodule

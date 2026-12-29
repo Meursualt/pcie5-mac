@@ -39,8 +39,10 @@ module pcie_tx_framer #(
     wire [A-1:0] left=remaining+(start ? length : 0);
     wire last=left<=A'(beat_bytes);
     wire [8*BYTES-1:0] head=frame[8*BYTES-1:0] << {remaining[6:0],3'b0};
-    wire emit_eds=link_up && !legacy && pause_req && !busy &&
-                  (in_eds || (block_left>=4 && block_left<=9'(beat_bytes)+9'd3));
+    // A packet tail and the final EDS DW can share one PIPE transfer.
+    wire emit_eds=link_up && !legacy && pause_req &&
+                  (in_eds || (block_left>=4 && block_left<=9'(beat_bytes)+9'd3 &&
+                              remaining<=A'(block_left-4)));
     assign ready=step && available;
     // A beat can contain an old tail and the head of a longer TLP.
     assign new_end=step && start && last && !is_dllp;

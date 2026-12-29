@@ -115,8 +115,9 @@ module pcie_tl #(
     wire [2:0] remote_errors;
     wire [15:0] pme_id;
     wire pme, legacy_irq, completer_busy, rq_can_take;
+    // Capture MPS at receive time on both ports (Base 5.0 section 2.2.2).
     assign posted_cfg=ROOT_PORT ? {mps,memory_enable,mem_window,pref_window,
-                                  pref_upper_base,pref_upper_limit,bus_master} : '0;
+                                  pref_upper_base,pref_upper_limit,bus_master} : {mps,{(POST_CFG_W-3){1'b0}}};
     wire stop_app=turn_off_seen || (ROOT_PORT && turn_off);
     assign req_ready=rq_can_take && !stop_app;
     wire [11:0] cfg_addr;
@@ -136,7 +137,7 @@ module pcie_tl #(
     for (genvar q=0;q<3;q++) begin : parity
         wire [31:0] dw0=rx_tlp[q*TLP_W+:32];
         assign poisoned_rx[q]=rx_tlp_valid[q] && rx_ready[q] && dw0[6] && dw0[22] &&
-            !malformed_packet(dw0,rx_dwords[q*11+:11],ROOT_PORT && q==0 ? saved.mps : mps);
+            !malformed_packet(dw0,rx_dwords[q*11+:11],q==0 ? saved.mps : mps);
     end
     wire rx_poison_cpl=poisoned_rx[2];
     wire rx_poison=|poisoned_rx;

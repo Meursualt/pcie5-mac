@@ -103,7 +103,7 @@ module pcie_completer #(
     wire [12:0] requested_bytes=read_request ? byte_count(nlen,nf,nl) : atomic ? operand : 13'd4;
     wire [6:0] first_address=read_request ? {offset[6:2],first_offset(nf)} : 0;
     wire [3:0] pf=p[59:56], pl=p[63:60];
-    wire bad_p=malformed_packet(p[31:0],rx_len[10:0],ROOT_PORT ? saved.mps : mps) ||
+    wire bad_p=malformed_packet(p[31:0],rx_len[10:0],saved.mps) ||
         (store && (!legal_be(plen,pa[2],pf,pl) || p_end>4096));
     wire bad_np=malformed_packet(np[31:0],rx_len[21:11],mps) ||
         ((cfg || np[4:0]==5 || ioreq) && (nlen!=1 || nl!=0 || np[14:12]!=0 || np[21:20]!=0)) ||

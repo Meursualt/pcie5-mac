@@ -344,6 +344,19 @@ Base 5.0 §7.5.1 定义 Type 1 的内存窗口和 Command 控制位。普通窗�
 
 `WINDOW_GUARD=1` 让 EP 向同一地址依次发出五笔写入。在主机暂停接收期间，前两笔获准，第三笔到达时关闭总线主控，第四笔到达时该地址落在下游窗口，第五笔到达前恢复原设置。进入 D3hot 后才释放应用。检查第一、第二、第五笔按序交付，另外两笔各报一次 UR。回到 D0 后通过 DMA 读回第五笔数据。Gen1 ×1 使用单 DW 写入。Gen5 ×8、32 位 PIPE、`PAYLOAD=512` 时三笔通过的写入各为 256 B，排队后还把 RP 的 MPS 从 256 B 调回 128 B。
 
+### 设备端排队期间变更 MPS
+
+Base 5.0 §2.2.2 和 §2.3 要求检查接收载荷上限及格式。EP 把到达时的 Max Payload Size（MPS）一起放进 Posted 队列。取包时，长度检查和带毒标志的处理共用这份设置。软件在此期间改写 Device Control 时，应用侧已看到的合法写请求保持有效，后到的包使用新上限。
+
+[设备端功能场景](../sim/tb_ep_mps_queue.sv)先让一笔内存读等待应用返回，再接收将 MPS 从 256 B 调至 128 B 的配置写。在该配置写生效前，接收一笔 4DW 头、256 B 载荷的内存写，并暂停应用接收。旧实现会在配置生效后撤回请求。修订后地址、长度和数据保持，恢复接收时只交付一次。
+
+开启 `POISON` 后，还在降档前排入一笔带毒的同长度写入。取包时读到 Device Status 的 Non-Fatal Error 和 PCI Status 的 Detected Parity Error。用配置写清除后，按新上限再接收完全相同的带毒包。此时按超长包丢弃，记录 Fatal Error，奇偶错误保持清零。两次检查均从配置空间读回。
+
+```powershell
+./sim/run.ps1 ep_mps_queue
+./sim/run.ps1 ep_mps_queue -Parameters @{POISON=1}
+```
+
 ### 排队的上行读写与总线主控位
 
 按 Base 5.0 §7.5.1.1.3 表 7-3，RP 的 Bus Master Enable 决定能否接受上行内存与 I/O 请求。RP 给每个 Non-Posted 接收位置增加一位，保存入队时的有效设置。即使请求必须等在先到的 Posted 写之后，主机随后修改这个位也只影响新请求。已关闭时到达的读与 I/O 写返回 Unsupported Request，已获准的请求正常完成。EP 的 Non-Posted 队列保持原宽度。

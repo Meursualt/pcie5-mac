@@ -68,8 +68,10 @@ module pcie_requester #(
     wire mem=req_op==MRD || posted;
     wire cfg=req_op==CFG_RD || req_op==CFG_WR;
     wire type1=req_target[15:8]!=secondary_bus;
-    // Base 5.0 7.3.1. Only Device 0 is reachable on the attached bus.
-    wire local_only=disconnected || (ROOT_PORT && cfg && !type1 && req_target[7:3]!=0);
+    // Base 5.0 5.3.1, 7.3.3. The bridge checks its power state before
+    // converting a downstream configuration access to Type 0.
+    wire bridge_asleep=ROOT_PORT && d3hot;
+    wire local_only=disconnected || bridge_asleep || (ROOT_PORT && cfg && !type1 && req_target[7:3]!=0);
     wire routed=mem_downstream(req_addr,mem_window,pref_window,pref_upper_base,pref_upper_limit);
     wire cross_page={1'b0,req_addr[11:0]}+{req_len,2'b0}>4096;
     wire [10:0] limit_dw=posted ? 11'd32<<mps : 11'd32<<mrrs;
@@ -91,7 +93,7 @@ module pcie_requester #(
         else bad_route=!ROOT_PORT || !io_enable || req_op>IO_WR ||
                        req_len!=1 || !io_downstream(req_addr,io_base,io_limit,isa_enable);
     end
-    wire legal=&{!d3hot,req_addr[1:0]==0,req_len!=0,req_len<=1024,!bad_route,
+    wire legal=&{ROOT_PORT || !d3hot,req_addr[1:0]==0,req_len!=0,req_len<=1024,!bad_route,
                  legal_be(req_len,req_addr[2],req_first_be,req_last_be)};
     wire [12:0] request_bytes=mem ? byte_count(req_len,req_first_be,req_last_be) : 13'd4;
     wire [6:0] request_lower=mem ? {req_addr[6:2],first_offset(req_first_be)} : 7'd0;
@@ -103,9 +105,11 @@ module pcie_requester #(
         return A'({|bit0[31:16],|(bit0 & 32'hff00ff00),|(bit0 & 32'hf0f0f0f0),
                    |(bit0 & 32'hcccccccc),|(bit0 & 32'haaaaaaaa)});
     endfunction
+    // A CRS retry is a new request. Leave other in-flight Tags intact.
+    wire [TAGS-1:0] cancelled=cancel ? busy : bridge_asleep ? retry : '0;
     for (genvar i=0;i<TAGS;i++)
-        assign expired[i]=busy[i] && (cancel || (!timeout_disable &&
-                          age[i]>=(op[i]==CFG_RD || op[i]==CFG_WR ? 1000000 : 20000)));
+        assign expired[i]=cancelled[i] || (busy[i] && !timeout_disable &&
+                          age[i]>=(op[i]==CFG_RD || op[i]==CFG_WR ? 1000000 : 20000));
     logic [TAGS-1:0] held;
     logic [Q:0] older;
     wire [TAGS-1:0] available=~(busy | held);
@@ -119,7 +123,7 @@ module pcie_requester #(
         (header[5] ? TLP_W'({req_data,header}) : TLP_W'({req_data,header[95:0]})) : TLP_W'(header);
     wire [10:0] length=packet_dw(header[31:0]);
     wire np_room=|available && has_space && !have_retry && !cancel_all && !local_only;
-    assign tx_valid[0]=&{req_valid,dl_active,legal,posted};
+    assign tx_valid[0]=&{req_valid,dl_active,!bridge_asleep,legal,posted};
     assign tx_valid[1]=dl_active && (have_retry || (req_valid && legal && !posted && np_room));
     assign tx_tlp[0+:TLP_W]=outbound;
     assign tx_tlp[TLP_W+:TLP_W]=have_retry ? TLP_W'(cfg_packet[retry_id]) : outbound;
@@ -128,7 +132,7 @@ module pcie_requester #(
     wire local_slot=busy==0 && (Q+2)'(queued)<capacity;
     assign req_ready=local_only ? (!legal || posted || local_slot) :
         dl_active && (!legal || (posted ? tx_ready[0] : (np_room && tx_ready[1])));
-    assign req_error=req_valid && req_ready && (!legal || (disconnected && posted));
+    assign req_error=req_valid && req_ready && (!legal || (local_only && posted));
     assign transactions_pending=|busy;
     wire request_np=req_valid && legal && !posted;
     wire local_ur=request_np && local_only && local_slot;
@@ -186,7 +190,7 @@ module pcie_requester #(
     assign rsp_valid=queued!=0 && (dl_up || ROOT_PORT);
     assign {rsp_cookie,rsp_status,rsp_len,rsp_byte_count,rsp_lower,rsp_last,rsp_poisoned,
             rsp_data}=responses[rp];
-    assign cpl_timeout=expire && !cancel;
+    assign cpl_timeout=expire && !cancelled[timeout_id];
     // Old Completions may still be behind a Posted write. Keep expired
     // Tags out of allocation until that FIFO prefix has retired (2.3.2).
     // A later timeout includes arrivals on its own edge, even if hidden.
@@ -249,9 +253,9 @@ module pcie_requester #(
                     responses[wp]<={req_cookie,UR,11'b0,request_bytes,request_lower,1'b1,1'b0,
                                      req_op==CFG_RD ? ABSENT : {W{1'b0}}};
                 else if (expire)
-                    responses[wp]<={cookie[timeout_id],cancel ? UR : TIMEOUT,11'b0,bytes_left[timeout_id],
+                    responses[wp]<={cookie[timeout_id],cpl_timeout ? TIMEOUT : UR,11'b0,bytes_left[timeout_id],
                                      lower[timeout_id],1'b1,1'b0,
-                                     cancel && op[timeout_id]==CFG_RD ? ABSENT : {W{1'b0}}};
+                                     !cpl_timeout && op[timeout_id]==CFG_RD ? ABSENT : {W{1'b0}}};
                 else responses[wp]<={cookie[id],status,count,bytes_left[id],lo,final_part,
                                      has_data && cpl[22],received_data};
             end

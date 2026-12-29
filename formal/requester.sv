@@ -43,7 +43,7 @@ module proof_requester #(
     wire consume=rsp_ready && rsp_valid;
     wire absent=ROOT_PORT && (req_op==CFG_RD || req_op==CFG_WR) &&
                 req_target[15:8]==secondary_bus && |req_target[7:3];
-    wire issue=req_valid && req_ready && !req_error && req_op!=MWR && dl_up && !absent;
+    wire issue=req_valid && req_ready && !req_error && req_op!=MWR && dl_up && !absent && !d3hot;
     // Any ordinary, successful last read fragment up to 128 bytes.
     // Check TD against actual size before testing the two position fields.
     wire [A-1:0] id=cpl[80+:A];
@@ -112,6 +112,12 @@ module proof_requester #(
             end
         always_comb if (started) begin
             assert(dut.retry==pending);
+            if (d3hot) begin
+                assert(tx_valid==0);
+                assert((pending & ~dut.expired)==0);
+                if (dut.expire && pending[dut.timeout_id]) assert(!dut.cpl_timeout);
+                cover(dl_active && |pending);
+            end
             cover(rst_n && dl_active && absent && dut.local_ur && dut.unexpected_cpl);
             if (|(pending & ~dut.expired)) begin
                 assert(tx_valid[1]==dl_active);
@@ -163,7 +169,7 @@ module proof_requester #(
             assert((dut.retry & ~dut.busy)==0);
             assert(!dut.enqueue || consume || dut.queued<64);
             assert(!(dut.local_ur && dut.push));
-            if (absent && req_valid && req_ready && !req_error)
+            if ((absent || (ROOT_PORT && d3hot)) && req_valid && req_ready && !req_error)
                 assert(dut.local_ur && !tx_valid[1]);
             assert(dut.allocate==issue);
             assert(((dut.wide_rcb ^ large_rcb) & dut.busy)==0);

@@ -41,6 +41,7 @@ module pcie_config #(
     output logic [7:0] secondary_bus, subordinate_bus,
     output logic [31:0] io_base, io_limit, mem_window, pref_window, pref_upper_base, pref_upper_limit,
     output logic memory_enable, bus_master, io_enable, serr_enable, isa_enable, timeout_disable, rcb_128,
+    output logic [1:0] window_enable,
     output logic [3:0] report_enable,
     output logic [2:0] mps, mrrs, target_speed,
     output logic retrain, link_disable, bridge_reset, extended_sync, d3hot,
@@ -100,6 +101,8 @@ module pcie_config #(
     wire [15:0] link_status2={8'b0,retimers,eq_requests[0],eq_status[3:0],gen==2 && gen2_deemphasis};
     wire [15:0] cmd_mask=ROOT_PORT ? 16'h0547 : 16'h0546;
     wire [15:0] lnk_mask=(ROOT_PORT ? 16'h00d0 : 16'h00c8) | (BW ? 16'h0c00 : 0);
+    // The bridge still decodes downstream addresses for local UR in D3hot.
+    assign window_enable=command[1:0];
     assign io_enable=command[0] && !d3hot;
     assign memory_enable=command[1] && !d3hot;
     assign bus_master=command[2] && !d3hot;

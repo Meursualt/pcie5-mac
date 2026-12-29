@@ -96,6 +96,7 @@ module pcie_tl #(
     wire [7:0] secondary_bus, subordinate_bus;
     wire [31:0] io_base, io_limit, mem_window, pref_window, pref_upper_base, pref_upper_limit;
     wire memory_enable, bus_master, io_enable, isa_enable, serr_enable, msi_enable, timeout_disable, rcb_128;
+    wire [1:0] window_enable;
     wire [3:0] report_enable;
     wire [2:0] mrrs;
     wire [63:0] msi_address;
@@ -177,6 +178,7 @@ module pcie_tl #(
     pcie_requester #(.ROOT_PORT(ROOT_PORT),.MAX_PAYLOAD(MAX_PAYLOAD),
         .TAGS(TAGS),.CPL_DEPTH(CPL_DEPTH)) requester(
         .*,.req_valid(req_valid && !stop_app),.req_ready(rq_can_take),
+        .memory_enable(window_enable[1]),.io_enable(window_enable[0]),
         .tx_valid(rq_valid),.tx_ready(rq_ready),.tx_tlp(rq_tlp),.tx_len(rq_len),
         .cpl_valid(rx_tlp_valid[2]),.cpl_ready(rx_ready[2]),
         .cpl(rx_tlp[2*TLP_W+:TLP_W]),.cpl_len(rx_dwords[32:22]));

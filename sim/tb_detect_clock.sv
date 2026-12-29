@@ -37,7 +37,7 @@ module tb_detect_clock #(parameter int G=2, F1=62500, WAIT_UP=106250, ACK_UP=0,
     end
     pcie_phy #(.LANES(1),.PIPE_WIDTH(32),.MAX_GEN(G),.ROOT_PORT(ROOT_PORT),
         .PCLK_GEN1_KHZ(F1)) dut(
-        .clk,.rst_n,.enable,.target_speed(3'(G)),.retrain(1'b0),.link_disable(1'b0),
+        .clk,.rst_n,.enable,.presets_ready(1'b1),.target_speed(3'(G)),.retrain(1'b0),.link_disable(1'b0),
         .hot_reset(1'b0),.dl_active(1'b0),.received_dllp(1'b0),.recovery_req(1'b0),.disable_bypass(1'b0),
         .auto_speed_disable(1'b0),.extended_sync(1'b0),.force_eq(1'b0),.select_deemphasis(1'b0),
         .enter_compliance(enter),.modified_compliance(1'b0),.compliance_sos(1'b0),

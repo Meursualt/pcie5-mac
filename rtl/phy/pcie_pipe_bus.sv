@@ -142,31 +142,25 @@ module pcie_pipe_bus #(
     if (DYNAMIC_PRESETS) begin : preset_bank
         logic [2:0] loaded_gen, requested_gen;
         logic [3:0] slot;
-        logic [10:0] settle;
-        logic loaded, stable;
+        logic loaded;
         wire high=gen>=3;
         wire current=gen==loaded_gen;
         assign local_limits=gen==3 ? {live[61:56],live[53:48]} :
                             gen==4 ? {live[77:72],live[69:64]} : {live[109:104],live[101:96]};
         assign preset_index=(gen==3 ? 6'd0 : gen==4 ? 6'd11 : 6'd22)+6'(slot);
-        assign query=high && current && rate_ready && slot<11;
+        assign query=high && current && slot<11;
         assign block_taps=high && (!current || !loaded);
-        assign presets_ready=!high || (current && stable);
         always_ff @(posedge clk or negedge rst_n)
             if (!rst_n) begin
-                loaded_gen<=0; requested_gen<=0; slot<=0; settle<=0; loaded<=0; stable<=0;
+                loaded_gen<=0; requested_gen<=0; slot<=0; loaded<=0;
             end else begin
                 if (tx_state==WRITE_CMD && addr==12'h405) requested_gen<=loaded_gen;
                 if (!current) begin
-                    loaded_gen<=gen; slot<=0; settle<=0; loaded<=0; stable<=0;
-                end else if (high && !stable) begin
+                    loaded_gen<=gen; slot<=0; loaded<=0;
+                end else if (high && !loaded) begin
                     if (preset_reply && requested_gen==gen) slot<=slot+1'b1;
-                    // Allow the equalizer to register the last entry before
-                    // sending TxDeemph. Wait the full 256 ns of PIPE §8.8.
+                    // Allow the equalizer to register the last entry.
                     loaded<=slot==11 && local_limits[5:0]!=0;
-                    if (!loaded || tx_state!=IDLE || waiting || prev_deemph!=deemph) settle<=0;
-                    else if (settle>=(11'd16<<pclk_rate)-1'b1) stable<=1;
-                    else settle<=settle+1'b1;
                 end
             end
         always_ff @(posedge clk)
@@ -175,10 +169,28 @@ module pcie_pipe_bus #(
     end else begin : static_profile
         assign local_limits=0;
         assign preset_taps=0;
-        assign presets_ready=1;
         assign query=0;
         assign preset_index=0;
         assign block_taps=0;
+    end
+
+    // PIPE 5.1 §§8.8, 8.28. A fixed table still needs an atomic
+    // 402h..404h write. Its ACK may trail other queued operations.
+    wire writing_taps=addr>=12'h402 && addr<=12'h404 &&
+                      (waiting || (tx_state!=IDLE && tx_state!=READ_DATA));
+    wire taps_pending=block_taps || prev_deemph!=deemph || writing_taps;
+    logic [10:0] settle;
+    logic stable;
+    // Include PCLK tolerance in 128 ns (Gen2) and 256 ns (Gen3+).
+    wire [10:0] hold_cycles=(gen==2 ? 11'd9 : 11'd17)<<pclk_rate;
+    assign presets_ready=!taps_pending && (gen==1 || stable);
+    always_ff @(posedge clk) begin
+        if (!rst_n || taps_pending) begin settle<=0; stable<=0; end
+        else if (!stable) begin
+            if (!rate_ready) settle<=0;
+            else if (settle>=hold_cycles-1'b1) stable<=1;
+            else settle<=settle+1'b1;
+        end
     end
 
     always @* begin
@@ -249,7 +261,9 @@ module pcie_pipe_bus #(
                 IDLE: if (read_out) begin
                     saved_read<=read_byte;
                     tx_state<=READ_DATA;
-                end else if (!ack_pending && !waiting && length!=0) begin
+                // Do not start new MAC writes during a handover. The
+                // PHY still needs our FS/LF ACK before PhyStatus (§8.28.2).
+                end else if (rate_ready && !ack_pending && !waiting && length!=0) begin
                     tx_state<=WRITE_CMD; addr<=dest; payload<=data; left<=length;
                     case (dest)
                         12'h008: begin prev_align<=align_blocks; reset_pending<=0; end

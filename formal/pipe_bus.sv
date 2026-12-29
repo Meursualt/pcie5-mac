@@ -106,6 +106,53 @@ module proof_pipe_bus (
         end
     end
 
+    // The only three-register write group is TxDeemph. Save its value
+    // when dispatched and check all nine M2P bytes against that image.
+    logic [3:0] beat;
+    logic [17:0] taps;
+    logic handover;
+    wire begin_fir=running && idle && !ack && !reply && !dut.waiting && rate_ready &&
+                   !dut.reset_pending && align_blocks==dut.prev_align && polarity==dut.prev_polarity &&
+                   !(dut.query && dut.posted==0) && !dut.block_taps && taps!=deemph;
+    wire [23:0] bytes={2'b0,taps[17:12],2'b0,taps[11:6],2'b0,taps[5:0]};
+    wire [1:0] slot_fir=beat<=3 ? 0 : beat<=6 ? 1 : 2;
+    always_ff @(posedge clk) begin
+        if (!rst_n) begin
+            beat<=0; taps<=1; handover<=0;
+        end else begin
+            handover<=idle && !rate_ready;
+            if (begin_fir) begin
+                beat<=1; taps<=deemph;
+            end else if (beat==10) begin
+                if (header && p2m[7:4]==5) beat<=0;
+            end else if (beat!=0) beat<=beat+1'b1;
+        end
+    end
+
+    always_comb if (started && rst_n) begin
+        if (handover) assert(idle || send_data);
+        assert(beat<=10 && dut.prev_deemph==taps);
+        assert(dut.writing_taps==(beat!=0));
+        if (beat!=0 || taps!=deemph) assert(!dut.presets_ready);
+        if (beat==10) begin
+            assert(running && dut.addr==12'h404 && dut.waiting && (idle || send_data));
+            cover(ack && header && p2m[7:4]==5 && deemph!=taps && !rate_ready);
+        end else if (beat!=0) begin
+            assert(running && !dut.waiting);
+            assert(dut.addr==12'h402+slot_fir && dut.left==3-slot_fir);
+            assert(dut.payload==(bytes>>(8*slot_fir)));
+            assert(dut.tx_state==beat-3*slot_fir);
+            case (beat)
+                1,4: assert(m2p==8'h14);
+                7: assert(m2p==8'h24);
+                2,5,8: assert(m2p==2+slot_fir);
+                default: assert(m2p==bytes[8*slot_fir+:8]);
+            endcase
+            cover(beat==9 && deemph!=taps && !rate_ready);
+        end else if (!idle && !send_data && dut.left>1)
+            assert(dut.left==2 && (dut.addr<=1 || dut.addr==12'h406));
+    end
+
     wire [3:0] cycles_left=idle ? 0 : send_data ? 1 : 4'(3*dut.left+1-dut.tx_state);
     always_comb begin
         if (!started) assume(!rst_n);

@@ -68,7 +68,7 @@ vvp tb_pipe.vvp
 双端测试还需加入数字 PHY 模型。例如验证反向接线的 Gen5 ×16 时运行
 
 ```sh
-iverilog -g2012 -s tb_link -Ptb_link.N=16 -Ptb_link.REVERSE=1 -o link.vvp -f rtl/files.f sim/pipe_channel.sv sim/tb_link.sv
+iverilog -g2012 -s tb_link -Ptb_link.N=16 -Ptb_link.REVERSE=1 -o link.vvp -f rtl/files.f sim/pipe_channel.sv sim/pipe_sideband.sv sim/tb_link.sv
 vvp link.vvp
 ```
 

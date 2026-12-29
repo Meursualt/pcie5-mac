@@ -90,7 +90,7 @@ module tb_compliance #(parameter int G=5, DELAY=0, F1=62500, parameter bit UPSTR
         .phy_status,.rx_valid,
         .rx_data_valid,.rx_start,.rx_idle,.rx_status,.rx_data,.rx_k,.rx_header);
     pcie_phy #(.LANES(1),.ROOT_PORT(!UPSTREAM),.PCLK_GEN1_KHZ(F1)) dut(
-        .clk,.rst_n,.enable(1'b1),.target_speed(3'(G)),.retrain(1'b0),.link_disable(1'b0),
+        .clk,.rst_n,.enable(1'b1),.presets_ready(1'b1),.target_speed(3'(G)),.retrain(1'b0),.link_disable(1'b0),
         .hot_reset(1'b0),.dl_active(1'b0),.received_dllp(1'b0),.recovery_req(1'b0),.disable_bypass(1'b0),
         .auto_speed_disable(1'b0),.extended_sync(1'b0),.force_eq(1'b0),.select_deemphasis(1'b0),
         .enter_compliance(enter),.modified_compliance(MODIFIED),.compliance_sos(1'b0),.parity_error,

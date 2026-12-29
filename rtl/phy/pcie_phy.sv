@@ -120,7 +120,11 @@ module pcie_phy #(
         .PCLK_GEN3_KHZ(PCLK_GEN3_KHZ),.PCLK_GEN4_KHZ(PCLK_GEN4_KHZ),
         .HANDSHAKE_ALL_RATES(HANDSHAKE_ALL_RATES)) pipe_ctl(
         .*,.tx_detect_rx(detect_pins),.tx_elec_idle(data_idle),.ready(rate_ready),.block_start());
-    assign pipe_ready=rate_ready && (!DYNAMIC_PRESETS || &presets_ready);
+    // A timed-out speed change can leave an old FIR write pending in Detect.
+    // Power-only handshakes in L1 and L2 need no new static setting.
+    wire wait_taps=state==RC_SPEED || state==DET_QUIET || state==POLL_CHANGE ||
+                   state==POLL_RETURN || state==LB_CHANGE || (DYNAMIC_PRESETS && gen>=3);
+    assign pipe_ready=rate_ready && (!wait_taps || &presets_ready);
     pcie_ltssm #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.MAX_GEN(MAX_GEN),
         .ROOT_PORT(ROOT_PORT),.LINK_NUMBER(LINK_NUMBER),.L1_100MS_TIMEOUT(L1_100MS_TIMEOUT),.ASYNC_DETECT(ASYNC_DETECT)) training(
         .*,.set_start(tx_step && block_offset==0),.at_p1(power_down==2),.pclk_rate(timer_pclk),.target_pclk(pclk_rate),.packet_start(data_valid && |packet_mark),

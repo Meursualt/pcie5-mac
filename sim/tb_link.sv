@@ -1,7 +1,7 @@
 module tb_link #(
     parameter int N=1, W=32, MAX_GEN=5, PEER_GEN=5, FLOOR=62500,
     parameter bit REVERSE=0, TRACE=0, BYPASS=0, parameter int SILENCE=0, ABORT_PM=0, HOT=0, DISABLE=0,
-    parameter int BEACON=0, PCLK_GEN1_KHZ=0, PCLK_GEN2_KHZ=0
+    parameter int BEACON=0, PCLK_GEN1_KHZ=0, PCLK_GEN2_KHZ=0, FIR_ACK=0
 );
     timeunit 1ns;
     timeprecision 1ps;
@@ -11,7 +11,10 @@ module tb_link #(
     bit [1:0] hot_done;
     time hot_idle_at[2];
     bit stuck_busy;
-    localparam bit LOCAL_CLOCK=HOT==5 || BEACON!=0;
+    localparam bit LOCAL_CLOCK=HOT==5 || BEACON!=0 || FIR_ACK!=0;
+    // FIR_ACK=-1 holds both 404h ACKs past Speed and 12 ms of Detect.Quiet.
+    localparam bit FIR_TIMEOUT=FIR_ACK<0;
+    wire [1:0] fir_pass;
     bit leave_l2;
     wire [1:0] stop_ok;
     if (!LOCAL_CLOCK) always #(HOT>=3 ? 8 : 5) shared_clk=!shared_clk;
@@ -103,10 +106,99 @@ module tb_link #(
             .tx_header(tx_header[R]),.tx_data(tx_data[R]),.tx_k(tx_k[R]),.eval_req(eval_req[p]),
             .phy_status,.rx_valid,.rx_data_valid,.rx_start,.rx_idle,.eval_done,.rx_status,.rx_data,.rx_k,.rx_header);
 
+        wire [N-1:0] presets_ready;
+        if (FIR_TIMEOUT || (FIR_ACK>0 && p==1)) begin : fir
+            // Hold the last lane's BlockAlignControl and FIR write ACKs
+            // on the second visit to the trained rate.
+            wire [7:0] m2p, reply;
+            int stall=0;
+            wire [7:0] p2m=stall==0 ? reply : stall==1 ? 8'h50 : 8'h00;
+            wire [17:0] taps=dut.tx_deemph[18*PIN+:18];
+            wire settled;
+            assign presets_ready={settled,{N-1{1'b1}}};
+            pcie_pipe_bus bus(.clk(pclk),.rst_n,.phy_status(phy_status[PIN]),.m2p,.p2m,
+                .gen(gen[p]),.rate_ready(dut.rate_ready),.pclk_rate(dut.timer_pclk),.presets_ready(settled),
+                .deemph(taps),.peer_limits(dut.peer_limits[12*PIN+:12]),
+                .align_blocks(dut.block_align_control[PIN]),.polarity(dut.rx_polarity[PIN]),
+                .eval_req(1'b0),.eval_reject(1'b0),.eval_phase(1'b0),
+                .elastic_reset(1'b0),.tx_margin(3'b0),.margin_control(12'b0));
+            pipe_sideband model(.clk(pclk),.rst_n,.gen(gen[p]),.link_up(link_up[p]),.m2p,.p2m(reply));
+            bit [17:0] committed=1;
+            bit idle=1, fir_ack, delayed, expired, resumed, in_speed;
+            realtime at_commit, at_request, at_ack, speed_at, detect_at;
+            assign fir_pass[p]=resumed;
+            always @(posedge pclk) begin
+                idle<=tx_idle[p][PIN];
+                in_speed<=state[p]==RC_SPEED;
+                if (state[p]==RC_SPEED && !in_speed) speed_at<=$realtime;
+                if (stall>0) begin
+                    stall<=stall-1;
+                    if (m2p!=0) $fatal(1,"write before previous ACK");
+                    if (stall==1 && fir_ack) at_ack<=$realtime;
+                end
+                if (FIR_TIMEOUT && delayed && !expired) begin
+                    if (!(&tx_idle[p])) $fatal(1,"p%0d TX before FIR timeout",p);
+                    if (state[p]==DET_QUIET) begin
+                        if (stall!=-1 || $realtime-speed_at<979.9us || $realtime-speed_at>980.1us)
+                            $fatal(1,"p%0d Speed timeout %.3f ns",p,$realtime-speed_at);
+                        $display("p%0d Speed to Detect %.3f ns with FIR ACK pending",p,$realtime-speed_at);
+                        expired<=1;
+                        detect_at<=$realtime;
+                    end
+                end
+                if (expired && !resumed) begin
+                    if (stall<0 && state[p]!=DET_QUIET)
+                        $fatal(1,"p%0d left Detect.Quiet with FIR ACK pending",p);
+                    if (stall<0 && $realtime-detect_at>=12400us) begin
+                        if (gen[p]!=1 || committed==1) $fatal(1,"missing pending Gen1 FIR");
+                        stall<=1;
+                    end
+                    if (!(&tx_idle[p])) begin
+                        if (state[p]!=POLL_ACTIVE || dut.sent!=OS_TS1 || gen[p]!=1 ||
+                            committed!==1 || !settled || stall!=0)
+                            $fatal(1,"p%0d TX in state %0d with FIR %h after %.3f ns",
+                                   p,state[p],committed,$realtime-detect_at);
+                        $display("p%0d Detect to ACK %.3f ns, Gen1 FIR commit to TS1 %.3f ns",
+                                 p,at_ack-detect_at,$realtime-at_commit);
+                        resumed<=1;
+                    end
+                end
+                if (model.phase==2 && model.commit) begin
+                    if (model.addr==8 && m2p[0] && state[p]==RC_SPEED && gen[p]==COMMON &&
+                        entered[p][COMMON-1] && !delayed) begin
+                        if (!FIR_TIMEOUT) stall<=FIR_ACK;
+                        delayed<=1;
+                        at_request<=$realtime;
+                    end
+                    if (model.addr==12'h404) begin
+                        committed<={m2p[5:0],model.taps[11:0]};
+                        at_commit<=$realtime;
+                        if (delayed && !fir_ack) begin
+                            stall<=FIR_TIMEOUT ? -1 : FIR_ACK;
+                            fir_ack<=1;
+                        end
+                    end
+                end
+                if (link_up[p] && idle && !tx_idle[p][PIN]) begin
+                    if (committed!==taps || (gen[p]>=3 && $realtime-at_commit<256ns))
+                        $fatal(1,"Gen%0d TX before FIR ready: committed=%h expected=%h",gen[p],committed,taps);
+                    if (delayed && !FIR_TIMEOUT) begin
+                        if (at_ack<=at_commit || $realtime-at_ack<256ns)
+                            $fatal(1,"TX before FIR ACK and settling");
+                        $display("Align to FIR commit %.3f ns, commit to ACK %.3f ns, ACK to TX %.3f ns",
+                                 at_commit-at_request,at_ack-at_commit,$realtime-at_ack);
+                        resumed<=1;
+                    end
+                end
+            end
+        end else begin : direct
+            assign presets_ready='1;
+            assign fir_pass[p]=1;
+        end
         pcie_phy #(.LANES(N),.PIPE_WIDTH(W),.MAX_GEN(p==0 ? MAX_GEN : PEER_GEN),
             .ASYNC_DETECT(BEACON!=0),.PCLK_GEN1_KHZ(PCLK_GEN1_KHZ),.PCLK_GEN2_KHZ(PCLK_GEN2_KHZ),
             .PCLK_MIN_KHZ(FLOOR),.ROOT_PORT(p==0),.REQUEST_PRECODE(1)) dut(
-            .clk(pclk),.rst_n,.enable(1'b1),.target_speed(target),.retrain(retrain && p==0),
+            .clk(pclk),.rst_n,.enable(1'b1),.presets_ready,.target_speed(target),.retrain(retrain && p==0),
             .link_disable(p==0 && link_disable),.hot_reset(p==0 && hot_reset),.dl_active(&link_up),.received_dllp(1'b0),.recovery_req(p && pm_abort),
             .framing_lane({N{1'b0}}),.framing_error(1'b0),
             .disable_bypass(!BYPASS),.auto_speed_disable(1'b0),.extended_sync(1'b0),
@@ -547,6 +639,11 @@ module tb_link #(
         @(negedge clk);
         retrain=0;
         if (COMMON>1) exchange(1);
+        if (FIR_ACK!=0) begin
+            target=COMMON; retrain=1; @(negedge clk); retrain=0;
+            exchange(COMMON);
+            if (!(&fir_pass)) $fatal(1,"missing delayed FIR return");
+        end
         $display("PASS PHY link: x%0d W%0d Gen%0d, reverse=%b, EQ=%b, bidirectional data and downshift",
                  N,W,COMMON,REVERSE,eq_done[0]);
         $finish;

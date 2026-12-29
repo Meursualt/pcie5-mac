@@ -100,7 +100,7 @@ module pcie_ltssm #(
     logic [1:0] preamble;
     logic [10:0] count, post_count;
     logic [4:0] ts2_after_ts1;
-    logic saw_ts1;
+    logic saw_ts1, after_set, count_after_ts1, count_after_ts2;
     logic [7:0] idle_retries;
     logic idle_after_timeout;
     // Base 5.0 4.2.6.7.2. A PHY that cannot retain the 2.5 GT/s
@@ -382,6 +382,7 @@ module pcie_ltssm #(
     wire [4:0] tx_rates=rate_mask(advertise);
     // In Configuration.Complete and Recovery.RcvrCfg only previously
     // assigned lanes matter. Their TS2 check can run during lane selection.
+    wire active_ts1=|(ts_any & ~ts2 & active);
     wire active_ts2=|(any_ts2 & active);
     // Start the skew allowance at the first usable proposal. A peer
     // may spend much longer than this sending Link/PAD before numbering.
@@ -704,10 +705,18 @@ module pcie_ltssm #(
             exit_to<=state==RC_IDLE && idle_target!=RC_IDLE ? idle_target : RC_LOCK;
         if (!rst_n || state!=HOT_RESET) hot_confirmed<=0;
         else if (reset_pair) hot_confirmed<=1;
-        if (!rst_n || state!=RC_CONFIG) begin saw_ts1<=0; ts2_after_ts1<=0; end
-        else begin
-            if (|(ts_any & ~ts2 & active)) saw_ts1<=1;
-            if (ts2_sent && saw_ts1 && ts2_after_ts1<16) ts2_after_ts1<=ts2_after_ts1+1'b1;
+        // RcvrCfg sees arrivals immediately, but only the next whole
+        // TS2 counts toward either 16-set response (4.2.6.4.4).
+        after_set<=finished;
+        if (!rst_n || state!=RC_CONFIG) begin
+            saw_ts1<=0; ts2_after_ts1<=0; count_after_ts1<=0; count_after_ts2<=0;
+        end else begin
+            if (active_ts1) saw_ts1<=1;
+            if (after_set) begin
+                count_after_ts1<=saw_ts1 || active_ts1;
+                count_after_ts2<=received || active_ts2;
+            end
+            if (ts2_sent && count_after_ts1 && ts2_after_ts1<16) ts2_after_ts1<=ts2_after_ts1+1'b1;
         end
         if (!rst_n || state!=DISABLED) begin disabled_seen<=0; disabled_exit<=0; end
         else begin
@@ -733,6 +742,8 @@ module pcie_ltssm #(
     end
     // Start on the same Lane that qualifies the eight-TS2 offer. A
     // short run on another Lane must not advance this Lane's response.
+    // Count only whole TS2s after the peer's first speed-change TS2.
+    // Sample the registered watcher result at a local transmit boundary.
     for (genvar i=0;i<LANES;i++) begin : response
         logic started;
         logic [6:0] sent_count;
@@ -740,7 +751,7 @@ module pcie_ltssm #(
         always_ff @(posedge clk) begin
             if (!rst_n || state!=RC_CONFIG) begin started<=0; sent_count<=0; end
             else begin
-                if (change_ts2[i]) started<=1;
+                if (change_ts2[i] && after_set) started<=1;
                 if (new_preset || (legacy && finished && sent==OS_EIEOS)) sent_count<=0;
                 else if (started && ts2_sent && !(&sent_count)) sent_count<=sent_count+1'b1;
             end
@@ -1070,7 +1081,9 @@ module pcie_ltssm #(
                     else if (rx_first) received<=1;
                     if (sizing && !rx_first) post_count<=0;
                     else if (state==RC_CONFIG && finished && sent==OS_EIEOS) post_count<=0;
-                    else if (received && sent_ts && !(&post_count)) post_count<=post_count+1'b1;
+                    else if ((state==RC_CONFIG ? count_after_ts2 && ts2_sent : received && sent_ts) &&
+                             !(&post_count))
+                        post_count<=post_count+1'b1;
                     if ((state==RC_EIOS || state==PM_EXIT || state==PM_EIOS) && got_eios) idle_seen<=1;
                     trained<=trained | idle_cfg;
                 end

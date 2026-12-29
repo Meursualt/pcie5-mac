@@ -456,7 +456,7 @@ class PipeLink(Link):
         self.quiet = None
         self.elastic = None
         self.pm_expected = None
-        self.time = 0
+        self.time = self.cfg_end = 0
         self.idle_q = None
         self.tx_wait = 0
         self.intervals = []
@@ -497,7 +497,8 @@ class PipeLink(Link):
         if key[0] == self.TS2 and self.recovery:
             assert key == self.expected_cfg and ts[4] & (1 << self.goal), ts.hex()
             self.best_ts2 = max(self.best_ts2, self.consecutive)
-            self.after_first += 1
+            if self.os_start > self.cfg_end:
+                self.after_first += 1
 
     def wire(self, word, payload=None, idle_at=0):
         # Ordered sets and outgoing packets are built in groups of four
@@ -603,8 +604,10 @@ class PipeLink(Link):
         # A COM starts an ordered set even if it falls in the middle
         # of a four-symbol group on the transmitting peer.
         if not self.os_bytes:
-            if self.late_gen3 and self.recovery and not self.partial_ts:
-                self.offered_at_com = self.offered
+            if not self.partial_ts:
+                self.os_start = self.time
+                if self.late_gen3 and self.recovery:
+                    self.offered_at_com = self.offered
             self.os_word = [0]*self.lanes
         for lane, value in enumerate(words):
             self.os_word[lane] |= ((value & 0xffffffff) << (8*self.os_bytes) |
@@ -856,6 +859,7 @@ class PipeLink(Link):
         # Count full received sets after the last symbol of our first TS2.
         self.sending_cfg = True
         self.ts(*cfg)
+        self.cfg_end = self.time
         self.after_first = 0
         self.respond(cfg, cfg, 1)
         wanted = self.pre_tx
@@ -902,10 +906,19 @@ class PipeLink(Link):
             self.idle_q = 0
             for _ in range(3):
                 self.transmit([0x66666666]*self.lanes, 1)
-        for _ in range(128):
+        for _ in range(128*self.divider):
             if self.eios:
                 break
             self.wire(self.IDLE)
+        # After the EIOS tail, TxElecIdle takes effect on a payload slot.
+        # A block header can consume one more slot at high rates.
+        slots = 1 + int(self.speed >= 3 and self.in_count == 64*self.symbols)
+        for _ in range(slots*self.divider):
+            if self.flags & 0x80:
+                break
+            self.wire(self.IDLE)
+            assert self.flags & 0x80 or not self.flags & 0x40, "data instead of TxElecIdle after EIOS"
+        assert self.eios == 1 and self.flags & 0xc0 == 0xc0, "missing TxElecIdle after EIOS"
         sent = self.after_first
         assert sent >= required, sent
         while self.idle_q <= 4_000_000:
@@ -913,7 +926,7 @@ class PipeLink(Link):
             if not self.flags & 0x80:
                 break
         ns, self.idle_q = self.idle_q/4, None
-        assert self.eios == 1 and self.speed == self.goal and 800 <= ns <= 1_000_000, (self.eios, self.speed, ns)
+        assert self.speed == self.goal and 800 <= ns <= 1_000_000, (self.speed, ns)
         self.sent = 0
         print(f"PIPE Gen{self.speed}: {sent} speed TS2 after partner TS2, {ns:g} ns idle")
 
@@ -2274,6 +2287,7 @@ class PipeLink(Link):
 
     def resume(self, sleeping=True, autonomous=False):
         self.recovery = self.waking = True
+        self.sds_seen = False
         self.wake_start, self.wake_updates = None, {}
         self.sending_cfg = False
         self.best_ts2 = self.after_first = self.exits = 0
@@ -2316,7 +2330,7 @@ class PipeLink(Link):
             self.sent_skips = 0
         for _ in range(16):
             self.tick()
-        assert self.flags & 0x10 and self.after_first >= 16
+        assert self.flags & 0x10 and self.after_first >= 16 and (self.speed < 3 or self.sds_seen)
         assert 1 + ((self.flags >> 9) & 7) == self.speed
         # Count on the PIPE pins from the first L0 beat to the first
         # symbol of each verified VC0 UpdateFC (Base 5.0, 5.3.2.2).
@@ -2733,6 +2747,7 @@ class BlockLink(PipeLink):
             self.header = (self.flags >> 13) & 3
             assert self.header in (1, 2)
             if self.header == 1:
+                self.os_start = self.time
                 self.os_margin = self.out_margin.copy()
         self.in_count += self.symbols
         self.rx_words += 1
@@ -3125,7 +3140,7 @@ class BlockLink(PipeLink):
         self.tx_stream = True
         for _ in range(16):
             self.tick()
-        assert self.sds_seen and self.after_first >= 16 and self.flags & 0x10
+        assert self.sds_seen and self.after_first >= 16 and self.flags & 0x10, (self.sds_seen, self.after_first, self.flags)
         if not self.root:
             assert not self.dllps, "Upstream DLLP before first Downstream DLLP"
         self.recovery = False

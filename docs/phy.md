@@ -1218,6 +1218,30 @@ yosys-smtbmc -s bitwuzla -c -t 3 build/rate_history.smt2
 
 在 `tb_controller` 中，`SEQUENTIAL=1 RETRY_EQ=1` 使模拟 PHY 在每个速率分别拒绝初次或前两次评估。测试核对进入各代 L0 时每条通道的评估次数和最终发送系数，覆盖 ×1 的 8 位接口、反接 ×2 的 16 位接口与反接 ×4 的 32 位接口。×4 同时进行单向预编码、包损坏和丢失 ACK 的故障注入。
 
+### 恢复训练时只计完整的 TS2
+
+按 Base 5.0 §4.2.6.4.4，收到首组符合条件的训练序列时，本端可能刚发到一组 TS2 的中间。状态机立即记录接收结果，在下一组发送开始时才启用计数。切速按最终选中的通道判断，低速编码至少 32 组，高速编码至少 128 组。返回 Idle 从首组 TS2 后算 16 组，遇到 EIEOS 重新计数。转回 Configuration 从首组 TS1 后算 16 组。
+
+[双通道功能场景](../sim/tb_response_phase.sv)连接 PIPE、发送器、两个独立接收观察器与训练状态机。以发送起点锁存已收到请求的通道，在对应 TS2 尾部计数。两侧错开相位，通道 1 的接收还比通道 0 晚一个 PCLK。改动前曾在完整组数只有 15、31 或 127 时转态。
+
+| 场景 | 观察到的完整 TS2 | 插入序列 |
+| --- | ---: | --- |
+| Gen1、32 位，升至 Gen2 | 32 | 1 个 SKP |
+| Gen2、32 位，回到 Gen1 | 32 | 1 个 EIEOS，1 个 SKP |
+| Gen3、32 位，回到 Gen1 | 128 | 4 个 EIEOS |
+| Gen4、16 位，回到 Gen1 | 128 | 4 个 EIEOS |
+| Gen5、16 位，回到 Gen1 | 128 | 8 个 EIEOS |
+| Gen5、32 位，另一通道延迟 37 组，返回 Idle | 16 | 2 个 EIEOS |
+| Gen3、8 位，转回 Configuration | 16 | 无 |
+
+```powershell
+./sim/run.ps1 response_phase -Parameters @{G=4; W=16; RX_OFFSET=14}
+./sim/run.ps1 response_phase -Parameters @{G=5; W=32; RX_OFFSET=4; MODE=1; LAG=37}
+./sim/run.ps1 response_phase -Parameters @{G=3; W=8; RX_OFFSET=3; MODE=2}
+```
+
+另见[独立对端从 PIPE 解码的结果](peer.md#从发送起点核对恢复序列)。
+
 ### 进入 RcvrCfg 后的第一组 TS2
 
 Base 5.0 §4.2.6.4.1、§4.2.6.4.4 允许 RcvrLock 在接收八组 TS2 后完成。随后判断电气空闲和切速回退时，只统计进入 RcvrCfg 后接收的 TS2。两阶段比较的速率字段也有区别。[训练状态机](../rtl/phy/pcie_ltssm.sv)在入口让[逐通道观察器](../rtl/phy/pcie_ts_watch.sv)重新计算连续序列。

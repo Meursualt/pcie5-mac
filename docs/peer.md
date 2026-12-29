@@ -496,6 +496,19 @@ python sim/peer.py --pipe --gen 2 --root-port
 
 先完成 Gen1 的数据链路初始化。主机发起速率切换后，参考端按 §4.2.6.4 检查能力位、连续训练序列和 EIOS。计数从发完各阶段第一组 TS2 开始，要求切换前至少 32 组，切换后至少 16 组，遇到 EIEOS 重新计数。数字 PHY 检查双方都进入电气空闲后才改 Rate，完成 PclkChangeOk、外部换钟、PclkChangeAck 和 PhyStatus 握手。仿真时钟由 62.5 MHz 切到 125 MHz，按仿真时间和协议周期分别检查空闲时长。两种角色均观察到 816 ns 共同空闲，随后收到 5 GT/s EIEOS 和新速率的训练序列。回到数据流后继续执行相应角色的全部事务。
 
+### 从发送起点核对恢复序列
+
+[独立 PIPE 对端](../sim/peer.py)按 COM 或块头记录每组起始时刻，只统计在对端首组 TS2 结束后才开始的完整响应。原来按尾部统计时，一组跨界的 TS2 会多算一次。改用起点后，Gen3 返回 Idle 的一个场景暴露出只有 15 组完整响应，现由[训练状态机](phy.md#恢复训练时只计完整的-ts2)补足。
+
+EIOS 结束后，按当前 PCLK 分频和块头补偿等待下一次有效传输。该拍应已拉高 TxElecIdle。EP 从 Gen1 升至 Gen3 时，EIOS 尾部后有三拍无效，第四拍才进入空闲。共同空闲测得 830 ns。后续从 Gen3 升至 Gen4、再升至 Gen5 分别为 1417 ns 和 1126 ns。三次切速前分别解出 32、128、128 组完整 TS2。RP 在 32 位接口上解出 33、129、129 组，随后 32 个 Tag 完成 66 段读返回的核对。
+
+EP 在 Gen5 停收 DLLP 后，经 960005 个符号时间进入同速恢复，门限为 960000。对端检查本次恢复发出的 SDS，并读回原有的 128 B 数据。
+
+```sh
+python sim/peer.py --pipe --gen 5 --lanes 4 --width 16 --reverse --renumber --precode rx --invert --dynamic --all-rates --pclk-khz 500000 500000 1000000 1000000 --timing silence
+python sim/peer.py --pipe --gen 5 --lanes 4 --width 32 --root-port --precode both --vary-precode --dynamic --all-rates --pclk-khz 250000 250000 500000 500000 --reads
+```
+
 ### Gen3 块编码和均衡
 
 ```sh

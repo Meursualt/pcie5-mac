@@ -862,7 +862,8 @@ module pcie_ltssm #(
             POLL_DRAIN: if (finished && sent==OS_EIOS && count>=7) next=POLL_RETURN;
             POLL_RETURN: if (pipe_ready && ticks>=75000) next=POLL_ACTIVE;
             LB_EIOS: if (finished && sent==OS_EIOS && (gen!=2 || count!=0)) next=LB_CHANGE;
-            LB_CHANGE: if (pipe_ready && ticks>=125000) begin
+            // Leave one tick for the first valid idle sample (4.2.6.10.1).
+            LB_CHANGE: if (pipe_ready && ticks>125000) begin
                 if (loop_eq) next=ROOT_PORT ? EQ1 : EQ0;
                 else next=LB_ENTRY;
             end

@@ -1,7 +1,9 @@
 // A test instrument requests Loopback Slave before lane enumeration.
 // Exercise the Original PIPE bypass control, not a decoded-data echo.
-module tb_loopback #(parameter int G=3, N=1, TEST_LANE=0,
+module tb_loopback #(parameter int G=3, N=1, TEST_LANE=0, ENTRY_KHZ=0, CLK_ACK_DELAY=0,
                      parameter bit EQ=0, ROOT=0, FAST=0, NOISE=0, PHASE1_ONLY=0, MIXED=0, EXIT_GAP=0);
+    timeunit 1ps;
+    timeprecision 1ps;
     import pcie_pkg::*;
     localparam logic [N-1:0] SELECTED=N'(1)<<TEST_LANE;
     bit clk, rst_n, wake, inject, first;
@@ -19,8 +21,20 @@ module tb_loopback #(parameter int G=3, N=1, TEST_LANE=0,
     wire clock_request, link_up;
     wire [N*18-1:0] tx_deemph;
     bit switched;
-    always #5 clk=!clk;
-    always @(posedge clk) switched<=clock_request;
+    int half_ps=ENTRY_KHZ!=0 ? 500000000/ENTRY_KHZ : 5, new_edges;
+    always begin
+        #(half_ps) clk=1; #(half_ps) clk=0;
+        // Change at the falling edge. Wait CLK_ACK_DELAY new rising edges
+        // before presenting the stable-clock indication to the controller.
+        if (ENTRY_KHZ!=0) begin
+            switched=clock_request && new_edges>=CLK_ACK_DELAY;
+            if (clock_request) begin
+                half_ps=500000000/(62500<<pclk_rate);
+                new_edges++;
+            end else new_edges=0;
+        end
+    end
+    if (ENTRY_KHZ==0) always @(posedge clk) switched<=clock_request;
     pipe_channel #(.N(N)) channel(.clk,.rst_n,.wake,.present({N{1'b1}}),.local_rate(rate),
         .local_power(power),.remote_rate(4'd0),.remote_power(4'd2),.detect(detect_loop),
         .tx_idle({N{1'b1}}),.tx_valid({N{1'b0}}),.tx_start({N{1'b0}}),.eval_req({N{1'b0}}),
@@ -35,7 +49,7 @@ module tb_loopback #(parameter int G=3, N=1, TEST_LANE=0,
     bit [1:0] exits;
     bit [6:0] pipe_beat;
     bit [3:0] eq_seen, ec0_count;
-    wire step=training && power==0 && (EXIT_GAP && G==1 ? tx_data_valid[TEST_LANE] : legacy || pipe_beat!=64);
+    wire step=training && power==0 && (gen==1 && (ENTRY_KHZ!=0 || EXIT_GAP && G==1) ? tx_data_valid[TEST_LANE] : legacy || pipe_beat!=64);
     wire send_exit=!legacy && exits<(gen==5 ? 2 : 1);
     wire [3:0] kind=send_exit ? OS_EIEOS : state==POLL_CONFIG ? OS_TS2 : OS_TS1;
     // Keep the other lanes in normal training. A single enhanced TS1
@@ -89,7 +103,7 @@ module tb_loopback #(parameter int G=3, N=1, TEST_LANE=0,
             mixed && i!=TEST_LANE && index==1 ? physical & 32'hffff00ff : physical;
     wire [N-1:0] valid_lanes=state==POLL_ACTIVE || state==POLL_CONFIG || mixed ? '1 :
                               (training || active ? SELECTED : 0);
-    pcie_phy #(.LANES(N),.ROOT_PORT(ROOT),.PCLK_GEN1_KHZ(EXIT_GAP && G==1 ? 250000 : 0)) dut(
+    pcie_phy #(.LANES(N),.ROOT_PORT(ROOT),.PCLK_GEN1_KHZ(EXIT_GAP && G==1 ? 250000 : ENTRY_KHZ)) dut(
         .clk,.rst_n,.enable(1'b1),.target_speed(3'd5),.retrain(1'b0),.link_disable(1'b0),
         .hot_reset(1'b0),.dl_active(1'b0),.received_dllp(1'b0),.recovery_req(1'b0),.disable_bypass(1'b0),
         .auto_speed_disable(1'b0),.extended_sync(1'b0),.force_eq(1'b0),.select_deemphasis(1'b0),
@@ -116,6 +130,8 @@ module tb_loopback #(parameter int G=3, N=1, TEST_LANE=0,
         always @(posedge clk) if (state==LB_EXIT && NOISE && words<12) $fatal(1,"missing noise");
     end
     int cycles, idle_start, entry_sets;
+    time entry_idle=0;
+    bit checked_entry;
     always @(posedge clk) begin
         cycles++;
         if (cycles>4400000) $fatal(1,"loop timeout state=%0d gen=%0d run=%d",state,gen,dut.run);
@@ -132,7 +148,19 @@ module tb_loopback #(parameter int G=3, N=1, TEST_LANE=0,
                 if (!idle_start) idle_start=cycles;
             end
         end
-        if (state==LB_CHANGE && !(&tx_idle)) $fatal(1,"speed change while driving");
+        if (state==LB_CHANGE && tx_data_valid[TEST_LANE]) begin
+            if (!(&tx_idle)) $fatal(1,"speed change while driving");
+            if (entry_idle==0) entry_idle=$time;
+        end
+        if (ENTRY_KHZ!=0 && entry_idle!=0 && !tx_idle[TEST_LANE]) begin
+            $display("Gen1 %0d kHz to Gen%0d %0d kHz, Ack delay %0d: PIPE idle %0d ps",ENTRY_KHZ,gen,62500<<pclk_rate,CLK_ACK_DELAY,$time-entry_idle);
+            if (!tx_data_valid[TEST_LANE] || gen!=G || $time-entry_idle<2000000000 ||
+                $time-entry_idle>3000000000) $fatal(1,"Loopback.Entry idle duration");
+            if (G>=3 && (!tx_start_block[TEST_LANE] || tx_header[2*TEST_LANE+:2]!==HDR_OS ||
+                          tx_data[32*TEST_LANE+:32]!==32'(exit_pattern(gen))))
+                $fatal(1,"missing first EIEOS");
+            checked_entry=1; entry_idle=0;
+        end
     end
     task automatic eios(input bit corrupt, partial);
         for (int j=0;j<(G<3 || partial ? 1 : 4);j++) begin
@@ -157,6 +185,11 @@ module tb_loopback #(parameter int G=3, N=1, TEST_LANE=0,
             $fatal(1,"phase %0d ended with %0d consecutive EC=00",PHASE1_ONLY ? 1 : 3,ec0_count);
         if (!EQ && !FAST && G>=3 && tx_deemph[18*TEST_LANE+:18]!=={6'd5,6'd30,6'd5}) $fatal(1,"loop preset");
         if (G==2 && tx_deemph[18*TEST_LANE+:18]!=1) $fatal(1,"loop de-emphasis");
+        if (ENTRY_KHZ!=0) begin
+            if (!checked_entry) $fatal(1,"missed entry idle interval");
+            $display("PASS Loopback.Entry speed change to active");
+            $finish;
+        end
         if (EXIT_GAP && G>=3) begin
             // The 25 injected words finish on Tx beat 64, just before the header gap.
             while (tx_data_valid[TEST_LANE]) @(negedge clk);

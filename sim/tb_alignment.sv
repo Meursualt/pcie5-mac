@@ -31,7 +31,7 @@ module tb_alignment #(parameter int W=32);
     end
     pcie_phy_rx #(.LANES(2),.PIPE_WIDTH(W)) rx(.clk,.rst_n,.state,.gen,.disable_scramble(1'b0),
         .precode(gen==5),.check_pattern(1'b0),.seed_index({3'd1,3'd0}),.rx_valid(2'b11),
-        .rx_data_valid({2{step}}),.rx_start_block({2{start}}),.rx_elec_idle(2'd0),.rx_header(headers),
+        .rx_data_valid({2{step}}),.rx_start_block({2{start}}),.rx_header(headers),
         .rx_status(status),.rx_data(data),.rx_k({2*B{1'b0}}),.active(2'b11),.link_width(5'd2),
         .lane_base(4'd0),.reversed(1'b0),.clear_runs(1'b0),.capture_data(1'b1),.framing_error(1'b0),.run,
         .lane_error,.block_align_control(align_control),.stream_valid(valid),

@@ -9,7 +9,7 @@ module tb_loop_lock #(parameter int W=32);
     pcie_phy_rx #(.LANES(1),.PIPE_WIDTH(W)) dut(
         .clk,.rst_n,.state(pcie_pkg::LB_ACTIVE),.gen(3'd2),
         .disable_scramble(1'b0),.precode(1'b0),.check_pattern(1'b0),.seed_index(3'b0),
-        .rx_valid,.rx_data_valid,.rx_start_block(1'b0),.rx_elec_idle(1'b0),.rx_header(2'b0),
+        .rx_valid,.rx_data_valid,.rx_start_block(1'b0),.rx_header(2'b0),
         .rx_status(3'b0),.rx_data,.rx_k({W/8{1'b1}}),.active(1'b1),
         .link_width(5'd1),.lane_base(4'd0),.reversed(1'b0),.clear_runs(1'b0),
         .capture_data(1'b0),.framing_error(1'b0),.loop_end);

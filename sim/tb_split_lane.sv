@@ -24,7 +24,7 @@ module tb_split_lane;
 
     pcie_phy_rx #(.LANES(16)) rx(.clk,.rst_n,.state(pcie_pkg::L0),.gen(3'd5),
         .disable_scramble(1'b0),.precode(1'b0),.check_pattern(1'b0),.seed_index(48'd0),
-        .rx_valid(active),.rx_data_valid(step),.rx_start_block(first),.rx_elec_idle(16'd0),
+        .rx_valid(active),.rx_data_valid(step),.rx_start_block(first),
         .rx_header(headers),.rx_status(48'd0),.rx_data(raw),.rx_k(64'd0),.active,
         .link_width(width),.lane_base(base),.reversed,.clear_runs(1'b0),.capture_data(capture),
         .framing_error,.lane_error(local_error),.mixed_data,.stream_valid(valid),.block_start,

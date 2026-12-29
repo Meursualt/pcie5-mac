@@ -29,7 +29,7 @@ module tb_stream_rules;
     pcie_phy_rx rx(.clk,.rst_n,.gen,.state,.disable_scramble(1'b0),
         .precode(1'b0),.check_pattern(1'b0),.seed_index({3'd3,3'd2,3'd1,3'd0}),
         .rx_valid(4'hf),.rx_data_valid({4{strobe}}),.rx_start_block({4{start}}),
-        .rx_elec_idle(4'd0),.rx_header({4{hdr}}),.rx_status,.rx_data(line_data),.lane_error,
+        .rx_header({4{hdr}}),.rx_status,.rx_data(line_data),.lane_error,
         .rx_k(16'd0),.active(4'hf),.link_width(5'd4),.lane_base(4'd0),.reversed(1'b0),
         .clear_runs(1'b0),.capture_data(rst_n && (state==L0 || state==RC_IDLE || state==RC_LOCK)),
         .stream_data(stream),.stream_k,.framing_error,.block_align_control,

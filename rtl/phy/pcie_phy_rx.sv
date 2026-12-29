@@ -9,7 +9,7 @@ module pcie_phy_rx #(
     input  logic check_pattern,
     output logic [LANES*8-1:0] pattern_status,
     input  logic [LANES*3-1:0] seed_index,
-    input  logic [LANES-1:0] rx_valid, rx_data_valid, rx_start_block, rx_elec_idle,
+    input  logic [LANES-1:0] rx_valid, rx_data_valid, rx_start_block,
     input  logic [LANES*2-1:0] rx_header,
     input  logic [LANES*3-1:0] rx_status,
     input  logic [LANES*PIPE_WIDTH-1:0] rx_data,
@@ -24,7 +24,7 @@ module pcie_phy_rx #(
     output logic [LANES*80-1:0] last_ts,
     output logic [LANES*15-1:0] margin,
     output logic [LANES-1:0] margin_valid,
-    output logic [LANES-1:0] lane_error, mixed_data, block_align_control,
+    output logic [LANES-1:0] lane_error, buffer_fault, mixed_data, block_align_control,
     output logic [LANES-1:0] first_parity_error, second_parity_error,
     output logic [LANES-1:0] loop_end,
     output logic stream_valid, block_start, os_boundary, rx_error, stream_error,
@@ -52,7 +52,12 @@ module pcie_phy_rx #(
     wire lane_fault=|(bad & active) || (bad_order && !framing_error);
     wire discard=!legacy && (lane_fault || framing_error);
     for (genvar i=0;i<LANES;i++) begin : lane
-        wire idle=(gen==1 && rx_elec_idle[i]) || !rx_valid[i];
+        // PIPE 5.1 9.4. RxElecIdle can lead the buffered EIOS. Drain
+        // through that set, then discard the tail until symbol lock drops.
+        wire [3:0] kind=os_kind[4*i+:4], tail=os_tail[4*i+:4];
+        wire eios=os_valid[i] && (kind==OS_EIOS || tail==OS_EIOS);
+        wire drained;
+        wire idle=!rx_valid[i] || drained;
         wire step=rx_data_valid[i] && !idle;
         wire [B-1:0] keys=legacy ? rx_k[B*i+:B] : '0;
         wire [79:0] ts;
@@ -73,7 +78,6 @@ module pcie_phy_rx #(
             .data_in(rx_data[i*PIPE_WIDTH+:PIPE_WIDTH]), .data_out(data[i*PIPE_WIDTH+:PIPE_WIDTH]),
             .lfsr(), .parity(), .parity_error(parity_fault),.retimer_error);
         wire raw_valid, truncated;
-        wire [3:0] kind=os_kind[4*i+:4], tail=os_tail[4*i+:4];
         logic aligned_ts;
         // Base 5.0 4.2.2.2.1. Each receiver has to see a valid EIEOS
         // before TS traffic can qualify in Recovery. An EIEOS that
@@ -90,14 +94,16 @@ module pcie_phy_rx #(
                            (kind!=OS_TS1 && kind!=OS_TS2) || !recovery);
         wire decode_error=step && rx_status[3*i+2];
         pcie_os_rx #(.PIPE_WIDTH(PIPE_WIDTH)) parser(
-            .clk,.rst_n,.idle,.step,.symbol_error(decode_error),.gen,.start_block(rx_start_block[i]),
+            .clk,.rst_n,.idle(!rx_valid[i]),.step,.drained,.symbol_error(decode_error),.gen,.start_block(rx_start_block[i]),
             .header(rx_header[2*i+:2]), .data_in(data[i*PIPE_WIDTH+:PIPE_WIDTH]),
             .raw(rx_data[i*PIPE_WIDTH+:PIPE_WIDTH]),.data_k(rx_k[B*i+:B]),.keep(keep[B*i+:B]),.os_valid(raw_valid),.truncated,
             .os_kind(os_kind[4*i+:4]), .os_tail(os_tail[4*i+:4]),
             .ts, .pad_link(pl), .pad_lane(pn), .inverted(inverted[i]),
             .margin(margin[15*i+:15]), .margin_valid(margin_valid[i]),.skp_check);
+        // The loopback detector needs the fourth symbol even when the
+        // ordinary EIOS parser already recognized COM and two IDLs.
         pcie_loop_exit #(.PIPE_WIDTH(PIPE_WIDTH)) loop_monitor(
-            .clk,.rst_n,.enable(state==LB_ACTIVE && active[i] && !idle),.step,.gen,
+            .clk,.rst_n,.enable(state==LB_ACTIVE && active[i] && rx_valid[i]),.step(rx_data_valid[i]),.gen,
             .start_block(rx_start_block[i]),.header(rx_header[2*i+:2]),
             .data(rx_data[i*PIPE_WIDTH+:PIPE_WIDTH]),.data_k(keys),.done(loop_end[i]));
         pcie_pattern_check #(.PIPE_WIDTH(PIPE_WIDTH)) monitor(
@@ -148,7 +154,10 @@ module pcie_phy_rx #(
         // Once discarded, a late result from the same set is lane-only.
         // Use the old stream state even when an EIOS shares this beat.
         wire malformed=bad_set && (in_set ? capture_data && started : checking);
-        wire late_buffer=in_set && !rx_start_block[i] && decode_error && ^rx_status[3*i+:2];
+        // PIPE 5.1 8.15.3. Report 101/110 on the affected data beat.
+        wire buffer_error=decode_error && ^rx_status[3*i+:2];
+        assign buffer_fault[i]=state==L0 && active[i] && buffer_error;
+        wire late_buffer=in_set && !rx_start_block[i] && buffer_error;
         // A malformed SKP can be recognized after its marker was queued.
         // Stop this lane at the fault and retire its older words first.
         logic pending;
@@ -171,7 +180,7 @@ module pcie_phy_rx #(
         always_ff @(posedge clk)
             break_run<=rst_n && (decode_error || (os_valid[i] && (tail==OS_EIOS || tail==OS_BAD)));
         pcie_ts_watch #(.PIPE_WIDTH(PIPE_WIDTH)) watch(
-            .clk,.rst_n,.clear(|{clear_runs,idle,break_run}),.legacy,.state,
+            .clk,.rst_n,.clear(|{clear_runs,!rx_valid[i],break_run}),.legacy,.state,
             .os_valid(os_valid[i]), .inverted(inverted[i]), .pad_link(pl), .pad_lane(pn),
             .os_kind(os_kind[4*i+:4]), .ts, .keep(keep[B*i+:B]), .run(run[4*i+:4]),
             .check_retimers(DETECT_RETIMERS && gen==1), .disable_pair(disable_pair[i]),
@@ -180,8 +189,7 @@ module pcie_phy_rx #(
         // independently on each physical lane, before removing lane skew.
         wire start=os_valid[i] && (legacy ? kind==OS_TS2 :
                    kind==OS_SDS && (!recovery || aligned_ts));
-        wire closing=os_valid[i] && (kind==OS_TS1 || kind==OS_EIEOS ||
-                     kind==OS_EIOS || tail==OS_EIOS);
+        wire closing=eios || (os_valid[i] && (kind==OS_TS1 || kind==OS_EIEOS));
         always_ff @(posedge clk or negedge rst_n)
             if (!rst_n) started<=0;
             else if (!capture_data || idle || deskew_error || closing || discard) started<=0;

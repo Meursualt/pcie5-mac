@@ -10,7 +10,7 @@ module pcie_os_rx #(
     input  logic [PIPE_WIDTH-1:0] data_in, raw,
     input  logic [PIPE_WIDTH/8-1:0] data_k,
     output logic [PIPE_WIDTH/8-1:0] keep,
-    output logic os_valid, truncated,
+    output logic os_valid, truncated, drained,
     output logic [3:0] os_kind, os_tail,
     output logic [79:0] ts,
     output logic pad_link, pad_lane, inverted,
@@ -38,6 +38,9 @@ module pcie_os_rx #(
     logic [79:0] ts_d;
     logic [14:0] margin_d;
     wire legacy=gen<3;
+    // PIPE 5.1 9.4. Gen1 discards all symbols past EIOS until loss
+    // of RxValid. Gen2 consumes only the remaining IDL of this set.
+    assign drained=gen==1 && mode==IDL_TAIL;
     // The next header exposes the missing end of the previous block.
     assign truncated=!legacy && start_block && mode!=WAIT_HDR && !(mode==STREAM && count==16);
 
@@ -90,7 +93,7 @@ module pcie_os_rx #(
                 5'b10???: begin
                     short_kind=OS_EIOS;
                     // COM COM IDL IDL may also end in a third IDL.
-                    mode_d=mode_d==COLLECT && count_d==2 ? EXTRA_IDL : STREAM;
+                    mode_d=gen==1 ? IDL_TAIL : mode_d==COLLECT && count_d==2 ? EXTRA_IDL : STREAM;
                 end
                 5'b01???: begin
                     if (mode_d==COLLECT) begin
@@ -109,7 +112,7 @@ module pcie_os_rx #(
                     if (count_d==2 && idl3) idl_needed_d=1;
                     else keep[i]=step && !idle;
                 end
-                {2'b00,IDL_TAIL}: mode_d=STREAM;
+                {2'b00,IDL_TAIL}: if (gen!=1) mode_d=STREAM;
                 {2'b00,EXTRA_IDL}: begin
                     mode_d=STREAM;
                     keep[i]=step && !idle && !idl3;
@@ -120,8 +123,10 @@ module pcie_os_rx #(
                         1: if (k && sym==SKP) begin mode_d=SKIP_RUN; short_kind=OS_SKP; end
                         2: if (idl2 && idl3) begin mode_d=IDL_TAIL; short_kind=OS_EIOS; end
                         3: begin
-                            if (idl3 && (idl1 || idl2)) begin mode_d=STREAM; short_kind=OS_EIOS; end
-                            else if (keys==4'hf && recent[31:8]=={3{FTS}}) begin
+                            if (idl3 && (idl1 || idl2)) begin
+                                mode_d=gen==1 ? IDL_TAIL : STREAM;
+                                short_kind=OS_EIOS;
+                            end else if (keys==4'hf && recent[31:8]=={3{FTS}}) begin
                                 mode_d=STREAM; short_kind=OS_FTS;
                             end
                         end

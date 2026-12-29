@@ -10,7 +10,8 @@ module tb_controller #(
     parameter bit REVERSE=0, TRACE=0, POWER=1, HOST_TIMING=0, HOST_ENUM=0, STRESS=0, EQ_CHANGE=0,
     parameter bit STREAM_MSI=0, POSTED_BYPASS=0, RP_PRECODE=!EQ_CHANGE, EP_PRECODE=!EQ_CHANGE, RETRY_EQ=0, LANE_LOSS=0,
     parameter bit MARGIN_DWELL=0,
-    parameter int L1_TIMER_PORT=-1
+    parameter int L1_TIMER_PORT=-1,
+    parameter bit EARLY_EB=0
 );
     timeunit 1ps;
     timeprecision 1ps;
@@ -110,7 +111,8 @@ module tb_controller #(
     int full_writes[2];
     int first_cycle[2], last_cycle[2], delivered[2];
     int interruptions;
-    bit [1:0] inject_buffer;
+    bit [1:0] inject_buffer, early_buffer, code_seen;
+    if (EARLY_EB && (MANAGE!=16 || COMMON!=1)) initial $fatal(1,"EARLY_EB needs Gen1 MANAGE=16");
     bit [2:0] buffer_code;
     int buffer_events[2], buffer_resets[2];
     int updates[2][2];
@@ -171,8 +173,19 @@ module tb_controller #(
         always @(posedge clk) clock_switched<=clock_request;
         wire [PINS*3-1:0] rx_status;
         localparam int EB_PIN=p==1 && REVERSE ? L-1-BAD_LANE : BAD_LANE;
+        wire [L-1:0] early_idle=L'(early_buffer[p])<<EB_PIN;
         bit [2:0] resetting;
-        wire inject=inject_buffer[p] && rx_valid[S+EB_PIN] && rx_data_valid[S+EB_PIN];
+        wire [B-1:0] rx_k;
+        wire legacy_decode=COMMON<3 && buffer_code==4;
+        wire inject=inject_buffer[p] && rx_valid[S+EB_PIN] && rx_data_valid[S+EB_PIN] &&
+                    (!legacy_decode || !rx_k[(S+EB_PIN)*K]);
+        wire substitute=inject && legacy_decode;
+        // PIPE 8.15.1. Replace the first symbol with EDB. The receiver
+        // reports the physical Lane now and preserves byte order in deskew.
+        bit expect_frame;
+        always @(posedge clk)
+            expect_frame<=stage==38+p && legacy_decode && dut.data_valid &&
+                          dut.k_out[BAD_LANE] && dut.data_out[8*BAD_LANE+:8]==RX_ERROR_K;
         wire eb_event=inject || resetting!=0;
         wire [L-1:0] feedback=resetting!=0 ? L'(1)<<EB_PIN : 0;
         wire [L-1:0] valid_data=rx_data_valid[S+:L] | feedback;
@@ -185,7 +198,6 @@ module tb_controller #(
         end
         wire [D-1:0] rx_data;
         wire [L*W-1:0] corrected;
-        wire [B-1:0] rx_k;
         wire [PINS*2-1:0] rx_header;
         wire [L*8-1:0] m2p,p2m;
         wire [D-1:0] channel_data, training_data, eq_data;
@@ -327,7 +339,7 @@ module tb_controller #(
                 wire training=state[p]==POLL_CONFIG || state[p]==POLL_ACTIVE;
                 wire flip=training && (polarity!=SWAP) && !rx_k[Q] &&
                           (sym==TS2_ID || (!LATE_INVERT && sym==TS1_ID));
-                assign corrected[8*(j*K+k)+:8]=flip ? ~sym : sym;
+                assign corrected[8*(j*K+k)+:8]=substitute && j==EB_PIN && k==0 ? EDB : flip ? ~sym : sym;
             end
             always @(posedge clk) if (state[p]==CFG_WIDTH_START && polarity!==SWAP)
                 $fatal(1,"p%0d lane%0d PHY polarity %b expected %b",p,j,polarity,SWAP);
@@ -347,6 +359,7 @@ module tb_controller #(
                         if (request) begin
                             if (stage!=38+p || buffer_code==4 || buffer_resets[p]>=buffer_events[p])
                                 $fatal(1,"unexpected elastic reset p%0d",p);
+                            if (EARLY_EB) $display("p%0d lane %0d 008h reset after RxStatus %b",p,j,buffer_code);
                             buffer_resets[p]<=buffer_resets[p]+1;
                             resetting<=5;
                         end else if (resetting!=0) resetting<=resetting-1'b1;
@@ -432,10 +445,11 @@ module tb_controller #(
             .CPL_DEPTH(p==0 ? RP_CPL : 64),.REQUEST_PRECODE(p==0 ? RP_PRECODE : EP_PRECODE)) dut(
             .clk,.rst_n,.enable(1'b1),.wake(restore_link && p==(MANAGE==18 || REMOTE_WAKE)),
             .phy_status(phy_status[S+:L]),.rx_valid(rx_valid[S+:L] | feedback),.rx_data_valid(valid_data),
-            .rx_start_block(rx_start[S+:L]),.rx_elec_idle(rx_idle[S+:L] & ~activity),.rx_termination(term),
+            .rx_start_block(rx_start[S+:L]),.rx_elec_idle((rx_idle[S+:L] & ~activity) | early_idle),.rx_termination(term),
             .pclk_rate,.pclk_change_ok(pclk_change_ok[S+:L]),.pclk_change_ack(clock_ack),
             .clock_request,.clock_switched,.pclk_stop_ok(stop_ok[p]),.pclk_wake_req(wake_req[p]),
-            .rx_header(rx_header[2*S+:2*L]),.rx_data(corrected),.rx_k(rx_k[S*K+:L*K]),
+            .rx_header(rx_header[2*S+:2*L]),.rx_data(corrected),
+            .rx_k(rx_k[S*K+:L*K] | ((L*K)'(substitute)<<(EB_PIN*K))),
             .rx_status(port_status),.tx_data(data),.tx_k(keys),
             .tx_header(header),.tx_detect_rx(det),.tx_elec_idle(idle),
             .tx_data_valid(send),.tx_start_block(start),.power_down(power[p]),.rate(rate[p]),
@@ -648,8 +662,19 @@ module tb_controller #(
                     dut.bad_tlp || dut.bad_dllp || dut.replay_timeout || dut.replay_rollover)
                     $fatal(1,"unexpected width recovery error on lanes %h",dut.phy.receive_path.deskew.no_room);
                 loss_reported<=1;
+            end else if (expect_frame) begin
+                if (code_seen[p] || errors[p]!==1 || !dut.framing_error || dut.rx_error ||
+                    |dut.framing_lane || dut.bad_dllp || dut.replay_timeout || dut.replay_rollover)
+                    $fatal(1,"p%0d bad ordered decode error",p);
+                code_seen[p]<=1;
+                $display("p%0d RxStatus 100 lane %0d, deskewed to logical lane %0d",p,EB_PIN,BAD_LANE);
             end else if (eb_event && (inject || |errors[p])) begin
-                if (errors[p]!==1 || !dut.rx_error || dut.bad_tlp || dut.bad_dllp ||
+                if (EARLY_EB && inject && (l0!==2'b11 || dut.idle_sync[EB_PIN]!==1'b1))
+                    $fatal(1,"p%0d expected synchronized electrical idle in L0",p);
+                if (substitute) begin
+                    if (errors[p]!==0 || dut.phy_lane_error!==(L'(1)<<EB_PIN))
+                        $fatal(1,"p%0d early decode error or wrong physical lane",p);
+                end else if (errors[p]!==1 || !dut.rx_error || dut.bad_tlp || dut.bad_dllp ||
                     dut.replay_timeout || dut.replay_rollover || dut.framing_error)
                     $fatal(1,"incorrect PIPE receiver error p%0d",p);
                 if (inject) buffer_events[p]<=buffer_events[p]+1;
@@ -1492,13 +1517,21 @@ module tb_controller #(
                 repeat(32) @(negedge clk);
                 stage=38+p;
                 buffer_code=k==0 ? 5 : k==1 ? 6 : 4;
+                // PIPE 5.1 9.4. Let the early carrier indication traverse
+                // both synchronizer stages before a valid buffered symbol.
+                if (EARLY_EB) begin
+                    early_buffer[p]=1;
+                    repeat(2) @(negedge clk);
+                end
                 inject_buffer[p]=1;
                 wait(buffer_events[p]==k+1); @(negedge clk);
                 inject_buffer[p]=0;
+                early_buffer[p]=0;
                 wait(!l0[p]); wait(&l0);
                 repeat(16) @(negedge clk);
                 if (!(&dl) || gen[p]!=COMMON || width[p]!=CONNECTED ||
-                    buffer_resets[p]!=(k==0 ? 1 : 2)) $fatal(1,"p%0d RxStatus %0d",p,buffer_code);
+                    (k==2 && COMMON<3 && !code_seen[p]) || buffer_resets[p]!=(k==0 ? 1 : 2))
+                    $fatal(1,"p%0d RxStatus %b resets %0d",p,buffer_code,buffer_resets[p]);
             end
             stage=4;
             issue(0,MWR,BASE+512,32,pattern);

@@ -1,7 +1,7 @@
 module tb_link #(
     parameter int N=1, W=32, MAX_GEN=5, PEER_GEN=5, FLOOR=62500,
     parameter bit REVERSE=0, TRACE=0, BYPASS=0, parameter int SILENCE=0, ABORT_PM=0, HOT=0, DISABLE=0,
-    parameter int BEACON=0, PCLK_GEN1_KHZ=0, PCLK_GEN2_KHZ=0, FIR_ACK=0
+    parameter int BEACON=0, PCLK_GEN1_KHZ=0, PCLK_GEN2_KHZ=0, FIR_ACK=0, RX_DELAY=0
 );
     timeunit 1ns;
     timeprecision 1ps;
@@ -98,13 +98,53 @@ module tb_link #(
         // Rate changes can precede PCLK handover. Keep carrier visible
         // while discarding words sampled at a different clock frequency.
         wire aligned=!LOCAL_CLOCK || dut.timer_pclk==port[R].dut.timer_pclk;
+        wire [N-1:0] lock, valid;
+        wire [D-1:0] payload;
+        wire [B-1:0] keys;
         pipe_channel #(.N(N),.W(W),.REVERSE(REVERSE)) channel(
             .clk(pclk),.rst_n,.wake(wake || (p==0 && stuck_busy)),.present({N{1'b1}}),.local_rate(rate[p]),.local_power(power[p]),
             .pclk_rate,.pclk_change_ok,.pclk_change_ack,
             .remote_rate(rate[R]),.remote_power(power[R]),.detect(detect[p]),
             .tx_idle(tx_idle[R]),.tx_valid(aligned ? tx_valid[R] : '0),.tx_start(aligned ? tx_start[R] : '0),
             .tx_header(tx_header[R]),.tx_data(tx_data[R]),.tx_k(tx_k[R]),.eval_req(eval_req[p]),
-            .phy_status,.rx_valid,.rx_data_valid,.rx_start,.rx_idle,.eval_done,.rx_status,.rx_data,.rx_k,.rx_header);
+            .phy_status,.rx_valid(lock),.rx_data_valid(valid),.rx_start,.rx_idle,.eval_done,.rx_status,
+            .rx_data(payload),.rx_k(keys),.rx_header);
+
+        // PIPE 5.1 9.4. Delay the decoded Gen1 symbols and their qualifiers
+        // together. Carrier and PhyStatus still follow the physical channel.
+        wire [N-1:0] idle_in;
+        if (RX_DELAY>0) begin : buffered
+            bit [D+B+2*N-1:0] q[RX_DELAY];
+            bit [N-1:0] idle_meta, idle_sync;
+            always @(posedge pclk) begin
+                q[0]<={lock,valid,payload,keys};
+                for (int t=1;t<RX_DELAY;t++) q[t]<=q[t-1];
+                idle_meta<=sensed_idle;
+                idle_sync<=idle_meta;
+            end
+            assign {rx_valid,rx_data_valid,rx_data,rx_k}=q[RX_DELAY-1];
+            assign idle_in=idle_sync;
+            for (genvar i=0;i<N;i++) begin : lane
+                int count;
+                initial begin
+                    wait(sleep_req);
+                    do begin
+                        @(posedge pclk);
+                        if (rx_valid[i] && rx_data_valid[i])
+                            for (int j=i*W/8;j<(i+1)*W/8;j++) begin
+                                if (count==0 && !(idle_in[i] && rx_k[j])) continue;
+                                if (!idle_in[i] || {rx_k[j],rx_data[8*j+:8]}!=={1'b1,count==0 ? COM : IDL})
+                                    $fatal(1,"%m bad buffered EIOS byte %0d",count);
+                                count++;
+                            end
+                    end while (!stop_ok[p]);
+                    if (count!=4) $fatal(1,"%m buffered EIOS bytes %0d",count);
+                end
+            end
+        end else begin
+            assign {rx_valid,rx_data_valid,rx_data,rx_k}={lock,valid,payload,keys};
+            assign idle_in=sensed_idle;
+        end
 
         wire [N-1:0] presets_ready;
         if (FIR_TIMEOUT || (FIR_ACK>0 && p==1)) begin : fir
@@ -210,7 +250,7 @@ module tb_link #(
             .enter_l2(BEACON!=0),.wake_link(leave_l2 && BEACON==(p ? 1 : 2)),.pclk_stop_ok(stop_ok[p]),
             .phy_status,.rx_valid(missing ? {N{1'b0}} : rx_valid),
             .rx_data_valid(rx_data_valid & ~(N'(hide)<<PIN) & ~N'(drop_eios)),
-            .rx_start_block(rx_start),.rx_elec_idle(sensed_idle),
+            .rx_start_block(rx_start),.rx_elec_idle(idle_in),
             .pclk_rate,.pclk_change_ok,.pclk_change_ack,.clock_request,.clock_switched,
             .rx_header,.rx_data,.rx_k,.rx_status,.tx_data(tx_data[p]),.tx_k(tx_k[p]),
             .tx_header(tx_header[p]),.tx_detect_rx(detect[p]),.tx_elec_idle(tx_idle[p]),
@@ -648,6 +688,16 @@ module tb_link #(
         $display("PASS PHY link: x%0d W%0d Gen%0d, reverse=%b, EQ=%b, bidirectional data and downshift",
                  N,W,COMMON,REVERSE,eq_done[0]);
         $finish;
+    end
+    if (RX_DELAY>0) initial begin
+        if (BEACON<1 || BEACON>2 || COMMON!=1) $fatal(1,"RX_DELAY needs Gen1 L2");
+        wait(sleep_req);
+        repeat(2000) begin
+            @(negedge clk);
+            if (&stop_ok) break;
+        end
+        if (!(&stop_ok)) $fatal(1,"buffered EIOS: L2 stalled at %0d/%0d",state[0],state[1]);
+        $display("Buffered Gen1 EIOS on both ports, %0d PCLK delay",RX_DELAY);
     end
     if (LOCAL_CLOCK) initial #20ms $fatal(1,"PHY timeout: states %0d/%0d",state[0],state[1]);
     else always @(posedge clk) begin

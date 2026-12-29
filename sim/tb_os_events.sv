@@ -24,7 +24,7 @@ module os_event_lane #(parameter int W=32) (output bit done);
     // on PIPE actually start or extend an ordered set.
     for (genvar i=0;i<B;i++)
         assign raw[i*8+:8]=payload[i] ? COM : data_in[i*8+:8];
-    pcie_os_rx #(.PIPE_WIDTH(W)) dut(.*,.truncated(),.skp_check());
+    pcie_os_rx #(.PIPE_WIDTH(W)) dut(.*,.drained(),.truncated(),.skp_check());
 
     task automatic clock_event(input bit [B-1:0] wanted);
         #1;
@@ -47,7 +47,7 @@ module os_event_lane #(parameter int W=32) (output bit done);
         idle=1; step=0; start_block=0; payload=0; clock_event(0);
         count=0; size=0; idle=0;
     endtask
-    task automatic send_symbols(input int lead, input bit pause, input int fault=-1);
+    task automatic send_symbols(input int lead, input bit pause, input int fault=-1, input bit closes=0);
         bit [B-1:0] mask;
         int last;
         last=size;
@@ -56,7 +56,7 @@ module os_event_lane #(parameter int W=32) (output bit done);
             step=1;
             for (int i=0;i<B;i++) begin
                 {data_k[i],data_in[8*i+:8]}=symbols[pos+i];
-                mask[i]=pos+i<lead || pos+i>=last;
+                mask[i]=pos+i<lead || (pos+i>=last && !(closes && gen==1));
             end
             payload=mask;
             symbol_error=fault>=pos && fault<pos+B;
@@ -94,7 +94,7 @@ module os_event_lane #(parameter int W=32) (output bit done);
         end else begin
             if (skips) begin put(COM,1); repeat(skips) put(SKP,1); end
             put(COM,1); repeat(3) put(IDL,1);
-            send_symbols(lead,pause);
+            send_symbols(lead,pause,-1,1);
             if (count!=(skips ? 3 : 2) || observed[0]!=OS_TS1 || observed[count-1]!=OS_EIOS ||
                 (skips && observed[1]!=OS_SKP))
                 $fatal(1,"W%0d lead=%d skips=%d events=%d",W,lead,skips,count);
@@ -110,7 +110,7 @@ module os_event_lane #(parameter int W=32) (output bit done);
         if (sandwich) begin put(COM,1); repeat(2) put(SKP,1); end
         else repeat(runs) begin put(COM,1); put(SKP,1); end
         put(COM,1); repeat(3) put(IDL,1);
-        send_symbols(lead,pause);
+        send_symbols(lead,pause,-1,1);
         if (count!=runs+(sandwich ? 3 : 2) || observed[count-1]!=OS_EIOS)
             $fatal(1,"W%0d lead=%d runs=%d events=%d",W,lead,runs,count);
         for (int i=0;i<count-1;i++)
@@ -129,14 +129,14 @@ module os_event_lane #(parameter int W=32) (output bit done);
         for (int i=0;i<3;i++) put(IDL,key_mask[i]);
         match=$countones(key_mask)>=2;
         if (!match) repeat(12) put(0);
-        send_symbols(lead,1);
+        send_symbols(lead,1,-1,match);
         if (count!=1 || observed[0]!=(match ? OS_EIOS : OS_BAD))
             $fatal(1,"W%0d lead %0d IDL keys %b",W,lead,key_mask);
         scenarios++;
     endtask
 
     // One lost IDL can itself decode as a K symbol. The next complete
-    // EIOS must also survive a replacement COM in the final position.
+    // EIOS remains visible at Gen2. Gen1 ignores it until relock.
     task automatic damaged_entry(input int lead, bad, input logic [7:0] substitute, input bit skip);
         int hits;
         reset_lane();
@@ -145,13 +145,14 @@ module os_event_lane #(parameter int W=32) (output bit done);
         for (int i=0;i<3;i++) put(i==bad ? substitute : IDL,1);
         if (skip) begin put(COM,1); put(SKP,1); end
         put(COM,1); repeat(3) put(IDL,1);
-        send_symbols(lead,1);
+        send_symbols(lead,1,-1,1);
         hits=0;
         for (int i=0;i<count;i++) begin
             if (observed[i]==OS_EIOS) hits++;
             else if (observed[i]!=OS_SKP) $fatal(1,"W%0d stray event %0d with K%h at %0d",W,observed[i],substitute,bad);
         end
-        if (hits!=2 || observed[count-1]!=OS_EIOS || (skip && observed[count-2]!=OS_SKP))
+        if (gen==1 ? count!=1 || hits!=1 :
+            hits!=2 || observed[count-1]!=OS_EIOS || (skip && observed[count-2]!=OS_SKP))
             $fatal(1,"W%0d EIOS order with K%h at %0d",W,substitute,bad);
         scenarios++;
     endtask

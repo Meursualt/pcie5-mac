@@ -93,7 +93,7 @@ module pcie_controller #(
 );
     import pcie_pkg::*;
     wire [LANES-1:0] eval_req, eval_reject, eval_done, eval_good, rx_polarity, block_align_control;
-    wire [LANES-1:0] phy_lane_error, mixed_data, parity_error, rx_margin_valid;
+    wire [LANES-1:0] phy_lane_error, buffer_fault, mixed_data, parity_error, rx_margin_valid;
     wire expect_os;
     // After EDS a mixed block already triggers a deskew error. Record
     // which physical lanes received data (Base 5.0, 4.2.2.3.3).
@@ -181,11 +181,6 @@ module pcie_controller #(
         wire [6:0] samples;
         wire [5:0] error_count;
         wire clear_done, margin_idle;
-        // PIPE 5.1 sections 8.15.3 and 8.15.3.1. Issue one reset for
-        // the affected lane. The PHY's reset response arrives in Recovery.
-        wire [2:0] status=rx_status[3*i+:3];
-        wire buffer_fault=in_l0 && active[i] && rx_valid[i] && rx_data_valid[i] &&
-                          (gen!=1 || !idle_sync[i]) && (status==3'b101 || status==3'b110);
         pcie_pipe_bus #(.DYNAMIC_PRESETS(DYNAMIC_PRESETS),.MIN_FOM(MIN_FOM)) bus(
             .tx_eq_phase(ROOT_PORT ? state==EQ2 : state==EQ3),
             .gen,.rate_ready,.pclk_rate(timer_pclk),.presets_ready(presets_ready[i]),
@@ -196,7 +191,7 @@ module pcie_controller #(
             .eval_done(eval_done[i]),.eval_good(eval_good[i]),.tx_margin(drive_margin),
             .deemph(tx_deemph[18*i+:18]),.peer_limits(peer_limits[12*i+:12]),
             .margin_control(command),.margin_status(result),.samples,.errors(error_count),
-            .clear_done,.margin_idle,.elastic_reset(buffer_fault));
+            .clear_done,.margin_idle,.elastic_reset(buffer_fault[i]));
         if (MAX_GEN>=4) begin : lmr
             pcie_margin #(.ROOT_PORT(ROOT_PORT),.LANES(LANES),
                 .GEN4_TIME_STEPS(GEN4_TIME_STEPS),.GEN4_TIME_RANGE(GEN4_TIME_RANGE),

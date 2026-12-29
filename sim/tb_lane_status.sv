@@ -15,7 +15,7 @@ module lane_events #(parameter int W=32) (input logic clk, output logic done);
     pcie_phy_rx #(.LANES(4),.PIPE_WIDTH(W)) rx(
         .clk,.rst_n,.gen,.state(pcie_pkg::L0),.disable_scramble(1'b0),.precode(1'b0),
         .check_pattern(1'b0),.seed_index(12'h053),.rx_valid(4'hf),.rx_data_valid(valid),
-        .rx_start_block(first),.rx_elec_idle(4'b0),.rx_header(header),.rx_status(12'b0),
+        .rx_start_block(first),.rx_header(header),.rx_status(12'b0),
         .rx_data,.rx_k({W/2{1'b0}}),.active(4'hf),.link_width(5'd4),.lane_base(4'd0),
         .reversed(1'b1),.clear_runs(1'b0),.capture_data(1'b1),.framing_error(1'b0),
         .lane_error,.parity_error,.first_parity_error,.second_parity_error,.rx_error);

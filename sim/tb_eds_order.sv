@@ -47,7 +47,7 @@ module tb_eds_order #(parameter int W=32, G=5, parameter bit REVERSE=0, PRECODE=
     pcie_phy_rx #(.LANES(16),.PIPE_WIDTH(W)) phy(.clk,.rst_n,.gen(3'(G)),.state,
         .disable_scramble(1'b0),.precode(PRECODE),.check_pattern(1'b0),.seed_index(seeds),
         .rx_valid(active & ~lost_lane),.rx_data_valid(step),.rx_start_block(first),.rx_header(headers),
-        .rx_elec_idle(lost_lane),.rx_status,.rx_data(encoded),.rx_k((16*B)'(0)),.active,
+        .rx_status,.rx_data(encoded),.rx_k((16*B)'(0)),.active,
         .link_width,.lane_base(4'd0),.reversed(REVERSE),.clear_runs(1'b0),.capture_data,
         .framing_error,.lane_error,.os_valid,.os_kind,.os_tail,.stream_data(data),.stream_k(data_k),.stream_valid(valid),
         .block_start,.os_boundary,.rx_error);

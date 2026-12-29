@@ -25,7 +25,7 @@ module tb_skew;
     end
     pcie_phy_rx rx(.clk,.rst_n,.gen,.state(pcie_pkg::L0),.disable_scramble(1'b0),
         .precode(gen==5),.check_pattern(1'b0),.seed_index({3'd0,3'd1,3'd2,3'd3}),
-        .rx_valid(4'hf),.rx_data_valid(step),.rx_start_block(start),.rx_elec_idle(4'd0),
+        .rx_valid(4'hf),.rx_data_valid(step),.rx_start_block(start),
         .rx_header(header),.rx_status(12'd0),.rx_data(scrambled),.rx_k(keys),
         .active(4'hf),.link_width(5'd4),.lane_base(4'd0),.reversed(1'b1),.clear_runs(1'b0),
         .capture_data(rst_n),.framing_error(1'b0),.idles,.parity_error,.lane_error,.stream_valid(valid),.block_start,

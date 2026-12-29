@@ -37,7 +37,7 @@ module tb_rx_disparity #(parameter int N=1, G=1, W=8, SKEW=0, LANE=0,
         .clk,.rst_n,.state(run ? pcie_pkg::L0 : pcie_pkg::RC_LOCK),.gen(3'(G)),
         .disable_scramble(1'b1),.precode(1'b0),.check_pattern(1'b0),.seed_index((3*N)'(0)),
         .rx_valid({N{aligned}}),.rx_data_valid(delayed_step),.rx_start_block(N'(0)),.rx_header((2*N)'(0)),
-        .rx_elec_idle(N'(0)),.rx_status(status),.rx_data(delayed),.rx_k(delayed_k),
+        .rx_status(status),.rx_data(delayed),.rx_k(delayed_k),
         .active({N{1'b1}}),.link_width(5'(N)),.lane_base(4'd0),.reversed(1'b0),
         .clear_runs(1'b0),.capture_data(capture),.framing_error,.lane_error,
         .stream_data(data),.stream_k(data_k),.stream_valid(valid),.block_start,.os_boundary,.rx_error,.stream_error);

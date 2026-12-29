@@ -17,7 +17,7 @@ module tb_pattern_gap #(parameter int G=2,W=32);
     pcie_phy_rx #(.LANES(2),.PIPE_WIDTH(W)) rx(
         .clk,.rst_n,.state(pcie_pkg::POLL_COMPLIANCE),.gen(3'(G)),.disable_scramble(1'b0),
         .precode(1'b0),.check_pattern(1'b1),.pattern_status(status),.seed_index(6'd8),
-        .rx_valid(valid),.rx_data_valid(accept),.rx_start_block(2'd0),.rx_elec_idle(2'd0),
+        .rx_valid(valid),.rx_data_valid(accept),.rx_start_block(2'd0),
         .rx_header(4'd0),.rx_status(errors),.rx_data({2{data}}),.rx_k({2{keys}}),
         .active(2'b11),.link_width(5'd2),.lane_base(4'd0),.reversed(1'b0),
         .clear_runs(1'b0),.capture_data(1'b0),.framing_error(1'b0));

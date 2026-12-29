@@ -11,7 +11,7 @@ module tb_sync_buffer;
 
     pcie_phy_rx #(.LANES(8)) rx(.clk,.rst_n,.state(pcie_pkg::L0),.gen(3'd5),
         .disable_scramble(1'b0),.precode(1'b0),.check_pattern(1'b0),.seed_index(24'd0),
-        .rx_valid(8'hff),.rx_data_valid({8{step}}),.rx_start_block({8{first}}),.rx_elec_idle(8'd0),
+        .rx_valid(8'hff),.rx_data_valid({8{step}}),.rx_start_block({8{first}}),
         .rx_header(headers),.rx_status(status),.rx_data(raw),.rx_k(32'd0),.active(8'hff),
         .link_width(5'd8),.lane_base(4'd0),.reversed(1'b0),.clear_runs(1'b0),.capture_data(rst_n),
         .framing_error(1'b0),.lane_error,.block_align_control(align_control),

@@ -975,6 +975,17 @@ Configuration.Complete 和 Recovery.RcvrCfg 正常进入 Idle 时，所有已配
 ./sim/run.ps1 rate_history -Parameters @{N=2; ROOT=0}
 ```
 
+[四通道形式模型](../formal/rate_history.sv)从训练序列计数器的输出开始，允许每条通道提供不同的速率、编号和连续计数。它从状态入口或本轮尚未记录合格序列的局部状态起步，独立记录每个活动引脚是否已收齐八组，并核对选中的通道、本次速率和历史最高速率。模型允许任意初始计时与发送进度，超时检查针对到达门限时的状态转换。
+
+两种端口通过三步基础检查和时序归纳，9 个覆盖点均在三步内可达。覆盖包括低两条通道先后出现不同速率，先完成的通道随后只有 7 组新通告，高两条通道在退出当拍更新速率，EP 从 Lanenum.Accept 延续已收齐的 TS2，以及两类超时保留原值。可用 [Yosys 脚本](../formal/rate_history.ys)生成模型。
+
+```sh
+yosys -s formal/rate_history.ys
+yosys-smtbmc -s bitwuzla --presat -t 3 build/rate_history.smt2
+yosys-smtbmc -s bitwuzla -i -t 3 build/rate_history.smt2
+yosys-smtbmc -s bitwuzla -c -t 3 build/rate_history.smt2
+```
+
 ## 仅部分通道收到 TS2
 
 按 Base 5.0 §4.2.6.4.4，速率协商需要同一条通道的连续 8 个合格 TS2。普通 TS2 有一条通道满足即可。带预设的 EQ TS2 可以在所有已配置通道都合格后继续，或在首条通道合格后等满 1 ms。端口采用合格通道提供的速率、去加重或自主变化信息。没有收到新预设的通道从 P4 开始训练。

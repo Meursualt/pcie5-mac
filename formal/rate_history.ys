@@ -1,0 +1,8 @@
+read_slang -Wno-unconnected-output-port --top proof_rate_history rtl/pcie_pkg.sv rtl/phy/pcie_compliance.sv rtl/phy/pcie_ltssm.sv formal/rate_history.sv
+prep -top proof_rate_history -flatten
+chformal -lower
+async2sync
+opt_clean
+check -assert
+dffunmap
+write_smt2 build/rate_history.smt2

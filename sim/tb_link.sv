@@ -1,10 +1,11 @@
 module tb_link #(
     parameter int N=1, W=32, MAX_GEN=5, PEER_GEN=5, FLOOR=62500,
-    parameter bit REVERSE=0, TRACE=0, BYPASS=0, parameter int SILENCE=0, ABORT_PM=0
+    parameter bit REVERSE=0, TRACE=0, BYPASS=0, parameter int SILENCE=0, ABORT_PM=0, HOT=0
 );
     import pcie_pkg::*;
     localparam int D=N*W, B=D/8;
-    bit clk, rst_n, wake, retrain, unplug_rx, sleep_req, pm_abort;
+    bit clk, rst_n, wake, retrain, unplug_rx, sleep_req, pm_abort, hot_reset;
+    bit [1:0] hot_done;
     always #5 clk=!clk;
     logic [2:0] target;
     wire [N-1:0] detect[2], tx_idle[2], tx_valid[2], tx_start[2], eval_req[2];
@@ -34,7 +35,7 @@ module tb_link #(
         wire [D-1:0] rx_data;
         wire [B-1:0] rx_k;
         wire [N*2-1:0] rx_header;
-        wire missing=p==0 && unplug_rx && SILENCE==1;
+        wire missing=p==0 && ((unplug_rx && SILENCE==1) || (HOT==2 && state[p]==HOT_RESET));
         // Remove only the final physical lane's SKP words in an idle
         // data stream. Keep its valid indication and all other lanes.
         localparam int PIN=N-1;
@@ -59,7 +60,7 @@ module tb_link #(
         pcie_phy #(.LANES(N),.PIPE_WIDTH(W),.MAX_GEN(p==0 ? MAX_GEN : PEER_GEN),
             .PCLK_MIN_KHZ(FLOOR),.ROOT_PORT(p==0),.REQUEST_PRECODE(1)) dut(
             .clk,.rst_n,.enable(1'b1),.target_speed(target),.retrain(retrain && p==0),
-            .link_disable(1'b0),.hot_reset(1'b0),.dl_active(&link_up),.received_dllp(1'b0),.recovery_req(p && pm_abort),
+            .link_disable(1'b0),.hot_reset(p==0 && hot_reset),.dl_active(&link_up),.received_dllp(1'b0),.recovery_req(p && pm_abort),
             .framing_lane({N{1'b0}}),.framing_error(1'b0),
             .disable_bypass(!BYPASS),.auto_speed_disable(1'b0),.extended_sync(1'b0),
             .force_eq(1'b0),.select_deemphasis(1'b0),
@@ -80,6 +81,46 @@ module tb_link #(
             .data_out(dout[p]),.k_out(kout[p]),.data_valid(data_valid[p]),.rx_error(rx_error[p]),
             .state(state[p]),.gen(gen[p]),.link_width(width[p]),.link_up(link_up[p]),.in_l0(l0[p]),
             .eq_done(eq_done[p]),.reversed(reversed[p]),.tx_precode(precoded[p]));
+        if (HOT!=0) begin : check_reset
+            localparam int BYTES=W/8;
+            int symbols, elapsed;
+            bit last_ts1, started;
+            always @(posedge clk) begin
+                if (state[p]==HOT_RESET) begin
+                    started=1;
+                    if (dut.training.reset_pair && p==1) elapsed=0;
+                    else elapsed++;
+                    if (gen[p]!=COMMON || power[p]!=0 || |tx_idle[p] || link_up[p])
+                        $fatal(1,"%m changed link before EIOSQ");
+                    if (&tx_valid[p]) begin
+                        if (dut.sent==OS_EIOS) begin
+                            if (!last_ts1 || ((p==1 || HOT==2) && elapsed<(125000<<pclk_rate)))
+                                $fatal(1,"%m early EIOSQ");
+                            for (int i=0;i<N;i++) begin
+                                if (COMMON<3) begin
+                                    if (!(&tx_k[p][i*BYTES+:BYTES]) ||
+                                        tx_data[p][i*W+:W]!==W'(32'h7c7c7cbc>>(8*(symbols%4))))
+                                        $fatal(1,"%m invalid COM/IDL");
+                                end else if (tx_start[p][i]!=(symbols==0) ||
+                                    (symbols==0 && tx_header[p][i*2+:2]!==HDR_OS) ||
+                                    tx_data[p][i*W+:W]!=={BYTES{8'h66}} || |tx_k[p][i*BYTES+:BYTES])
+                                    $fatal(1,"%m invalid EIOS block");
+                            end
+                            symbols+=BYTES;
+                        end else begin
+                            if (symbols) $fatal(1,"%m interrupted EIOSQ");
+                            last_ts1=dut.sent==OS_TS1 && dut.block_offset==16-BYTES &&
+                                dut.transmit.lane[0].saved[40];
+                        end
+                    end
+                end else if (started && !hot_done[p] && (|tx_idle[p] || |tx_valid[p])) begin
+                    if (state[p]!=DET_QUIET || !(&tx_idle[p]) || !(&tx_valid[p]) ||
+                        gen[p]!=COMMON || symbols!=(COMMON==1 ? 4 : COMMON==2 ? 8 : 16))
+                        $fatal(1,"%m invalid idle edge after %0d symbols",symbols);
+                    hot_done[p]=1;
+                end
+            end
+        end
         int consecutive;
         bit boundary_lost;
         always @(posedge clk) begin
@@ -237,6 +278,20 @@ module tb_link #(
         rst_n=1; wake=1;
         repeat (5) @(negedge clk);
         wake=0;
+        if (HOT!=0) begin
+            wait(&l0 && gen[0]==COMMON && gen[1]==COMMON);
+            @(negedge clk); hot_reset=1;
+            if (HOT==1) begin
+                wait(port[0].dut.training.hot_confirmed);
+                do @(negedge clk); while (port[0].dut.sent!=OS_TS1 || port[0].dut.block_offset!=W/8);
+                hot_reset=0;
+            end
+            // Check the RP release or missing reply at the negotiated rate.
+            // Gen1 also follows the EP for 2 ms after the last reset pair.
+            wait(hot_done[0] && (HOT==2 || COMMON>1 || hot_done[1]));
+            $display("PASS Hot Reset Gen%0d x%0d W%0d RP timeout=%b EP checked=%b",COMMON,N,W,HOT==2,hot_done[1]);
+            $finish;
+        end
         if (ABORT_PM!=0) begin abort_sleep(); $finish; end
         exchange(COMMON);
         if (SILENCE) lose_signal();
@@ -256,7 +311,8 @@ module tb_link #(
     end
     always @(posedge clk) begin
         cycles++;
-        if (cycles>(SILENCE ? 1500000 : 240000) ||
+        if (HOT!=0 ? cycles>300000+(140000<<port[0].pclk_rate) :
+            cycles>(SILENCE ? 1500000 : 240000) ||
             cycles-last_change>(SILENCE ? 1100000 : 20000*(32/W)*(FLOOR>62500 ? FLOOR/62500 : 1)))
             $fatal(1,"timeout: states %0d/%0d, rates %0d/%0d, TS counts %0d/%0d, runs %h/%h",
               state[0],state[1],gen[0],gen[1],port[0].dut.training.count,port[1].dut.training.count,

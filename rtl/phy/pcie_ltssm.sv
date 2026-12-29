@@ -537,6 +537,10 @@ module pcie_ltssm #(
     // its tail in count and still send 16 full Disable TS1s (4.2.6.9).
     localparam logic [10:0] DISABLE_SETS=11'd17;
     wire disable_sent=count>=DISABLE_SETS+(gen==2 ? 11'd2 : 11'd1);
+    // In Hot Reset count starts with the final complete TS1, then the
+    // EIOSQ at the current rate (Base 5.0 4.2.4.3 and 4.2.6.11).
+    wire hot_release=ROOT_PORT && (hot_confirmed || reset_pair) ?
+                     !hot_reset : ticks>=125000 && !reset_pair;
     wire ts2_sent=finished && sent==OS_TS2;
     wire config_complete=all_trained && tx_after_rx && post_count>=15;
     wire [5:0] eq_complete=loop_eq ? LB_ENTRY : RC_LOCK;
@@ -846,11 +850,7 @@ module pcie_ltssm #(
                     next=eq_complete;
                 else if (ticks>=(ROOT_PORT ? 1500000 : 2000000)) next=eq_timeout;
             end
-            HOT_RESET: begin
-                if (ROOT_PORT && (hot_confirmed || reset_pair)) begin
-                    if (!hot_reset && sent_ts) next=DET_QUIET;
-                end else if (ticks>=125000 && !reset_pair) next=DET_QUIET;
-            end
+            HOT_RESET: if (finished && sent==OS_EIOS && (gen!=2 || count==2)) next=DET_QUIET;
             DISABLED: if (disable_sent) begin
                 if (ROOT_PORT ? !link_disable : disabled_exit || leave_idle ||
                     (!disabled_eios && !got_eios && ticks>=125000)) next=DET_QUIET;
@@ -921,7 +921,7 @@ module pcie_ltssm #(
             RC_EIOS,PM_EIOS,POLL_EIOS,POLL_DRAIN,LB_EIOS: request=OS_EIOS;
             LB_ENTRY: begin pad_lane='1; pad_link='1; end
             LB_ACTIVE: tx_enable=active | loop_noise;
-            HOT_RESET: control[0]=1;
+            HOT_RESET: if (count==0) control[0]=1; else request=OS_EIOS;
             DISABLED: begin
                 control[1]=1;
                 if (count>=DISABLE_SETS) request=OS_EIOS;
@@ -995,7 +995,8 @@ module pcie_ltssm #(
                     prescale<=0; ticks<=0;
                 end
                 // A trailing TS2 after an abort is not the first Gen2 EIOS.
-                if (sent==request && (sent_ts || (finished && sent==OS_EIOS)) && !(&count))
+                if (sent==request && !(&count) &&
+                    ((sent_ts && (state!=HOT_RESET || hot_release)) || (finished && sent==OS_EIOS)))
                     count<=count+1'b1;
                 if (at_idle) begin
                     if (idles!=0) idle_seen<=1;

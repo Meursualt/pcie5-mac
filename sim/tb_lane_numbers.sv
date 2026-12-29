@@ -184,8 +184,7 @@ module tb_lane_numbers #(parameter int N=8, parameter bit ROOT=0, RESET_GAPS=0, 
         @(negedge clk); // watcher presents the last pair
         repeat(125000) @(negedge clk);
         if (state!=HOT_RESET) $fatal(1,"Hot Reset ended before 2 ms");
-        @(negedge clk);
-        if (state!=DET_QUIET) $fatal(1,"retained TS1 extended Hot Reset");
+        expect_state(DET_QUIET,8); // finish TS1 and EIOS
         $display("PASS Hot Reset x%0d: 2 ms from final matching TS1 pair across SKP",N);
     endtask
 
@@ -213,7 +212,7 @@ module tb_lane_numbers #(parameter int N=8, parameter bit ROOT=0, RESET_GAPS=0, 
             repeat(125000-20) @(negedge clk);
             if (state!=HOT_RESET || link_up) $fatal(1,"short RP Hot Reset wait");
         end
-        expect_state(DET_QUIET,respond ? 8 : 1);
+        expect_state(DET_QUIET,8);
         if (link_up) $fatal(1,"RP Detect with LinkUp");
         directed_reset=0; reset_request=0;
     endtask

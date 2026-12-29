@@ -839,7 +839,20 @@ v0.245.0 先比较通道编号的最高位，再每次比较两位，保留所�
 
 ## 热复位计时
 
-Base 5.0 表 4-20 规定 RP 和 EP 在 Hot Reset 期间都清除 LinkUp。按 §4.2.6.11，RP 发出的热复位需要同一条已配置通道的两个连续 TS1 确认。它们都要置位热复位标志，链路号与通道号都要匹配。确认后即使应答消失，软件仍可保持复位。没有有效确认时，RP 在 2 ms 后转入 Detect。
+Base 5.0 表 4-20 规定 RP 和 EP 在 Hot Reset 期间都清除 LinkUp。按 §4.2.6.11，RP 发出的热复位需要同一条已配置通道的两个连续 TS1 确认。它们都要置位热复位标志，链路号与通道号都要匹配。确认后即使应答消失，软件仍可保持复位。没有有效确认时，RP 在 2 ms 后开始退出。
+
+依据 Base 5.0 §4.2.4.3、§4.2.6.11、§8.4.5.5 及 PIPE 5.1 §8.19，正常协议退出时先发完整的最后一组热复位 TS1，再发送 EIOSQ，最后进入 Detect.Quiet。Gen1 发送一组 COM 和三个 IDL，Gen2 连发两组。Gen3 至 Gen5 发送带有序集同步头的 16 个 66h 字节。发送计数只在完整序列的有效末拍推进。整个过程保持 P0 和原速率，直到 PHY 能在有效拍采到空闲命令。全局撤销 `enable` 仍走直接停止路径。
+
+[双端 PHY 场景](../sim/tb_link.sv)在一次 TS1 中途撤销 RP 的热复位命令，逐拍检查最后的 TS1、EIOSQ 字节、K 位、块头和空闲边沿。收到应答的 RP 覆盖五个代际，Gen1 还检查 EP 在最后一对应答后等待 2 ms，以及另一个 RP 收不到对端应答时的 2 ms 退出。共六个场景。实际串行输出从最后一个 UI 到满足空闲电压的延迟由 PHY 实测。
+
+```powershell
+./sim/run.ps1 link -Parameters @{HOT=1; MAX_GEN=1; PEER_GEN=1}
+./sim/run.ps1 link -Parameters @{HOT=2; MAX_GEN=1; PEER_GEN=1}
+./sim/run.ps1 link -Parameters @{HOT=1; MAX_GEN=2; PEER_GEN=2; N=2; FLOOR=250000}
+./sim/run.ps1 link -Parameters @{HOT=1; MAX_GEN=3; PEER_GEN=3; W=16; FLOOR=500000}
+./sim/run.ps1 link -Parameters @{HOT=1; MAX_GEN=4; PEER_GEN=4; W=8; FLOOR=250000}
+./sim/run.ps1 link -Parameters @{HOT=1; MAX_GEN=5; PEER_GEN=5; BYPASS=1}
+```
 
 `tb_lane_numbers` 的 RP ×4 场景让测试器提前解除本地指令，分别检查单个 TS1、错误链路号和错误通道号，随后通过通道 3 给出有效应答。第二次保留指令但一直发送错误链路号，62.5 MHz 下核对第 125,000 拍及返回 Detect 的时刻。`tb_recovery` 另在 Gen3 先撤销对端确认，再由本地解除指令，检查已收到的确认仍然有效。
 

@@ -35,15 +35,16 @@ module pcie_phy_rx #(
     localparam int B=PIPE_WIDTH/8;
     wire [LANES*PIPE_WIDTH-1:0] data;
     wire [LANES*B-1:0] keep, aligned, aligned_k;
-    wire [LANES-1:0] bad, ordered, data_stream;
-    wire deskew_error;
+    wire [LANES-1:0] bad, ordered, data_stream, bad_sync;
+    wire deskew_error, marker;
     wire legacy=gen<3;
     wire recovery=state==RC_EXIT || (state>=RC_LOCK && state<=EQ3);
-    // Retire the illegal Ordered Set in stream order. Clearing deskew on
-    // its first physical symbol would also discard the preceding EDS beat.
+    // Retire errors in stream order so a leading lane cannot erase data.
+    // A marker without a block start denotes an invalid Sync Header (4.2.2.3.3).
+    assign os_boundary=marker && block_start;
     logic bad_order;
     always_ff @(posedge clk)
-        bad_order<=rst_n && !legacy && os_boundary && |stream_k;
+        bad_order<=rst_n && !legacy && marker && (!block_start || |stream_k);
     // The framer already reports a marker received without EDS.
     wire lane_fault=|(bad & active) || (bad_order && !framing_error);
     wire discard=!legacy && (lane_fault || framing_error);
@@ -102,12 +103,16 @@ module pcie_phy_rx #(
             .decoded(data[i*PIPE_WIDTH+:PIPE_WIDTH]),.data_k(keys),.keep(keep[B*i+:B]),
             .status(pattern_status[8*i+:8]));
         wire [7:0] id=rx_data[i*PIPE_WIDTH+:8];
-        wire invalid_order=capture_data && ordered[i] && id!=skp_id(gen) && id!=EIEOS && id!=EIOS;
+        assign bad_sync[i]=!legacy && data_stream[i] && undefined_header;
+        wire invalid_order=capture_data && ordered[i] && sync==HDR_OS &&
+                           id!=skp_id(gen) && id!=EIEOS && id!=EIOS;
         // Gen3+ has no K codes. Carry the fault on the queued marker.
         assign aligned_k[B*i+:B]=legacy ? keys : B'(invalid_order);
         // A leading lane may finish decoding this same set as OS_BAD
         // before the other lanes reach its marker, or after it retires.
-        logic rejected;
+        logic rejected, header_report;
+        always_ff @(posedge clk)
+            header_report<=rst_n && capture_data && bad_sync[i];
         always_ff @(posedge clk)
             if (!rst_n || idle || !capture_data || legacy) rejected<=0;
             else if (invalid_order || raw_valid) rejected<=invalid_order;
@@ -115,9 +120,12 @@ module pcie_phy_rx #(
         // Initial lock may expose an incomplete training set. Check
         // framing while processing a stream or after arrival in L0.
         wire checking=capture_data && (data_stream[i] || state==L0);
-        assign bad[i]=config_decode || (checking && (decode_error ||
-                       (os_valid[i] && !rejected && (kind==OS_BAD || tail==OS_BAD))));
-        assign lane_error[i]=active[i] && (bad[i] || invalid_order ||
+        // Only RxStatus 100 can describe the queued Sync Header itself.
+        // Buffer overflow and underflow still require immediate recovery.
+        wire pipe_fault=decode_error && (!bad_sync[i] || |rx_status[3*i+:2]);
+        assign bad[i]=config_decode || (checking && (pipe_fault ||
+                       (os_valid[i] && !rejected && !header_report && (kind==OS_BAD || tail==OS_BAD))));
+        assign lane_error[i]=active[i] && (bad[i] || invalid_order || header_report ||
             (os_valid[i] && os_kind[4*i+:4]==OS_CTL && !margin_valid[i]));
         // Match PIPE errors to the parser's registered event. A fault
         // on the next word must not hide a preceding good TS. A trailing
@@ -146,7 +154,7 @@ module pcie_phy_rx #(
         // reaches the framer after every preceding data beat on every lane.
         assign data_stream[i]=(started || start) && !closing;
         assign ordered[i]=!legacy && step && rx_start_block[i] && data_stream[i] &&
-                          rx_header[2*i+:2]==HDR_OS;
+                          sync!=HDR_DATA;
         assign aligned[B*i+:B]=ordered[i] ? '1 : data_stream[i] ? keep[B*i+:B] : 0;
     end
     // Base 5.0 4.2.6.3.6 and 4.2.6.4.5. Qualify eight common Idle
@@ -164,9 +172,9 @@ module pcie_phy_rx #(
         else if (stream_valid) idles<=idle_next;
 
     pcie_deskew #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH)) deskew(
-        .clk,.rst_n,.clear(!capture_data || discard),.active, .start_block(rx_start_block & {LANES{!legacy}}),
+        .clk,.rst_n,.clear(!capture_data || discard),.active, .start_block(rx_start_block & {LANES{!legacy}} & ~bad_sync),
         .link_width,.lane_base,.reversed,.data_in(data),.data_k(aligned_k),
-        .keep(aligned),.ordered,.os_boundary,.idle_symbols,
+        .keep(aligned),.ordered,.os_boundary(marker),.idle_symbols,
         .valid(stream_valid),.block_start,.error(deskew_error),
         .data_out(stream_data),.k_out(stream_k));
     assign block_align_control={LANES{!legacy && state!=LB_ACTIVE && !(|(data_stream & active))}};

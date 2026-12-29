@@ -537,6 +537,19 @@ Base 5.0 表 7-4、表 7-11 要求接收端记录 Detected Parity Error。§6.2.
 
 运行 `./sim/run.ps1 tl -Parameters @{REQ_PARITY=1}`。[模块功能场景](../sim/tb_tl.sv)在每个角色各检查九种输入。跨页内存写、错误 TC 的非 Posted 写分别覆盖无毒、带毒但缺失声明的摘要、带毒且未声明摘要、带毒且摘要长度正确，再加双口同时出错。检查写 1 清除、Device Status、EP 发出的两级错误消息和 RP 仅允许 Non-Fatal 时的 `system_error`。这里只检查摘要长度，ECRC 校验能力保持关闭。
 
+### 带毒配置写或 AtomicOp 同时触发 UR
+
+依据 Base 5.0 §2.7.2.2、§6.2.3.2.3、§6.2.3.2.4.1 注 90 和 §6.2.8.1，带毒的配置写和 AtomicOp 即使以 Unsupported Request（UR）返回，也要按不可纠正错误处理。当前基本错误报告将这种 UR 记入 Unsupported Request Detected 与 Non-Fatal Error Detected。普通的未实现功能探测仍按原有的建议性错误路径处理。
+
+[双端事务层场景](../sim/tb_poison_ur.sv)沿用 RP 发出的请求者 ID 和 Tag，在接收侧注入访问功能 1 的带毒配置写或带毒 FetchAdd。两种请求都得到一份 UR 完成包，目标寄存器保持原值。只开 Non-Fatal Error Reporting 时，配置写场景原先读到 068h 为 00000002h，修订后为 000A0002h。发送 ERR_NONFATAL 还取决于 UR Reporting 与 SERR#。场景分别核对 EP 的错误消息、RP 的主次状态和系统错误输出。
+
+开启 `MIXED` 后，同一拍还送入一笔命中 BAR0 的带毒内存写。关闭 UR Reporting 和 SERR#，保持 Non-Fatal Error Reporting 开启。此时独立的 Posted 写入仍能触发一份 ERR_NONFATAL。
+
+```powershell
+./sim/run.ps1 poison_ur
+./sim/run.ps1 poison_ur -Parameters @{MIXED=1}
+```
+
 ### 毒化完成包和奇偶错误
 
 v0.163.0 修正了迟到的毒化完成包漏记 PCI 状态的问题。接收端根据实际收到的载荷判断是否记录奇偶错误，再按原请求判断这份完成包的处理方式。依据为 Base 5.0 §2.3.2、§6.2.3.2.3、§6.2.7.1、§7.5.1.1.4 和 §7.5.1.3.7。

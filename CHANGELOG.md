@@ -4,6 +4,7 @@
 
 | 版本 | 已交付功能 | 对应的模块功能测试或说明 |
 | --- | --- | --- |
+| v0.297.0 | 带毒配置写和 AtomicOp 返回 UR 时记录不可纠正错误，同拍的独立 Posted 错误仍按各自使能上报 | [带毒 UR](docs/transaction.md#带毒配置写或-atomicop-同时触发-ur) |
 | v0.296.0 | EP 写入沿用到达时的内存使能与 BAR0，应用暂停期间保持队头并按先后顺序完成配置写 | [EP 地址与排序](docs/transaction.md#设备端排队写入与-bar0-变化) |
 | v0.295.0 | 两套事务层联合检查 D3hot、桥热复位、两档均衡请求独立清除与基本复位 | [配置保留](docs/transaction.md#两端配置的电源与复位顺序) |
 | v0.294.0 | 按 Configuration.Complete 本状态首个有效 TS2 重启 EIEOS 间隔，排除前态末拍延迟上报的序列 | [EIEOS 间隔](docs/phy.md#重新配置时的首个-ts2-与-eieos) |

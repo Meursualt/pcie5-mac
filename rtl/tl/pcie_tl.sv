@@ -149,10 +149,13 @@ module pcie_tl #(
     // Base 5.0 Fig. 6-2. Without AER, advisory errors end before
     // Device Status and message generation. Keep independent packets
     // separate until after applying the precedence rules for each.
-    wire ur=unsupported[0] || unsupported_msg;
+    wire posted_ur=unsupported[0] || unsupported_msg;
+    // 2.7.2.2 and 6.2.3.2.4.1 n.90. Among NP requests with data,
+    // Type[2] selects CfgWr and AtomicOps. Poison keeps UR non-advisory.
+    wire ur=posted_ur || (unsupported[1] && poison[1] && rx_tlp[TLP_W+2]);
     // A discarded Type 1 VDM isolates the poisoned payload (6.2.3.2.4.3).
     wire poison_error=(poison[1] && !unsupported[1]) ||
-                      (poison[0] && !ur && !malformed_msg && !silent_msg);
+                      (poison[0] && !posted_ur && !malformed_msg && !silent_msg);
     wire tlp_fatal=fatal_error[1] || malformed || malformed_msg || malformed_cpl;
     wire tlp_nonfatal=poison_error || (ur && (report_enable[3] || serr_enable));
     wire [2:0] report;

@@ -18,7 +18,7 @@ module pcie_equalizer #(
     input  logic [79:0] ts,
     input  logic ts2, tx_ts1, rx_ts1,
     input  logic [3:0] run,
-    input  logic eval_done, eval_good,
+    input  logic eval_done, eval_good, taps_ready,
     output logic eval_req, eval_reject, accepted, setting_error,
     input  logic request_eq, preset_exchange, restore_eq, restart_eq,
     output logic [17:0] deemph,
@@ -75,7 +75,8 @@ module pcie_equalizer #(
     wire [3:0] redo_preset=!ROOT_PORT && restore_eq && prior>10 ? 4'd4 : prior;
     logic was_equalizing;
     logic reject, loop_deemphasis;
-    logic [3:0] reply_preset, sent_preset;
+    logic [3:0] reply_preset;
+    logic [22:0] sent_reply;
     logic [17:0] rejected;
     logic compare_preset;
     logic [3:0] accepted_preset;
@@ -132,7 +133,11 @@ module pcie_equalizer #(
             // Preserve the received identifier with P4 coefficients when
             // Phase 0 follows a reserved starting preset (Base 5.0 p353).
             if (!ROOT_PORT && state==EQ0 && preset>10) eq[30]=1;
-            if (responder && reject) begin
+            // Base 5.0 §4.2.3. Advertise a changed setting only after
+            // PHY setup. Keep the complete previous reply while waiting.
+            if (responder && !taps_ready)
+                {eq[30],eq[6:3],eq[29:24],eq[21:16],eq[13:8]}=sent_reply;
+            else if (responder && reject) begin
                 eq[30]=1;
                 {eq[29:24],eq[21:16],eq[13:8]}=rejected;
             end
@@ -154,7 +159,7 @@ module pcie_equalizer #(
             loop_deemphasis<=0; compare_preset<=0; accepted_preset<=0; was_equalizing<=0;
             trained_presets<={ROOT_PORT ? GEN3_RX_HINT : 3'b111,12'hfff};
             reply<=0; seen<=0; pending_advance<=0;
-            reply_preset<=4; sent_preset<=4;
+            reply_preset<=4; sent_reply<={1'b0,4'd4,fixed_taps(4)};
             eval_req<=0; scored<=0; age<=0; reject<=0; rejected<=0; remote_limits<=0;
         end else begin
             was_equalizing<=state>=EQ0 && state<=EQ3;
@@ -205,14 +210,14 @@ module pcie_equalizer #(
             // Base 5.0 4.2.3. A coefficient reply repeats the last preset
             // sent, including a TS1 launched on this edge. An EIEOS can
             // leave a preset response pending. RcvrLock uses the applied one.
-            if (!responder) sent_preset<=preset;
-            else if (tx_ts1) sent_preset<=reply_preset;
+            if (!responder) sent_reply<={1'b0,preset,setting};
+            else if (tx_ts1) sent_reply<={eq[30],eq[6:3],eq[29:24],eq[21:16],eq[13:8]};
             if (!responder) begin
                 reject<=0;
                 reply_preset<=preset;
             end else if (match_phase) begin
                 if (ts[55]) reply_preset<=requested;
-                else if (!tx_ts1) reply_preset<=sent_preset;
+                else reply_preset<=tx_ts1 ? eq[6:3] : sent_reply[21:18];
                 reject<=!supported;
                 if (!supported)
                     rejected<=ts[55] ? setting : {post,main,pre};

@@ -63,7 +63,7 @@ module tb_speed #(
             wire [17:0] taps;
             pcie_equalizer #(.ROOT_PORT(1)) tuner(
                 .clk,.rst_n,.active(1'b1),.state,.gen,.proposed_gen,.pclk_rate,.tx_precode,
-                .preset_gen(rx_preset_gen[3*i+:3]),.trained_presets(trained[i]),
+                .taps_ready(1'b1),.preset_gen(rx_preset_gen[3*i+:3]),.trained_presets(trained[i]),
                 .ts(last_ts[80*i+:80]),.ts2(secondary),.tx_ts1(1'b0),.rx_ts1(1'b0),
                 .run(runs[4*i+:4]),.select_deemphasis(1'b1),.test_preset(4'd4),
                 .eval_done(1'b0),.eval_good(1'b0),.request_eq(1'b0),.preset_exchange(1'b1),

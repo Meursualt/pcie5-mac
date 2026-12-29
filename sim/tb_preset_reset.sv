@@ -12,7 +12,7 @@ module tb_preset_reset;
         wire [14:0] trained_presets;
         pcie_equalizer #(.ROOT_PORT(p==1),.GEN3_RX_HINT(3'd2)) lane(
             .clk,.rst_n,.state,.gen,.preset_gen,.proposed_gen(preset_gen),.ts,.trained_presets,
-            .active(1'b1),.ts2(1'b1),.run(4'd8),.restore_eq(1'b0),.restart_eq(1'b0));
+            .active(1'b1),.taps_ready(1'b1),.ts2(1'b1),.run(4'd8),.restore_eq(1'b0),.restart_eq(1'b0));
         pcie_config #(.ROOT_PORT(p==1),.LANES(1)) cfg(
             .clk,.rst_n,.state,.gen,.trained_presets,.addr,.write,.be(4'hf),.wdata(32'd0),
             .hot_reset(p==0 && (state==HOT_RESET || state==DET_QUIET)),.rdata(data[p]));

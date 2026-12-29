@@ -691,6 +691,17 @@ python sim/peer.py --pipe --gen 5 --lanes 2 --reserved --dynamic --precode tx --
 
 参考主机在初始 EQ TS2 中发送保留编码 15，检查设备的 Phase 0 拒绝位、反馈编号和实际系数。随后又请求保留编码 13，先核对拒绝结果，再发送合法 P6 并检查调整生效。逐级切速时还会读回 Gen3 和 Gen4 的预设记录。
 
+### 实测第一组均衡回报
+
+参考端发送连续 P6 请求，取第二组的最后一拍和首次接收 P6 应答的首拍。以完整 PIPE 控制器为对象，在动态系数表和对端拒绝 P7 的条件下测量。反接 ×4、每通道 16 位的 EP 在 Phase 3 依次用时 310 ns（Gen3）、293 ns（Gen4）和 280.5 ns（Gen5）。×2、每通道 8 位的 RP 直接升至 Gen5，在 Phase 2 用时 276.25 ns。
+
+脚本检查回报前至少经过 256 ns，捕获过早回报。写确认与首个应答之间的稳定时间由[消息总线场景](phy.md#等到发送系数生效再更新应答)直接测量。实际引脚时限另行验证。EP 场景随后双向各写入 96 笔，RP 场景继续检查桥窗口切换。
+
+```sh
+python sim/peer.py --pipe --gen 5 --lanes 4 --width 16 --reverse --dynamic --invert --reserved --reject --dlf plain --traffic
+python sim/peer.py --pipe --root-port --gen 5 --lanes 2 --width 8 --direct full --all-rates --dynamic --reject --invert --np-windows
+```
+
 ### 对端拒绝均衡请求
 
 `--reject` 让逻辑通道 0 获得三次低于门限的 PHY 评分，并由对端拒绝下一次请求。参考端解码线上 TS1，检查预设编号依次为 P4、P5、P6、P7、P6。每次请求持续至少 1 μs，最后一次按收到下一阶段首个 TS1 的时间核对，其余通道保持 P4。拒绝用 TS1 的 Reject Coefficient Values 位表达，重评步骤见[物理层说明](phy.md)。

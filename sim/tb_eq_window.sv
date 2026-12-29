@@ -26,7 +26,7 @@ module tb_eq_window #(parameter int G=5, RTT=1290, W=32, DIV=1, parameter bit RO
         .state,.os_valid,.os_kind,.ts,.inverted(1'b0),.pad_link(1'b0),.pad_lane(1'b0),
         .keep({W/8{1'b0}}),.run,.ts2,.last);
     pcie_equalizer #(.ROOT_PORT(ROOT),.ROUND_TRIP_NS(RTT)) tuner(
-        .clk,.rst_n,.state,.active(1'b1),.gen(G[2:0]),.proposed_gen(G[2:0]),.preset_gen(3'd0),
+        .clk,.rst_n,.state,.active(1'b1),.gen(G[2:0]),.proposed_gen(G[2:0]),.taps_ready(1'b1),.preset_gen(3'd0),
         .pclk_rate(5'(RATE)),.tx_precode(1'b0),.select_deemphasis(1'b0),
         .test_preset(4'd4),.preset_taps(198'b0),.local_limits(12'b0),
         .ts(last),.ts2,.run,.tx_ts1,.rx_ts1(os_valid && os_kind==pcie_pkg::OS_TS1),

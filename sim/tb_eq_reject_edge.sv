@@ -15,7 +15,7 @@ module tb_eq_reject_edge #(parameter int G=5, parameter bit ROOT=0);
         .os_valid(rx_ts1),.inverted(1'b0),.pad_link(1'b0),.pad_lane(1'b0),
         .os_kind(pcie_pkg::OS_TS1),.ts(source),.keep(4'b0),.run,.ts2,.last);
     pcie_equalizer #(.ROOT_PORT(ROOT)) tuner(
-        .clk,.rst_n,.state,.active(1'b1),.gen(G[2:0]),.proposed_gen(G[2:0]),.preset_gen(3'b0),
+        .clk,.rst_n,.state,.active(1'b1),.gen(G[2:0]),.proposed_gen(G[2:0]),.taps_ready(1'b1),.preset_gen(3'b0),
         .pclk_rate(5'(G-1)),.tx_precode(1'b0),.select_deemphasis(1'b0),
         .test_preset(4'd4),.preset_taps(198'b0),.local_limits(12'b0),
         .ts(last),.ts2,.run,.tx_ts1,.rx_ts1,.eval_done,.eval_good(1'b1),

@@ -140,7 +140,7 @@ module pcie_phy #(
         pcie_equalizer #(.ROOT_PORT(ROOT_PORT),.REQUEST_PRECODE(REQUEST_PRECODE),
             .ROUND_TRIP_NS(EQ_ROUND_TRIP_NS),
             .GEN3_RX_HINT(GEN3_RX_HINTS[3*i+:3]),.DYNAMIC_PRESETS(DYNAMIC_PRESETS)) tuner(
-            .preset_taps(preset_taps[198*i+:198]),.local_limits(local_limits[12*i+:12]),
+            .taps_ready(presets_ready[i]),.preset_taps(preset_taps[198*i+:198]),.local_limits(local_limits[12*i+:12]),
             .clk,.rst_n,.state,.gen,.proposed_gen,.preset_gen(rx_preset_gen[3*i+:3]),.active(active[i]),
             .select_deemphasis(gen2_deemphasis),.test_preset(test_preset[4*i+:4]),
             .setting_error(setting_error[i]),.request_eq,.preset_exchange,.restore_eq,.restart_eq,

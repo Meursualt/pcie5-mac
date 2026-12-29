@@ -43,7 +43,7 @@ module proof_initial_preset (
         wire [14:0] received;
         pcie_equalizer #(.ROOT_PORT(rp),.DYNAMIC_PRESETS(1)) dut(
             .clk,.rst_n(step!=0),.active(1'b1),.state,.gen(step<3 ? source : target),
-            .proposed_gen(target),.preset_gen(step==2 && qualified ? target : 0),
+            .proposed_gen(target),.taps_ready(1'b1),.preset_gen(step==2 && qualified ? target : 0),
             .pclk_rate(5'd4),.tx_precode(1'b0),.select_deemphasis(1'b1),.test_preset(4'd4),
             .preset_taps,.local_limits,.trained_presets(received),.ts(data),.ts2(step==2),
             .tx_ts1(1'b0),.rx_ts1(1'b0),.run(step==2 ? 4'd8 : 0),.eval_done(1'b0),

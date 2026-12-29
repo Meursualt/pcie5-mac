@@ -9,14 +9,15 @@ module tb_pipe_peer_limits;
     bit [79:0] ts;
     wire [11:0] peer_limits;
     wire [7:0] m2p;
+    wire presets_ready;
     bit [7:0] p2m;
     always #5 clk=!clk;
     pcie_equalizer lane(.clk,.rst_n,.active(1'b1),.state,.gen,.proposed_gen(gen),
-        .preset_gen(3'd0),.pclk_rate(5'd4),.tx_precode(1'b0),.select_deemphasis(1'b0),
+        .taps_ready(presets_ready),.preset_gen(3'd0),.pclk_rate(5'd4),.tx_precode(1'b0),.select_deemphasis(1'b0),
         .test_preset(4'd0),.preset_taps(198'd0),.local_limits(12'd0),.ts,.ts2(1'b0),
         .tx_ts1(1'b0),.rx_ts1(1'b0),.run,.eval_done(1'b0),.eval_good(1'b0),
         .request_eq(1'b0),.preset_exchange(1'b0),.restore_eq(1'b0),.restart_eq(1'b0),.peer_limits);
-    pcie_pipe_bus bus(.clk,.rst_n,.phy_status(1'b0),.gen,.pclk_rate(5'd4),
+    pcie_pipe_bus bus(.presets_ready,.clk,.rst_n,.phy_status(1'b0),.gen,.pclk_rate(5'd4),
         .rate_ready(1'b1),.p2m,.m2p,.polarity(1'b0),.align_blocks(1'b0),.eval_req(1'b0),
         .eval_reject(1'b0),.eval_phase(1'b0),.deemph(18'd1),.peer_limits,
         .tx_margin(3'd0),.margin_control(12'd0),.elastic_reset(1'b0));

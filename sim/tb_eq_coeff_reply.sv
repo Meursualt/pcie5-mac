@@ -41,7 +41,7 @@ module tb_eq_coeff_reply #(parameter bit ROOT=0);
             .ts(ts[i]),.keep(4'b0),.run,.ts2,.last);
         pcie_equalizer #(.ROOT_PORT(ROOT)) tuner(
             .clk,.rst_n,.state,.active(1'b1),.gen,.proposed_gen(target),
-            .preset_gen(configuring && run>=8 ? target : 3'b0),
+            .taps_ready(1'b1),.preset_gen(configuring && run>=8 ? target : 3'b0),
             .pclk_rate(5'(gen-1)),.tx_precode(1'b0),.select_deemphasis(1'b0),
             .test_preset(4'd4),.preset_taps(198'b0),.local_limits(12'b0),
             .ts(last),.ts2,.run,.rx_ts1(rx[i] && !configuring),.tx_ts1,

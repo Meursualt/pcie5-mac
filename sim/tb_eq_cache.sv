@@ -16,7 +16,7 @@ module tb_eq_cache;
         pcie_equalizer #(.ROOT_PORT(rp),.GEN3_RX_HINT(3'd2)) lane(
             .clk,.rst_n,.active(1'b1),.state(!rp && phase0 ? pcie_pkg::EQ0 : state),
             .gen,.proposed_gen,.pclk_rate(5'd3),
-            .preset_gen(preset_exchange ? proposed_gen : 3'd0),
+            .taps_ready(1'b1),.preset_gen(preset_exchange ? proposed_gen : 3'd0),
             .tx_precode(1'b0),.select_deemphasis(1'b1),.test_preset(4'd4),.trained_presets(received[rp]),
             .ts,.ts2,.run(4'd8),.tx_ts1(1'b0),.rx_ts1(1'b0),.eval_done(1'b0),.eval_good(1'b0),
             .deemph(taps[rp]),.eq(fields[rp]),

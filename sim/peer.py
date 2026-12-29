@@ -2897,6 +2897,9 @@ class BlockLink(PipeLink):
                 ec = ts[6] & 3
                 self.phase_count[ec] += 1
                 preset = ts[6] >> 3 & 15
+                if ec == (2 if self.root else 3) and preset == 6 and self.p6_at is None:
+                    assert not ts[9] & 0x40, "P6 rejected"
+                    self.p6_at = self.os_start
                 if self.reject and self.attempt_start is not None and (not request or preset != self.attempts[-1]):
                     # The first TS1 of the next phase closes the final trial.
                     assert self.time-self.attempt_start >= 1000 << (self.speed-3)
@@ -3063,8 +3066,17 @@ class BlockLink(PipeLink):
         # Send a continuous request for at least one microsecond, including
         # 500 ns of settling and the PIPE round trip before evaluating it.
         for request in ((13, 6) if self.initial > 10 else (6,)):
-            for _ in range(64 << (self.speed-3)):
+            for n in range(64 << (self.speed-3)):
                 self.ts(self.TS1, self.number, 0, 0, ec=phase, request=request)
+                if n == 1:
+                    second_end = self.time
+            if request == 6:
+                # The MAC reserves 256 ns after the write Ack. Measure from
+                # the second request's end to the first reply's leading word.
+                assert self.p6_at is not None
+                delay = (self.p6_at-second_end)/(1 << (self.speed-3))
+                assert delay >= 256, (self.speed, phase, delay)
+                print(f"PIPE Gen{self.speed} Phase {phase}: first P6 response after {delay:g} ns")
             assert self.consecutive >= 2 and self.identity[2] & 3 == phase
             for lane, ts in enumerate(self.last_ts1):
                 fs, _ = self.profile(lane)
@@ -3082,6 +3094,7 @@ class BlockLink(PipeLink):
         self.stream_skips = self.sent_skips = 0
         self.stream = self.tx_stream = self.ended = self.sending_cfg = self.saw_request = False
         self.phase_count = [0]*4
+        self.p6_at = None
         self.next_skip = 372*4
         if self.waking:
             # Electrical Idle resets DC balance. Data parity survives L1

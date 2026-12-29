@@ -99,7 +99,7 @@ module tb_eq_return #(parameter int W=32);
             .ts,.keep({W/8{1'b0}}),.run(run[4*i+:4]),.ts2(ts2[i]),
             .link_pad(link_pad[i]),.lane_pad(lane_pad[i]),.last(last_ts[80*i+:80]));
         pcie_equalizer tuner(.clk,.rst_n,.active(active[i]),.gen,.state,.proposed_gen,
-            .preset_gen(rx_preset_gen[3*i+:3]),.pclk_rate(timer_pclk),.tx_precode(1'b0),
+            .taps_ready(1'b1),.preset_gen(rx_preset_gen[3*i+:3]),.pclk_rate(timer_pclk),.tx_precode(1'b0),
             .select_deemphasis(1'b0),.test_preset(4'd4),.preset_taps(198'b0),.local_limits(12'b0),
             .ts(last_ts[80*i+:80]),.ts2(ts2[i]),.run(run[4*i+:4]),
             .tx_ts1(start_ts1),.rx_ts1(arrival[i] && os_kind==pcie_pkg::OS_TS1),

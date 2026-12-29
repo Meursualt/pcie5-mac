@@ -12,6 +12,7 @@ module tb_eq_feedback #(parameter bit ROOT=0, parameter int G=5, MODE=1);
     wire [3:0] run;
     wire ts2, eval_req, eval_reject, eval_good, eval_done, accepted;
     wire [7:0] m2p, p2m;
+    wire presets_ready;
     wire [30:0] eq;
     wire [17:0] deemph;
     wire [11:0] peer_limits;
@@ -23,13 +24,13 @@ module tb_eq_feedback #(parameter bit ROOT=0, parameter int G=5, MODE=1);
         .os_valid(rx_ts1),.inverted(1'b0),.pad_link(1'b0),.pad_lane(1'b0),
         .os_kind(pcie_pkg::OS_TS1),.ts(source),.keep(4'b0),.run,.ts2,.last);
     pcie_equalizer #(.ROOT_PORT(ROOT)) tuner(
-        .clk,.rst_n,.state,.active(1'b1),.gen(G[2:0]),.proposed_gen(G[2:0]),.preset_gen(3'b0),
+        .clk,.rst_n,.state,.active(1'b1),.gen(G[2:0]),.proposed_gen(G[2:0]),.taps_ready(presets_ready),.preset_gen(3'b0),
         .pclk_rate(RATE),.tx_precode(1'b0),.select_deemphasis(1'b0),
         .test_preset(4'd4),.preset_taps(198'b0),.local_limits(12'b0),
         .ts(last),.ts2,.run,.tx_ts1,.rx_ts1,.eval_done,.eval_good,
         .request_eq(1'b0),.preset_exchange(1'b0),.restore_eq(1'b0),.restart_eq(1'b0),
         .eq,.eval_req,.eval_reject,.accepted,.deemph,.peer_limits);
-    pcie_pipe_bus bus(
+    pcie_pipe_bus bus(.presets_ready,
         .clk,.rst_n,.phy_status(1'b0),.rate_ready(1'b1),.gen(G[2:0]),.pclk_rate(RATE),
         .m2p,.p2m,.deemph,.peer_limits,.eval_req,.eval_reject,.eval_good,.eval_done,
         .eval_phase(ROOT ? state==EQ3 : state==EQ2),.polarity(1'b0),

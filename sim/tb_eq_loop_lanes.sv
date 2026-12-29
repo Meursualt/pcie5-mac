@@ -26,7 +26,7 @@ module tb_eq_loop_lanes #(parameter bit ROOT=0, DYNAMIC=0);
             .pad_link(1'b1),.pad_lane(1'b1),.os_kind(pcie_pkg::OS_TS1),
             .ts(source),.keep(4'b0),.run,.ts2,.last);
         pcie_equalizer #(.ROOT_PORT(ROOT),.DYNAMIC_PRESETS(DYNAMIC)) tuner(
-            .clk,.rst_n,.state,.active(active[i]),.gen,.proposed_gen(3'd5),.preset_gen(3'd0),
+            .clk,.rst_n,.state,.active(active[i]),.gen,.proposed_gen(3'd5),.taps_ready(1'b1),.preset_gen(3'd0),
             .pclk_rate(5'd4),.tx_precode(1'b0),.select_deemphasis(1'b0),
             .test_preset(4'd4),.preset_taps(taps),.local_limits({6'd12,FS}),
             .ts(last),.ts2,.run,.tx_ts1(1'b0),.rx_ts1(valid),.eval_done(1'b0),.eval_good(1'b0),

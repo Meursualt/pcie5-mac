@@ -301,6 +301,22 @@ foreach ($a in 300,-1) { ./sim/run.ps1 link -Parameters @{N=2; W=32; MAX_GEN=3; 
 ./sim/run.ps1 link -Parameters @{N=8; W=8; MAX_GEN=3; PEER_GEN=3; PCLK_GEN1_KHZ=500000; PCLK_GEN2_KHZ=1000000; FIR_ACK=511}
 ```
 
+### 写确认与系数就绪的形式验证
+
+[参考模型](../formal/fir_commit.sv)针对单通道、32 位 Original PIPE 和静态预设表。模型从实际 M2P 字节重建 402h 至 404h 的一组写入。检查提交的三个抽头取自同一目标值，确认前没有下一组写入。PHY 可任意延迟确认，包括一直等待，也可以在相反方向逐笔发起读或写。反向请求等候仲裁的上限为 9 拍。
+
+在速率稳定时，按代际选择合法 PCLK。切换期间允许速率编码先变化，计时仍暂用原时钟。模型用 250 ps 为单位独立累计有效时钟时间。Gen2 的数字等待下限为 144 ns，Gen3 至 Gen5 为 272 ns，包含设计预留的时钟偏差余量。检查 `presets_ready` 拉高时的目标值、提交值、等待时间和写确认状态。这个下限针对标称周期，PHY 引脚的实际响应时间需另行测量。
+
+四步基础检查和时序归纳通过。7 个覆盖点中，第 3 步可到达代际由 Gen1 改为 Gen5、PCLK 仍为 62.5 MHz 的切换窗口。第 11 步覆盖目标已变时提交旧写组。第 12 步覆盖双向确认及反向读回复。第 80 步覆盖 Gen2 至 Gen3 切钟后就绪，以及先退出应答阶段再收到确认。第 81 步覆盖应答阶段退出和确认在同一沿发生，设置保持就绪。
+
+```powershell
+New-Item -ItemType Directory -Force build | Out-Null
+yosys -s formal/fir_commit.ys
+yosys-smtbmc -s bitwuzla -t 4 build/fir_commit.smt2
+yosys-smtbmc -s bitwuzla -i -t 4 build/fir_commit.smt2
+yosys-smtbmc -s bitwuzla -c -t 88 build/fir_commit.smt2
+```
+
 ### 消息总线的提交与读回
 
 [总线功能测试](../sim/tb_pipe_bus.sv)在一组写入中同时更新 Gen3、Gen4，再从另一组地址读回。随后只更新 Gen4，确认 Gen3 保持原值。动态均衡测试先用 006h、007h 写入 32、10，再用 403h、404h 覆盖为 36、12。修正前，第二次提交仍读到第一组参数。修正后，三个速率的 33 次预设查询、12 次接收评估和拒绝后的重评均通过。

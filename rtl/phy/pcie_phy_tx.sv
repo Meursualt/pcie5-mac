@@ -54,7 +54,10 @@ module pcie_phy_tx #(
     wire first=offset==0;
     wire [12:0] interval=legacy ? 13'd1280 : 13'd5952; // 372 blocks
     wire schedule=step && symbols==interval-13'(B);
-    wire send_skip=skip_due && (training || (in_stream && grant_skip));
+    // Service an interval ending on the last TS2 before the stream starts.
+    // Keep Control SKP and SDS adjacent at Gen4+ (4.2.6.4.5, 4.2.7.3).
+    wire preamble_start=request==OS_CTL || (gen==3 && request==OS_SDS);
+    wire send_skip=skip_due && (training || preamble_start || (in_stream && grant_skip));
     wire [3:0] selected=need_exit ? OS_EIEOS :
         send_skip ? (gen>=4 && in_stream && next_control ? OS_CTL : OS_SKP) : request;
     wire short_set=legacy && (sent==OS_EIOS || sent==OS_FTS || sent==OS_SKP);

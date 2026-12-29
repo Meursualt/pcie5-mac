@@ -178,9 +178,8 @@ module pcie_equalizer #(
                 setting<=ts[55] ? coeff[requested] : {post,main,pre};
             if (state==RC_LOCK) initial_preset<=4;
             if (state==RC_CONFIG && preset_gen>=3 && (!ROOT_PORT || preset_gen>3)) begin
-                // Reserved presets use P4 coefficients but keep the
-                // received identifier in TS1 (Base 5.0, section 4.2.3).
-                initial_preset<=hint[6:3];
+                // Reserved EQ TS2 presets fall back to the RP's local P4 (4.2.6.4.2.1.1).
+                initial_preset<=ROOT_PORT && hint[6:3]>10 ? 4'd4 : hint[6:3];
                 trained_presets[4*(preset_gen-3)+:4]<=hint[6:3];
                 if (gen<3 && preset_gen==3) trained_presets[14:12]<=hint[2:0];
             end

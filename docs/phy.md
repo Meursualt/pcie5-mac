@@ -673,6 +673,26 @@ RP 的 `GEN3_RX_HINTS` 按物理通道编号设置。提示与发送预设 P4 �
 
 `tb_eq_cache` 使用不同的初始值、协商结果和保留预设编码验证两类恢复。`tb_controller` 分别以 Gen5 ×1 直升和 Gen5 ×2 反接逐级升速检查首个 DLLP 的时点和方向、切回已训练速率后的数据，以及均衡阶段的次数。Gen4 ×1 还覆盖关闭自主调速后由软件触发分步切速、请求中断和自动清除。
 
+### 收到保留预设编号时的选择
+
+Base 5.0 表 4-4 中，11 至 15 为保留编号。这里分开记录对端在 Recovery.RcvrCfg 发来的编号、实际采用的发送系数和随后发出的训练序列。§4.2.3 第 282 页给出了 EP 回显保留编号的例子。对于 RP 从 EQ TS2 选择起始参数，本实现采用 §4.2.6.4.1 和 §4.2.6.4.2.1.1 第 347 至 348 页对 Downstream Port 列出的优先级。
+
+| 端口 | 收到保留编号后采用的系数 | 后续 TS1 的预设字段 |
+| --- | --- | --- |
+| RP | 使用本地通道寄存器的 P4。Gen3 由本端选择，Gen4 和 Gen5 只采用本端支持的请求值 | Phase 1 填 P4。同速重做仍从 P4 开始 |
+| EP | 依 §4.2.6.4.2.2.1 选择本实现支持的 P4 | Phase 0 回显收到的编号并置 Reject，Phase 1 继续回显原号并清除 Reject |
+
+[双角色功能场景](../sim/tb_eq_cache.sv)覆盖 Gen4 的编号 12、逐级进入 Gen5 的编号 15 和从 Gen1 直接进入 Gen5 的编号 11。低速路径从 Symbol 6 取编号，高速路径从 Symbol 7 取编号。最后给出有效的 P6 编码但撤销接收资格，检查 RP 使用 P4 并保留此前的记录。
+
+[起始预设模型](../formal/initial_preset.sv)从均衡器的输入接口开始，改变接收资格、全部 16 个编号、动态 PHY 系数表与限值。两种角色接收相同激励，分别核对历史记录、发送系数、TS1 中的编号、阶段、拒绝位和系数字段。七步有界检查通过，五个覆盖点命中，包括无资格和四条升速路径。连续 TS2 的识别由链路训练模块负责。
+
+```powershell
+./sim/run.ps1 eq_cache
+yosys -s formal/initial_preset.ys
+yosys-smtbmc -s bitwuzla --presat -t 7 build/initial_preset.smt2
+yosys-smtbmc -s bitwuzla -c -t 7 build/initial_preset.smt2
+```
+
 ### 重新建链后的通道预设
 
 按 Base 5.0 §2.9.1、§7.7.3.4、§7.7.5.9、§7.7.6.9，EP 记录训练中收到的预设。普通 Recovery 降速保持记录，进入 Detect.Quiet 后清除上一次连接留下的值。RP 硬件配置保持原值。

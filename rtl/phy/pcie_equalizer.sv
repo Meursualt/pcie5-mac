@@ -85,13 +85,15 @@ module pcie_equalizer #(
         initial $fatal(1,"Round trip must leave time for TS1s in the 100 us evaluation slot");
     wire [22:0] settle_cycles=23'((HOLD_NS+15)/16)<<pclk_rate;
     wire [22:0] retry_cycles=23'd6250<<pclk_rate;
-    logic reply, seen, scored;
+    logic reply, seen, scored, pending_advance;
     wire echoed=reply && seen && match_phase && requested==trial;
     // A second rejection can be registered on the PHY score edge.
     // Mask it before the LTSSM can retire this preset (4.2.6.4.2).
     assign eval_reject=requester && echoed && ts[78];
     assign accepted=scored && !eval_reject;
-    wire advance=age>=retry_cycles || eval_reject || (eval_req && eval_done && !eval_good);
+    // Keep the trial through the watcher's register on a failed score or timeout.
+    wire failed=age>=retry_cycles || (eval_req && eval_done && !eval_good);
+    wire advance=eval_reject || pending_advance || (failed && !rx_ts1);
 
     wire testing=state==POLL_COMPLIANCE || state==POLL_CHANGE || state==POLL_DRAIN;
     wire loop_setting=state==LB_CHANGE || state==LB_ENTRY || state==LB_ACTIVE;
@@ -141,7 +143,7 @@ module pcie_equalizer #(
             candidate<=4; last_valid<=15; retry_last<=0;
             loop_deemphasis<=0; compare_preset<=0; accepted_preset<=0; was_equalizing<=0;
             trained_presets<={ROOT_PORT ? GEN3_RX_HINT : 3'b111,12'hfff};
-            reply<=0; seen<=0;
+            reply<=0; seen<=0; pending_advance<=0;
             eval_req<=0; scored<=0; age<=0; reject<=0; rejected<=0; remote_limits<=0;
         end else begin
             was_equalizing<=state>=EQ0 && state<=EQ3;
@@ -204,22 +206,22 @@ module pcie_equalizer #(
             // The TS watcher registers ts and run on the rx_ts1 edge.
             // Require two arrivals after settling, ignoring a retained run.
             reply<=requester && !advance && rx_ts1 && age>=settle_cycles;
+            pending_advance<=requester && failed && !advance;
             if (!requester) begin
                 candidate<=4; last_valid<=15; retry_last<=0;
                 age<=0; scored<=0; eval_req<=0; seen<=0;
             end else if (!accepted) begin
                 if (tx_ts1 || age!=0) age<=age+1'b1;
                 if (reply) seen<=1;
-                if (echoed && !ts[78] && !eval_done) begin
-                    eval_req<=1; last_valid<=trial;
-                end
+                if (echoed && !ts[78] && !eval_done) eval_req<=1;
                 if (advance) begin
                     // PIPE 5.1 section 7.1.7. After a NACK, rescore the
                     // last accepted setting once before continuing the sweep.
+                    if (!eval_reject && eval_req) last_valid<=trial;
                     if (!retry_last) candidate<=candidate==10 ? 0 : candidate+1'b1;
                     retry_last<=eval_reject && last_valid!=15 && last_valid!=trial;
                     age<=0; scored<=0; eval_req<=0; seen<=0;
-                end else if (eval_req && eval_done && eval_good) begin
+                end else if (eval_req && eval_done && !failed) begin
                     scored<=1; eval_req<=0;
                     if (!ROOT_PORT) begin compare_preset<=1; accepted_preset<=trial; end
                 end

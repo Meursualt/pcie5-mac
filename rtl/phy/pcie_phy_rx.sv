@@ -27,15 +27,15 @@ module pcie_phy_rx #(
     output logic [LANES-1:0] lane_error, mixed_data, block_align_control,
     output logic [LANES-1:0] first_parity_error, second_parity_error,
     output logic [LANES-1:0] loop_end,
-    output logic stream_valid, block_start, os_boundary, rx_error,
+    output logic stream_valid, block_start, os_boundary, rx_error, stream_error,
     output logic [LANES*PIPE_WIDTH-1:0] stream_data,
     output logic [LANES*PIPE_WIDTH/8-1:0] stream_k
 );
     import pcie_pkg::*;
     localparam int B=PIPE_WIDTH/8;
-    wire [LANES*PIPE_WIDTH-1:0] data;
+    wire [LANES*PIPE_WIDTH-1:0] data, aligned_data;
     wire [LANES*B-1:0] keep, aligned, aligned_k;
-    wire [LANES-1:0] bad, ordered, data_stream, bad_sync;
+    wire [LANES-1:0] bad, ordered, data_stream, bad_sync, ordered_fault;
     wire deskew_error, marker;
     wire legacy=gen<3;
     wire recovery=state==RC_EXIT || (state>=RC_LOCK && state<=EQ3);
@@ -107,7 +107,6 @@ module pcie_phy_rx #(
         wire invalid_order=capture_data && ordered[i] && sync==HDR_OS &&
                            id!=skp_id(gen) && id!=EIEOS && id!=EIOS;
         // Gen3+ has no K codes. Carry the fault on the queued marker.
-        assign aligned_k[B*i+:B]=legacy ? keys : B'(invalid_order);
         // A leading lane may finish decoding this same set as OS_BAD
         // before the other lanes reach its marker, or after it retires.
         logic rejected, header_report;
@@ -123,9 +122,24 @@ module pcie_phy_rx #(
         // Only RxStatus 100 can describe the queued Sync Header itself.
         // Buffer overflow and underflow still require immediate recovery.
         wire pipe_fault=decode_error && (!bad_sync[i] || |rx_status[3*i+:2]);
-        assign bad[i]=config_decode || (checking && (pipe_fault ||
+        // PIPE 5.1 8.15.1-2. An EDB substitution can locate a decode
+        // error. Disparity can affect any symbol of this lane's word.
+        wire code_fault=legacy && data_stream[i] && capture_data && decode_error &&
+                        (rx_status[3*i+:2]==0 || rx_status[3*i+:2]==3);
+        wire [B-1:0] edb, marked;
+        assign marked=code_fault ? (rx_status[3*i+:2]==0 && |edb ? edb : '1) : '0;
+        for (genvar j=0;j<B;j++) begin : symbol
+            localparam int K=B*i+j;
+            assign edb[j]=keys[j] && rx_data[8*K+:8]==EDB;
+            // K00 is illegal on the wire. Mark only after descrambling
+            // and OS extraction, so the framer sees the error in order.
+            assign aligned_data[8*K+:8]=marked[j] ? RX_ERROR_K : data[8*K+:8];
+        end
+        assign aligned_k[B*i+:B]=legacy ? keys | marked : B'(invalid_order);
+        assign ordered_fault[i]=code_fault && !(|(marked & keep[B*i+:B]));
+        assign bad[i]=config_decode || (checking && ((pipe_fault && !code_fault) ||
                        (os_valid[i] && !rejected && !header_report && (kind==OS_BAD || tail==OS_BAD))));
-        assign lane_error[i]=active[i] && (bad[i] || invalid_order || header_report ||
+        assign lane_error[i]=active[i] && (bad[i] || code_fault || invalid_order || header_report ||
             (os_valid[i] && os_kind[4*i+:4]==OS_CTL && !margin_valid[i]));
         // Match PIPE errors to the parser's registered event. A fault
         // on the next word must not hide a preceding good TS. A trailing
@@ -173,10 +187,13 @@ module pcie_phy_rx #(
 
     pcie_deskew #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH)) deskew(
         .clk,.rst_n,.clear(!capture_data || discard),.active, .start_block(rx_start_block & {LANES{!legacy}} & ~bad_sync),
-        .link_width,.lane_base,.reversed,.data_in(data),.data_k(aligned_k),
+        .link_width,.lane_base,.reversed,.data_in(aligned_data),.data_k(aligned_k),
         .keep(aligned),.ordered,.os_boundary(marker),.idle_symbols,
         .valid(stream_valid),.block_start,.error(deskew_error),.mixed_data,
         .data_out(stream_data),.k_out(stream_k));
     assign block_align_control={LANES{!legacy && state!=LB_ACTIVE && !(|(data_stream & active))}};
-    assign rx_error=deskew_error || lane_fault;
+    // A removed SKP can precede retirement of an earlier END on another lane.
+    // Report it without invalidating the queued TLP (Base 5.0 3.6.3.1).
+    assign stream_error=deskew_error || lane_fault;
+    assign rx_error=stream_error || |(ordered_fault & active);
 endmodule

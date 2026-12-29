@@ -121,7 +121,7 @@ module pcie_controller #(
     wire retrain, link_disable, bridge_reset, extended_sync, force_eq, disable_bypass;
     wire enter_compliance, modified_compliance, compliance_sos, select_deemphasis, auto_speed_disable;
     wire recovery_req, stream_paused, pause_req, tx_take, symbol_step, capture_data;
-    wire data_valid, block_start, os_boundary, rx_error, tx_precode;
+    wire data_valid, block_start, os_boundary, rx_error, stream_error, tx_precode;
     wire feature_valid, outstanding, have_fc, pm_valid, got_eios, turn_off_seen;
     wire rx_pm_l1, rx_pm_l23, rx_pm_ack, rx_pm_aspm, aspm_reject;
     wire hold_dllp, received_dllp;
@@ -219,7 +219,7 @@ module pcie_controller #(
         .POST_CFG_W(pcie_tlp_pkg::POST_CFG_W),.ROOT_PORT(ROOT_PORT)) dl(
         .*,.tx_hold(hold_dllp || enter_sleep),.pclk_rate(timer_pclk),.feature_enable(1'b1),
         .tx_data(data_in),.tx_k(k_in),
-        .rx_valid(data_valid),.rx_data(data_out),.rx_k(k_out),.scaled(),.pm_ready());
+        .rx_valid(data_valid),.rx_error(stream_error),.rx_data(data_out),.rx_k(k_out),.scaled(),.pm_ready());
     pcie_pm #(.ROOT_PORT(ROOT_PORT)) pm(.*,.pclk_rate(timer_pclk),
         .tl_pending(turn_off_seen ? tl_pending : tx_valid[2]),
         .reply_ready(tx_ready[0]),.idle_reached(state==L1_ENTRY || state==L2_IDLE));

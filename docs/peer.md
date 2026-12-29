@@ -814,6 +814,21 @@ Base 5.0 §4.2.2.3.2 规定 Gen3 至 Gen5 的数据流内发送 SKP 前，最后
 python sim/peer.py --pipe --gen 3 --lanes 1 --root-port --idle-timeout
 ```
 
+### 写包边界和通道错误
+
+`--rx-disparity` 在 Gen1 或 Gen2 完成训练、配置和流控初始化后发送两笔带正确序号和校验码的写入，只改变 PIPE 的 Disparity Error 指示。第一次在 STP 之后或同拍的另一条通道报错。对端等待 NAK，用原序号重发并等到 ACK。第二次在 END 后的首拍空闲报错，检查只收到 ACK。最后核对所有写入次数、额度和读回的数据。
+
+在每通道 32 位、原生时钟的 RP 上，首次报错的下一拍写 128h 清除 Lane Error Status。主机先检查写入前的旧值，恢复后再读零。若错误标记经过接收队列后重复上报，同一个位会再次置起。其余情况下，分别核对错误物理通道、Device Status 和各自的写 1 清除。
+
+原生时钟下，32 位 ×2、×4 和 ×8 还执行第三笔写入。奇数逻辑通道迟一拍，对端在通道 0 的 SKP 上报错。此时写入的 END 刚到达末条通道。Gen2 ×2 RP 和反接并翻转极性的 Gen2 ×4 EP 均在第三次恢复后只确认该写一次，分别读回 36 B 和 24 B。
+
+```sh
+python sim/peer.py --pipe --gen 1 --lanes 1 --width 8 --rx-disparity
+python sim/peer.py --pipe --gen 2 --lanes 2 --width 16 --root-port --rx-disparity
+python sim/peer.py --pipe --gen 2 --lanes 2 --width 32 --root-port --rx-disparity
+python sim/peer.py --pipe --gen 2 --lanes 4 --width 32 --reverse --invert --rx-disparity
+```
+
 ### 弹性缓冲与通道延迟
 
 `--elastic` 在 L0 开始时给每条通道安排不同的到达时间。Gen1、Gen2 的通道轮流延迟 0、1 个有效数据拍。Gen3 至 Gen5 依次延迟 0、1、2、3 个有效数据拍。PCLK 高于最低频率时，每个数据拍之间仍保留原有的空拍。接收的同步头和 RxStatus 随各自的数据移动。

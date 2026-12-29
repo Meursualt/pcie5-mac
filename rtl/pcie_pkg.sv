@@ -1,5 +1,7 @@
 package pcie_pkg;
     // PIPE carries the first symbol in the low byte. K codes are decoded.
+    // Internal only. K00 marks a legacy PIPE error already logged by the PHY.
+    localparam logic [7:0] RX_ERROR_K=8'h00;
     localparam logic [7:0] COM=8'hbc, STP=8'hfb, SDP=8'h5c, END_K=8'hfd,
         EDB=8'hfe, PAD=8'hf7, SKP=8'h1c, FTS=8'h3c, IDL=8'h7c, EIE=8'hfc;
     localparam logic [1:0] HDR_OS=2'b01, HDR_DATA=2'b10;

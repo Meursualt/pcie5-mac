@@ -399,11 +399,11 @@ class ElasticChannel:
         self.queue = [deque([(0, 1)]*(d*self.width)) for d in self.delay]
         self.count = self.skip_left = 0
 
-    def transfer(self, word, packed):
+    def transfer(self, word, packed, *, adjust=True):
         header = word >> 162 & 3
         first = (packed & 255) | (packed >> 32 & 1) << 8
         start = first == 0x1bc if self.legacy else header == 1 and first == self.skp
-        if start:
+        if start and adjust:
             # Across the Retimer and the PHY, add/remove up to two
             # groups in total. RxStatus reports the PHY's single edit.
             groups = (5, 1, 4, 2, 3)[self.count % 5]
@@ -1642,6 +1642,115 @@ class PipeLink(Link):
         self.until(lambda: self.limits == self.expected)
         assert not self.bad and self.writes == 1 and not any(d.type == D.NAK for d in self.dllps)
         print("PIPE ACK window: Bad DLLP, three protocol errors, exactly two Completions replayed")
+
+    def rx_disparity(self):
+        # The PHY flags a word on one physical lane. Put the fault just
+        # inside a write, then in Idle immediately after a different write.
+        address = self.memory_window()+0x2c0
+        source = EP if self.root else ROOT
+        size = 12 if self.root else 8
+        image = bytes(range(2*size))
+        write = Tlp()
+        write.fmt_type = T.MEM_WRITE if self.root else T.MEM_WRITE_64
+        write.requester_id = source
+        lane = 1 << (self.first_pin+(0 if self.reverse else self.lanes-1))
+
+        def check_status(lane_mask):
+            assert self.register(0x128) == lane_mask
+            if lane_mask:
+                self.register(0x128, lane_mask)
+                assert self.register(0x128) == 0
+            dev = self.register(0x68)
+            assert dev >> 16 & 15 == 1
+            self.register(0x68, dev & 0xffff | 0x10000)
+            assert not self.register(0x68) & 0xf0000
+
+        for after in (False, True):
+            write.set_addr_be_data(address+after*size, image[after*size:(after+1)*size])
+            packet = frame(write.pack(), self.seq, True)
+            assert len(packet) == 32
+            # wire() applies the status bits to the final PIPE beat of its
+            # four symbol times. Keep STP on logical Lane 0.
+            if after:
+                self.charge(write)
+                start = (-len(packet)-self.symbols*self.lanes) % self.size
+                fault = start+len(packet)
+            else:
+                start = max(0, 3-self.symbols)*self.lanes
+                fault = self.size if self.symbols == 4 and self.lanes == 1 else 0
+            wire = bytes(start)+packet
+            wire += bytes(self.symbols*self.lanes if after else -len(wire) % self.size)
+            keys = (1 << start) | (1 << (start+len(packet)-1))
+            status = 3 << (171+36*self.lanes+5*(self.lanes-1))
+            # On a 32-bit Root Port clear the physical Lane Status on
+            # the next clock, before the DL reports the framing error.
+            clear = self.root and self.symbols == 4 and self.divider == 1 and not after
+            if clear and fault+self.size >= len(wire):
+                wire += bytes(self.size)
+            self.skip()
+            begin = len(self.dllps)
+            self.expected_fault = 256
+            for i in range(0, len(wire), self.size):
+                action = status if i <= fault < i+self.size else 0
+                if clear and i == fault+self.size:
+                    action = 1 << 41 | command(0, 0x128, lane)
+                self.data_word(wire[i:i+self.size], keys >> i, action)
+                if clear and i == fault+self.size:
+                    assert int(self.csr, 16) == lane
+            self.until(lambda: not self.flags & (1 << 26))
+            assert not self.expected_fault
+            self.resume(sleeping=False)
+            expect = [(D.ACK, self.seq)] if after else [(D.NAK, (self.seq-1) % 4096), (D.ACK, self.seq)]
+            self.until(lambda: any(d.type == expect[0][0] for d in self.dllps[begin:]))
+            assert self.writes == (2 if after else 0)
+            if after:
+                self.seq = (self.seq+1) % 4096
+            else:
+                self.request(write)
+            self.until(lambda: self.writes == 1+after and self.limits == self.expected)
+            seen = [(d.type, d.seq) for d in self.dllps[begin:] if d.type in (D.ACK, D.NAK)]
+            assert seen == expect, (seen, expect)
+            check_status(0 if clear else lane)
+        if self.symbols == 4 and self.divider == 1 and 2 <= self.lanes <= 8:
+            # Let the odd lanes trail one PCLK. A SKP error on Lane 0 then
+            # reaches the port before the preceding END retires from deskew.
+            image += bytes(range(2*size, 3*size))
+            write.set_addr_be_data(address+2*size, image[-size:])
+            packet = frame(write.pack(), self.seq, True)
+            self.until(lambda: self.sent == 320-len(packet)//self.size)
+            self.charge(write)
+            begin = len(self.dllps)
+            self.elastic = ElasticChannel(self)
+            self.offset = 0
+            self.send(packet)
+            channel, self.elastic = self.elastic, None
+            skp = sum((self.SKP | 15 << 32) << (36*i) for i in range(self.lanes))
+            self.expected_fault = 256
+            self.clock(*channel.transfer(3 << (171+36*self.lanes), skp, adjust=False))
+            # Stop advancing even lanes for one beat so all lanes finish
+            # the SKP before the peer starts its Recovery training sets.
+            hold = sum(1 << (168+36*self.lanes+5*i) for i in range(0, self.lanes, 2))
+            self.clock(*channel.transfer(hold, 0))
+            self.tx.reset()
+            self.sent = 1
+            self.until(lambda: not self.flags & (1 << 26))
+            assert not self.expected_fault
+            self.resume(sleeping=False)
+            self.until(lambda: self.limits == self.expected and self.ack_seq == self.seq)
+            assert [(d.type, d.seq) for d in self.dllps[begin:] if d.type in (D.ACK, D.NAK)] == [(D.ACK, self.seq)]
+            self.seq = (self.seq+1) % 4096
+            pin = self.first_pin+(self.lanes-1 if self.reverse else 0)
+            check_status(1 << pin)
+            print("PIPE SKP disparity: delayed END committed across Recovery")
+        read = Tlp()
+        read.requester_id = source
+        read.fmt_type = T.MEM_READ if self.root else T.MEM_READ_64
+        read.set_addr_be(address, len(image))
+        self.request(read)
+        cpl = self.receive()
+        assert cpl.status == CplStatus.SC and cpl.data == image
+        assert self.writes == len(image)//size and not self.bad
+        print("PIPE disparity: interrupted write replayed, complete write retained, readback verified")
 
     def sequence_errors(self):
         # Base 5.0 section 3.6.3.1. Probe both sides of the half-space
@@ -3634,6 +3743,7 @@ if __name__ == "__main__":
     modes.add_argument("--elastic", action="store_true", help="Vary SKP lengths and per-lane PIPE latency")
     modes.add_argument("--credit-window", action="store_true", help="Exhaust scaled header and data credits independently")
     modes.add_argument("--ack-window", action="store_true", help="Exercise ACK validity and cumulative replay")
+    modes.add_argument("--rx-disparity", action="store_true", help="Inject Gen1/2 disparity at STP and after END")
     modes.add_argument("--sequence", action="store_true", help="Probe sequence gaps, duplicates and nullified TLPs")
     modes.add_argument("--wrap", action="store_true", help="Wrap both sequence and flow-credit spaces on PIPE")
     modes.add_argument("--traffic", action="store_true", help="Concurrent writes and cumulative ACK deadlines")
@@ -3659,6 +3769,8 @@ if __name__ == "__main__":
     if not args.pipe and (args.traffic or args.credit_window or args.wrap or args.page or args.timing or args.power or args.queued_wake or
                           args.reads or args.poison or args.errors or args.messages or args.sequence or args.ack_window or args.elastic or args.digest):
         parser.error("The selected traffic scenario requires --pipe")
+    if args.rx_disparity and (not args.pipe or (args.gen or 1) > 2):
+        parser.error("--rx-disparity needs Gen1/2 PIPE")
     if args.d3_reports and (not args.pipe or args.root_port):
         parser.error("--d3-reports requires a PIPE Endpoint")
     if args.posted_order and (not args.pipe or args.root_port):
@@ -3857,6 +3969,8 @@ if __name__ == "__main__":
                 link.credit_window()
             elif args.ack_window:
                 link.ack_window()
+            elif args.rx_disparity:
+                link.rx_disparity()
             elif args.sequence:
                 link.sequence_errors()
             elif args.wrap:
@@ -3913,6 +4027,7 @@ if __name__ == "__main__":
                "lane delays and elastic buffer adjustment" if args.elastic else
                "P and NP credit windows, rejected updates and replay" if args.credit_window else
                "ACK validity, Bad DLLP and suffix replay" if args.ack_window else
+               "Gen1/2 Receiver Error at write boundaries" if args.rx_disparity else
                "TLP sequence gaps, duplicates and cancellation" if args.sequence else
                "bidirectional sequence and FC counter wrap" if args.wrap else
                "continuous writes, readback and ACK latency" if args.traffic else

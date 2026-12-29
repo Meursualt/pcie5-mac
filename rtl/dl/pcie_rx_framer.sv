@@ -234,6 +234,10 @@ module pcie_rx_framer #(
             if (!malformed && bad) begin
                 // Report every affected Lane of this token (4.2.2.3.3).
                 faults=LANES'(|bad_bytes ? bad_bytes : 4'd1) << (bad_pos & (int'(link_width)-1));
+                // PIPE reported this lane when the bad symbol arrived.
+                // Preserve a Lane Status clear during deskew.
+                if (legacy && keys[bad_pos-pos] && group[8*(bad_pos-pos)+:8]==RX_ERROR_K)
+                    faults=0;
                 interrupted=broken_tlp;
             end
             if (legacy && slot && |keys) begin

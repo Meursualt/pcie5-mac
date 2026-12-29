@@ -61,7 +61,7 @@ module pcie_phy #(
     output logic [3:0] block_offset,
     output logic [LANES*PIPE_WIDTH-1:0] data_out,
     output logic [LANES*PIPE_WIDTH/8-1:0] k_out,
-    output logic data_valid, block_start, os_boundary, rx_error,
+    output logic data_valid, block_start, os_boundary, rx_error, stream_error,
     output logic [5:0] state,
     output logic [2:0] gen, eq_done,
     output logic [11:0] eq_status,

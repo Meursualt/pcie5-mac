@@ -261,7 +261,8 @@ module tb_peer #(
         assign replay_timeout=dut.replay_timeout;
         assign recovery_req=dut.recovery_req;
         assign fc_timeout=dut.dl.fc_timeout;
-        assign rx_fault=dut.rx_error && !config_fault;
+        assign framing_error=dut.framing_error;
+        assign rx_fault=(dut.rx_error || framing_error) && !config_fault;
     end else begin : stream
         assign rx_fault=0;
         assign repeat_detect=0;
@@ -318,7 +319,7 @@ module tb_peer #(
     always @(posedge clk) if (rst_n) begin
         offset<=offset+4;
         // The host matches every fatal or non-fatal event to an injected packet.
-        if (recovery_req!==fc_timeout || req_error || errors[0]!==(bad_tlp || bad_dllp || replay_timeout || config_fault || rx_fault))
+        if (recovery_req!==(fc_timeout || framing_error) || req_error || errors[0]!==(bad_tlp || bad_dllp || replay_timeout || config_fault || rx_fault))
             $fatal(1,"unexpected error %b",errors);
         if (mem_rsp_ready && mem_rsp_valid) mem_rsp_pending<=0;
         if (mem_p_valid && mem_p_ready) begin

@@ -613,6 +613,22 @@ foreach ($width in 8,16,32) {
 }
 ```
 
+### Gen1 和 Gen2 的接收错误定位
+
+依据 Base 5.0 §3.6.3.1、§4.2.1.2、表 4-20 和 PIPE 5.1 §8.15.1–2，接收状态和该拍传输的符号一起处理。各通道可能相差多拍。如果先向数据链路层报告错误，解偏斜队列中前一个完整包的 END 可能还在路上。相反，紧跟 STP 的错误也可能早于 STP 到达，漏发 NAK。
+
+- 有效传输上的 `RxStatus=100` 按 PHY 用 EDB 替换解码失败字节的约定定位。若没有 EDB，按该物理通道的整个传输字处理。`111` 表示8b/10b 码组错误（Disparity Error），多字节接口只给出出错通道和时钟拍。实现对该通道本拍的符号做保守标记。若 PHY 也把 Disparity Error 编码成 100，接入时应确认 EDB 替换约定，特别是同拍还含原生 EDB 的情况。
+- [物理接收端](../rtl/phy/pcie_phy_rx.sv)先记录物理通道的 Lane Error Status。完成解扰和有序集识别后，用内部保留的 K00 对错误符号作标记，一起进入解偏斜队列。这个标记只在控制器内部使用。若错误所在的 SKP 已被去除，仍报告 Receiver Error 并进入 Recovery，保留先前收到的数据。
+- [接收定界器](../rtl/dl/pcie_rx_framer.sv)按字节顺序保留错误前结束的包，若中断 TLP 则安排 NAK。它遇到 K00 时保留帧错误，跳过已记录的物理通道位，避免软件写 1 清除后又被同一次事件置位。
+
+[物理层与数据链路层联合场景](../sim/tb_rx_disparity.sv)检查有偏斜时的同拍 STP、END 后的 PAD、EDB 替换和领先通道的 SKP 错误。恢复后再发同序号写入，逐字节核对数据和线上 ACK/NAK。每组只向应用交付一份有效写。完整链路的握手、训练和寄存器检查见[独立对端](peer.md#写包边界和通道错误)。
+
+```powershell
+./sim/run.ps1 rx_disparity -Parameters @{N=4; G=2; W=8; SKEW=3; LANE=1; SAME=1}
+./sim/run.ps1 rx_disparity -Parameters @{N=2; G=2; W=32; SKEW=1; LANE=1; AFTER=1; SAME=1; DECODE=1}
+./sim/run.ps1 rx_disparity -Parameters @{N=4; G=2; W=8; SKEW=3; LANE=1; AFTER=1; IN_SKP=1}
+```
+
 ### 初次建链时的完整训练序列
 
 Base 5.0 §4.2.6.2.1、§4.2.6.2.3 和 §4.2.6.3.5 对起算时刻有不同要求。

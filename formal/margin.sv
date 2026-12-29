@@ -52,7 +52,7 @@ module proof_margin #(parameter bit ROOT=0) (
         if (interrupted || normal) setting<=0;
         else if (dut.new_step) begin
             setting<=(magnitude<=32);
-            remaining<=99999;
+            remaining<=98000;
         end else if ((dut.phase==1 && |phy_status) || (tick_us && remaining==1)) setting<=0;
         else if (tick_us && setting) remaining<=remaining-1'b1;
         check_stop<=observe && !dut.clear_pending;
@@ -81,7 +81,7 @@ module proof_margin #(parameter bit ROOT=0) (
         assert(dut.setting==setting);
         if (setting) begin
             assert(remaining!=0);
-            assert(18'(remaining)+dut.elapsed==99999);
+            assert(18'(remaining)+dut.elapsed==98000);
         end
         if (observe && in_l0 && gen>=4) begin
             cover(next_limit==4 && current_limit==7 && errors==5);

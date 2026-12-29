@@ -79,7 +79,9 @@ module pcie_margin #(
     wire clear_req=local_cmd && clear && !cleared;
     wire new_step=local_cmd && step && changed && !ended;
     wire terminate=have_step && (gen!=start_gen || !(in_l0 || in_recovery));
-    wire expired=setting && tick_us && elapsed==99998 && !new_step;
+    // Base 5.0 4.2.13.2. At +20300 ppm, 98000 ticks take 99.9894 ms,
+    // leaving time to publish the registered status before 100 ms.
+    wire expired=setting && tick_us && elapsed==17'd97999 && !new_step;
     wire settled=phase==IDLE || phase==RUN;
     // A terminal over-limit result requires the PHY's final counts.
     wire [1:0] result=phase==STOP && execution==EXCEEDED ? ACTIVE : execution;

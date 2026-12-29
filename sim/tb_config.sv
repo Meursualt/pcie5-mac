@@ -2,6 +2,8 @@ module cfg_scenario #(parameter bit ROOT=0, parameter int N=16, MAX_GEN=5, MPS_C
     (input logic clk, output logic done);
     import pcie_pkg::*;
     localparam bit NOTIFY=ROOT && (N>1 || MAX_GEN>1);
+    localparam logic [31:0] LINK_CAP=32'h00407000 | (ROOT ? 32'h100000 : 0) |
+                                     (NOTIFY ? 32'h200000 : 0) | (N<<4) | MAX_GEN;
     bit rst_n, write, hot_reset, dl_active=1, dl_up=1;
     bit [1:0] bw_event;
     wire bw_irq, root_msi_write;
@@ -72,9 +74,15 @@ module cfg_scenario #(parameter bit ROOT=0, parameter int N=16, MAX_GEN=5, MPS_C
         read_check(12'h1e0,MAX_GEN>=4 ? 32'h00010027 : 0,'1);
         read_check(12'h060,ROOT ? 32'h00420010 : 32'h00020010,'1);
         read_check(12'h064,MPS_CODE,7);
-        read_check(12'h06c,32'h00400000 | (ROOT ? 32'h100000 : 0) |
-                   (NOTIFY ? 32'h200000 : 0) | (N<<4) | MAX_GEN,'1);
+        read_check(12'h06c,LINK_CAP,'1);
         read_check(12'h070,((MAX_GEN+(N<<4))<<16) | (ROOT ? 32'h30000008 : 32'h10000000),'1);
+        // L0s is unsupported. Keep the legacy latency hint read-only.
+        for (int i=0;i<2;i++) begin
+            wr(12'h06c,i ? '1 : 0,15);
+            read_check(12'h06c,LINK_CAP,'1);
+            wr(12'h070,i ? 3 : 32'h43,1);
+            read_check(12'h070,i ? 32'h10000000 : 32'h10000040,32'h10000043);
+        end
         read_check(12'h084,ROOT ? 32'h00110000 : 32'h00110010,'1);
         read_check(12'h08c,((2<<MAX_GEN)-2) | (MAX_GEN>=4 ? 32'h1800000 : 0),'1);
         read_check(12'h090,MAX_GEN,15);
@@ -154,6 +162,7 @@ module cfg_scenario #(parameter bit ROOT=0, parameter int N=16, MAX_GEN=5, MPS_C
         state=RC_LOCK;
         wr(12'h070,32'h420,3);
         state=DIRECT_EXIT;
+        read_check(12'h06c,LINK_CAP,'1);
         read_check(12'h070,ROOT ? 32'h08000000 : 0,32'hc8000020);
         if (retrain) $fatal(1,"queued extra retrain in Recovery");
         state=HOT_RESET; dl_up=0; dl_active=0; @(negedge clk);
@@ -162,16 +171,17 @@ module cfg_scenario #(parameter bit ROOT=0, parameter int N=16, MAX_GEN=5, MPS_C
         if (root_msi_write) $fatal(1,"retrain MSI after link loss");
         @(negedge clk);
         state=CFG_LANE_WAIT;
-        wr(12'h070,32'h420,3);
+        wr(12'h070,32'h463,3);
         state=CFG_IDLE;
-        read_check(12'h070,ROOT ? 32'h08000000 : 0,32'hc8000020);
+        read_check(12'h070,ROOT ? 32'h18000040 : 32'h10000040,32'hd8000063);
         @(negedge clk); state=L0;
-        read_check(12'h070,NOTIFY ? 32'h40000000 : 0,32'hc8000020);
+        read_check(12'h070,NOTIFY ? 32'h50000040 : 32'h10000040,32'hd8000063);
+        read_check(12'h06c,LINK_CAP,'1);
         if (root_msi_write!==NOTIFY || retrain) $fatal(1,"management MSI at L0");
         @(negedge clk);
         if (root_msi_write) $fatal(1,"duplicate management MSI");
         wr(12'h070,32'h40000000,8);
-        read_check(12'h070,0,32'hc8000020);
+        read_check(12'h070,32'h10000040,32'hd8000063);
         wr(12'h090,1,1);
         wr(12'h070,32'h20,1);
         if (retrain!==ROOT || target_speed!=1) $fatal(1,"%m retrain request");

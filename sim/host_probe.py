@@ -77,7 +77,9 @@ class Host:
         for dev in ((ep,) if bus else (rp, ep)):
             assert (dev.vendor_id, dev.device_id) == (0x1234, 5)
             assert dev.capabilities == [(1, 0x40), (5, 0x50), (16, 0x60)]
-            speed = (await dev.config_read_dword(0x6c)) & 15
+            link_caps = await dev.config_read_dword(0x6c)
+            assert link_caps & 0x7c00 == 0x7000  # L0s exit latency 111, ASPM unsupported
+            speed = link_caps & 15
             caps = [(0x25, 0x100)]
             if speed >= 3:
                 caps.append((0x19, 0x120))

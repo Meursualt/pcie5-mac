@@ -198,7 +198,8 @@ module pcie_config #(
             12'h064: rdata={4'b0,ROOT_PORT ? 10'b0 : slot_power,2'b0,1'b1,
                              3'b0,ROOT_PORT ? 6'b0 : 6'h3f,3'b0,MPS_CAP};
             12'h068: rdata={10'b0,transactions_pending,1'b0,dev_status,dev_ctl};
-            12'h06c: rdata={8'b0,1'b0,1'b1,BW,ROOT_PORT,10'b0,6'(LANES),4'(MAX_GEN)};
+            // Base 5.0 5.4.1.1: discourage legacy software from enabling unsupported L0s.
+            12'h06c: rdata={9'b0,1'b1,BW,ROOT_PORT,5'b0,3'b111,2'b0,6'(LANES),4'(MAX_GEN)};
             12'h070: rdata={link_status,link_ctl};
             // Fixed attachment. Presence Detect State is always set.
             12'h078: if (ROOT_PORT) rdata={7'b0,active_changed,1'b0,1'b1,9'b0,notify_change,12'b0};

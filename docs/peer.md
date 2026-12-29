@@ -77,6 +77,8 @@ python sim/peer.py --pipe --enumerate --width 16 --gen 5 --lanes 16 --pclk-khz 5
 
 从 v0.223.0 起，主机在完成枚举并记录访问次数后，额外探测直连总线设备 1 至 31，以及设备 0 的功能 7。测试平台检查前 31 笔由 RP 立即返回本地 UR，后一笔经链路由 EP 返回 UR。主机在 32 次读中都得到 `FFFFFFFFh`。随后向设备 31 的 Command 写零，再读回设备 0 的 Command，确认内存译码和总线主控仍然开启。
 
+从 v0.314.0 起，主机还在读取 `06Ch` 时检查两端的 ASPM 通告和 [L0s 兼容设置](transaction.md#l0s-和公共时钟)。一次 Gen5 RP 与 Gen4 EP 的反接 ×4 枚举协商到 Gen4，16 位 PIPE 的 PCLK 为 1 GHz。主机完成 71 次本地访问和 76 次 Type 0 访问，BAR0 分配至 `0x1_90000000`。随后双向各传 9,472 B，核对两笔并发 4 KiB 读的 64 份完成包和 38 次设备中断，并通过 D3hot 期间轮询、唤醒与重新枚举。
+
 反接的 Gen3 ×2、16 位 PIPE 在 1 GHz 完成上述扫描，随后双向各写入 4,224 B，外部主机收到 34 个设备中断。复现参数为 `HOST_ENUM=1 N=2 G=3 W=16 F1=250000 F2=500000 F3=1000000 REVERSE=1 EP_INVERT=1 RP_INVERT=2 POWER=0 POSTED_BYPASS=1 STREAM_MSI=1 WRITE_COUNT=33 TRACE=1`。
 
 在 Windows 上从仓库根目录执行。先加 `-CompileOnly` 生成镜像，随后由 Python 启动并驱动仿真。

@@ -24,7 +24,8 @@ module pcie_ltssm #(
     output logic [LANES-1:0] loop_noise,
     input  logic enter_sleep, enter_l2, wake_link,
     output logic got_eios, pclk_stop_ok,
-    input  logic [4:0] pclk_rate,
+    input  logic [4:0] pclk_rate, target_pclk,
+    input  logic clock_request,
     input  logic [2:0] gen,
     input  logic pipe_ready, detect_done,
     input  logic [LANES-1:0] detected, rx_elec_idle, rx_valid,
@@ -108,15 +109,21 @@ module pcie_ltssm #(
     logic [23:0] quiet;
     logic [5:0] prescale;
     wire [6:0] step_time=7'd64>>pclk_rate;
-    // Preserve the fraction of a 16 ns timer tick across a PCLK change.
-    wire [6:0] elapsed={1'b0,prescale}+step_time;
-    // Leave room for entry to RcvrLock and the first sampled Tx beat.
-    // At a downclock the handover can charge one old, shorter period.
-    logic [6:0] entry_period;
-    always_ff @(posedge clk) if (state==RC_WAIT) entry_period<=step_time;
-    wire [7:0] exit_time={step_time,1'b0} +
-        (step_time>entry_period ? step_time-entry_period : 8'd0);
-    wire speed_expired={ticks[15:0],prescale}>22'd4000000-22'(exit_time);
+    // Until clock_switched, either PCLK may be running. Count the
+    // shortest possible time for minimum idle and the longest for 1 ms.
+    logic [6:0] min_period, max_period;
+    always @* begin
+        min_period=step_time;
+        max_period=step_time;
+        if (state==RC_SPEED) begin
+            if (target_pclk<pclk_rate) max_period=7'd64>>target_pclk;
+            else if (clock_request) min_period=7'd64>>target_pclk;
+        end
+    end
+    wire [6:0] elapsed={1'b0,prescale}+min_period;
+    // Reserve entry to RcvrLock and the first sampled TX word. A late
+    // PclkChangeOk may already lengthen the next edge on a downclock.
+    wire speed_expired=quiet>24'd4000000-24'({max_period,1'b0});
     wire legacy=gen<3;
     wire in_eq=state>=EQ0 && state<=EQ3;
     wire at_idle=state==CFG_IDLE || state==RC_IDLE;
@@ -438,7 +445,7 @@ module pcie_ltssm #(
     wire exit_timeout=ticks>=1500000;
     // Base 5.0 Table 4-16. Count quarter-nanoseconds independently of
     // the state timeout so a mid-tick activity restarts the entire window.
-    wire [23:0] quiet_next=quiet+24'(step_time);
+    wire [23:0] quiet_next=quiet+24'(clock_request ? max_period : step_time);
     wire watch_skp=state==L0 || state==PM_WAIT;
     wire [23:0] quiet_limit=watch_skp ? 512000 :
         state==RC_CONFIG ? (gen==1 ? 2048 : gen==2 ? 1024 : 16000000) :
@@ -826,7 +833,7 @@ module pcie_ltssm #(
             RC_SPEED: begin
                 // Base 5.0 4.2.6.4.3: hold idle for 6 us or 800 ns.
                 // Allow one 16 ns tick for the last EIOS to reach the
-                // next TxDataValid edge and the PCLK handover.
+                // next TxDataValid edge.
                 if (speed_expired) next=DET_QUIET;
                 else if (pipe_ready && ticks>(failed ? 375 : 50)) next=RC_LOCK;
             end
@@ -987,7 +994,8 @@ module pcie_ltssm #(
                 idle_seen<=((next==RC_WAIT || next==PM_EIOS) && (idle_seen || got_eios)) ||
                            ((next==RC_EIOS || next==PM_EXIT) && got_eios);
             end else begin
-                if (activity) quiet<=0;
+                if (state==RC_SPEED) quiet<=quiet_next;
+                else if (activity) quiet<=0;
                 else if (!inferred_idle && (watch_skp || state==RC_CONFIG || state==RC_WAIT))
                     quiet<=quiet_next;
                 prescale<=elapsed[5:0];

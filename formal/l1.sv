@@ -14,6 +14,7 @@ module proof_l1 (
         wire pclk_stop_ok;
         pcie_ltssm #(.LANES(2),.ROOT_PORT(ROOT),.L1_100MS_TIMEOUT(ARMED)) dut(
             .clk,.rst_n,.enable,.wake_link,.retrain,.hot_reset,.link_disable,.pipe_ready,
+            .clock_request(1'b0),.target_pclk({2'b0,rate}),
             .pclk_rate({2'b0,rate}),.gen,.rx_elec_idle,.active,.state,.pclk_stop_ok,
             .target_speed(gen),.dl_active(1'b1),.recovery_req('0),.received_dllp('0),
             .disable_bypass('0),.auto_speed_disable('0),.extended_sync('0),.force_eq('0),

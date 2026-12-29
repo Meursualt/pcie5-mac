@@ -88,37 +88,41 @@ python formal/pipe_matrix.py
 
 ### 切换速率时的电气空闲窗口
 
-按 Base 5.0 §4.2.6.4.3 与 PIPE 5.1 §8.6.1，接收通道进入空闲后才能切换速率。两端均已空闲后，成功协商至少继续保持 800 ns，失败回落至少保持 6 μs，额外等待上限为 1 ms。
+按 Base 5.0 §4.2.6.4.3 与 PIPE 5.1 §8.6.1，先等接收通道进入空闲。两端均已空闲后，成功协商至少保持 800 ns，失败回落至少保持 6 μs，额外等待上限为 1 ms。
 
-[时钟与训练联合场景](../sim/tb_pipe_speed_idle.sv)让对端在本端发出最后一组 EIOS 时已进入空闲。从 PHY 在 `TxDataValid` 有效时采到 `TxElecIdle` 上升沿开始，计到第一次采到有效发送数据。另检查 Rate 改变时发送器仍空闲、`RxStandby` 有效，跨入 Gen3 时第一拍带块起始标志。
+[联合场景](../sim/tb_pipe_speed_idle.sv)让对端在本端发出最后一组 EIOS 时已进入空闲。以 PHY 在 `TxDataValid` 有效时采到 `TxElecIdle` 上升沿为起点，量到首次采到有效发送数据。另检查 Rate 改变时发送器仍空闲、`RxStandby` 有效，跨入 Gen3 时第一拍带块起始标志。
 
-8 位 PIPE 固定 4 GHz 时，Gen1 每 16 拍才有一拍有效。原实现按状态入口计时，实际空闲仅为 796.75 ns 和 5,998.75 ns。[训练状态机](../rtl/phy/pcie_ltssm.sv)为最后一次有效发送和换钟留一个 16 ns 计时单位。接近上限时，预留进入 RcvrLock 与首个采样沿的两个 PCLK，降频时还计入新旧周期差。如果已来不及恢复发送，控制器保持空闲并返回 Detect。
+[训练状态机](../rtl/phy/pcie_ltssm.sv)按 0.25 ns 累计时间。在 `clock_request` 有效、尚未采到 `clock_switched` 的区间，外部可能仍用旧时钟，也可能已用新时钟。控制器同时保留两个计数。
 
-| 位宽与 PCLK | 目标 | PHY 延后换钟许可 | 升速后的空闲时间 | 回落时的空闲时间 |
-| --- | --- | ---: | ---: | ---: |
-| 8 位，固定 4 GHz | Gen2 | 0 ns | 812.75 ns | 6,014.75 ns |
-| 16 位，固定 500 MHz | Gen2 | 56 ns | 814 ns | 6,018 ns |
-| 32 位，250 ↔ 500 MHz | Gen3 | 0 ns | 807 ns | 6,025 ns |
-| 8 位，固定 4 GHz | Gen3 | 33 ns | 812.75 ns | 6,015.75 ns |
-| 32 位，62.5 ↔ 125 MHz | Gen2 | 999,904 ns | 999,980 ns | 999,996 ns |
-| 32 位，62.5 ↔ 125 MHz | Gen2 | 999,920 ns | 999,996 ns | 999,996 ns 时保持空闲并返回 Detect |
+- 最短经过时间按较短周期累加，包含采到确认的那个边沿。到达下限后再留 16 ns，覆盖最后一组 EIOS 到 PHY 实际采到空闲的偏差。按 [PIPE 发送节拍](../formal/pipe.sv)计入 128b/130b 头部产生的补偿槽，8、16、32 位时这段偏差分别最多为 3.75、6、12 ns。
+- 最长经过时间复用空闲计数器，换钟请求期间按较长周期累加。还要为进入 RcvrLock 和首个有效采样沿预留两个周期。若要降频，从目标档位可见时起就按较慢的时钟预留，覆盖换钟许可刚好在最后一拍到达的情况。
+- 预算不足时，保持发送空闲并退回 Detect，等待未决的 PHY 命令结束。若实际已升频而确认长期延迟，按较长周期计算可能提前退回 Detect。
 
-前两行记录下限修正后的测量，后四行包含上限保护。表中按数字 PIPE 安排连续 PCLK，在下降沿切换频率，首个新时钟上升沿确认。平台应给换钟确认、PHY 应答和所需的预设读取留够时间。若实际系统停钟、确认延后多个新周期或模拟收发器有额外延迟，集成时还需分别核对这段时间。
+### 换钟确认晚于实际切换
+
+`CLK_WAIT` 指许可到达后继续运行的旧时钟周期数，`CLK_ACK_DELAY` 指切换后额外等待多少个新时钟周期才确认，`STATUS_DELAY` 指从首次可回报 PhyStatus 起再等多少拍。`HOLD_NS` 和 `RETURN_NS` 分别延迟升速和失败回落的换钟许可，按当时的 PCLK 周期向上取整。下表来自切换前后频率不同的连续时钟。
+
+| 每通道位宽和切换方向 | 旧钟等待、确认延迟、状态延迟（拍） | v0.253.0 的行为 | 本版观测 |
+| --- | --- | --- | --- |
+| 32 位，Gen1 → Gen3，62.5 → 500 MHz | 1、8、5 | 701 ns 后发数 | 841 ns 后发数 |
+| 16 位，Gen2 → Gen1，250 → 500 MHz | 2、20、1 | 5,979 ns 后发数 | 6,025 ns 后发数 |
+| 32 位，Gen3 → Gen1，250 → 62.5 MHz | 1、12、2 | 1,000,102 ns 后发数 | 999,974 ns 保持空闲返回 Detect |
+| 32 位，Gen2 → Gen1，125 → 62.5 MHz | 2、2、1 | — | 999,972 ns 恢复发送 |
+| 32 位，Gen2 → Gen1，125 → 62.5 MHz | 0、4、2 | — | 999,984 ns 保持空闲返回 Detect |
 
 ```powershell
-./sim/run.ps1 pipe_speed_idle
-./sim/run.ps1 pipe_speed_idle -Parameters @{W=16; F1=500000; F2=500000; ALL_RATES=1; HOLD_NS=56}
-./sim/run.ps1 pipe_speed_idle -Parameters @{W=32; F1=62500; F2=125000; HOLD_NS=999904}
-./sim/run.ps1 pipe_speed_idle -Parameters @{W=32; F1=62500; F2=125000; HOLD_NS=999920; EXPECT_TIMEOUT=1}
-./sim/run.ps1 pipe_speed_idle -Parameters @{W=32; F1=250000; F3=500000}
-./sim/run.ps1 pipe_speed_idle -Parameters @{W=8; F1=4000000; F3=4000000; ALL_RATES=1; HOLD_NS=33}
+./sim/run.ps1 pipe_speed_idle -Parameters @{W=32; F1=62500; F3=500000; CLK_WAIT=1; CLK_ACK_DELAY=8; STATUS_DELAY=5}
+./sim/run.ps1 pipe_speed_idle -Parameters @{W=16; F1=500000; F2=250000; CLK_WAIT=2; CLK_ACK_DELAY=20; STATUS_DELAY=1}
+./sim/run.ps1 pipe_speed_idle -Parameters @{W=32; F1=62500; F3=250000; HOLD_NS=1500; RETURN_NS=999792; CLK_WAIT=1; CLK_ACK_DELAY=12; STATUS_DELAY=2; EXPECT_TIMEOUT=1}
+./sim/run.ps1 pipe_speed_idle -Parameters @{W=32; F1=62500; F2=125000; HOLD_NS=1400; RETURN_NS=999816; CLK_WAIT=2; CLK_ACK_DELAY=2; STATUS_DELAY=1}
+./sim/run.ps1 pipe_speed_idle -Parameters @{W=32; F1=62500; F2=125000; HOLD_NS=1400; RETURN_NS=999976; CLK_ACK_DELAY=4; STATUS_DELAY=2; EXPECT_TIMEOUT=1}
 ```
 
-[切速计时证明](../formal/speed_window.sv)按 0.25 ns 为单位，在三个 PIPE 位宽上分别任选起始、目标代际和合法 PCLK。将 140 套完整时钟计划按这四项去重，得到 314 种配对（8、16、32 位分别有 185、71、58 种），其中 PCLK 升高 112 种、降低 112 种、保持 90 种。目标代际可以先改变，换钟确认前的计时仍采用旧 PCLK。
+较早版本还[测量了固定 PCLK 和首个新沿即确认的情况](https://github.com/Meursualt/pcie5-mac/blob/v0.256.0/docs/phy.md#切换速率时的电气空闲窗口)，其中包含每通道 8 位、固定 4 GHz 的场景。
 
-令前后周期为 P、Q，交接间隔为 H，状态机计时比实际进入空闲提前 L。一次交接且 H 介于 P 和 Q 之间时，恢复发送的首个采样点距实际空闲起点为 `计时值 + 2Q + H − P − L`。按 [PIPE 发送节拍](../formal/pipe.sv)计入 128b/130b 头部引起的补偿槽，8、16、32 位时 L 分别最多为 3.75、6、12 ns。额外的 16 ns 足以覆盖这个偏差。上限判断按最长交接间隔且 L 为零预留时间，来不及时即使 PHY 刚给出确认也返回 Detect。
+[切速计时证明](../formal/speed_window.sv)在三个 PIPE 位宽上分别任选起始、目标代际和合法 PCLK。将 140 套完整时钟计划按这四项去重，得到 314 种配对（8、16、32 位分别有 185、71、58 种），其中升频 112 种、降频 112 种、保持 90 种。参考模型独立累计实际经过时间，允许一次换钟、确认滞后任意拍，以及换钟前后 PHY 忙。初始条件包含从 RC_WAIT 实际进入和已等待任意多个旧时钟周期的情况。
 
-[验证脚本](../formal/speed_window.ys)对两条物理通道的训练状态机完成 4 拍基础检查和时序归纳，三档位宽共 18 个局部覆盖点在 3 步内到达。模型从任意计时状态核对进入、累加和退出条件，允许一次连续时钟交接，并按首个有效新时钟沿确认建模。实际引脚从训练到首次发数的测量见上表。
+[验证脚本](../formal/speed_window.ys)对两条物理通道的训练状态机完成 4 拍基础检查和时序归纳，三档位宽共 30 个局部覆盖点最晚在第 6 步到达。检查包括首个发送采样沿和超时转入 Detect 的边沿。模型要求 PCLK 连续运行，交接间隔介于新旧周期之间，目标档位在 16 ns 内可见，换钟请求保持到确认，确认后使用新周期。实际平台若有停钟或更长的交接间隔，需独立计入这段时间。
 
 ### 由 PHY 提供均衡参数
 

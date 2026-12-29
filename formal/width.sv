@@ -20,7 +20,8 @@ module proof_width #(parameter int N=16) (
         wire reversed;
         pcie_ltssm #(.LANES(N),.ROOT_PORT(rp)) dut(
             .clk,.rst_n(1'b1),.enable(1'b1),.wake_link('0),.retrain('0),.hot_reset('0),.link_disable('0),
-            .pipe_ready(1'b1),.pclk_rate('0),.gen,.rx_elec_idle('0),.active,.state,
+            .pipe_ready(1'b1),.clock_request(1'b0),.target_pclk('0),
+            .pclk_rate('0),.gen,.rx_elec_idle('0),.active,.state,
             .link_id,.lane_id,.link_width,.lane_base,.reversed,
             .target_speed(3'd5),.dl_active('0),.recovery_req('0),.received_dllp('0),
             .disable_bypass('0),.auto_speed_disable('0),.extended_sync('0),.force_eq('0),

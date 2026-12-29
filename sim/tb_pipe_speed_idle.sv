@@ -2,7 +2,10 @@
 // The partner has already entered idle when the last EIOS completes.
 module tb_pipe_speed_idle #(
     parameter int W=8, F1=4000000, F2=4000000, F3=0, HOLD_NS=0,
-    parameter bit ALL_RATES=0, EXPECT_TIMEOUT=0
+    parameter bit ALL_RATES=0, EXPECT_TIMEOUT=0,
+    // Extra old clocks, new clocks before confirmation and clocks
+    // beyond the first PhyStatus opportunity after PclkChangeAck.
+    parameter int CLK_WAIT=0, CLK_ACK_DELAY=0, STATUS_DELAY=0, RETURN_NS=HOLD_NS
 );
     timeunit 1ps;
     timeprecision 1ps;
@@ -14,38 +17,44 @@ module tb_pipe_speed_idle #(
     wire clock_request, pclk_change_ack, rx_standby;
     wire [3:0] target_power, power_down, rate, request;
     int half_ps=500000000/F1;
+    int switch_cycles, status_cycles;
     always begin
         #(half_ps) clk=1; #(half_ps) clk=0;
-        clock_switched=clock_request;
-        if (clock_request) half_ps=500000000/(rate==0 ? F1 : FAST);
+        // Wait on the old clock, then run the new clock before confirming.
+        clock_switched=clock_request && switch_cycles>=CLK_WAIT+CLK_ACK_DELAY;
+        if (clock_request && switch_cycles>=CLK_WAIT) half_ps=500000000/(rate==0 ? F1 : FAST);
+        switch_cycles=clock_request ? switch_cycles+1 : 0;
     end
     wire [5:0] state;
     wire [2:0] target_gen;
     wire [2:0] gen=rate[2:0]+1'b1;
-    wire [4:0] timer_pclk;
+    wire [4:0] timer_pclk, target_pclk;
     wire tx_enable, tx_detect_rx, tx_data_valid, tx_elec_idle, tx_step, tx_start_block;
     wire pipe_ready, detect, detect_done, detected, link_up, in_l0, stop_stream;
     bit [3:0] old_power=2, old_rate;
     int wait_cycles;
+    wire [31:0] hold_ns=rate==0 ? RETURN_NS : HOLD_NS;
+    wire rate_ack=HANDSHAKE ? pclk_change_ok && pclk_change_ack && status_cycles==STATUS_DELAY : rate!=old_rate;
     always @(posedge clk) begin
         old_power<=power_down;
         old_rate<=rate;
         if (rate!=old_rate && HANDSHAKE) begin
-            wait_cycles<=(HOLD_NS*500+half_ps-1)/half_ps;
-            pclk_change_ok<=HOLD_NS==0;
+            wait_cycles<=(hold_ns*500+half_ps-1)/half_ps;
+            pclk_change_ok<=hold_ns==0;
         end else if (wait_cycles!=0) begin
             wait_cycles<=wait_cycles-1;
             pclk_change_ok<=wait_cycles==1;
-        end else if (pclk_change_ack) pclk_change_ok<=0;
+        end else if (rate_ack) pclk_change_ok<=0;
+        status_cycles<=pclk_change_ack ? status_cycles+1 : 0;
     end
-    wire rate_ack=HANDSHAKE ? pclk_change_ok && pclk_change_ack : rate!=old_rate;
+
     pcie_pipe #(.LANES(1),.PIPE_WIDTH(W),.PCLK_GEN1_KHZ(F1),.PCLK_GEN2_KHZ(F3 ? 0 : F2),.PCLK_GEN3_KHZ(F3),
         .HANDSHAKE_ALL_RATES(ALL_RATES)) pipe_ctl(
         .clk,.rst_n,.target_gen,.target_power,.detect,.tx_enable,.tx_detect_rx,
         .phy_status(tx_detect_rx || power_down!=old_power || rate_ack),
         .rx_status(3'b011),.pclk_change_ok,.pclk_change_ack,.clock_request,.clock_switched,
         .rx_standby,.tx_start_block,.ready(pipe_ready),
-        .detect_done,.detected,.rate,.power_down,.timer_pclk,.tx_elec_idle,.tx_data_valid,.tx_step);
+        .detect_done,.detected,.rate,.power_down,.pclk_rate(target_pclk),.timer_pclk,.tx_elec_idle,.tx_data_valid,.tx_step);
 
     bit [3:0] offset;
     wire finished=tx_step && ((gen<3 && request==OS_DATA) || offset==(gen<3 && request==OS_EIOS ? 4-B : 16-B));
@@ -66,7 +75,7 @@ module tb_pipe_speed_idle #(
         .auto_speed_disable(1'b1),.extended_sync(1'b0),.force_eq(1'b0),.select_deemphasis(1'b0),
         .enter_compliance(1'b0),.modified_compliance(1'b0),.compliance_sos(1'b0),
         .compliance_preset(4'd0),.tx_margin(3'd0),.loop_end(1'b0),
-        .enter_sleep(1'b0),.enter_l2(1'b0),.wake_link(1'b0),.pclk_rate(timer_pclk),.gen,
+        .enter_sleep(1'b0),.enter_l2(1'b0),.wake_link(1'b0),.pclk_rate(timer_pclk),.clock_request,.target_pclk,.gen,
         .pipe_ready,.detect_done,.detected,.rx_elec_idle(1'b0),.rx_valid(1'b1),
         .os_valid(train || eios),.inverted(1'b0),.ts2,.link_pad(polling),
         .lane_pad(polling || state==CFG_WIDTH_START || state==CFG_WIDTH_ACCEPT),.disable_pair(1'b0),
@@ -104,9 +113,14 @@ module tb_pipe_speed_idle #(
         wait(exits==2 || (exits==1 && state==DET_QUIET));
         if (failed || EXPECT_TIMEOUT!=(exits==1)) $fatal(1,"Recovery.Speed idle interval");
         if (EXPECT_TIMEOUT) begin
-            if (!tx_elec_idle || gen!=1 || changed<=start || $time-start<HOLD_NS*1000 ||
-                $time-start>1000000000) $fatal(1,"incorrect late response handling");
-            $display("PASS PIPE late return to Detect at +%0d ps, TX still idle",$time-start);
+            duration=$time-start;
+            if (!tx_elec_idle || gen!=1 || changed<=start || duration<6000000 ||
+                duration>1000000000) $fatal(1,"incorrect late response at %0d ps",duration);
+            while (!pipe_ready) begin
+                @(posedge clk);
+                if (!tx_elec_idle) $fatal(1,"resumed TX during expired handover");
+            end
+            $display("PASS PIPE late return to Detect at +%0d ps, TX still idle",duration);
         end else $display("PASS PIPE idle after negotiated speed and aborted return");
         $finish;
     end

@@ -1,9 +1,12 @@
-// Base 5.0 section 4.2.6.4.3. Local transition proof from arbitrary
-// timer states, in quarter ns. Width and both clock choices are free.
+// Base 5.0 4.2.6.4.3. Measure the physical PCLK independently in
+// quarter ns. The clock runs continuously with a handover interval
+// between the two periods. Acknowledgement may lag by any cycle count.
 module proof_speed_window (
-    input logic clk, pipe_ready,
+    input logic clk, rate_set, grant, switch_now, clock_switched, phy_busy,
     input logic [2:0] old_gen, gen, old_code, code,
-    input logic [5:0] final_beat
+    input logic [5:0] final_beat,
+    input logic [6:0] handover,
+    input logic [21:0] prefix
 );
     import pcie_pkg::*;
     // PIPE 5.1 Table 3-1. Code 0 is 62.5 MHz, code 6 is 4 GHz.
@@ -16,17 +19,42 @@ module proof_speed_window (
 
     localparam int MAX_IDLE=4000000;
     wire [6:0] old_p=7'd64>>old_code, p=7'd64>>code;
-    // The single clock interval containing the switch can have any
-    // length between these endpoints. The timer charged old_p for it.
     wire [6:0] shortest=old_p<p ? old_p : p, longest=old_p>p ? old_p : p;
+    wire [17:0] plan={old_gen,gen,old_code,code,final_beat};
+    logic [17:0] saved_plan;
     logic sampled=0;
-    always_ff @(posedge clk) sampled<=1;
+    always_ff @(posedge clk) begin
+        sampled<=1;
+        saved_plan<=plan;
+    end
+    always_comb begin
+        if (sampled) assume(plan==saved_plan);
+        assume(handover>=shortest && handover<=longest);
+    end
     for (genvar i=0;i<3;i++) begin : width
         localparam int W=8<<i;
         wire [5:0] state;
         wire [1:0] tx_enable;
+        // Model PIPE's persistent request. Physical switching occurs once
+        // during that request. The timer code changes only after the ACK.
+        logic requested=0, changed=0, confirmed=0;
+        wire clock_request=state==RC_SPEED && !confirmed && (requested || grant);
+        wire change=clock_request && !changed && switch_now;
+        wire ack=clock_request && (changed || change) && clock_switched;
+        wire [2:0] applied=confirmed ? code : old_code;
+        wire pipe_ready=!phy_busy && !clock_request && applied==code;
+        wire [6:0] period=changed ? p : change ? handover : old_p;
+        wire [6:0] low=clock_request ? shortest : confirmed ? p : old_p;
+        wire [6:0] high=clock_request ? longest : confirmed ? p : old_p;
+        logic [23:0] measured;
+        wire [23:0] elapsed=sampled ? measured : prefix;
+        // Rate takes effect at the next valid PIPE slot (at most 16 ns).
+        // Permission to switch clocks may arrive arbitrarily later.
+        wire visible=requested || clock_request || rate_set || elapsed>=64;
+        wire [2:0] target=visible ? code : old_code;
+
         pcie_ltssm #(.LANES(2),.PIPE_WIDTH(W)) dut(
-            .clk,.rst_n(1'b1),.enable(1'b1),.gen,.pclk_rate({2'b0,code}),
+            .clk,.rst_n(1'b1),.enable(1'b1),.gen,.pclk_rate({2'b0,applied}),.target_pclk({2'b0,target}),.clock_request,
             .pipe_ready,.state,.tx_enable,.target_speed(gen),
             .retrain('0),.link_disable('0),.hot_reset('0),.dl_active('1),.recovery_req('0),
             .received_dllp('0),.disable_bypass('0),.auto_speed_disable('0),
@@ -38,49 +66,74 @@ module proof_speed_window (
             .run('0),.idles('0),.last_ts('0),.finished('0),.stream_paused('0),
             .packet_start('0),.sent('0),.eq_accepted('0),.setting_error('0));
 
-        // RC_WAIT uses at least one PCLK. If RX is already idle, the
-        // timer can lead TX idle by the rest of one data slot, or two
-        // slots at the 128b/130b header gap (formal/pipe.sv).
+        // RC_WAIT takes at least one old PCLK. The TxDataValid slot for
+        // idle can trail that by up to one word or a header gap (pipe.sv).
         wire [6:0] native_p=(7'd16<<i)>>(old_gen-1);
         wire gap=old_gen>=3 && final_beat==63;
         wire [6:0] lead=(gap ? 2*native_p : native_p)-old_p;
-        wire [28:0] age=29'({dut.ticks,dut.prescale});
-        wire [28:0] minimum=dut.failed ? 24000 : 3200;
-        // From the last accumulated interval, allow the edge entering
-        // RcvrLock and the edge sampling the first valid TX word.
-        wire [28:0] first=age+2*p;
-        wire [28:0] earliest=first+shortest;
-        wire [28:0] latest=first+longest;
-        // Rate may already indicate the destination while timer_pclk
-        // is still the source frequency pending the clock handshake.
-        wire pending=!pipe_ready && code==old_code && gen>=1 && gen<=5;
-        wire valid=legal(W,old_gen,old_code) &&
-            (pending || (legal(W,gen,code) && (gen!=old_gen || code==old_code)));
-        wire timing=valid && state==RC_SPEED && dut.entry_period==old_p && age<=MAX_IDLE;
+        wire [27:0] lower={dut.ticks,dut.prescale};
+        wire [23:0] upper=dut.quiet;
+        wire [23:0] minimum=dut.failed ? 24000 : 3200;
+        wire valid=legal(W,old_gen,old_code) && legal(W,gen,code) &&
+                   (gen!=old_gen || code==old_code);
+        // Start at real entry, or after an arbitrary whole number of
+        // old-clock intervals before the request, to reach long deadlines.
+        wire enter=state==RC_WAIT && dut.next==RC_SPEED;
+        wire cut=!sampled && state==RC_SPEED && prefix+longest<=MAX_IDLE &&
+                 (prefix & (old_p-1))==0 && lower==prefix && upper==prefix;
+        logic tracking=0;
+        wire observe=valid && (tracking || cut);
         wire launch=dut.next==RC_LOCK;
-        always_comb if (timing) begin
-            assert(lead+old_p<=64 && !tx_enable);
-            cover(pending && !legal(W,gen,code) && dut.next==RC_SPEED);
-            if (launch) begin
-                assert(pipe_ready && earliest>=minimum+old_p+lead);
-                assert(latest<=MAX_IDLE+old_p);
+        wire stay=dut.next==RC_SPEED;
+        // Two periods cover the move to RcvrLock and first sampled TX.
+        wire [23:0] first=elapsed+period+p;
+        wire [6:0] reserve=confirmed ? p : visible ? longest : old_p;
+        wire [23:0] latest=upper+2*reserve;
+        logic busy_before=0, busy_after=0;
+        logic [2:0] lag=0;
+        always_ff @(posedge clk) begin
+            tracking<=enter || (observe && stay);
+            measured<=observe ? elapsed+period : 0;
+            requested<=observe && (requested || clock_request);
+            changed<=observe && (changed || change);
+            confirmed<=observe && (confirmed || ack);
+            busy_before<=observe && (busy_before || (!clock_request && !confirmed && phy_busy));
+            busy_after<=observe && (busy_after || (confirmed && phy_busy));
+            lag<=!observe ? 0 : clock_request ? {lag[1:0],changed} : lag;
+            if (sampled && $past(enter))
+                assert(state==RC_SPEED && lower==0 && upper==0);
+            if (sampled && $past(observe && stay)) begin
+                assert(state==RC_SPEED && lower==$past(lower+low) && upper==$past(upper+high));
+                assert(dut.failed==$past(dut.failed));
             end
-            if (latest>MAX_IDLE+old_p) assert(dut.next==DET_QUIET);
-            else if (pipe_ready && age>=minimum+64) assert(launch);
-            else assert(dut.next==RC_SPEED && age+p<=MAX_IDLE);
-            cover(launch && old_gen<gen && p<old_p && age==minimum+64);
-            cover(launch && old_gen>gen && p>old_p && latest==MAX_IDLE+old_p);
-            cover(launch && gap && p==old_p && dut.failed);
-            cover(pipe_ready && dut.next==DET_QUIET && latest==MAX_IDLE+old_p+1);
+            if (sampled && $past(observe && launch))
+                assert(state==RC_LOCK && tx_enable==$past(dut.active));
+            if (sampled && $past(observe && dut.next==DET_QUIET))
+                assert(state==DET_QUIET && !tx_enable);
         end
-        // Check the cut points against the actual state and counter updates.
-        always_ff @(posedge clk) if (sampled) begin
-            if ($past(state==RC_WAIT && dut.next==RC_SPEED && code<=6))
-                assert(state==RC_SPEED && age==0 && dut.entry_period==$past(p));
-            if ($past(timing && dut.next==RC_SPEED))
-                assert(state==RC_SPEED && age==$past(age+p) && dut.entry_period==$past(old_p));
-            if ($past(timing && launch)) assert(state==RC_LOCK && tx_enable==$past(dut.active));
-            cover($past(state==RC_WAIT) && timing);
+        always_comb if (observe) begin
+            assert(state==RC_SPEED && !tx_enable && lead+old_p<=64);
+            assert((!confirmed || changed) && (!changed || requested));
+            assert(lower<=elapsed && elapsed<=upper);
+            if (!requested) assert(lower==upper);
+            // Even a first grant at the next edge may lengthen it.
+            assert(upper+(confirmed ? p : longest)<=MAX_IDLE);
+            if (launch) begin
+                assert(pipe_ready && first>=minimum+lead && first<=MAX_IDLE);
+                assert(latest<=MAX_IDLE && lower>=minimum+64);
+            end else if (stay) begin
+                assert(latest<=MAX_IDLE && (!pipe_ready || lower<minimum+64));
+            end else assert(dut.next==DET_QUIET && latest>MAX_IDLE && elapsed+period<=MAX_IDLE);
+            cover(tracking && elapsed==0 && !clock_request && !pipe_ready);
+            cover(change && ack && stay && p<old_p);
+            cover(!clock_request && !confirmed && dut.next==DET_QUIET && upper+2*old_p<=MAX_IDLE);
+            cover(ack && lag[2] && p>old_p && dut.next==DET_QUIET);
+            cover(clock_request && !ack && lag[2] && p<old_p && dut.next==DET_QUIET);
+            cover(launch && lag[2] && busy_before && busy_after && old_gen<gen && p<old_p && !dut.failed);
+            cover(launch && lag[2] && busy_before && busy_after && old_gen>gen && p>old_p && dut.failed);
+            cover(launch && gap && p==old_p && lower==minimum+64);
+            cover(launch && lag[2] && p>old_p && latest==MAX_IDLE);
+            cover(pipe_ready && lag[2] && p>old_p && dut.next==DET_QUIET);
         end
     end
 endmodule

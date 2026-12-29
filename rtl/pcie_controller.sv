@@ -93,7 +93,11 @@ module pcie_controller #(
 );
     import pcie_pkg::*;
     wire [LANES-1:0] eval_req, eval_reject, eval_done, eval_good, rx_polarity, block_align_control;
-    wire [LANES-1:0] lane_error, parity_error, rx_margin_valid;
+    wire [LANES-1:0] phy_lane_error, mixed_data, parity_error, rx_margin_valid;
+    wire expect_os;
+    // After EDS a mixed block already triggers a deskew error. Record
+    // which physical lanes received data (Base 5.0, 4.2.2.3.3).
+    wire [LANES-1:0] lane_error=phy_lane_error | (expect_os ? mixed_data : '0);
     wire [LANES-1:0] framing_lane;
     wire [LANES-1:0] first_parity_error, second_parity_error;
     wire [18*LANES-1:0] tx_deemph;
@@ -166,7 +170,7 @@ module pcie_controller #(
         .PCLK_GEN3_KHZ(PCLK_GEN3_KHZ),.PCLK_GEN4_KHZ(PCLK_GEN4_KHZ),
         .HANDSHAKE_ALL_RATES(HANDSHAKE_ALL_RATES),.L1_100MS_TIMEOUT(L1_100MS_TIMEOUT),
         .PCLK_MIN_KHZ(PCLK_MIN_KHZ),.ROOT_PORT(ROOT_PORT),.REQUEST_PRECODE(REQUEST_PRECODE)) phy(
-        .*,.rx_elec_idle(idle_sync),.hot_reset(bridge_reset),.tx_last(),.eq_done());
+        .*,.lane_error(phy_lane_error),.rx_elec_idle(idle_sync),.hot_reset(bridge_reset),.tx_last(),.eq_done());
 
     for (genvar i=0;i<LANES;i++) begin : lane
         wire [11:0] command;

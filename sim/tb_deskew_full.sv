@@ -14,7 +14,7 @@ module deskew_capacity #(parameter int W=32, N=16) (output bit done);
     wire [N*B-1:0] k_out;
     wire [B-1:0] idle_symbols;
     int sent[N], taken;
-    pcie_deskew #(.PIPE_WIDTH(W),.LANES(N),.DEPTH(DEPTH)) dut(.*);
+    pcie_deskew #(.PIPE_WIDTH(W),.LANES(N),.DEPTH(DEPTH)) dut(.*,.mixed_data());
 
     function automatic bit [7:0] value(input int lane, pos);
         if (pos%31==1 || pos%31==2) return 0;

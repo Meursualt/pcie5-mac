@@ -13,6 +13,7 @@ module pcie_deskew #(
     input  logic [LANES*PIPE_WIDTH-1:0] data_in,
     input  logic [LANES*PIPE_WIDTH/8-1:0] data_k, keep,
     output logic valid, block_start, os_boundary, error,
+    output logic [LANES-1:0] mixed_data,
     output logic [PIPE_WIDTH/8-1:0] idle_symbols,
     output logic [LANES*PIPE_WIDTH-1:0] data_out,
     output logic [LANES*PIPE_WIDTH/8-1:0] k_out
@@ -26,6 +27,8 @@ module pcie_deskew #(
     wire mismatch = (|(head & active) && |(~head & active)) ||
                     (|(marker & active) && |(~marker & active));
     assign error = |overflow || (pop && mismatch);
+    // Report physical Data Block lanes only when another lane has a marker.
+    assign mixed_data=pop && |(marker & active) ? active & head & ~marker : '0;
     // A pop frees B slots in every active lane. A beat can write at
     // most B, so overflow and pop are mutually exclusive. The current
     // head can retire independently of incoming symbol counts.

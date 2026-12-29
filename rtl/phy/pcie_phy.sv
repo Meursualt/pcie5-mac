@@ -52,7 +52,7 @@ module pcie_phy #(
     input  logic [12*LANES-1:0] local_limits,
     input  logic [LANES*15-1:0] tx_margin_cmd,
     output logic [LANES*15-1:0] rx_margin_cmd,
-    output logic [LANES-1:0] rx_margin_valid, parity_error, lane_error,
+    output logic [LANES-1:0] rx_margin_valid, parity_error, lane_error, mixed_data,
     output logic [LANES-1:0] first_parity_error, second_parity_error,
     input  logic [LANES*PIPE_WIDTH-1:0] data_in,
     input  logic [LANES*PIPE_WIDTH/8-1:0] k_in,

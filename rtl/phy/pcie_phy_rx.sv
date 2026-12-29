@@ -24,7 +24,7 @@ module pcie_phy_rx #(
     output logic [LANES*80-1:0] last_ts,
     output logic [LANES*15-1:0] margin,
     output logic [LANES-1:0] margin_valid,
-    output logic [LANES-1:0] lane_error, block_align_control,
+    output logic [LANES-1:0] lane_error, mixed_data, block_align_control,
     output logic [LANES-1:0] first_parity_error, second_parity_error,
     output logic [LANES-1:0] loop_end,
     output logic stream_valid, block_start, os_boundary, rx_error,
@@ -175,7 +175,7 @@ module pcie_phy_rx #(
         .clk,.rst_n,.clear(!capture_data || discard),.active, .start_block(rx_start_block & {LANES{!legacy}} & ~bad_sync),
         .link_width,.lane_base,.reversed,.data_in(data),.data_k(aligned_k),
         .keep(aligned),.ordered,.os_boundary(marker),.idle_symbols,
-        .valid(stream_valid),.block_start,.error(deskew_error),
+        .valid(stream_valid),.block_start,.error(deskew_error),.mixed_data,
         .data_out(stream_data),.k_out(stream_k));
     assign block_align_control={LANES{!legacy && state!=LB_ACTIVE && !(|(data_stream & active))}};
     assign rx_error=deskew_error || lane_fault;

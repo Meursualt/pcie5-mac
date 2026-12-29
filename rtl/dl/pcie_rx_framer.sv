@@ -16,7 +16,7 @@ module pcie_rx_framer #(
     output logic [NT*12-1:0] seq,
     output logic [ND-1:0] dllp_valid,
     output logic [ND*32-1:0] dllp,
-    output logic bad_dllp, framing_error, stream_end, receiving_tlp, interrupted_tlp,
+    output logic bad_dllp, framing_error, expect_os, stream_end, receiving_tlp, interrupted_tlp,
     output logic [LANES-1:0] framing_lane
 );
     import pcie_pkg::*;
@@ -36,6 +36,7 @@ module pcie_rx_framer #(
     parse_t q, d;
     assign receiving_tlp=q.mode==LEGACY_TLP || q.mode==TLP_BODY;
     // Deskew retires either a data beat or an ordered-set marker.
+    assign expect_os=!legacy && q.expect_os && q.mode!=DISCARD;
     wire unexpected_os=!legacy && os_boundary && !q.expect_os;
     logic [8*HIST-1:0] history;
     wire [8*(HIST+BYTES)-1:0] joined={data,history};

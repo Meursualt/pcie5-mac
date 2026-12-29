@@ -1218,6 +1218,30 @@ python sim/peer.py --pipe --gen 5 --root-port --direct --margin --precode tx
 python sim/peer.py --pipe --gen 5 --lanes 16 --root-port --direct --margin --dynamic --precode both --invert
 ```
 
+### 连续清错和停止的独立核对
+
+`--margin-chain` 驱动 Gen4 或 Gen5 的 RP。参考端在 Gen1 训练时声明一个 Retimer，先核对 Link Status 2，再读写第一条已连接物理通道的控制寄存器。参考端解析每条通道发来的 Control SKP，随后在上行 Control SKP 中给出广播回报。每次切换都先发 No Command 并读回。
+
+[PHY 消息模型](../sim/pipe_sideband.sv)独立检查 7 次提交。每次都及时返回 Write Ack，只延迟指定的计数或停止回报。下表把地址 001h 和 000h 合在一起列出，高字节是偏移量，独立清错只写低字节。
+
+| 操作 | 寄存器值 | 额外等待 |
+| --- | --- | --- |
+| 开始时间测量 | 820Fh | 0 |
+| 广播清错、本地清错、再次广播清错 | 8207h，三次 | 35、10、35 μs |
+| 停止 | 0000h | 28 μs |
+| 空闲时广播清错和本地清错 | 0004h，两次 | 40、0 μs |
+
+软件每隔 14 μs 检查一次。两次写入本地命令 `5511h` 后，第一次读到状态 `9C38h`，第二次读到 `5511h`。测量中的本地写只需 10 μs 就能得到自身回报，因此第一次读回能分辨它是否等过上一笔广播。在 Gen5 ×1、32 位 PIPE、反相接收下，v0.324.0 的 RTL 在第 14 μs 已返回 `55115511h`。换用 v0.325.0 后，首次读回 `9C385511h`，到第 28 μs 读回成功。两次检查都核对命令低半字。
+
+下列场景均使用 v0.325.0 的控制器。部分接线时，目标为物理通道 2，其他通道不得提交测量写。复用 `--model` 时，请用含本版 `pipe_sideband.sv` 的模型，避免缺少延迟和顺序检查。
+
+```sh
+python sim/peer.py --pipe --root-port --gen 4 --width 8 --lanes 2 --invert --all-rates --margin-chain
+python sim/peer.py --pipe --root-port --gen 4 --width 32 --lanes 2 --port-lanes 4 --first-pin 2 --invert --dynamic --margin-chain
+python sim/peer.py --pipe --root-port --gen 5 --width 32 --lanes 1 --invert --all-rates --margin-chain
+python sim/peer.py --pipe --root-port --gen 5 --width 16 --lanes 8 --dynamic --precode both --margin-chain
+```
+
 ### EDS 后非法有序集与完整恢复
 
 按 Base 5.0 §4.2.2.3.3–4（第 265–267 页）和 §4.2.6.4，独立对端向完整 EP 连续发送两笔内存写，依次写入 16 B 和 12 B。第二笔写入的 LCRC 之后紧接 EDS，恰好占据数据块最后一个 DW。对端选择没有 PIPE 停拍的边界，随即在所有通道发送此处禁止的 FTS。

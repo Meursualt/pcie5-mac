@@ -837,7 +837,7 @@ class PipeLink(Link):
                            or self.disable == "single" and i == 4
                            or self.disable in ("pair", "partial", "foreign", "mixed") and i in (4, 5))
                 number = self.number ^ (self.disable == "foreign" and disable)
-                flag = int(self.disable == "mixed" and i == 4)
+                flag = int(self.margin_chain or self.disable == "mixed" and i == 4)
                 PipeLink.ts(self, self.TS2, number, 0, 0, retimers=flag, disable=disable)
         self.delay_idle(confirm)
         if self.idle_guard and self.target == 1:
@@ -3438,6 +3438,37 @@ class BlockLink(PipeLink):
         receiver = 1 if self.root else 6
         idle = 0x9c38
         addresses = [0x1e8+4*(self.first_pin+i) for i in range(self.lanes)]
+        if self.margin_chain:
+            assert reg(0x90) >> 22 & 3 == 1, "Retimer not qualified"
+            addr = addresses[0]
+
+            def transfer(cmd, status, deferred=False):
+                start = self.time
+                reg(addr, cmd)
+                controls()  # decode the downstream Control SKP first
+                self.in_margin[0] = status if not cmd & 7 else idle
+                controls(incoming=True)
+                for kind, pair in self.grant.items():
+                    self.advertise(kind, pair)
+                # Two complete Control SKP intervals fit in 14 us at Gen4.
+                # A deferred local Clear must not inherit the older report.
+                for n, expected in enumerate((idle, status) if deferred else (status,), 1):
+                    while self.time-start < n*14*(250 << (self.speed-1)):
+                        self.tick()
+                    value = reg(addr)
+                    assert value == expected << 16 | cmd, (hex(cmd), n, hex(value), hex(expected))
+
+            transfer(idle, idle)
+            for cmd, status in ((0x0219, 0x8019), (0x5510, 0x5512), (0x5511, 0x5511),
+                                (0x5510, 0x5512), (0x0f10, 0x0f12), (0x5510, 0x5512),
+                                (0x5511, 0x5511)):
+                transfer(cmd, status, cmd == 0x5511)
+                transfer(idle, idle)
+            assert reg(0x128) == 0
+            reg(0x90, speed)
+            print(f"PIPE Gen{self.speed} RP pin {self.first_pin}: delayed active and idle Clears, Stop")
+            return
+
         reports = (0x17, 32, 32, 20, 5, 0, 0, 0, self.pins-1)
 
         def issue(pairs):
@@ -3785,6 +3816,7 @@ if __name__ == "__main__":
     modes.add_argument("--wrap", action="store_true", help="Wrap both sequence and flow-credit spaces on PIPE")
     modes.add_argument("--traffic", action="store_true", help="Concurrent writes and cumulative ACK deadlines")
     modes.add_argument("--skp-tail", action="store_true", help="Check LCRC and EDS sharing the last PIPE word before SKP")
+    modes.add_argument("--margin-chain", action="store_true", help="RP Retimer broadcast, delayed Clear and Stop")
     modes.add_argument("--margin", action="store_true", help="Lane margining commands, status and Control SKP")
     modes.add_argument("--d3-reports", action="store_true", help="Check EP error notification timing across D3hot")
     modes.add_argument("--queued-wake", action="store_true", help="Wake L1 for a TLP blocked during PCI-PM entry")
@@ -3858,6 +3890,8 @@ if __name__ == "__main__":
         parser.error("--idle-guard needs a multi-lane Gen1/2 link or Gen3+ with --pipe")
     if args.idle_timeout and (not pipe or gen != 3 or args.delay_idle):
         parser.error("--idle-timeout requires --pipe --gen 3 and replaces --delay-idle")
+    if args.margin_chain and not (pipe and root and gen >= 4 and not args.disable):
+        parser.error("--margin-chain requires --pipe --root-port and Gen4 or Gen5 with scrambling")
     if args.margin and not (pipe and gen >= 4):
         parser.error("--margin requires --pipe and Gen4 or Gen5")
     if args.disable and (not pipe or args.retimers):
@@ -3905,15 +3939,18 @@ if __name__ == "__main__":
         subprocess.run(["iverilog", "-g2012", "-s", "tb_peer",
                         *(f"-Ptb_peer.{k}={v}" for k, v in parameters.items()), "-o", "build/tb_peer.vvp",
                         "-f", "rtl/files.f", "sim/pipe_sideband.sv", "sim/tb_peer.sv"], check=True)
+    if args.margin_chain:
+        simulator.append(f"+margin_chain={args.first_pin}")
     with subprocess.Popen([*simulator, f"+gen={gen}"], text=True,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
-        timeout = 2700 if args.idle_timeout or args.wrap or args.timing == "silence" or initial_silence else 240 if args.margin or args.delay_idle or payload == 4096 else 60
+        timeout = 2700 if args.idle_timeout or args.wrap or args.timing == "silence" or initial_silence else 240 if args.margin or args.margin_chain or args.delay_idle or payload == 4096 else 60
         watchdog = Timer(timeout*pins*(32//args.width)*max(ratios)*(4 if pins != lanes else 1), proc.kill)
         watchdog.start()
         try:
             partner = Link if not pipe else PipeLink if gen < 3 else BlockLink
             link = partner(proc, gen, payload, args.dlf)
             if pipe:
+                link.margin_chain = args.margin_chain
                 link.late_gen3 = args.late_gen3
                 link.symbols, link.ratios = args.width//8, ratios
                 link.pins, link.first_pin = pins, args.first_pin
@@ -3986,7 +4023,7 @@ if __name__ == "__main__":
                 link.silence()
             elif args.timing == "overlap":
                 link.overlap()
-            elif args.margin:
+            elif args.margin or args.margin_chain:
                 link.margining()
             elif args.posted_order:
                 link.posted_order()
@@ -4052,6 +4089,7 @@ if __name__ == "__main__":
                "initial DLLP timeout, Recovery, equalization, InitFC and configuration" if initial_silence else
                "DLLP inactivity and same-speed Recovery" if args.timing == "silence" else
                "4 KiB Completion overlap and replay" if args.timing == "overlap" else
+               "Retimer broadcasts, delayed PHY Clear and Stop" if args.margin_chain else
                "configuration and per-lane margining" if args.margin else
                "DMA response ordered after a stalled Posted write" if args.posted_order else
                "RP queued memory, prefetchable and I/O: three CplD, one successful Cpl and four UR" if args.np_windows else

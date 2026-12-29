@@ -10,6 +10,15 @@ module pipe_sideband #(
     output logic [7:0] p2m,
     output logic polarity, limits_ready
 );
+    timeunit 1ns;
+    timeprecision 1ps;
+    bit chain;
+    int chain_pin, operation;
+    time report_at;
+    initial chain=$value$plusargs("margin_chain=%d",chain_pin);
+    final if (chain && PIN==chain_pin && operation!==7)
+        $fatal(1,"expected seven margin commits, saw %0d",operation);
+
     bit [1:0] phase;
     bit [1:0] group;
     bit [11:0] addr;
@@ -82,6 +91,7 @@ module pipe_sideband #(
             for (int g=3;g<=5;g++) evaluations[g]<=0;
         if (!rst_n) begin
             phase<=0; ack<=0; fom<=0; report<=0; clear<=0; waiting<=0; reported<=0;
+            operation<=0; report_at<=0;
             group<=0; taps<=1; evaluating<=0;
             announced<=0; announcing<=0; queries<=0; reply<=0;
             polarity_request<=0; polarity_pipe<=0;
@@ -123,6 +133,28 @@ module pipe_sideband #(
                                 fom<=1; evaluations[gen]<=evaluations[gen]+1;
                             end
                         end
+                        if (chain && addr<=1) begin
+                            // Observe committed PIPE writes, independently of the CSR path.
+                            if (PIN!=chain_pin || report || clear || waiting)
+                                $fatal(1,"margin ordering pin=%0d operation=%0d",PIN,operation);
+                            case (operation)
+                                0: if ({next1,next0}!==16'h820f) $fatal(1,"expected timing Start");
+                                1,2,3: if ({next1,next0}!==16'h8207) $fatal(1,"expected active Clear");
+                                4: if ({next1,next0}!==0) $fatal(1,"expected Stop");
+                                5,6: if ({next1,next0}!==4) $fatal(1,"expected idle Clear");
+                                default: $fatal(1,"extra margin write");
+                            endcase
+                            // Delay the result, never the Write_ACK. A second command
+                            // arrives after two 14 us software intervals.
+                            case (operation)
+                                1,3: report_at<=$time+35us;
+                                2: report_at<=$time+10us;
+                                4: report_at<=$time+28us;
+                                5: report_at<=$time+40us;
+                                default: report_at<=0;
+                            endcase
+                            operation<=operation+1;
+                        end
                         if (addr<=1) begin
                             old0<=next0; old1<=next1;
                             if (next0[0]!=old0[0] || next1!=old1) begin
@@ -143,7 +175,8 @@ module pipe_sideband #(
             if (left!=0) begin
                 p2m<=response[7:0]; response<=response>>8; left<=left-1'b1;
             end else if (ack) begin p2m<=8'h50; ack<=0; end
-            else if (!waiting && (!limits_ready || reply || fom || clear || report || sample_code!=reported)) begin
+            else if (!waiting && (!limits_ready || reply || fom ||
+                     ($time>=report_at && (clear || report || sample_code!=reported)))) begin
                 waiting<=1;
                 if (!limits_ready) begin
                     // Advertise both limits as one group before PhyStatus.

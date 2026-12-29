@@ -35,7 +35,8 @@ module tb_disable_boundary #(parameter int W=32);
         .at_p1(state<=pcie_pkg::DET_REPEAT),.pipe_ready(1'b1),.detect_done(detect),.detected(1'b1),.rx_elec_idle(1'b0),
         .rx_valid(1'b1),.os_valid(polling),.inverted(1'b0),.ts2(second),.link_pad(polling),
         .lane_pad(polling),.disable_pair(1'b0),.os_kind(second ? pcie_pkg::OS_TS2 : pcie_pkg::OS_TS1),
-        .os_tail(4'b0),.run(polling ? 4'd8 : 4'd0),.idles(4'b0),.last_ts(80'b0),.finished,
+        .os_tail(4'b0),.run(polling ? 4'd8 : 4'd0),.idles(4'b0),.last_ts(80'b0),.set_start(tx_enable && block_offset==0),
+        .finished,
         .stream_paused(1'b0),.packet_start(1'b0),.sent,.eq_accepted(1'b1),.setting_error(1'b0),
         .state,.detect,.tx_enable,.request,.control,.rates,.link_id,.lane_id,.pad_link,.pad_lane,
         .force_exit,.reset_interval);

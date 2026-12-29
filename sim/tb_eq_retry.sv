@@ -46,7 +46,8 @@ module tb_eq_retry;
         .at_p1(state<=pcie_pkg::DET_REPEAT),.pipe_ready(1'b1),.detect_done(detect),.detected(1'b1),.rx_elec_idle(1'b0),
         .rx_valid(1'b1),.os_valid,.inverted(1'b0),.ts2,.link_pad(polling),
         .lane_pad(polling || state==pcie_pkg::CFG_WIDTH_START),.disable_pair(1'b0),
-        .os_kind,.os_tail(4'b0),.run,.idles(4'd8),.last_ts,.finished,.stream_paused(stop_stream),
+        .os_kind,.os_tail(4'b0),.run,.idles(4'd8),.last_ts,.set_start(|tx_enable && beat==0),
+        .finished,.stream_paused(stop_stream),
         .packet_start(1'b0),.sent(request),.eq_accepted(1'b1),.setting_error(1'b0),
         .state,.target_gen,.detect,.tx_enable,.link_up,.in_l0,.request,.stop_stream,.eq_status,.restore_eq);
     initial begin

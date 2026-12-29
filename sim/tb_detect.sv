@@ -24,7 +24,7 @@ module tb_detect #(parameter int HALF_FS=8000000);
         .pclk_rate(5'd0),.gen(3'd1),
         .at_p1(state<=pcie_pkg::DET_REPEAT),.pipe_ready(1'b1),.detect_done,.detected,.rx_elec_idle({N{idle}}),.rx_valid(4'h0),
         .os_valid(4'b0),.disable_pair(4'b0),.inverted(4'b0),.ts2(4'b0),.link_pad(4'b0),.lane_pad(4'b0),
-        .os_tail(16'b0),.os_kind(16'b0),.run(16'b0),.idles(4'b0),.last_ts(320'b0),.finished(1'b0),
+        .os_tail(16'b0),.os_kind(16'b0),.run(16'b0),.idles(4'b0),.last_ts(320'b0),.set_start(1'b0),.finished(1'b0),
         .stream_paused(1'b0),.packet_start(1'b0),.sent(4'b0),.eq_accepted(4'b0),.state,.detect,.tx_enable,
         .received_dllp(1'b0),.setting_error(4'd0),.active,.link_width);
 

@@ -84,7 +84,7 @@ module tb_pipe_speed_idle #(
         .os_valid(train || eios),.inverted(1'b0),.ts2,.link_pad(polling),
         .lane_pad(polling || state==CFG_WIDTH_START || state==CFG_WIDTH_ACCEPT),.disable_pair(1'b0),
         .os_kind(eios ? pcie_pkg::OS_EIOS : ts2 ? pcie_pkg::OS_TS2 : pcie_pkg::OS_TS1),
-        .os_tail(4'b0),.run(train ? 4'd8 : 4'd0),.idles(4'd8),.last_ts(ts),.finished,
+        .os_tail(4'b0),.run(train ? 4'd8 : 4'd0),.idles(4'd8),.last_ts(ts),.set_start(tx_step && offset==0),.finished,
         .stream_paused(stop_stream && tx_step),.packet_start(1'b0),.sent(request),
         .eq_accepted(1'b1),.setting_error(1'b0),.state,.target_gen,.target_power,.detect,
         .tx_enable,.link_up,.in_l0,.request,.rates,.stop_stream);

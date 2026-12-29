@@ -58,7 +58,7 @@ module proof_p1 #(parameter bit ROOT=0) (
         .select_deemphasis('0),.enter_compliance('0),.modified_compliance('0),.compliance_sos('0),
         .compliance_preset('0),.tx_margin('0),.loop_end('0),.enter_sleep('0),.enter_l2('0),
         .wake_link('0),.rx_valid('0),.inverted('0),.ts2('0),.link_pad('0),.lane_pad('0),
-        .disable_pair('0),.run('0),.idles('0),.last_ts('0),.finished('0),.stream_paused('0),
+        .disable_pair('0),.run('0),.idles('0),.last_ts('0),.set_start(1'b0),.finished('0),.stream_paused('0),
         .packet_start('0),.sent('0),.eq_accepted('0),.setting_error('0));
 
     always_comb if (first) begin

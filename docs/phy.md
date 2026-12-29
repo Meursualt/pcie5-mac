@@ -561,6 +561,30 @@ foreach ($width in 8,16,32) {
 }
 ```
 
+### 初次建链时的完整训练序列
+
+Base 5.0 §4.2.6.2.1、§4.2.6.2.3 和 §4.2.6.3.5 对起算时刻有不同要求。
+
+- Polling.Active 正常转移从进入状态起计满 1024 组 TS1。24 ms 超时后只有部分通道满足接收条件时，另查收到第一组 TS1 或 TS2 后是否发满 1024 组 TS1。
+- Polling.Configuration 和 Configuration.Complete 从首组 TS2 之后至少发完 16 组 TS2。EP 在 Lanenum.Accept 已收到合格 TS2 时，进入 Complete 后发送的首组也可以计入。
+
+[训练状态机](../rtl/phy/pcie_ltssm.sv)从发送器取得每组首个有效字的位置，在首拍采样接收资格，在末拍计数。这也用于[恢复训练](#恢复训练时只计完整的-ts2)。PIPE 节流时，前一组的尾拍和下一组首拍之间可能还有空拍。若对端在空拍中送完第一组，紧接的整组也应计入。
+
+[双通道场景](../sim/tb_training_response.sv)在 Gen1、32 位 PIPE 上以 COM 和最后一个标识字核对每组，另数 SKP。62.5 MHz 下，RP 在两个 TS2 阶段原先都可能只发 15 个完整组。修订后 RP 和 EP 均发满 16 组再继续。EP 从前一状态继承接收资格时，16 组共占用 64 个传输字。
+
+| PCLK | 24 ms 门限附近的接收相位 | 1023 个完整 TS1 | 1024 个完整 TS1 |
+| --- | --- | --- | --- |
+| 62.5 MHz | 发送一组 TS1 的中间 | Detect.Quiet | Polling.Configuration |
+| 250 MHz | 前组尾拍与下组首拍之间的第二个空拍 | Detect.Quiet | Polling.Configuration |
+
+四种情况都经过 13 个 SKP。定时器按[时钟偏差](#时钟偏差与训练计时)留出余量。下例选用 250 MHz，每四个 PCLK 传一个字。参数 `+mode=0` 和 `+mode=1` 分别检查两个 TS2 阶段，默认选第一个。
+
+```powershell
+./sim/run.ps1 training_response -Parameters @{GAP=1} -CompileOnly
+vvp build/tb_training_response.vvp +mode=2
+vvp build/tb_training_response.vvp +mode=3
+```
+
 ### 有序集识别与训练
 
 v0.179.0 把逐字节扫描和块编码的选择放到整拍扫描之后。两种解码都从同一份寄存状态开始，Gen3 以上只保留块解码结果。没有增加流水拍。对 8、16 和 32 位版本分别使用 Yosys 比较整模块的时序逻辑，374、519、521 个比较点均通过。单通道 32 位识别器的通用单元由 680 降至 650，最长组合路径由 38 级缩至 34 级。

@@ -1,7 +1,7 @@
 // Base 5.0 4.2.6.3.5 and 4.2.6.4.4. Work at the TS watcher's
 // interface. Each pin can complete a different window on any edge.
 module proof_rate_history #(localparam int N=4) (
-    input logic clk, finished,
+    input logic clk, set_start, finished,
     input logic [2:0] gen,
     input logic [N-1:0] ts2, link_pad, lane_pad,
     input logic [4*N-1:0] run,
@@ -27,7 +27,7 @@ module proof_rate_history #(localparam int N=4) (
             .compliance_preset('0),.tx_margin('0),.loop_end('0),.enter_sleep('0),.enter_l2('0),
             .detect_done('0),.detected('0),.rx_valid('0),.os_valid('0),.inverted('0),.ts2,
             .link_pad,.lane_pad,.disable_pair('0),.os_kind('0),.os_tail('0),.run,
-            .idles('0),.last_ts,.finished,.stream_paused('0),.packet_start('0),
+            .idles('0),.last_ts,.set_start,.finished,.stream_paused('0),.packet_start('0),
             .sent(state==CFG_LANE_ACCEPT ? OS_TS1 : OS_TS2),.eq_accepted('0),.setting_error('0));
 
         wire cfg=state==CFG_COMPLETE;

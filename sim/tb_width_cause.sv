@@ -76,7 +76,7 @@ module tb_width_cause #(parameter bit [1:0] PAIR=2'b10, parameter int PIN=1,N=2,
         .at_p1(state<=pcie_pkg::DET_REPEAT),.pipe_ready(1'b1),.detect_done(detect),.detected({N{1'b1}}),
         .rx_elec_idle(N'(0)),.rx_valid({N{1'b1}}),.os_valid(valid),.inverted(N'(0)),
         .ts2,.link_pad,.lane_pad,.disable_pair,.os_tail((4*N)'(0)),.os_kind(kinds),
-        .run,.idles(4'd8),.last_ts,.finished,.stop_stream,.clear_runs,
+        .run,.idles(4'd8),.last_ts,.set_start(|tx_enable && beat==0),.finished,.stop_stream,.clear_runs,
         .stream_paused(stop_stream),.packet_start(1'b1),.sent(request),
         .eq_accepted({N{1'b1}}),.setting_error(N'(0)),.state,.detect,.active,.link_width,
         .tx_enable,.lane_id,.link_up,.in_l0,.request,.bw_event);

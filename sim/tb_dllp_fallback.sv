@@ -43,7 +43,8 @@ module tb_dllp_fallback;
         .rx_valid(1'b1),.os_valid,.inverted(1'b0),.ts2,.link_pad(polling),
         .lane_pad(polling || state==pcie_pkg::CFG_WIDTH_START),.disable_pair(1'b0),
         .os_kind,.os_tail(4'b0),.run(!silent && training ? 4'd8 : 4'd0),.idles(4'd8),
-        .last_ts,.finished,.stream_paused(stop_stream),.packet_start(1'b0),.sent(request),
+        .last_ts,.set_start(|tx_enable && beat==0),
+        .finished,.stream_paused(stop_stream),.packet_start(1'b0),.sent(request),
         .eq_accepted(1'b1),.setting_error(1'b0),.state,.target_gen,.detect,.tx_enable,
         .link_up,.in_l0,.request,.stop_stream);
     pcie_flow flow(

@@ -100,7 +100,7 @@ module tb_response_phase #(parameter int W=16, G=5, RX_OFFSET=4, MODE=0, LAG=2);
         .pclk_rate(timer_pclk),.gen,.at_p1(power_down==2),.pipe_ready(ready),.detect_done,
         .target_power,.detected,.rx_elec_idle(2'b00),.rx_valid(2'b11),.os_valid,.inverted(2'b00),
         .disable_pair,.ts2,.link_pad,.lane_pad,.os_tail(8'b0),.os_kind,.run,.idles(4'd8),.last_ts,
-        .finished,.stop_stream,.stream_paused(stop_stream && finished),.packet_start(1'b0),
+        .set_start(step && offset==0),.finished,.stop_stream,.stream_paused(stop_stream && finished),.packet_start(1'b0),
         .sent,.eq_accepted(2'b11),.setting_error(2'd0),.state,.target_gen,.detect,.tx_enable,
         .request,.rates,.lane_id,.link_up,.in_l0,.force_exit,.reset_interval,.link_id,.control,
         .pad_link,.pad_lane,.clear_runs);

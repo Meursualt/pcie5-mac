@@ -66,7 +66,8 @@ module tb_rate_history #(parameter int N=4, parameter bit ROOT=1, ENHANCED=0);
         .clock_request(1'b0),.target_pclk(5'd0),.at_p1(state<=pcie_pkg::DET_REPEAT),.pipe_ready(1'b1),.detect_done(detect),
         .detected({N{1'b1}}),.rx_elec_idle({N{1'b0}}),.rx_valid({N{1'b1}}),
         .os_valid,.inverted({N{1'b0}}),.ts2,.link_pad,.lane_pad,.disable_pair,.os_kind,
-        .os_tail({4*N{1'b0}}),.run,.idles(4'd8),.last_ts,.finished,.stream_paused(stop_stream),
+        .os_tail({4*N{1'b0}}),.run,.idles(4'd8),.last_ts,.set_start(|tx_enable && beat==0),
+        .finished,.stream_paused(stop_stream),
         .packet_start(1'b0),.sent(request),.eq_accepted({N{1'b1}}),.setting_error({N{1'b0}}),
         .state,.target_gen,.detect,.tx_enable,.request,.rates,.hold_dllp,.link_up,.in_l0,
         .clear_runs,.stop_stream,.active,.reversed,.enhanced_rx);

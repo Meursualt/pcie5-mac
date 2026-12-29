@@ -41,7 +41,8 @@ module tb_compliance_overlap #(parameter bit ROOT=1);
         .pclk_rate(5'(gen-1)),.gen,
         .at_p1(state<=pcie_pkg::DET_REPEAT),.pipe_ready(1'b1),.detect_done(detect),.detected(1'b1),.rx_elec_idle(1'b0),
         .rx_valid(1'b1),.os_valid,.inverted(1'b0),.ts2,.link_pad,.lane_pad,.disable_pair,
-        .os_kind,.os_tail(4'b0),.run,.idles(4'b0),.last_ts,.finished,.stream_paused(1'b0),
+        .os_kind,.os_tail(4'b0),.run,.idles(4'b0),.last_ts,.set_start(|tx_enable && beat==0),
+        .finished,.stream_paused(1'b0),
         .packet_start(1'b0),.sent(request),.eq_accepted(1'b1),.setting_error(1'b0),
         .state,.target_gen,.detect,.tx_enable,.clear_runs,.request,.modified,.test_preset);
     initial begin

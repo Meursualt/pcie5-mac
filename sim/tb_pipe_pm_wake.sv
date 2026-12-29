@@ -51,7 +51,7 @@ module tb_pipe_pm_wake #(parameter bit ROOT=1, LOCAL=0, BACKOFF=0, AGAIN=0);
         .os_valid({2{train || eios}}),.inverted(2'd0),.ts2({2{ts2}}),.link_pad({2{polling}}),
         .lane_pad({2{pad}}),.disable_pair(2'd0),.os_tail(8'd0),
         .os_kind({2{eios ? pcie_pkg::OS_EIOS : ts2 ? pcie_pkg::OS_TS2 : pcie_pkg::OS_TS1}}),
-        .run(train ? 8'h88 : 8'h00),.idles(4'd8),.last_ts,.finished,.stop_stream,
+        .run(train ? 8'h88 : 8'h00),.idles(4'd8),.last_ts,.set_start(tx_step && beat==0),.finished,.stop_stream,
         .stream_paused(stop_stream && tx_step),.packet_start(1'b0),.sent(request),
         .eq_accepted(2'd3),.setting_error(2'd0),.state,.target_gen,.target_power,
         .detect,.tx_enable,.lane_id,.link_up,.in_l0,.request);

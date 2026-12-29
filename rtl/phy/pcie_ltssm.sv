@@ -33,7 +33,7 @@ module pcie_ltssm #(
     input  logic [LANES*4-1:0] os_kind, os_tail, run,
     input  logic [3:0] idles,
     input  logic [LANES*80-1:0] last_ts,
-    input  logic finished, stream_paused, packet_start,
+    input  logic set_start, finished, stream_paused, packet_start,
     input  logic [3:0] sent,
     input  logic [LANES-1:0] eq_accepted, setting_error,
     output logic request_eq, gen2_deemphasis,
@@ -100,7 +100,7 @@ module pcie_ltssm #(
     logic [1:0] preamble;
     logic [10:0] count, post_count;
     logic [4:0] ts2_after_ts1;
-    logic saw_ts1, after_set, count_after_ts1, count_after_ts2;
+    logic saw_ts1, count_after_ts1, count_full_ts;
     logic [7:0] idle_retries;
     logic idle_after_timeout;
     // Base 5.0 4.2.6.7.2. A PHY that cannot retain the 2.5 GT/s
@@ -602,6 +602,9 @@ module pcie_ltssm #(
     wire hot_release=ROOT_PORT && (hot_confirmed || reset_pair) ?
                      !hot_reset : ticks>=2*MS && !reset_pair;
     wire ts2_sent=finished && sent==OS_TS2;
+    wire response_window=state==POLL_ACTIVE || state==POLL_CONFIG ||
+                         state==CFG_COMPLETE || state==RC_CONFIG;
+    wire response_sent=state==POLL_ACTIVE ? finished && sent==OS_TS1 : ts2_sent;
     wire config_complete=all_trained && tx_after_rx && post_count>=15;
     wire [5:0] eq_complete=loop_eq ? LB_ENTRY : RC_LOCK;
     wire [5:0] eq_timeout=loop_eq ? LB_ENTRY : RC_EIOS;
@@ -711,17 +714,15 @@ module pcie_ltssm #(
             exit_to<=state==RC_IDLE && idle_target!=RC_IDLE ? idle_target : RC_LOCK;
         if (!rst_n || state!=HOT_RESET) hot_confirmed<=0;
         else if (reset_pair) hot_confirmed<=1;
-        // RcvrCfg sees arrivals immediately, but only the next whole
-        // TS2 counts toward either 16-set response (4.2.6.4.4).
-        after_set<=finished;
+        // Keep arrival detection immediate. Count only sets starting
+        // after reception, including TS2s already seen in Lanenum.Accept.
+        if (!rst_n || state!=next) count_full_ts<=0;
+        else if (set_start) count_full_ts<=received || rx_first;
         if (!rst_n || state!=RC_CONFIG) begin
-            saw_ts1<=0; ts2_after_ts1<=0; count_after_ts1<=0; count_after_ts2<=0;
+            saw_ts1<=0; ts2_after_ts1<=0; count_after_ts1<=0;
         end else begin
             if (active_ts1) saw_ts1<=1;
-            if (after_set) begin
-                count_after_ts1<=saw_ts1 || active_ts1;
-                count_after_ts2<=received || active_ts2;
-            end
+            if (set_start) count_after_ts1<=saw_ts1 || active_ts1;
             if (ts2_sent && count_after_ts1 && ts2_after_ts1<16) ts2_after_ts1<=ts2_after_ts1+1'b1;
         end
         if (!rst_n || state!=DISABLED) begin disabled_seen<=0; disabled_exit<=0; end
@@ -749,7 +750,7 @@ module pcie_ltssm #(
     // Start on the same Lane that qualifies the eight-TS2 offer. A
     // short run on another Lane must not advance this Lane's response.
     // Count only whole TS2s after the peer's first speed-change TS2.
-    // Sample the registered watcher result at a local transmit boundary.
+    // Sample when the first word transfers, including after PIPE pauses.
     for (genvar i=0;i<LANES;i++) begin : response
         logic started;
         logic [6:0] sent_count;
@@ -757,7 +758,7 @@ module pcie_ltssm #(
         always_ff @(posedge clk) begin
             if (!rst_n || state!=RC_CONFIG) begin started<=0; sent_count<=0; end
             else begin
-                if (change_ts2[i] && after_set) started<=1;
+                if (change_ts2[i] && set_start) started<=1;
                 if (new_preset || (legacy && finished && sent==OS_EIEOS)) sent_count<=0;
                 else if (started && ts2_sent && !(&sent_count)) sent_count<=sent_count+1'b1;
             end
@@ -1087,7 +1088,7 @@ module pcie_ltssm #(
                     else if (rx_first) received<=1;
                     if (sizing && !rx_first) post_count<=0;
                     else if (state==RC_CONFIG && finished && sent==OS_EIEOS) post_count<=0;
-                    else if ((state==RC_CONFIG ? count_after_ts2 && ts2_sent : received && sent_ts) &&
+                    else if ((response_window ? count_full_ts && response_sent : received && sent_ts) &&
                              !(&post_count))
                         post_count<=post_count+1'b1;
                     if ((state==RC_EIOS || state==PM_EXIT || state==PM_EIOS) && got_eios) idle_seen<=1;

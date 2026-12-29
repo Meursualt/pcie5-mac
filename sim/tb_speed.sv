@@ -102,7 +102,8 @@ module tb_speed #(
         .disable_pair(2'b0),.ts2({2{secondary}}),.link_pad({2{polling}}),.lane_pad({2{pad}}),
         .os_tail(8'b0),.os_kind({2{state==pcie_pkg::RC_WAIT ? pcie_pkg::OS_EIOS :
                   secondary ? pcie_pkg::OS_TS2 : pcie_pkg::OS_TS1}}),
-        .run(runs),.idles(4'd8),.last_ts,.finished,.stop_stream,.stream_paused(stop_stream),
+        .run(runs),.idles(4'd8),.last_ts,.set_start(|tx_enable && beat==0),
+        .finished,.stop_stream,.stream_paused(stop_stream),
         .packet_start(1'b0),.sent,.eq_accepted(2'b11),.setting_error(2'd0),
         .state,.target_gen,.proposed_gen,.detect,.tx_enable,.request,.rates,.lane_id,.rx_preset_gen,
         .link_up,.in_l0,.tx_precode,.bw_event);

@@ -22,7 +22,7 @@ module proof_l1 (
             .compliance_preset('0),.tx_margin('0),.loop_end('0),.enter_sleep('0),.enter_l2('0),
             .detect_done('0),.detected('0),.rx_valid('0),.os_valid('0),.inverted('0),.ts2('0),
             .link_pad('0),.lane_pad('0),.disable_pair('0),.os_kind('0),.os_tail('0),.run('0),
-            .idles('0),.last_ts('0),.finished('0),.stream_paused('0),.packet_start('0),
+            .idles('0),.last_ts('0),.set_start(1'b0),.finished('0),.stream_paused('0),.packet_start('0),
             .sent('0),.eq_accepted('0),.setting_error('0));
         wire [28:0] age={23'(dut.ticks),dut.prescale};
         // Sample the hardware history only at the cut point. Then keep

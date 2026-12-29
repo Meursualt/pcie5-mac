@@ -295,7 +295,7 @@ Base 5.0 §7.5.1 定义 Type 1 的内存窗口和 Command 控制位。普通窗�
 
 按 Base 5.0 §2.9，EP 在 DL_Down 时清空事务状态和非粘滞配置，应用同步终止对应上下文。RP 保留自身配置，使用事先预留的返回缓存向本地应用交付未完成请求的 UR 状态。已校验的结果保留原状态，仍需等排在它前面的 Posted 包交付。断链期间提交的有效 Non-Posted 请求也由本地返回 UR，Posted 写以 `req_error` 结束。若断链时有正在进行的 PME_Turn_Off，RP 将它作为已确认处理。
 
-RP 保留已经进入接收队列的上行 Posted 包。应用在 `dl_up=0` 期间仍须按照 `mem_p_valid && mem_p_ready` 接收这些写入。Bus Master Enable 和窗口按包入队时的状态判断。主机应在重新分配这些 DMA 目标地址前先完成交付。EP 在断链时清空接收队列。两端的基本复位都会清空所有缓存。
+RP 保留已经进入接收队列的上行 Posted 包。应用在 `dl_up=0` 期间仍须按照 `mem_p_valid && mem_p_ready` 接收这些写入。若 RP 断链后所有物理位置都被占用，释放一个位置才能继续[重新训练](integration.md#连续两次断链)。Bus Master Enable 和窗口按包入队时的状态判断。主机应在重新分配这些 DMA 目标地址前先完成交付。EP 在断链时清空接收队列。两端的基本复位都会清空所有缓存。
 
 `tb_pme` 让一次写入阻塞后续消息，断链后才允许应用接收。已接收的 PM_PME 与 ERR_FATAL 分别进入主机 PME 和次级状态寄存器。旧连接的 INTx 与 PME_TO_Ack 在重连后失效。新连接的 INTB 仍能正常置位。参见[带着待交付写入重连](data-link.md#带着待交付写入重连)。
 

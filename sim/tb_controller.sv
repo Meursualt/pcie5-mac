@@ -1508,17 +1508,35 @@ module tb_controller #(
                     $fatal(1,"lost validated configuration responses on DL_Down");
                 csr(4,2);
                 csr(12'h070,0);
-                wait(state[0]==DET_QUIET); wake=1;
-                repeat(12) @(negedge clk); wake=0;
                 if (pass) begin
-                    // All nine physical slots are full. Exchange Features,
-                    // then free one slot to permit the first InitFC1-P.
-                    wait(port[0].dut.dl.flow.state==2 && l0[0]);
-                    repeat(12) @(negedge clk);
-                    if (|dl || !port[0].dut.dl.posted_full || port[0].dut.dl.flow.valid)
-                        $fatal(1,"offered credits without a free slot");
+                    // Keep backpressure beyond the entire InitFC1 deadline.
+                    repeat(2500<<port[0].pclk_rate) begin
+                        @(negedge clk);
+                        last_progress=cycles;
+                        if (state[0]!=DISABLED || |link) $fatal(1,"full RP left Disabled");
+                    end
+                    if (csr_rdata[0][4]!==0 || !port[0].dut.dl.posted_full)
+                        $fatal(1,"Link Disable readback or queue depth");
                     stage=36;
                     wait(drained==1); @(negedge clk); stage=35;
+                end
+                if (pass) begin
+                    time started;
+                    int cls;
+                    wait(port[0].dut.dl.flow.state==2);
+                    started=$time;
+                    cls=0;
+                    while (cls<3) begin
+                        @(posedge clk);
+                        if ($time-started>34us) $fatal(1,"late InitFC1 class %0d",cls);
+                        for (int j=0;j<$bits(port[1].dut.dl.dv) && cls<3;j++)
+                            if (port[1].dut.dl.dv[j] && port[1].dut.dl.dllps[32*j+6+:2]==1) begin
+                                if (port[1].dut.dl.dllps[32*j+:8]!==8'(64+16*cls))
+                                    $fatal(1,"InitFC1 order at class %0d",cls);
+                                cls++;
+                            end
+                    end
+                    $display("PASS full RP restart: first InitFC1 set received in %0d ps",$time-started);
                 end
                 wait(&dl && &l0 && gen[0]==COMMON && gen[1]==COMMON);
                 @(negedge clk);

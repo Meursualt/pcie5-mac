@@ -128,7 +128,10 @@ module pcie_controller #(
     wire enter_sleep, enter_l2, block_tlp, ack_only;
     wire [7:0] pm_type;
     wire [2:0] tx_valid, tx_ready, rx_tlp_valid, rx_ready;
-    wire rx_np_master, old_post;
+    wire rx_np_master, old_post, posted_full;
+    // A disconnected RP needs room for one Posted TLP before FC_INIT1.
+    // Direct Disabled through the PHY only (4.2.6.3.1.1, 4.2.6.9).
+    wire phy_disable=link_disable || (!link_up && posted_full);
     wire [$clog2(CPL_DEPTH):0] rx_cpl_level;
     wire [$clog2(RX_DEPTH):0] rx_cpl_prior;
     wire [pcie_tlp_pkg::POST_CFG_W-1:0] posted_cfg, rx_posted_cfg;
@@ -171,7 +174,7 @@ module pcie_controller #(
         .PCLK_GEN3_KHZ(PCLK_GEN3_KHZ),.PCLK_GEN4_KHZ(PCLK_GEN4_KHZ),
         .HANDSHAKE_ALL_RATES(HANDSHAKE_ALL_RATES),.L1_100MS_TIMEOUT(L1_100MS_TIMEOUT),
         .PCLK_MIN_KHZ(PCLK_MIN_KHZ),.ROOT_PORT(ROOT_PORT),.REQUEST_PRECODE(REQUEST_PRECODE)) phy(
-        .*,.lane_error(phy_lane_error),.rx_elec_idle(idle_sync),.hot_reset(bridge_reset),.tx_last(),.eq_done());
+        .*,.link_disable(phy_disable),.lane_error(phy_lane_error),.rx_elec_idle(idle_sync),.hot_reset(bridge_reset),.tx_last(),.eq_done());
 
     for (genvar i=0;i<LANES;i++) begin : lane
         wire [11:0] command;

@@ -24,7 +24,7 @@ module pcie_dl #(
     output logic [2:0] tx_ready,
     input  logic [POST_CFG_W-1:0] posted_cfg,
     output logic [POST_CFG_W-1:0] rx_posted_cfg,
-    output logic rx_np_master, old_post,
+    output logic rx_np_master, old_post, posted_full,
     output logic [$clog2(CPL_DEPTH):0] rx_cpl_level,
     output logic [$clog2(RX_DEPTH):0] rx_cpl_prior,
     output logic [2:0] rx_tlp_valid,
@@ -54,7 +54,7 @@ module pcie_dl #(
     wire [31:0] ack_dllp, fc_dllp, lcrc;
     wire [2:0] credit_ok;
     wire [26:0] costs, returned;
-    wire posted_full, fc_timeout;
+    wire fc_timeout;
     wire [TLP_W-1:0] packet;
     wire [10:0] length;
     wire [11:0] seq;

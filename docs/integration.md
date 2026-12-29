@@ -406,14 +406,17 @@ Gen5 ×16 使用每通道 16 位 PIPE、2 GHz 时钟参数和 512 B 载荷，两
 `MANAGE=13` 检查 RP 收到但主机应用尚未取走的写入。场景从两端各积压八笔单 DW 写开始，确认双方重试缓存排空后，通过 Link Disable 断开链路。EP 清空接收队列，RP 保留八笔。
 
 1. 首次重连时主机继续暂停接收。RP 先给一个 Posted 包头和一个最大包的数据额度。主机开启 EP 的总线主控。配置写的成功回复已通过校验，应用响应等待八笔旧写。EP 再写一个 DW，实际占用第九个物理位置。对端此时已用完 Posted 包头额度。RP 再发配置读，收到设备和厂商编号。
-2. 再次禁用链路。RP 保留两份已校验的配置响应和九笔写入。两边重新交换链路特性。RP 在实际位置全部占用时保持 InitFC1-P 待发。主机只取走第一笔旧写，释放的空间允许 RP 启动流控，双方进入 DL_Active。
+2. 再次禁用链路。RP 保留两份已校验的配置响应和九笔写入。软件清除 Link Disable 后，主机继续暂停接收至少 40 μs。逐拍检查 RP 保持 Disabled，随后检查 Link Disable 读回为 0。主机只取走第一笔旧写，RP 便重新检测并训练。从 RP 进入 FC_INIT1 计时，到 EP 收齐首次通过校验的 P、NP、Cpl 三份 InitFC1，检查顺序和 34 μs 时限。
 3. 主机按地址和数据逐笔接收余下八笔写入。第八笔写入握手后，主机暂停第九笔，先取走配置写的成功响应。配置读的结果此时仍在等待。第九笔交付后，主机读到 `00051234h`。两份结果分别核对原编号和成功状态，并检查没有重复。对端收到的包头额度恢复到八份，数据额度恢复到对应上限。重新枚举 EP，使用 DMA 读回九个 DW，写入反码并再次核对。
+
+反接 Gen1 ×4 和 Gen5 ×2 的双端数字仿真中，第二次禁用分别持续约 41.8 μs 和 640.1 μs。两组都等待实际的 Detect.Quiet 超时。重新训练后，EP 收齐首组 InitFC1 分别用了 112 ns 和 7 ns，随后按预期交付全部写入、两份响应并恢复 DMA。
 
 [v0.255.0](https://github.com/Meursualt/pcie5-mac/tree/v0.255.0) 的反接 Gen1 ×2 场景使用 32 位 PIPE，RP 采用 32 个完成包槽。首次训练和两次重连后分别等待 6,250,000 拍，每段同时测得 100 ms，共 300 ms。第八笔和第九笔写之后均读到各自的成功响应，DMA 恢复。反接 Gen4 ×4 使用 16 位 PIPE 和压缩的主机等待。接入要求见[主机的写入通道](transaction.md#链路断开)和[流控初始化](data-link.md#带着待交付写入重连)。
 
 ```powershell
 ./sim/run.ps1 controller -Parameters @{G=1; N=2; W=32; POWER=0; MANAGE=13; REVERSE=1; RP_INVERT=1; EP_INVERT=2; HOST_TIMING=1; RP_CPL=32; POSTED_BYPASS=1; TRACE=1}
-./sim/run.ps1 controller -Parameters @{G=4; N=4; W=16; POWER=0; MANAGE=13; REVERSE=1; RP_INVERT=9; EP_INVERT=6; ALL_RATES=1; TRACE=1}
+./sim/run.ps1 controller -Parameters @{G=1; N=4; W=32; POWER=0; MANAGE=13; REVERSE=1; RP_INVERT=5; EP_INVERT=10; TRACE=1}
+./sim/run.ps1 controller -Parameters @{G=5; N=2; W=32; POWER=0; MANAGE=13; REVERSE=1; RP_INVERT=1; EP_INVERT=2; ALL_RATES=1; TRACE=1}
 ```
 
 ### 双向持续写入

@@ -18,6 +18,7 @@ module tb_pipe_peer_limits;
         .tx_ts1(1'b0),.rx_ts1(1'b0),.run,.eval_done(1'b0),.eval_good(1'b0),
         .request_eq(1'b0),.preset_exchange(1'b0),.restore_eq(1'b0),.restart_eq(1'b0),.peer_limits);
     pcie_pipe_bus bus(.presets_ready,.clk,.rst_n,.phy_status(1'b0),.gen,.pclk_rate(5'd4),
+        .tx_eq_phase(state==EQ3),
         .rate_ready(1'b1),.p2m,.m2p,.polarity(1'b0),.align_blocks(1'b0),.eval_req(1'b0),
         .eval_reject(1'b0),.eval_phase(1'b0),.deemph(18'd1),.peer_limits,
         .tx_margin(3'd0),.margin_control(12'd0),.elastic_reset(1'b0));

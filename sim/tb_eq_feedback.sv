@@ -31,6 +31,7 @@ module tb_eq_feedback #(parameter bit ROOT=0, parameter int G=5, MODE=1);
         .request_eq(1'b0),.preset_exchange(1'b0),.restore_eq(1'b0),.restart_eq(1'b0),
         .eq,.eval_req,.eval_reject,.accepted,.deemph,.peer_limits);
     pcie_pipe_bus bus(.presets_ready,
+        .tx_eq_phase(ROOT ? state==EQ2 : state==EQ3),
         .clk,.rst_n,.phy_status(1'b0),.rate_ready(1'b1),.gen(G[2:0]),.pclk_rate(RATE),
         .m2p,.p2m,.deemph,.peer_limits,.eval_req,.eval_reject,.eval_good,.eval_done,
         .eval_phase(ROOT ? state==EQ3 : state==EQ2),.polarity(1'b0),

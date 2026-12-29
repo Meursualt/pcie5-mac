@@ -18,6 +18,7 @@ module tb_margin_bus;
         .in_l0,.in_recovery(1'b0),.retimer(1'b0),.gen,.control,.status,
         .rx_valid(1'b0),.rx_cmd(15'd0),.phy_control,.phy_status,.samples,.errors,.clear_done,.margin_idle);
     pcie_pipe_bus bus(.clk,.rst_n,.phy_status(1'b0),.gen,.pclk_rate(5'd4),.rate_ready(1'b1),
+        .tx_eq_phase(1'b0),
         .p2m,.m2p,.polarity(1'b0),
         .align_blocks(1'b0),.eval_req(1'b0),.eval_reject(1'b0),.eval_phase(1'b0),.deemph(18'd1),
         .peer_limits(12'd0),.tx_margin,.margin_control(phy_control),.margin_status(phy_status),

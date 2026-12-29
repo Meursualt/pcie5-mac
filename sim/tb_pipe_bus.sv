@@ -12,6 +12,7 @@ module tb_pipe_bus;
     wire eval_done, eval_good, clear_done, margin_idle;
     always #5 clk=!clk;
     pcie_pipe_bus #(.MIN_FOM(80)) dut(.*,
+        .tx_eq_phase(1'b0),
         .gen(3'd1),.pclk_rate(5'd0),.rate_ready(1'b1),
         .presets_ready(),.preset_taps(),.local_limits());
 

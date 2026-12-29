@@ -7,7 +7,7 @@ module pcie_pipe_bus #(
     input  logic clk, rst_n, phy_status,
     input  logic [7:0] p2m,
     output logic [7:0] m2p,
-    input  logic polarity, align_blocks, eval_req, eval_reject, eval_phase,
+    input  logic polarity, align_blocks, eval_req, eval_reject, eval_phase, tx_eq_phase,
     input  logic [17:0] deemph,
     input  logic [2:0] gen,
     input  logic [4:0] pclk_rate,
@@ -174,10 +174,11 @@ module pcie_pipe_bus #(
         assign block_taps=0;
     end
 
-    // PIPE 5.1 §§8.8, 8.28. A fixed table still needs an atomic
-    // 402h..404h write. Its ACK may trail other queued operations.
+    // PIPE 5.1 §§8.28, 9.9. While answering EQ requests, time the
+    // settings from the 404h commit. Write_ACK still gates new writes.
+    // Rate changes retain the full settling interval after Write_ACK.
     wire writing_taps=addr>=12'h402 && addr<=12'h404 &&
-                      (waiting || (tx_state!=IDLE && tx_state!=READ_DATA));
+                      ((waiting && !tx_eq_phase) || (tx_state!=IDLE && tx_state!=READ_DATA));
     wire taps_pending=block_taps || prev_deemph!=deemph || writing_taps;
     logic [10:0] settle;
     logic stable;

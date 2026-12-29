@@ -8,6 +8,7 @@ module tb_pipe_eval_delay;
     wire eval_done, eval_good;
     always #5 clk=!clk;
     pcie_pipe_bus bus(.clk,.rst_n,.phy_status(1'b0),.gen(3'd5),.pclk_rate(5'd4),
+        .tx_eq_phase(1'b0),
         .rate_ready(1'b1),.p2m,.m2p,.polarity(1'b0),.align_blocks(1'b0),.eval_req,
         .eval_reject(1'b0),.eval_phase,.eval_done,.eval_good,.deemph(18'd1),
         .peer_limits(12'd0),.tx_margin,.margin_control(12'd0),.elastic_reset(1'b0));

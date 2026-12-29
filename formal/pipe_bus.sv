@@ -14,6 +14,7 @@ module proof_pipe_bus (
     wire [6:0] samples;
     wire [5:0] errors;
     pcie_pipe_bus #(.DYNAMIC_PRESETS(1)) dut(.*,.pclk_rate('0),
+        .tx_eq_phase(1'b0),
         .eval_done(),.eval_good(),.clear_done(),.margin_idle(),.presets_ready(),.preset_taps());
 
     logic started=0, running;

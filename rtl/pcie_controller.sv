@@ -187,6 +187,7 @@ module pcie_controller #(
         wire buffer_fault=in_l0 && active[i] && rx_valid[i] && rx_data_valid[i] &&
                           (gen!=1 || !idle_sync[i]) && (status==3'b101 || status==3'b110);
         pcie_pipe_bus #(.DYNAMIC_PRESETS(DYNAMIC_PRESETS),.MIN_FOM(MIN_FOM)) bus(
+            .tx_eq_phase(ROOT_PORT ? state==EQ2 : state==EQ3),
             .gen,.rate_ready,.pclk_rate(timer_pclk),.presets_ready(presets_ready[i]),
             .preset_taps(preset_taps[198*i+:198]),.local_limits(local_limits[12*i+:12]),
             .clk,.rst_n,.phy_status(phy_status[i]),.m2p(m2p[8*i+:8]),.p2m(p2m[8*i+:8]),

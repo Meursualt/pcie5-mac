@@ -12,6 +12,7 @@ module tb_fir_rate #(parameter bit DYNAMIC=0);
     wire ready,limits_ready;
     always #(7880>>pclk_rate) clk=!clk;
     pcie_pipe_bus #(.DYNAMIC_PRESETS(DYNAMIC)) bus(
+        .tx_eq_phase(1'b0),
         .clk,.rst_n,.phy_status(1'b0),.m2p,.p2m,.deemph,.gen,.rate_ready,.pclk_rate,
         .presets_ready(ready),.preset_taps(table_taps),.peer_limits(12'b0),
         .align_blocks(gen>=3),.polarity(1'b0),.elastic_reset(1'b0),.tx_margin(3'b0),

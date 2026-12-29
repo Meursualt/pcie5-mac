@@ -117,6 +117,7 @@ module tb_link #(
             wire settled;
             assign presets_ready={settled,{N-1{1'b1}}};
             pcie_pipe_bus bus(.clk(pclk),.rst_n,.phy_status(phy_status[PIN]),.m2p,.p2m,
+                .tx_eq_phase(p==0 ? state[p]==EQ2 : state[p]==EQ3),
                 .gen(gen[p]),.rate_ready(dut.rate_ready),.pclk_rate(dut.timer_pclk),.presets_ready(settled),
                 .deemph(taps),.peer_limits(dut.peer_limits[12*PIN+:12]),
                 .align_blocks(dut.block_align_control[PIN]),.polarity(dut.rx_polarity[PIN]),

@@ -9,6 +9,7 @@ module proof_pipe_eval (
     logic [7:0] p2m;
     wire eval_done, eval_good;
     pcie_pipe_bus #(.MIN_FOM(80)) dut(.*,.phy_status(1'b0),.gen(3'd5),.pclk_rate(5'd4),
+        .tx_eq_phase(1'b0),
         .rate_ready(1'b1),.align_blocks(1'b0),.elastic_reset(1'b0),
         .tx_margin(3'd0),.margin_control(12'd0),.deemph(18'd1),.peer_limits(12'd0),
         .presets_ready(),.preset_taps(),.local_limits(),.margin_status(),.samples(),

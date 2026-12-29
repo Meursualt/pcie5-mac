@@ -693,9 +693,9 @@ python sim/peer.py --pipe --gen 5 --lanes 2 --reserved --dynamic --precode tx --
 
 ### 实测第一组均衡回报
 
-参考端发送连续 P6 请求，取第二组的最后一拍和首次接收 P6 应答的首拍。以完整 PIPE 控制器为对象，在动态系数表和对端拒绝 P7 的条件下测量。反接 ×4、每通道 16 位的 EP 在 Phase 3 依次用时 310 ns（Gen3）、293 ns（Gen4）和 280.5 ns（Gen5）。×2、每通道 8 位的 RP 直接升至 Gen5，在 Phase 2 用时 276.25 ns。
+v0.306.0 的参考端发送连续 P6 请求，取第二组的最后一拍和首次接收 P6 应答的首拍。以完整 PIPE 控制器为对象，在动态系数表和对端拒绝 P7 的条件下测量。反接 ×4、每通道 16 位的 EP 在 Phase 3 依次用时 310 ns（Gen3）、293 ns（Gen4）和 280.5 ns（Gen5）。×2、每通道 8 位的 RP 直接升至 Gen5，在 Phase 2 用时 276.25 ns。
 
-脚本检查回报前至少经过 256 ns，捕获过早回报。写确认与首个应答之间的稳定时间由[消息总线场景](phy.md#等到发送系数生效再更新应答)直接测量。实际引脚时限另行验证。EP 场景随后双向各写入 96 笔，RP 场景继续检查桥窗口切换。
+脚本检查回报前至少经过 256 ns，捕获过早回报。404h 提交、写确认和首个应答的时刻由[消息总线场景](phy.md#等到发送系数生效再更新应答)直接测量。实际引脚时限另行验证。EP 场景随后双向各写入 96 笔，RP 场景继续检查桥窗口切换。
 
 ```sh
 python sim/peer.py --pipe --gen 5 --lanes 4 --width 16 --reverse --dynamic --invert --reserved --reject --dlf plain --traffic

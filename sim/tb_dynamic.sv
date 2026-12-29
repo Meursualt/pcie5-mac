@@ -25,6 +25,7 @@ module tb_dynamic;
     pipe_sideband #(.PIN(1),.DYNAMIC_PRESETS(1),.REJECT_EVALS(3)) model(
         .clk,.rst_n,.gen,.link_up(1'b1),.m2p,.p2m(model_tx),.limits_ready);
     pcie_pipe_bus #(.DYNAMIC_PRESETS(1),.MIN_FOM(121)) bus(
+        .tx_eq_phase(state==EQ2),
         .clk,.rst_n,.phy_status,.rate_ready,.gen,.pclk_rate,.m2p,.p2m,
         .presets_ready,.preset_taps,.local_limits,.deemph,.peer_limits,
         .eval_req,.eval_reject,.eval_phase(state==EQ3),.eval_good,.eval_done,

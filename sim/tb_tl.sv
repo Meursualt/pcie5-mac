@@ -33,8 +33,10 @@ module tl_events #(parameter bit ROOT=0, VDM=0, CPL_PARITY=0, REQ_PARITY=0)(inpu
     bit [5:0] training_state=pcie_pkg::DET_QUIET;
     bit aspm_reject;
     wire [pcie_tlp_pkg::POST_CFG_W-1:0] posted_cfg;
+    wire [41:0] io_cfg;
     pcie_tl #(.ROOT_PORT(ROOT),.LANES(1)) dut(
-        .posted_cfg,.rx_posted_cfg(posted_cfg),.rx_np_master(posted_cfg[0]),.old_post(1'b0),
+        .posted_cfg,.io_cfg,.rx_posted_cfg(posted_cfg),
+        .rx_np_upstream(pcie_tlp_pkg::upstream_np(rx_tlp[T+:128],posted_cfg,io_cfg)),.old_post(1'b0),
         .rx_cpl_prior('0),.rx_cpl_level(7'(rx_tlp_valid[2] && !rx_ready[2])),
         .clk,.rst_n,.aspm_reject,.tick_us(1'b0),.cpl_tick_us(1'b0),.link_up(connected || phy_ready),.dl_active(connected),.dl_up(connected),.outstanding,
         .state(connected ? pcie_pkg::L0 : training_state),

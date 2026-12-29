@@ -7,8 +7,7 @@ module pcie_completer #(
 ) (
     input  logic clk, rst_n, dl_up, np_oversize,
     input  logic [15:0] bdf,
-    input  logic memory_enable, bus_master, io_enable, isa_enable,
-    input  logic [31:0] io_base, io_limit, mem_window, pref_window, pref_upper_base, pref_upper_limit,
+    input  logic memory_enable, rx_np_upstream,
     input  logic [63:0] bar0,
     input  logic [2:0] mps,
     input  logic [pcie_tlp_pkg::POST_CFG_W-1:0] rx_posted_cfg,
@@ -77,9 +76,7 @@ module pcie_completer #(
             if (i==0)
                 assign mem_hit[i]=saved.master && !(saved.memory_enable &&
                     mem_downstream(a,saved.mem_window,saved.pref_window,saved.pref_upper_base,saved.pref_upper_limit));
-            else
-                assign mem_hit[i]=bus_master && !(memory_enable &&
-                    mem_downstream(a,mem_window,pref_window,pref_upper_base,pref_upper_limit));
+            else assign mem_hit[i]=rx_np_upstream;
         end else begin
             // For sub-page BARs also check the exclusive end of the request.
             wire [12:0] page_end=i==0 ? p_end : np_end;
@@ -115,8 +112,7 @@ module pcie_completer #(
     wire hit_p=store && p[19:18]==0 && mem_hit[0];
     wire hit_np=load && np[19:18]==0 && mem_hit[1];
     wire config_hit=cfg && !ROOT_PORT && cfg_target[2:0]==0;
-    wire io_upstream=!io_enable || !io_downstream(na,io_base,io_limit,isa_enable);
-    wire support_np=hit_np || config_hit || (ROOT_PORT && ioreq && bus_master && io_upstream);
+    wire support_np=hit_np || config_hit || (ROOT_PORT && ioreq && rx_np_upstream);
     wire bad_data=p[6] && p[22];
     wire bad_np_data=np[6] && np[22];
     wire post_request=rx_valid[0] && hit_p && !bad_p && !bad_data && pf!=0;

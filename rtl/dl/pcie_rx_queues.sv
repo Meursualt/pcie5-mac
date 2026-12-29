@@ -5,7 +5,7 @@ module pcie_rx_queues #(
     parameter bit ROOT_PORT=0
 ) (
     input  logic clk, rst_n, link_up,
-    input  logic [NT-1:0] accept,
+    input  logic [NT-1:0] accept, np_route,
     input  logic [NT*TLP_W-1:0] packets,
     input  logic [NT*11-1:0] sizes,
     input  logic [POST_CFG_W-1:0] posted_cfg,
@@ -18,7 +18,7 @@ module pcie_rx_queues #(
     output logic [26:0] returned,
     output logic [$clog2(CPL_DEPTH):0] rx_cpl_level,
     output logic [$clog2(DEPTH):0] rx_cpl_prior,
-    output logic rx_np_master, old_post, posted_full, overflow, malformed_tlp
+    output logic rx_np_upstream, old_post, posted_full, overflow, malformed_tlp
 );
     import pcie_dl_pkg::*;
     localparam int PA=$clog2(DEPTH);
@@ -65,9 +65,8 @@ module pcie_rx_queues #(
         localparam int WORD=TLP_W+11+EXTRA+int'(c!=POSTED && VARIABLE_MPS);
         logic [WORD-1:0] mem[0:N-1];
         logic [PA:0] prior[0:N-1];
-        // Base 5.0 Table 7-3. Keep the RP master enable at arrival
-        // even if an older Posted request delays the NP head.
-        if (c==NONPOSTED) assign rx_np_master=ROOT_PORT && mem[read_ptr][TLP_W+10+EXTRA];
+        // Keep the RP's forwarding decision while an earlier write stalls.
+        if (c==NONPOSTED) assign rx_np_upstream=ROOT_PORT && mem[read_ptr][TLP_W+10+EXTRA];
         if (c!=POSTED) assign rx_oversize[c]=VARIABLE_MPS && mem[read_ptr][WORD-1];
         if (c==POSTED) begin : posted
             logic [PA:0] prior_link;
@@ -98,7 +97,7 @@ module pcie_rx_queues #(
         wire [META-1:0] policy[0:NT-1];
         for (genvar i=0;i<NT;i++) begin : position
             if (c==POSTED) assign policy[i]=posted_cfg;
-            else if (ROOT_PORT && c==NONPOSTED) assign policy[i]={oversize[i],posted_cfg[0]};
+            else if (ROOT_PORT && c==NONPOSTED) assign policy[i]={oversize[i],np_route[i]};
             else assign policy[i]=oversize[i];
             // Preserve wire order through the last vacant slot, including
             // a slot retired this cycle. Discard only the excess TLPs.

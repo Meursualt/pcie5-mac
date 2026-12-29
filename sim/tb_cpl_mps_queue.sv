@@ -15,10 +15,11 @@ module tb_cpl_mps_queue #(parameter bit POISON=0, IDLE_BEAT=0);
     wire [3*T-1:0] tx_tlp, rx_tlp;
     wire [32:0] tx_dwords, rx_dwords;
     wire [POST_CFG_W-1:0] posted_cfg, rx_posted_cfg;
+    wire [41:0] io_cfg;
     wire [2:1] rx_oversize;
     wire [5:0] rx_cpl_level;
     wire [3:0] rx_cpl_prior, errors;
-    wire dl_active, dl_up, outstanding, rx_np_master, old_post;
+    wire dl_active, dl_up, outstanding, rx_np_upstream, old_post;
     wire bad_tlp, framing_error, overflow, malformed_tlp;
     wire req_ready, req_error, rsp_valid, rsp_last, rsp_poisoned, transactions_pending;
     wire [15:0] rsp_cookie;
@@ -35,14 +36,14 @@ module tb_cpl_mps_queue #(parameter bit POISON=0, IDLE_BEAT=0);
         .pause_req(1'b0),.block_offset(offset),.rx_valid(rst_n),.block_start(offset==0),
         .os_boundary(1'b0),.rx_error(1'b0),.rx_data,.rx_k(64'b0),.link_disable(1'b0),
         .feature_enable(1'b0),.extended_sync(1'b0),.dl_up,.dl_active,.outstanding,
-        .tx_valid,.tx_ready,.tx_tlp,.tx_dwords,.posted_cfg,.rx_posted_cfg,.rx_np_master,.old_post,
+        .tx_valid,.tx_ready,.tx_tlp,.tx_dwords,.posted_cfg,.io_cfg,.rx_posted_cfg,.rx_np_upstream,.old_post,
         .rx_cpl_level,.rx_cpl_prior,.rx_tlp_valid,.rx_ready,.rx_tlp,.rx_dwords,.rx_oversize,
         .pm_valid(1'b0),.pm_type(8'd0),.block_tlp(1'b0),.ack_only(1'b0),.aspm_reject(1'b0),
         .bad_tlp,.framing_error,.overflow,.malformed_tlp);
     pcie_tl #(.ROOT_PORT(1),.LANES(16),.MAX_PAYLOAD(256),.TAGS(16),.CPL_DEPTH(32)) rp(
         .clk,.rst_n,.tick_us(1'b0),.cpl_tick_us(1'b0),.link_up(rst_n),.dl_up,.dl_active,
         .state(pcie_pkg::L0),.gen(3'd5),.link_width(5'd16),.outstanding,.aspm_reject(1'b0),.mps,
-        .tx_valid,.tx_ready,.tx_tlp,.tx_dwords,.posted_cfg,.rx_posted_cfg,.rx_np_master,.old_post,
+        .tx_valid,.tx_ready,.tx_tlp,.tx_dwords,.posted_cfg,.io_cfg,.rx_posted_cfg,.rx_np_upstream,.old_post,
         .rx_cpl_level,.rx_cpl_prior,.rx_tlp_valid,.rx_ready,.rx_tlp,.rx_dwords,.rx_oversize,
         .csr_write,.csr_addr,.csr_wdata,.csr_rdata,.csr_be(4'hf),.irq_valid(1'b0),.turn_off(1'b0),
         .correctable(2'd0),.fatal_error(2'd0),.errors,.transactions_pending,

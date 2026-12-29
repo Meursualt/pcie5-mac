@@ -1,0 +1,17 @@
+read_slang -Wno-unconnected-input-port -Wno-unconnected-output-port --top proof_np_route -f rtl/files.f formal/np_route.sv
+hierarchy -top proof_np_route
+proc
+flatten
+# Free only the four arriving packets and the registers used by the bridge.
+select -set sources */w:dut.dl.packets */w:dut.tl.registers.command */w:dut.tl.registers.d3hot \
+    */w:dut.tl.registers.io_base */w:dut.tl.registers.io_limit */w:dut.tl.registers.isa_enable \
+    */w:dut.tl.registers.mem_window */w:dut.tl.registers.pref_window \
+    */w:dut.tl.registers.pref_upper_base */w:dut.tl.registers.pref_upper_limit
+select -assert-count 10 @sources
+cutpoint @sources
+chformal -lower
+opt_clean -purge
+opt
+check -assert
+select -assert-count 8 t:$assert
+sat -verify -prove-asserts

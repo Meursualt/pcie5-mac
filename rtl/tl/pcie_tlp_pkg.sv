@@ -9,7 +9,7 @@ package pcie_tlp_pkg;
         logic [2:0] mps;
         logic memory_enable;
         logic [31:0] mem_window, pref_window, pref_upper_base, pref_upper_limit;
-        logic master; // Bit 0 is shared with the Non-Posted receive queue.
+        logic master;
     } posted_cfg_t;
     localparam int POST_CFG_W=$bits(posted_cfg_t);
     function automatic logic [15:0] swap16(input logic [15:0] x);
@@ -69,6 +69,20 @@ package pcie_tlp_pkg;
                                            input logic [31:0] base, limit, input logic isa);
         return a>=64'(base) && a<=64'(limit) && !(isa && a<65536 && |a[9:8]);
     endfunction
+
+    // Capture the RP's upstream decision for each NP request on arrival.
+    // Type, syntax and error precedence are still resolved in the completer.
+    function automatic logic upstream_np(input logic [127:0] h, input posted_cfg_t policy,
+                                         input logic [41:0] io_cfg);
+        logic [63:0] a;
+        a=address_of(h);
+        if (h[4:0]==5'h02)
+            return policy.master && !(io_cfg[41] && io_downstream(a,{io_cfg[39:20],12'b0},
+                                      {io_cfg[19:0],12'hfff},io_cfg[40]));
+        return policy.master && !(policy.memory_enable && mem_downstream(a,policy.mem_window,
+                       policy.pref_window,policy.pref_upper_base,policy.pref_upper_limit));
+    endfunction
+
     function automatic logic [127:0] request_header(
         input logic [2:0] op, input logic [63:0] address,
         input logic [15:0] target, source, input logic type1,

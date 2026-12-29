@@ -48,7 +48,7 @@ module tb_poison_ur #(parameter bit MIXED=0);
             .rx_tlp_valid(tx_valid[1-p] | {2'd0,p==EP && post}),.rx_ready(rx_ready[p]),
             .rx_tlp(p==EP ? to_ep : tx_tlp[EP]),.posted_cfg,.rx_posted_cfg(posted_cfg),
             .rx_dwords(p==EP && post ? {tx_dwords[RP][32:11],11'd4} : tx_dwords[1-p]),
-            .rx_oversize(2'b00),.rx_np_master(posted_cfg[0]),.old_post(1'b0),.rx_cpl_prior(4'd0),.rx_cpl_level(7'd0),
+            .rx_oversize(2'b00),.rx_np_upstream(posted_cfg[0]),.old_post(1'b0),.rx_cpl_prior(4'd0),.rx_cpl_level(7'd0),
             .csr_write(p==RP && csr_write),.csr_addr(addr),.csr_be(be),.csr_wdata(data),.csr_rdata(csr_rdata[p]),
             .req_valid(p==RP && req_valid),.req_op(op),.req_addr({52'd0,addr}),.req_target({15'h80,probe}),
             .req_cookie(16'd0),.req_len(11'd1),.req_first_be(be),.req_last_be(4'd0),.req_data({992'd0,data}),

@@ -2,7 +2,7 @@
 // against scalar, in-order insertion after retiring the three heads.
 module proof_queues #(parameter bit ROOT_PORT=0, localparam int T=256*8+160) (
     input logic clk, rst_n, link_up,
-    input logic [3:0] accept,
+    input logic [3:0] accept, np_route,
     input logic [132:0] posted_cfg,
     input logic [4*T-1:0] packets,
     input logic [43:0] sizes,
@@ -18,7 +18,7 @@ module proof_queues #(parameter bit ROOT_PORT=0, localparam int T=256*8+160) (
     wire [3*T-1:0] data;
     wire [32:0] dwords;
     wire [26:0] returned;
-    wire overflow, malformed_tlp, rx_np_master, old_post, posted_full;
+    wire overflow, malformed_tlp, rx_np_upstream, old_post, posted_full;
     pcie_rx_queues #(.TLP_W(T),.NT(4),.DEPTH(4),.CPL_DEPTH(4),.POST_CFG_W(133),.ROOT_PORT(ROOT_PORT)) dut(.*);
 
     logic started=0, excess, reject;
@@ -50,7 +50,7 @@ module proof_queues #(parameter bit ROOT_PORT=0, localparam int T=256*8+160) (
                 if (distance==0 && available) begin
                     assert({dwords[11*c+:11],data[T*c+:T]}==saved);
                     if (c==POSTED) assert(rx_posted_cfg==policy);
-                    if (ROOT_PORT && c==NONPOSTED) assert(rx_np_master==policy[0]);
+                    if (ROOT_PORT && c==NONPOSTED) assert(rx_np_upstream==policy[0]);
                     assert(returned[9*c+:9]==data_credits(saved[31:0]));
                 end
             end
@@ -106,6 +106,7 @@ module proof_queues #(parameter bit ROOT_PORT=0, localparam int T=256*8+160) (
                     if (cls==owner && tail==watched) begin
                         replacement={sizes[11*i+:11],packets[T*i+:T]};
                         next_policy=posted_cfg;
+                        if (cls==NONPOSTED) next_policy[0]=np_route[i];
                     end
                     if (cls!=POSTED) wait_for[cls][fill[cls][1:0]]=fill[POSTED];
                     fill[cls]=fill[cls]+1'b1;
@@ -138,6 +139,10 @@ module proof_queues #(parameter bit ROOT_PORT=0, localparam int T=256*8+160) (
         cover(rst_n && pop[COMPLETION] && pop[POSTED] && rx_cpl_prior==1);
         assert(posted_full==(ROOT_PORT && used[POSTED]==5));
         if (ROOT_PORT) begin
+            // Two NP packets arrive together with opposite routing decisions
+            // while an older write holds their queue. Neither may be dropped.
+            cover(rst_n && link_up && used[POSTED]>pop[POSTED] && used[NONPOSTED]==0 &&
+                  accept==4'b0011 && np_route[0]!=np_route[1] && fill[NONPOSTED]==2);
             assert(old<=used[POSTED] && dut.queue[0].posted.prior_link==old);
             assert(old_post==(link_up ? old!=0 : used[POSTED]!=0));
             cover(rst_n && !link_up && used[POSTED]==5 && pop[POSTED]);

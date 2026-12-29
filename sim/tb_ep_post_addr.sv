@@ -15,18 +15,18 @@ module tb_ep_post_addr #(parameter int MODE=0);
     wire [32:0] rx_dwords;
     wire [6:0] rx_cpl_level;
     wire [3:0] rx_cpl_prior, errors, mem_p_first_be;
-    wire old_post, rx_np_master, mem_rsp_ready, mem_p_valid, d3hot;
+    wire old_post, rx_np_upstream, mem_rsp_ready, mem_p_valid, d3hot;
     wire [63:0] mem_p_addr, bar0;
     wire [1023:0] mem_p_data;
     always #5 clk=!clk;
     pcie_rx_queues #(.CPL_DEPTH(64),.POST_CFG_W(POST_CFG_W)) q(
         .clk,.rst_n,.link_up(rst_n),.accept,.packets,.sizes,.posted_cfg,.rx_posted_cfg,.rx_oversize,
         .valid(rx_tlp_valid),.ready(rx_ready),.data(rx_tlp),.dwords(rx_dwords),
-        .old_post,.rx_np_master,.rx_cpl_level,.rx_cpl_prior);
+        .old_post,.rx_np_upstream,.rx_cpl_level,.rx_cpl_prior);
     pcie_tl #(.BAR0_BYTES(512)) ep(
         .clk,.rst_n,.tick_us(1'b0),.cpl_tick_us(1'b0),.link_up(rst_n),.dl_up(rst_n),.dl_active(rst_n),
         .state(pcie_pkg::L0),.gen(3'd5),.link_width(5'd4),.outstanding(1'b0),.aspm_reject(1'b0),
-        .posted_cfg,.rx_posted_cfg,.rx_oversize,.rx_np_master,.old_post,.rx_cpl_level,.rx_cpl_prior,
+        .posted_cfg,.rx_posted_cfg,.rx_oversize,.rx_np_upstream,.old_post,.rx_cpl_level,.rx_cpl_prior,
         .rx_tlp_valid,.rx_ready,.rx_tlp,.rx_dwords,.tx_valid,.tx_ready(3'b111),
         .req_valid(1'b0),.irq_valid(1'b0),.turn_off(1'b0),.correctable(2'd0),.fatal_error(2'd0),
         .mem_p_valid,.mem_p_ready,.mem_p_addr,.mem_p_data,.mem_p_first_be,.errors,.d3hot,.bar0,

@@ -22,8 +22,10 @@ module tb_windows;
     wire [31:0] mem_np_wdata;
     always #5 clk=!clk;
     wire [pcie_tlp_pkg::POST_CFG_W-1:0] posted_cfg;
+    wire [41:0] io_cfg;
     pcie_tl #(.ROOT_PORT(1),.LANES(1)) rp(
-        .posted_cfg,.rx_posted_cfg(posted_cfg),.rx_np_master(posted_cfg[0]),.old_post(1'b0),
+        .posted_cfg,.io_cfg,.rx_posted_cfg(posted_cfg),
+        .rx_np_upstream(pcie_tlp_pkg::upstream_np(rx_tlp[T+:128],posted_cfg,io_cfg)),.old_post(1'b0),
         .rx_cpl_prior('0),.rx_cpl_level(7'(rx_tlp_valid[2] && !rx_ready[2])),
         .clk,.rst_n,.tick_us(1'b0),.cpl_tick_us(1'b0),.link_up(rst_n),.dl_active(rst_n),.dl_up(rst_n),
         .outstanding(1'b0),.aspm_reject(1'b0),.state(pcie_pkg::L0),.gen(3'd5),

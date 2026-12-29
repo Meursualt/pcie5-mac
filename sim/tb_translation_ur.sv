@@ -12,7 +12,7 @@ module tb_translation_ur;
     wire cpl_valid, malformed, mem_np_valid, cfg_write;
     always #5 clk=!clk;
     pcie_completer #(.ROOT_PORT(1)) dut(
-        .clk,.rst_n,.dl_up(rst_n),.bdf(16'h0010),.bus_master,.memory_enable(1'b0),
+        .clk,.rst_n,.dl_up(rst_n),.bdf(16'h0010),.rx_np_upstream(bus_master),.memory_enable(1'b0),
         .mps(3'd0),.rx_valid,.rx_ready,.rx_tlp,.rx_len,.unsupported,.malformed,
         .mem_np_valid,.cfg_write,.cpl,.cpl_len,.cpl_valid,.cpl_ready);
 

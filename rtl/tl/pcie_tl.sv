@@ -34,9 +34,10 @@ module pcie_tl #(
     output logic [TLP_W*3-1:0] tx_tlp,
     output logic [32:0] tx_dwords,
     output logic [pcie_tlp_pkg::POST_CFG_W-1:0] posted_cfg,
+    output logic [41:0] io_cfg,
     input  logic [pcie_tlp_pkg::POST_CFG_W-1:0] rx_posted_cfg,
     input  logic [2:1] rx_oversize,
-    input  logic rx_np_master, old_post,
+    input  logic rx_np_upstream, old_post,
     input  logic [$clog2(CPL_DEPTH):0] rx_cpl_level,
     input  logic [$clog2(RX_DEPTH):0] rx_cpl_prior,
     input  logic [2:0] rx_tlp_valid,
@@ -120,6 +121,7 @@ module pcie_tl #(
     // Decode queued Posted writes with the policy in force on arrival.
     assign posted_cfg=ROOT_PORT ? {mps,memory_enable,mem_window,pref_window,
                                   pref_upper_base,pref_upper_limit,bus_master} : {mps,memory_enable,bar0,65'b0};
+    assign io_cfg={io_enable,isa_enable,io_base[31:12],io_limit[31:12]};
     wire stop_app=turn_off_seen || (ROOT_PORT && turn_off);
     assign req_ready=rq_can_take && !stop_app;
     wire [11:0] cfg_addr;
@@ -203,7 +205,7 @@ module pcie_tl #(
         .cpl(rx_tlp[2*TLP_W+:TLP_W]),.cpl_len(rx_dwords[32:22]),.cpl_oversize(rx_oversize[2]));
     pcie_completer #(.ROOT_PORT(ROOT_PORT),.MAX_PAYLOAD(MAX_PAYLOAD),
         .BAR0_BYTES(BAR0_BYTES)) completer(
-        .*,.bus_master(rx_np_master),.rx_valid(rx_tlp_valid[1:0]),.rx_ready(rx_ready[1:0]),
+        .*,.rx_valid(rx_tlp_valid[1:0]),.rx_ready(rx_ready[1:0]),
         .rx_tlp(rx_tlp[2*TLP_W-1:0]),.rx_len(rx_dwords[21:0]),.np_oversize(rx_oversize[1]),
         .cpl_valid(tx_valid[2]),.cpl_ready(tx_ready[2]),.cpl(tx_tlp[2*TLP_W+:TLP_W]),
         .cpl_len(tx_dwords[32:22]));

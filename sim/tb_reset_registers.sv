@@ -34,7 +34,7 @@ module tb_reset_registers #(parameter bit RP_G3_FIRST=0);
             .tx_valid(tx_valid[p]),.tx_ready(rx_ready[1-p]),.tx_tlp(tx_tlp[p]),.tx_dwords(tx_dwords[p]),
             .rx_tlp_valid(tx_valid[1-p]),.rx_ready(rx_ready[p]),.rx_tlp(tx_tlp[1-p]),
             .rx_dwords(tx_dwords[1-p]),.posted_cfg,.rx_posted_cfg(posted_cfg),
-            .rx_oversize(2'b00),.rx_np_master(posted_cfg[0]),.old_post(1'b0),.rx_cpl_prior(4'd0),.rx_cpl_level(7'd0),
+            .rx_oversize(2'b00),.rx_np_upstream(posted_cfg[0]),.old_post(1'b0),.rx_cpl_prior(4'd0),.rx_cpl_level(7'd0),
             .d3hot(d3hot[p]),.bar0(bar0[p]),
             .csr_write(p==RP && csr_write),.csr_addr(addr),.csr_be(be),.csr_wdata(data),.csr_rdata(csr_rdata[p]),
             .req_valid(p==RP && req_valid),.req_op(op),.req_addr({52'd0,addr}),.req_target(16'h0100),

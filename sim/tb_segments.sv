@@ -16,9 +16,8 @@ module tb_segments;
     wire [3:0] mem_np_first_be, mem_np_last_be;
     always #5 clk=!clk;
     pcie_completer #(.MAX_PAYLOAD(4096)) dut(
-        .clk,.rst_n,.dl_up(rst_n),.bdf(16'h210),.memory_enable(1'b1),.bus_master(1'b0),
-        .io_enable(1'b0),.isa_enable(1'b0),.io_base(32'd0),.io_limit(32'd0),.bar0(BASE),
-        .mem_window(32'd0),.pref_window(32'd0),.pref_upper_base(32'd0),.pref_upper_limit(32'd0),
+        .clk,.rst_n,.dl_up(rst_n),.bdf(16'h210),.memory_enable(1'b1),.rx_np_upstream(1'b0),
+        .bar0(BASE),
         .mps,.np_oversize(1'b0),.rx_valid({request,1'b0}),.rx_ready,.rx_tlp({T'(hdr),T'(0)}),
         .rx_len({11'd4,11'd0}),.cfg_rdata(32'd0),.cpl_valid,.cpl_ready,.cpl,.cpl_len,.malformed,
         .mem_p_ready(1'b1),.mem_np_valid,.mem_np_write,.mem_np_ready,.mem_np_addr,.mem_np_len,.mem_np_first_be,.mem_np_last_be,

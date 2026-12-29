@@ -23,9 +23,10 @@ module pcie_dl #(
     input  logic [32:0] tx_dwords,
     output logic [2:0] tx_ready,
     input  logic [POST_CFG_W-1:0] posted_cfg,
+    input  logic [41:0] io_cfg,
     output logic [POST_CFG_W-1:0] rx_posted_cfg,
     output logic [2:1] rx_oversize,
-    output logic rx_np_master, old_post, posted_full,
+    output logic rx_np_upstream, old_post, posted_full,
     output logic [$clog2(CPL_DEPTH):0] rx_cpl_level,
     output logic [$clog2(RX_DEPTH):0] rx_cpl_prior,
     output logic [2:0] rx_tlp_valid,
@@ -154,9 +155,14 @@ module pcie_dl #(
     pcie_sequence_rx #(.NT(NT)) seq_check(
         .clk,.rst_n,.link_up(dl_up),.receiver_error((rx_error && receiving) || interrupted_tlp),.ack_grant,
         .valid(tv),.corrupt(bad),.seq(numbers),.accept,.ack_valid,.bad_tlp,.duplicate,.duplicate_due,.ack_dllp);
+    wire [NT-1:0] np_route;
+    for (genvar i=0;i<NT;i++)
+        if (ROOT_PORT && POST_CFG_W==pcie_tlp_pkg::POST_CFG_W)
+            assign np_route[i]=pcie_tlp_pkg::upstream_np(packets[i*TLP_W+:128],posted_cfg,io_cfg);
+        else assign np_route[i]=posted_cfg[0];
     pcie_rx_queues #(.TLP_W(TLP_W),.NT(NT),.DEPTH(RX_DEPTH),.CPL_DEPTH(CPL_DEPTH),
         .POST_CFG_W(POST_CFG_W),.ROOT_PORT(ROOT_PORT)) store(
-        .clk,.rst_n,.link_up(dl_up),.accept,.packets,.sizes,.posted_cfg,.rx_posted_cfg,.rx_np_master,.old_post,.posted_full,
+        .clk,.rst_n,.link_up(dl_up),.accept,.np_route,.packets,.sizes,.posted_cfg,.rx_posted_cfg,.rx_np_upstream,.old_post,.posted_full,
         .valid(rx_tlp_valid),.rx_cpl_level,.rx_cpl_prior,.rx_oversize,
         .ready(rx_ready),.data(rx_tlp),.dwords(rx_dwords),.returned,.overflow,.malformed_tlp);
     pcie_flow #(.MAX_PAYLOAD(MAX_PAYLOAD),.RX_DEPTH(RX_DEPTH),.ND(ND)) flow(

@@ -128,13 +128,14 @@ module pcie_controller #(
     wire enter_sleep, enter_l2, block_tlp, ack_only;
     wire [7:0] pm_type;
     wire [2:0] tx_valid, tx_ready, rx_tlp_valid, rx_ready;
-    wire rx_np_master, old_post, posted_full;
+    wire rx_np_upstream, old_post, posted_full;
     // A disconnected RP needs room for one Posted TLP before FC_INIT1.
     // Direct Disabled through the PHY only (4.2.6.3.1.1, 4.2.6.9).
     wire phy_disable=link_disable || (!link_up && posted_full);
     wire [$clog2(CPL_DEPTH):0] rx_cpl_level;
     wire [$clog2(RX_DEPTH):0] rx_cpl_prior;
     wire [pcie_tlp_pkg::POST_CFG_W-1:0] posted_cfg, rx_posted_cfg;
+    wire [41:0] io_cfg;
     wire [2:1] rx_oversize;
     wire [TLP_W*3-1:0] tx_tlp, rx_tlp;
     wire [32:0] tx_dwords, rx_dwords;

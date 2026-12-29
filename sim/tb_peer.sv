@@ -35,6 +35,8 @@ module tb_peer #(
     wire [3:0] errors;
     wire mem_p_valid, mem_np_valid, mem_rsp_ready, req_ready, req_error, irq_ready, rsp_valid, rsp_last;
     wire [63:0] mem_p_addr, mem_np_addr;
+    wire mem_np_io, mem_np_write;
+    wire [31:0] mem_np_wdata;
     wire [10:0] mem_p_len, mem_np_len, rsp_len;
     wire [10:0] req_len=11'(stimulus[47:42])+1'b1;
     wire [12:0] rsp_byte_count;
@@ -52,6 +54,9 @@ module tb_peer #(
     wire mem_p_ready=!stimulus[169+41*LANES];
     wire rsp_ready=!stimulus[166+36*LANES];
     wire mem_np_ready=!stimulus[167+36*LANES];
+    // Report accepted application requests, including I/O write data.
+    wire [98:0] np_access=mem_np_valid && mem_np_ready ?
+        {1'b1,mem_np_io,mem_np_write,mem_np_addr,mem_np_write ? mem_np_wdata : 32'b0} : 0;
     wire [W+63:0] result=rsp_valid && rsp_ready ?
         {rsp_cookie,3'd0,rsp_poisoned,rsp_last,rsp_status,5'd0,rsp_len,3'd0,rsp_byte_count,1'b0,rsp_lower,rsp_data} : 0;
     wire tx_idle, tx_step, detect, link_up, in_l0, polarity;
@@ -84,7 +89,7 @@ module tb_peer #(
         .rsp_cookie,.rsp_byte_count,.rsp_lower, \
         .rsp_ready,.rsp_valid,.rsp_status,.rsp_last,.rsp_poisoned,.rsp_len,.rsp_data, \
         .transactions_pending,.mem_p_valid,.mem_p_ready,.mem_p_addr,.mem_p_len,.mem_p_data,.mem_p_first_be,.mem_p_last_be, \
-        .mem_np_valid,.mem_np_ready,.mem_np_addr,.mem_np_len, \
+        .mem_np_valid,.mem_np_ready,.mem_np_addr,.mem_np_len,.mem_np_io,.mem_np_write,.mem_np_wdata, \
         .mem_rsp_valid,.mem_rsp_ready,.mem_rdata,.mem_abort(1'b0), \
         .irq_valid(stimulus[32]),.irq_ready,.turn_off(stimulus[165+36*LANES]),.turn_off_ack
 
@@ -277,12 +282,13 @@ module tb_peer #(
         assign link_up=rst_n;
         assign in_l0=rst_n;
         wire [pcie_tlp_pkg::POST_CFG_W-1:0] posted_cfg, rx_posted_cfg;
+        wire [41:0] io_cfg;
         wire [2:1] rx_oversize;
-        wire rx_np_master, old_post;
+        wire rx_np_upstream, old_post;
         wire [6:0] rx_cpl_level;
     wire [3:0] rx_cpl_prior;
         pcie_dl #(.POST_CFG_W(pcie_tlp_pkg::POST_CFG_W),.ROOT_PORT(ROOT_PORT),.LANES(1),.MAX_PAYLOAD(PAYLOAD),.CPL_DEPTH(64)) dl(
-            .posted_cfg,.rx_posted_cfg,.rx_np_master,.old_post,.rx_cpl_prior,.rx_cpl_level,.rx_oversize,
+            .posted_cfg,.io_cfg,.rx_posted_cfg,.rx_np_upstream,.old_post,.rx_cpl_prior,.rx_cpl_level,.rx_oversize,
             .clk,.rst_n,.link_up(rst_n),.in_l0(rst_n),.tx_hold(1'b0),.capture_data(rst_n),
             .gen,.mps,.link_width(5'd1),.pclk_rate(5'(gen)-5'd1),.tx_k,
             .symbol_step(rst_n),.tx_take(rst_n),.pause_req(1'b0),.block_offset(offset),.tx_data,
@@ -294,7 +300,7 @@ module tb_peer #(
             .bad_tlp,.bad_dllp,.protocol_error,.fc_error,.overflow,.malformed_tlp,
             .replay_timeout,.replay_rollover,.framing_error);
         pcie_tl #(.LANES(1),.MAX_PAYLOAD(PAYLOAD),.ROOT_PORT(ROOT_PORT),.ROOT_ID(16'h0008)) dut(
-            .posted_cfg,.rx_posted_cfg,.rx_np_master,.old_post,.rx_cpl_prior,.rx_cpl_level,.rx_oversize,
+            .posted_cfg,.io_cfg,.rx_posted_cfg,.rx_np_upstream,.old_post,.rx_cpl_prior,.rx_cpl_level,.rx_oversize,
             .clk,.rst_n,.tick_us(1'b0),.cpl_tick_us(1'b0),.link_up(rst_n),.dl_up,.dl_active,.outstanding,.aspm_reject(1'b0),
             .state(pcie_pkg::L0),.gen,.link_width(5'd1),.tx_precode(1'b0),
             .feature_valid,.remote_features,.eq_status(12'hfff),.eq_event(3'b0),.enhanced_rx(2'b0),
@@ -347,8 +353,8 @@ module tb_peer #(
                 if ($time-began<12ms || $time-began>18ms) $fatal(1,"Detect wait %0t",$time-began);
             end
             #1;
-            $display("%h %h %0d %0h %h",output_lanes,
-                {mem_p_valid,transactions_pending,rx_fault,root_irq,intx,errors[3],fc_error,protocol_error,bad_dllp,fc_timeout,errors[2],system_error,errors[1],in_l0,pclk_wake_req,parity_mismatch,mem_np_valid,turn_off_ack,pclk_stop_ok,power_down,replay_timeout,tx_start_block,tx_header,
+            $display("%h %0h %0d %0h %h",output_lanes,
+                {np_access,mem_p_valid,transactions_pending,rx_fault,root_irq,intx,errors[3],fc_error,protocol_error,bad_dllp,fc_timeout,errors[2],system_error,errors[1],in_l0,pclk_wake_req,parity_mismatch,mem_np_valid,turn_off_ack,pclk_stop_ok,power_down,replay_timeout,tx_start_block,tx_header,
                  switch_now,rate[2:0],polarity,tx_idle,tx_step,detect,link_up,bad_tlp,
                  req_ready,irq_ready,dl_active},writes,result,csr_rdata);
             $fflush();

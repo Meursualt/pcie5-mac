@@ -79,6 +79,7 @@ class Link:
         self.dllps = []
         self.tlps = deque()
         self.bad = self.writes = self.expected_fault = 0
+        self.np_accesses = []
         self.results = deque()
         self.flags = 0
         self.timeouts, self.waiting_timeout = 0, False
@@ -98,7 +99,12 @@ class Link:
         raw, flags, writes, result, self.csr = line.split()
         self.flags, self.writes = int(flags, 16), int(writes)
         app, self.flags = divmod(self.flags, 1 << 41)
+        access, app = divmod(app, 4)
         self.posted_valid, self.pending = divmod(app, 2)
+        if access:
+            header, data = divmod(access, 1 << 32)
+            kind, address = divmod(header, 1 << 64)
+            self.np_accesses.append((self.writes, kind & 2 != 0, kind & 1 != 0, address, data))
         if int(result, 16):
             self.writes_at_result = self.writes
             self.results.append(int(result, 16))
@@ -1951,6 +1957,58 @@ class PipeLink(Link):
         self.until(lambda: self.limits == self.expected)
         print(f"PIPE Posted: CplD ACK and TP clear during stall, write through UpdateFC-P {elapsed:.3f} us")
 
+    def np_windows(self):
+        def windows(mapped):
+            self.register(0x20, 0x10201020 if mapped else 0x0000fff0)
+            self.register(0x24, 0x10311031 if mapped else 0x0001fff1)
+            self.register(0x1c, 0x3111 if mapped else 0x3131)
+            self.register(0x3c, 0 if mapped else 1 << 18)  # ISA alias filtering
+
+        self.register(0x28, 1)
+        self.register(0x2c, 1)
+        windows(False)
+        self.register(4, 7)
+        # The application RAM indexes by page offset. Seed three distinct
+        # words with the very write that keeps the eight NP requests queued.
+        write = Tlp()
+        write.fmt_type, write.requester_id = T.MEM_WRITE, EP
+        write.set_addr_be_data(0x40000020, b"mem0prefio-R")
+        self.stall = 1 << (169+41*self.lanes)
+        credits = self.limits.copy()
+        self.request(write)
+        self.until(lambda: self.posted_valid)
+        requests = []
+        for mapped in (False, True):
+            if mapped:
+                windows(True)
+            for kind, address in ((T.MEM_READ, 0x10200020), (T.MEM_READ_64, 0x1_10300024),
+                                  (T.IO_READ, 0x1028), (T.IO_WRITE, 0x312c)):
+                req = Tlp()
+                req.fmt_type, req.requester_id, req.tag = kind, EP, 0x100+len(requests)
+                req.set_addr_be(address, 4)
+                if kind == T.IO_WRITE:
+                    req.set_data(b"io-W")
+                self.request(req)  # Wait for the wire ACK before changing the windows.
+                requests.append(req)
+        windows(False)
+        assert self.posted_valid and not self.writes and not self.np_accesses
+        assert not self.tlps and self.limits == credits
+        self.stall = 0
+        for i, req in enumerate(requests):
+            c = self.receive()
+            lower = req.address & 127 if req.fmt_type in (T.MEM_READ, T.MEM_READ_64) else 0
+            if i >= 4:
+                check_ur(c, req, ROOT, lower, 4)
+                continue
+            assert (c.requester_id, c.completer_id, c.tag) == (EP, ROOT, req.tag)
+            assert (c.status, c.byte_count, c.lower_address) == (CplStatus.SC, 4, lower)
+            assert c.fmt_type == (T.CPL if req.fmt_type == T.IO_WRITE else T.CPL_DATA)
+            assert c.data == write.data[4*i:4*i+4]
+        self.until(lambda: self.limits == self.expected)
+        assert self.writes == 1 and not self.bad and not self.tlps
+        assert self.np_accesses == [(1, req.fmt_type in (T.IO_READ, T.IO_WRITE), req.fmt_type == T.IO_WRITE,
+                                     req.address, int.from_bytes(req.data, "little")) for req in requests[:4]], self.np_accesses
+
     def reads(self, host_128):
         # Reserve two Completion slots per request, using the maximum
         # 32 ordinary Tags. Hold the application while both halves arrive.
@@ -3513,6 +3571,7 @@ if __name__ == "__main__":
     modes.add_argument("--enumerate", action="store_true", help="Enumerate the PIPE Endpoint and deliver its MSI")
     modes.add_argument("--reads", action="store_true", help="32 outstanding reads with stalled response delivery")
     modes.add_argument("--posted-order", action="store_true", help="Hold an EP write across a DMA Completion")
+    modes.add_argument("--np-windows", action="store_true", help="Change RP bridge windows while NP requests wait for a write")
     modes.add_argument("--page", action="store_true", help="Full-page read, in-flight NAK and masked write")
     modes.add_argument("--timing", choices=("normal", "extended", "overlap", "silence", "initial-silence"),
                         help="Measure replay or Recovery after missing DLLPs on PIPE")
@@ -3550,6 +3609,8 @@ if __name__ == "__main__":
         parser.error("--d3-reports requires a PIPE Endpoint")
     if args.posted_order and (not args.pipe or args.root_port):
         parser.error("--posted-order requires a PIPE Endpoint")
+    if args.np_windows and not (args.pipe and args.root_port):
+        parser.error("--np-windows requires a PIPE Root Port")
     if args.enumerate and (not args.pipe or args.root_port):
         parser.error("--enumerate requires a PIPE Endpoint")
     if args.rcb_128 and (not args.reads or args.root_port):
@@ -3724,6 +3785,8 @@ if __name__ == "__main__":
                 link.margining()
             elif args.posted_order:
                 link.posted_order()
+            elif args.np_windows:
+                link.np_windows()
             elif args.reads:
                 link.reads(args.rcb_128)
             elif args.page:
@@ -3782,6 +3845,7 @@ if __name__ == "__main__":
                "4 KiB Completion overlap and replay" if args.timing == "overlap" else
                "configuration and per-lane margining" if args.margin else
                "DMA response ordered after a stalled Posted write" if args.posted_order else
+               "RP queued memory, prefetchable and I/O: three CplD, one successful Cpl and four UR" if args.np_windows else
                "32 Tags, response backpressure, split Completions and Tag reuse" if args.reads else
                "page read replay, byte enables and split Completions" if args.page else
                "Message routing, INTx and slot power" if args.messages else

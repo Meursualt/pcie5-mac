@@ -263,6 +263,26 @@ Gen4 ×4 在 L1 计满 50,000,000 拍后保持 Gen4 和 D3hot，唤醒后两类 
 
 在 PIPE 的 RP 基本场景中，参考端暂停应用对读与 I/O 的接收，依次发送字节使能全零的 I/O 读、I/O 写和内存读，检查完成状态、长度、地址、Byte Count、Tag 和数据。仅由控制器完成握手，接收应用始终保持暂停。
 
+### 排队期间改写桥地址窗口
+
+`--np-windows` 从 PIPE 训练开始检查 RP。参考设备先发一笔 12 字节的写，主机暂停交付。随后设备在桥窗口变更前后，向相同的两处内存和两处 I/O 地址各发一组请求，Tag 为 100h 至 107h。每笔等到链路 ACK。软件在队列释放前恢复最初的窗口。
+
+参考端先检查应用尚未完成写入，读与 I/O 请求也未交付，额度保持原值。解除暂停后，依次核对前三份带数据的成功完成、一份 I/O 写成功完成及四份 UR。主机侧同时记录被接受的地址、读写方向与数据。应恰好发生一次原始写入和四次获准访问。最后检查所有额度归还且没有多余完成包。
+
+| 配置 | 训练与收发结果 |
+| --- | --- |
+| Gen5 ×2，32 位 | 从 Gen1 直升 Gen5，两个方向都启用预编码 |
+| Gen4 ×4，16 位 | ×8 端口仅接物理通道 4 至 7，两轮接收器检测间隔 12 ms，Link Status 为 ×4 |
+| Gen5 ×16，32 位 | 动态预设、输入反相，经 Gen3、Gen4 到达 Gen5，两个方向均启用预编码 |
+
+三组都收到 9 个请求，发出 8 个完成包。P 的头部和数据累计额度为 9 和 257，NP 为 16 和 10。要用 `--model` 复现，请用配套版本的 [tb_peer](../sim/tb_peer.sv) 编译，仿真输出中增加了应用侧实际接收的读与 I/O 请求。
+
+```sh
+python sim/peer.py --pipe --root-port --gen 5 --lanes 2 --direct full --np-windows
+python sim/peer.py --pipe --root-port --gen 4 --lanes 4 --port-lanes 8 --first-pin 4 --width 16 --pclk-khz 250000 500000 500000 1000000 --all-rates --invert --np-windows
+python sim/peer.py --pipe --root-port --gen 5 --lanes 16 --all-rates --dynamic --invert --np-windows
+```
+
 ## 与普通流控对端互通
 
 `--dlf` 选择参考端启动时发送的内容。依据为 Base 5.0 §3.3、§3.4.2 与 §7.7.4。两种普通流控模式都检查每个 InitFC 和 UpdateFC 的缩放字段为 00b。EP 用线上配置读、RP 用本地寄存器读检查偏移 108h，区分收到零特性与完全跳过交换的情况。

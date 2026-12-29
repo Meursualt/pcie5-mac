@@ -14,7 +14,7 @@ module tb_burst;
     int reads, completions, excess, last_ack=-1;
     always #5 clk=!clk;
     pcie_dl #(.LANES(16),.PIPE_WIDTH(32),.RX_DEPTH(2),.CPL_DEPTH(2)) dut(
-        .clk,.rst_n,.link_up(rst_n),.in_l0(rst_n),.capture_data(rst_n),
+        .clk,.rst_n,.link_up(rst_n),.in_l0(rst_n),.tx_hold(1'b0),.capture_data(rst_n),
         .gen(3'd5),.mps(3'd0),.link_width(5'd16),.pclk_rate(5'd4),
         .symbol_step(rst_n),.tx_take(rst_n),.pause_req(1'b0),.block_offset(offset),
         .rx_valid(rst_n),.block_start(offset==0),.os_boundary(1'b0),.rx_error(1'b0),

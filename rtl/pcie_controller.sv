@@ -209,7 +209,7 @@ module pcie_controller #(
     pcie_dl #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.MAX_PAYLOAD(MAX_PAYLOAD),
         .RETRY_DEPTH(RETRY_DEPTH),.RX_DEPTH(RX_DEPTH),.CPL_DEPTH(CPL_DEPTH),
         .POST_CFG_W(pcie_tlp_pkg::POST_CFG_W),.ROOT_PORT(ROOT_PORT)) dl(
-        .*,.in_l0(in_l0 && !hold_dllp && !enter_sleep),.pclk_rate(timer_pclk),.feature_enable(1'b1),
+        .*,.tx_hold(hold_dllp || enter_sleep),.pclk_rate(timer_pclk),.feature_enable(1'b1),
         .tx_data(data_in),.tx_k(k_in),
         .rx_valid(data_valid),.rx_data(data_out),.rx_k(k_out),.scaled(),.pm_ready());
     pcie_pm #(.ROOT_PORT(ROOT_PORT)) pm(.*,.pclk_rate(timer_pclk),

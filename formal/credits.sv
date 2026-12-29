@@ -11,7 +11,7 @@ module proof_credits (
     wire [2:0] credit_ok, consume=credit_ok & request;
     wire have_fc, dl_up, dl_active, scaled, feature_valid;
     wire [22:0] remote_features;
-    pcie_flow dut(.*,.fc_timeout(),.old_post(1'b0),.posted_full(1'b0),.extended_sync(1'b0),.pclk_rate(5'd0),
+    pcie_flow dut(.*,.tx_enabled(in_l0),.fc_timeout(),.old_post(1'b0),.posted_full(1'b0),.extended_sync(1'b0),.pclk_rate(5'd0),
         .released(3'd0),.returned(27'd0),.valid(),.fc_error(),.packet());
 
     // Each cost is below half the modulus. If the balance is too

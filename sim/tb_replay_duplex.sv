@@ -13,7 +13,7 @@ module tb_replay_duplex #(parameter int BURST=1024);
     localparam logic [127:0] LOCAL_WRITE=128'h12345678_00100000_0f001000_01000040;
     always #5 clk=!clk;
     pcie_dl #(.LANES(16),.RETRY_DEPTH(4)) dut(
-        .clk,.rst_n,.link_up(rst_n),.in_l0(rst_n),.capture_data(rst_n),
+        .clk,.rst_n,.link_up(rst_n),.in_l0(rst_n),.tx_hold(1'b0),.capture_data(rst_n),
         .gen(3'd5),.mps(3'd0),.link_width(5'd16),.pclk_rate(5'd4),
         .symbol_step(rst_n),.tx_take(rst_n),.pause_req(1'b0),.block_offset(offset),
         .rx_valid(rst_n),.block_start(offset==0),.os_boundary(1'b0),.rx_error(1'b0),

@@ -10,7 +10,7 @@ module tb_flow;
     wire [22:0] remote_features;
     wire [31:0] packet;
     always #5 clk=!clk;
-    pcie_flow #(.ND(3)) dut(.*, .received_tlp(1'b0),.mps(3'd0),
+    pcie_flow #(.ND(3)) dut(.*,.tx_enabled(in_l0),.received_tlp(1'b0),.mps(3'd0),
         .old_post(1'b0),.posted_full(1'b0),.extended_sync,.pclk_rate);
     task automatic advance(input logic [7:0] kind);
         if (!valid || packet[7:0]!==kind) $fatal(1,"expected %h, received %h",kind,packet);
@@ -47,7 +47,8 @@ module tb_flow;
         advance(8'hc0); dllp_valid=0;
         advance(8'hd0); advance(8'he0);
         if (!dl_active) $fatal(1,"FC startup");
-        repeat(deadline-1) begin
+        // The last DLLP arrived two clocks before DL_Active.
+        repeat(deadline-3) begin
             if (fc_timeout!==0) $fatal(1,"early timeout at rate %0d",rate);
             @(negedge clk);
         end

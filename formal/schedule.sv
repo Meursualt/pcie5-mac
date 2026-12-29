@@ -1,14 +1,14 @@
 // Base 5.0 sections 2.6.1.2, 3.6.3 and 5.3.2. Check the choice on
 // every available beat with arbitrary producer, timer and framer inputs.
 module proof_schedule #(parameter int WIDTH=32) (
-    input logic clk, rst_n, link_up, in_l0, symbol_step,
+    input logic clk, rst_n, link_up, in_l0, tx_hold, symbol_step,
     input logic [2:0] gen,
     input logic pm_valid, ack_only,
     input logic [7:0] pm_type
 );
     import pcie_dl_pkg::*;
     pcie_dl #(.LANES(1),.PIPE_WIDTH(WIDTH)) dut(
-        .clk,.rst_n,.link_up,.in_l0,.symbol_step,.gen,.pm_valid,.ack_only,.pm_type);
+        .clk,.rst_n,.link_up,.in_l0,.tx_hold,.symbol_step,.gen,.pm_valid,.ack_only,.pm_type);
 
     localparam logic [2:0] NONE=0, ACKNAK=1, CREDIT=2, POWER=3, DATA=4;
     logic started=0, power_turn;
@@ -23,7 +23,8 @@ module proof_schedule #(parameter int WIDTH=32) (
     logic [2:0] choice;
     wire [5:0] period=gen==1 ? 12 : gen==2 ? 24 : 32;
     wire prompt=dut.ack_dllp[7:0]==NAK || (dut.duplicate && (!dut.replaying || ack!=0));
-    wire window=in_l0 && !(dut.replaying && dut.busy);
+    wire enabled=in_l0 && !tx_hold;
+    wire window=enabled && !(dut.replaying && dut.busy);
     wire grant=window && dut.ready;
     wire offering=grant && dut.dl_active && dut.replaying && dut.pending_tlp &&
                   !ack_only && !pm_valid && !(dut.ack_valid && dut.ack_dllp[7:0]==NAK);
@@ -53,7 +54,7 @@ module proof_schedule #(parameter int WIDTH=32) (
         end else begin
             if (!pm_valid) power_turn<=0;
             else if (grant) power_turn<=choice==ACKNAK || choice==CREDIT;
-            if (!in_l0) wake<=dut.dl_active ? 2 : 0;
+            if (!enabled) wake<=dut.dl_active ? 2 : 0;
             else if (grant && choice==CREDIT && wake!=0) wake<=wake-1'b1;
             if (!dut.ack_valid || (grant && choice==ACKNAK)) ack<=0;
             else if (prompt) ack<=period;
@@ -64,6 +65,7 @@ module proof_schedule #(parameter int WIDTH=32) (
     end
     always_comb if (!started) assume(!rst_n);
     always_comb if (started) begin
+        cover(rst_n && link_up && in_l0 && tx_hold && dut.dl_active && wake==2);
         assert(blocked<=5);
         if (blocked==5 && offering) assert(dut.retry.grant);
         cover(rst_n && link_up && blocked==5 && offering && dut.retry.grant);

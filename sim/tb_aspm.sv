@@ -24,7 +24,7 @@ module tb_aspm #(parameter int G=5);
     always #5 clk=!clk;
     always @(posedge clk) offset<=rst_n ? offset+4 : 0;
     pcie_dl #(.LANES(16),.RX_DEPTH(2)) dl(
-        .clk,.rst_n,.link_up(rst_n),.in_l0,.capture_data(rst_n),.gen(3'(G)),.mps(3'd0),
+        .clk,.rst_n,.link_up(rst_n),.in_l0,.tx_hold(1'b0),.capture_data(rst_n),.gen(3'(G)),.mps(3'd0),
         .link_width(5'd16),.pclk_rate,.symbol_step(in_l0),.tx_take(take),.pause_req(1'b0),
         .block_offset(offset),.tx_data,.tx_k,.rx_valid(in_l0),.block_start(offset==0),
         .os_boundary(1'b0),.rx_error(1'b0),.rx_data(external_rx ? incoming : tx_data),

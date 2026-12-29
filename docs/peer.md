@@ -1078,6 +1078,22 @@ python sim/peer.py --pipe --lanes 16 --gen 5 --width 32 --all-rates --eds-order 
 python sim/peer.py --pipe --lanes 16 --gen 5 --width 32 --all-rates --eds-order --reverse --precode rx --direct no-eq --renumber
 ```
 
+### 首次进入 L0 后的静默
+
+按 Base 5.0 §4.2.3、§2.6.1.2，在首次 Gen1 L0 让 EP 等待下游首个 DLLP。独立对端保持逻辑 Idle 和 SKP，暂缓启动流控和升速。逐拍检查 LinkUp 保持、DL_Active 仍低、发送端保持电气活动。只有 EP 超时并先发出 TS1 后，对端才开始响应。检查双方交换 TS2 后回到 Gen1 L0，再继续升速、两轮流控初始化和配置读回。
+
+| 目标速率与宽度 | 每通道位宽 | Gen1 PCLK | 恢复请求 | 升速后配置读回 |
+| --- | ---: | ---: | ---: | ---: |
+| Gen3 ×1 | 32 位 | 62.5 MHz | 第 15,000 拍 | 2 次 |
+| Gen5 ×2，反接与差分对反相 | 16 位 | 250 MHz | 第 60,000 拍 | 3 次 |
+
+两组都在首次 Gen1 L0 的 240 μs 处请求恢复。第二组选择直升 Gen5、只在接收方向应用预编码，并跳过数据链路特性交换。
+
+```sh
+python sim/peer.py --pipe --gen 3 --timing initial-silence
+python sim/peer.py --pipe --gen 5 --timing initial-silence --width 16 --lanes 2 --all-rates --pclk-khz 250000 0 0 0 --reverse --invert --direct full --precode rx --dlf skip
+```
+
 ### 静默与同速恢复
 
 `--timing silence` 先写入 128 B，等额度返回，再发送最后一份 UpdateFC-P。此后对端维持正常的 Idle 数据、同步头补偿与 SKP，故意停止所有 DLLP。参考端从最后一个控制包的尾符号计时。控制器发起 Recovery 后，双方按原速率重训，核对 LinkUp、DL_Active、两类额度更新、原地址数据、写入次数、序号和最终余额。

@@ -19,7 +19,7 @@ module tb_dl_priority #(parameter int G=5);
     int cycle, first, received, acked, updated, requests, latest, gap, longest;
     always #5 clk=!clk;
     pcie_dl #(.LANES(16),.RX_DEPTH(64)) dut(
-        .clk,.rst_n,.link_up(rst_n),.in_l0(rst_n),.capture_data(rst_n),
+        .clk,.rst_n,.link_up(rst_n),.in_l0(rst_n),.tx_hold(1'b0),.capture_data(rst_n),
         .gen(G[2:0]),.mps(3'd0),.link_width(5'd16),.pclk_rate(5'(G-1)),
         .symbol_step(rst_n),.tx_take(rst_n),.pause_req(1'b0),.block_offset(offset),
         .rx_valid(rst_n),.block_start(offset==0),.os_boundary(1'b0),.rx_error(1'b0),

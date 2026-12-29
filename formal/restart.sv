@@ -33,7 +33,7 @@ module proof_restart #(parameter int PAYLOAD=4096) (
         .posted_cfg(1'b0),.rx_posted_cfg(),.valid(heads),.ready({2'b00,take_write}),
         .data(),.dwords(),.returned,.old_post,.posted_full,.overflow,.malformed_tlp());
     pcie_flow #(.RX_DEPTH(4),.MAX_PAYLOAD(PAYLOAD)) fc(
-        .clk,.rst_n,.link_up,.link_disable,.in_l0,.feature_enable,.extended_sync(1'b0),
+        .clk,.rst_n,.link_up,.link_disable,.in_l0,.tx_enabled(in_l0),.feature_enable,.extended_sync(1'b0),
         .pclk_rate(5'd0),.mps(3'd0),.dllp_valid,.dllp,.received_tlp(accept),
         .old_post,.posted_full,.consume('0),.released({2'b0,pop}),.costs('0),.returned,
         .grant,.credit_ok(),.valid,.dl_up,.dl_active,.scaled(),.feature_valid(),

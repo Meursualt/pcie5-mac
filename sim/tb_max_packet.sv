@@ -23,7 +23,7 @@ module tb_max_packet #(parameter bit ENABLE_DLF=1, parameter int N=4, G=5);
     int in_queue, accepted, delivered;
     always #5 clk=!clk;
     pcie_dl #(.MAX_PAYLOAD(4096),.LANES(N),.CPL_DEPTH(4)) dut(
-        .clk,.rst_n,.link_up(rst_n),.in_l0(running),.capture_data(running),.gen(G[2:0]),
+        .clk,.rst_n,.link_up(rst_n),.in_l0(running),.tx_hold(1'b0),.capture_data(running),.gen(G[2:0]),
         .mps(3'd5),.link_width(N[4:0]),.pclk_rate(RATE[4:0]),.symbol_step(running),.tx_take(running),
         .pause_req(1'b0),.block_offset(offset),.tx_data,.tx_k,.rx_valid,.block_start,
         .os_boundary(1'b0),.rx_error(1'b0),.rx_data,.rx_k,.link_disable(1'b0),.feature_enable(ENABLE_DLF),

@@ -4,7 +4,7 @@ module pcie_dl #(
     parameter bit ROOT_PORT=0,
     localparam int TLP_W=8*(MAX_PAYLOAD+20), BYTES=LANES*PIPE_WIDTH/8
 ) (
-    input  logic clk, rst_n, link_up, in_l0, capture_data,
+    input  logic clk, rst_n, link_up, in_l0, tx_hold, capture_data,
     input  logic [2:0] gen, mps,
     input  logic [4:0] link_width, pclk_rate,
     input  logic symbol_step, tx_take, pause_req,
@@ -88,7 +88,8 @@ module pcie_dl #(
     wire [31:0] control=choose_ack ? ack_dllp : want_fc ? fc_dllp : {24'b0,pm_type};
     // A replay pass starts at a fresh beat so the end of a preceding
     // TLP cannot start its retry timer.
-    wire offer=in_l0 && (!replaying || !busy);
+    wire tx_enabled=in_l0 && !tx_hold;
+    wire offer=tx_enabled && (!replaying || !busy);
     wire tx_grant=ready && offer;
     wire ack_grant=tx_grant && choose_ack;
     wire fc_grant=tx_grant && !choose_ack && want_fc;
@@ -110,9 +111,9 @@ module pcie_dl #(
         else begin
             if (|tx_ready) rr<=selected==2 ? 0 : selected+1'b1;
             if (!pm_valid || tx_grant) pm_turn<=pm_valid && (choose_ack || want_fc);
-            // Flow schedules both finite pools while out of L0. Let the
+            // Flow schedules both finite pools when TX pauses. Let the
             // two updates precede a long queued TLP on return (5.3.2.2).
-            if (!in_l0) resume_fc<={2{dl_active}};
+            if (!tx_enabled) resume_fc<={2{dl_active}};
             else if (fc_grant) resume_fc<={1'b0,resume_fc[1]};
             if (!fc_valid || fc_grant) fc_age<=0;
             else if (symbol_step && !priority_fc) fc_age<=fc_age+6'(PIPE_WIDTH/8);
@@ -152,13 +153,13 @@ module pcie_dl #(
         .valid(rx_tlp_valid),.rx_cpl_level,
         .ready(rx_ready),.data(rx_tlp),.dwords(rx_dwords),.returned,.overflow,.malformed_tlp);
     pcie_flow #(.MAX_PAYLOAD(MAX_PAYLOAD),.RX_DEPTH(RX_DEPTH),.ND(ND)) flow(
-        .clk,.rst_n,.link_up,.link_disable,.in_l0,.feature_enable,.extended_sync,.pclk_rate,.mps,
+        .clk,.rst_n,.link_up,.link_disable,.in_l0,.tx_enabled,.feature_enable,.extended_sync,.pclk_rate,.mps,
         .old_post,.posted_full,.dllp_valid(dv),.dllp(dllps),.received_tlp(|tv),.consume(tx_ready),
         .released(rx_tlp_valid & rx_ready),.costs,.returned,.grant(fc_grant),
         .credit_ok,.valid(fc_valid),.dl_up,.dl_active,.scaled,.feature_valid,.remote_features,
         .fc_error,.fc_timeout,.have_fc,.packet(fc_dllp));
     pcie_replay #(.TLP_W(TLP_W),.DEPTH(RETRY_DEPTH),.ND(ND),.PIPE_WIDTH(PIPE_WIDTH)) retry(
-        .clk,.rst_n,.link_up(dl_up),.in_l0,.extended_sync,.symbol_step,
+        .clk,.rst_n,.link_up(dl_up),.in_l0(tx_enabled),.extended_sync,.symbol_step,
         .dllp_valid(dv),.dllp(dllps),.new_valid(|eligible),
         .new_tlp(tx_tlp[selected*TLP_W+:TLP_W]),.new_len(tx_dwords[selected*11+:11]),
         .new_ready,.grant(tx_grant && !send_control),.sent_tlp,.new_end,.valid(pending_tlp),

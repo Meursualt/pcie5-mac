@@ -278,7 +278,7 @@ module tb_peer #(
         wire [6:0] rx_cpl_level;
         pcie_dl #(.POST_CFG_W(pcie_tlp_pkg::POST_CFG_W),.ROOT_PORT(ROOT_PORT),.LANES(1),.MAX_PAYLOAD(PAYLOAD),.CPL_DEPTH(64)) dl(
             .posted_cfg,.rx_posted_cfg,.rx_np_master,.old_post,.rx_cpl_level,
-            .clk,.rst_n,.link_up(rst_n),.in_l0(rst_n),.capture_data(rst_n),
+            .clk,.rst_n,.link_up(rst_n),.in_l0(rst_n),.tx_hold(1'b0),.capture_data(rst_n),
             .gen,.mps,.link_width(5'd1),.pclk_rate(5'(gen)-5'd1),.tx_k,
             .symbol_step(rst_n),.tx_take(rst_n),.pause_req(1'b0),.block_offset(offset),.tx_data,
             .rx_valid(rst_n),.block_start(offset==0),.os_boundary(1'b0),.rx_error(1'b0),

@@ -450,6 +450,7 @@ class PipeLink(Link):
         self.skips = self.sent = self.detects = self.idles = 0
         self.eios = self.exits = 0
         self.recovery = self.waking = self.power_check = False
+        self.quiet = None
         self.elastic = None
         self.pm_expected = None
         self.time = 0
@@ -525,6 +526,14 @@ class PipeLink(Link):
             word |= 1 << 32
         detecting = self.flags & 0x20
         raw = self.exchange(word | packed << 164 | self.hold_req | self.stall)
+        if self.quiet is not None and (self.quiet or self.flags & (1 << 26)):
+            # From the first Gen1 L0 beat through retraining, keep LinkUp,
+            # DL_Active low and the transmitter out of Electrical Idle.
+            assert self.flags & 0x91 == 0x10
+            if self.expected_fault:
+                assert self.flags & (1 << 26), "left L0 before DLLP timeout"
+            if self.flags & (1 << 26):
+                self.quiet += 1
         if self.irq_left and self.flags & 2:
             self.irq_left -= 1
         if self.hold_req and self.flags & 4:
@@ -2136,6 +2145,21 @@ class PipeLink(Link):
         print(f"PIPE {'L2/L3 Ready' if l2 else 'L1'}: P{power-1}, {self.pm_count} "
               f"{name}, max idle {self.max_gap} symbol times")
 
+    def initial_silence(self):
+        # Base 5.0 §4.2.3. Defer autonomous EQ, sending only Idle and SKP.
+        self.until(lambda: self.quiet)
+        self.expected_fault = 8
+        limit = 240*250*self.divider//self.symbols
+        while self.expected_fault and self.quiet < limit:
+            self.tick()
+        assert not self.expected_fault and self.quiet == limit, (self.quiet, limit, self.expected_fault)
+        self.until(lambda: not self.flags & (1 << 26))
+        self.goal = 1
+        self.resume(sleeping=False)
+        assert not self.intervals and not self.eios
+        self.quiet = None
+        print(f"PIPE initial L0: DLLP timeout after {limit} PCLK cycles (240 us), EP TS1, {self.after_first} TS2, Gen1 L0")
+
     def silence(self):
         # Keep sending Idle data and SKPs, but withhold every DLLP.
         address = self.memory_window()+0x700
@@ -2187,6 +2211,8 @@ class PipeLink(Link):
         self.best_ts2 = self.after_first = self.exits = 0
         lock = self.TS1, self.number, 0, 0
         self.expected_cfg = cfg = self.TS2, self.number, 0, 0
+        if self.quiet is not None:
+            self.until(lambda: self.last == lock)
         if sleeping:
             # Wake a Root Port locally or let the peer leave electrical idle.
             self.sent = 0
@@ -2222,11 +2248,16 @@ class PipeLink(Link):
             self.sent_skips = 0
         for _ in range(16):
             self.tick()
-        assert self.flags & 0x11 == 0x11 and self.after_first >= 16
+        assert self.flags & 0x10 and self.after_first >= 16
         assert 1 + ((self.flags >> 9) & 7) == self.speed
         # Count on the PIPE pins from the first L0 beat to the first
         # symbol of each verified VC0 UpdateFC (Base 5.0, 5.3.2.2).
         assert self.wake_start is not None
+        if self.quiet is not None:
+            assert self.flags & (1 << 26)
+            self.recovery = self.waking = False
+            return
+        assert self.flags & 1
         limit = 250 << (self.speed-1)
         while len(self.wake_updates) < len(self.limits) and self.time-self.wake_start <= limit+8:
             self.tick()
@@ -3347,7 +3378,7 @@ if __name__ == "__main__":
     modes.add_argument("--enumerate", action="store_true", help="Enumerate the PIPE Endpoint and deliver its MSI")
     modes.add_argument("--reads", action="store_true", help="32 outstanding reads with stalled response delivery")
     modes.add_argument("--page", action="store_true", help="Full-page read, in-flight NAK and masked write")
-    modes.add_argument("--timing", choices=("normal", "extended", "overlap", "silence"),
+    modes.add_argument("--timing", choices=("normal", "extended", "overlap", "silence", "initial-silence"),
                         help="Measure replay or Recovery after missing DLLPs on PIPE")
     modes.add_argument("--digest", type=int, choices=(128, 256, 512, 1024, 2048, 4096), metavar="BYTES",
                         help="Exercise TLP Digest handling at the selected maximum payload")
@@ -3408,6 +3439,9 @@ if __name__ == "__main__":
     if args.first_pin < 0 or args.first_pin+lanes > pins or (pins != lanes and not args.pipe):
         parser.error("The connected group must fit inside the specified PIPE port")
     gen, root, pipe = args.gen or (1 if args.pipe else 5), int(args.root_port), int(args.pipe)
+    initial_silence = args.timing == "initial-silence"
+    if initial_silence and (root or gen < 3):
+        parser.error("--timing initial-silence requires a Gen3+ PIPE Endpoint")
     if args.eds_order and (not pipe or root or gen < 3):
         parser.error("--eds-order requires a Gen3 or higher PIPE Endpoint")
     if args.idle_guard and (not pipe or (gen < 3 and lanes == 1)):
@@ -3463,7 +3497,7 @@ if __name__ == "__main__":
                         "-f", "rtl/files.f", "sim/pipe_sideband.sv", "sim/tb_peer.sv"], check=True)
     with subprocess.Popen([*simulator, f"+gen={gen}"], text=True,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
-        timeout = 2700 if args.idle_timeout or args.wrap or args.timing == "silence" else 240 if args.margin or args.delay_idle or payload == 4096 else 60
+        timeout = 2700 if args.idle_timeout or args.wrap or args.timing == "silence" or initial_silence else 240 if args.margin or args.delay_idle or payload == 4096 else 60
         watchdog = Timer(timeout*pins*(32//args.width)*max(ratios)*(4 if pins != lanes else 1), proc.kill)
         watchdog.start()
         try:
@@ -3480,7 +3514,11 @@ if __name__ == "__main__":
                 link.poll_variation, link.renumber = args.poll_variation, args.renumber
                 link.training_error = args.errors
                 link.initial = 15 if args.reserved else 4
+                if initial_silence:
+                    link.quiet = 0
                 link.train(root, args.invert, args.direct, pre_tx, pre_rx, lanes)
+                if initial_silence:
+                    link.initial_silence()
                 for goal in range(5 if link.direct else 3, gen+1):
                     link.high_speed(goal)
             if args.traffic:
@@ -3513,6 +3551,11 @@ if __name__ == "__main__":
                 asyncio.run(PipeHost(link).run())
             elif args.eds_order:
                 link.eds_order()
+            elif initial_silence:
+                assert link.cfg(0) == 0x00051234
+                assert link.cfg(0x70) >> 16 & 0x3ff == (lanes << 4) + gen
+                link.until(lambda: link.limits == link.expected)
+                assert not link.bad
             elif args.timing == "silence":
                 link.silence()
             elif args.timing == "overlap":
@@ -3569,6 +3612,7 @@ if __name__ == "__main__":
     summary = ("poison handling and error reporting" if args.poison else
                "host enumeration, BAR0 and MSI" if args.enumerate else
                "illegal Ordered Set after EDS and same-speed Recovery" if args.eds_order else
+               "initial DLLP timeout, Recovery, equalization, InitFC and configuration" if initial_silence else
                "DLLP inactivity and same-speed Recovery" if args.timing == "silence" else
                "4 KiB Completion overlap and replay" if args.timing == "overlap" else
                "configuration and per-lane margining" if args.margin else

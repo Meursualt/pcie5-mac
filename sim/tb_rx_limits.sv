@@ -35,7 +35,7 @@ module tb_rx_limits;
     wire [5:0] rx_cpl_level;
     pcie_dl #(.POST_CFG_W(pcie_tlp_pkg::POST_CFG_W),.ROOT_PORT(1),.LANES(1)) dl(
         .posted_cfg,.rx_posted_cfg,.rx_np_master,.old_post,.rx_cpl_level,
-        .clk,.rst_n,.link_up(rst_n),.in_l0(rst_n),.capture_data(rst_n),
+        .clk,.rst_n,.link_up(rst_n),.in_l0(rst_n),.tx_hold(1'b0),.capture_data(rst_n),
         .gen(legacy ? 3'd1 : 3'd5),.mps(3'd0),.link_width(5'd1),
         .pclk_rate(legacy ? 5'd0 : 5'd4),.symbol_step(rst_n),.tx_take(rst_n),
         .pause_req(1'b0),.block_offset(offset),.tx_data,.tx_k,.rx_valid(rst_n),

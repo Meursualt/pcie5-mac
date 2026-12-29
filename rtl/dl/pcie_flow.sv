@@ -3,7 +3,7 @@
 module pcie_flow #(
     parameter int MAX_PAYLOAD=128, RX_DEPTH=8, ND=1
 ) (
-    input  logic clk, rst_n, link_up, link_disable, in_l0, feature_enable, extended_sync,
+    input  logic clk, rst_n, link_up, link_disable, in_l0, tx_enabled, feature_enable, extended_sync,
     input  logic [4:0] pclk_rate,
     input  logic [2:0] mps,
     input  logic [ND-1:0] dllp_valid,
@@ -31,7 +31,7 @@ module pcie_flow #(
     logic [1:0] hs[0:2], ds[0:2];
     logic [18:0] timer;
     wire [18:0] period=(extended_sync ? 19'd7500 : 19'd1875)<<pclk_rate;
-    wire refresh=in_l0 && timer>=period-1'b1;
+    wire refresh=tx_enabled && timer>=period-1'b1;
     wire set_sent=sent_set || (grant && cls==COMPLETION);
     assign dl_active=state==ACTIVE && link_up;
     assign dl_up=(state==SECOND || state==ACTIVE) && link_up;
@@ -105,7 +105,8 @@ module pcie_flow #(
     wire [2:0] max_ok, finite_credit;
     logic [19:0] quiet;
     wire [19:0] timeout_limit=20'd15000 << pclk_rate;
-    wire watching=dl_active && in_l0 && |finite_credit && !(|dllp_valid);
+    // Count from physical L0, even while the first DLLP is held.
+    wire watching=link_up && in_l0 && |finite_credit && !(|dllp_valid);
     assign fc_timeout=watching && quiet==timeout_limit-1'b1;
     always_ff @(posedge clk)
         if (!rst_n || !watching || fc_timeout) quiet<=0;
@@ -183,7 +184,7 @@ module pcie_flow #(
         end
     end
     wire [1:0] selected=dl_active ? (due[cls[0]] ? cls : {1'b0,~cls[0]}) : cls;
-    assign valid=link_up && in_l0 && state!=DOWN && !(state==FIRST && posted_full) && (!dl_active || |due);
+    assign valid=link_up && tx_enabled && state!=DOWN && !(state==FIRST && posted_full) && (!dl_active || |due);
     assign packet=state==DISCOVER ? {8'h01,8'h00,feature_valid,7'd0,FEATURE} :
                   local_advert[selected];
 
@@ -216,7 +217,7 @@ module pcie_flow #(
                     state<=ACTIVE; cls<=0;
                 end
                 ACTIVE: begin
-                    if (in_l0) timer<=refresh ? 0 : timer+1'b1;
+                    if (tx_enabled) timer<=refresh ? 0 : timer+1'b1;
                     if (grant) begin
                         due[selected[0]]<=0;
                         cls<={1'b0,~selected[0]};
@@ -225,7 +226,7 @@ module pcie_flow #(
                 default: state<=DOWN;
             endcase
             for (int i=0;i<2;i++)
-                if ((dl_up && released[i]) || (dl_active && (refresh || !in_l0))) due[i]<=1;
+                if ((dl_up && released[i]) || (dl_active && (refresh || !tx_enabled))) due[i]<=1;
             if (state==SECOND && restart && !old_post) due[0]<=1;
         end
     end

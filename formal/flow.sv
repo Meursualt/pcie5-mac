@@ -1,15 +1,16 @@
 // Compare eight simultaneous DLLPs with serial processing and check
 // the inactivity timer using an independent reference clock.
 module proof_flow (
-    input logic clk, rst_n, link_up, link_disable, in_l0, feature_enable, grant, received_tlp,
+    input logic clk, rst_n, link_up, link_disable, in_l0, tx_hold, feature_enable, grant, received_tlp,
     input logic [2:0] rate,
     input logic [7:0] dllp_valid,
     input logic [255:0] dllp
 );
-    wire dl_up, scaled, fc_error, fc_timeout;
+    wire dl_up, scaled, fc_error, fc_timeout, valid;
+    wire tx_enabled=in_l0 && !tx_hold;
     pcie_flow #(.ND(8)) dut(.*,.old_post(1'b0),.posted_full(1'b0),.extended_sync(1'b0),.pclk_rate(5'(rate)),.mps(3'd0),
         .consume(3'd0),.released(3'd0),.costs(27'd0),.returned(27'd0),
-        .credit_ok(),.valid(),.dl_active(),.feature_valid(),.have_fc(),.remote_features(),.packet());
+        .credit_ok(),.dl_active(),.feature_valid(),.have_fc(),.remote_features(),.packet());
 
     // Count down 240 us in 4 GHz units. PCLK can change outside L0.
     logic timing=0, previous_l0;
@@ -19,7 +20,7 @@ module proof_flow (
     wire [2:0] finite;
     for (genvar i=0;i<3;i++)
         assign finite[i]=!dut.pool[i].inf_h || !dut.pool[i].inf_d;
-    wire monitor=link_up && in_l0 && dut.state==4 && |finite && dllp_valid==0;
+    wire monitor=link_up && in_l0 && |finite && dllp_valid==0;
     always_ff @(posedge clk) begin
         previous_rate<=rate;
         previous_l0<=in_l0;
@@ -38,6 +39,23 @@ module proof_flow (
 
     for (genvar r=0;r<=6;r++)
         always_comb cover(timing && monitor && rate==r && left<960000);
+
+    // A transmit pause freezes the refresh clock and queues both updates.
+    logic paused=0;
+    logic [18:0] saved_timer;
+    always_ff @(posedge clk) begin
+        paused<=rst_n && link_up && dut.state==4 && !tx_enabled;
+        saved_timer<=dut.timer;
+    end
+    always_comb begin
+        if (!tx_enabled) assert(!valid && !dut.refresh);
+        if (paused) begin
+            assert(dut.timer==saved_timer && dut.due==3);
+            if (link_up && tx_enabled) assert(valid);
+        end
+        cover(timing && monitor && tx_hold && dut.state==1 && left<960000);
+        cover(timing && monitor && paused && tx_enabled && left<960000);
+    end
 
     // Check both ends of the state machine across the clock edge.
     logic check_state=0;

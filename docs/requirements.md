@@ -48,6 +48,7 @@
 | §3.6.3.1 | 接收序号的模 4096 比较、重复、损坏、缺口、累计应答和暂停 | [sequence_rx](../rtl/dl/pcie_sequence_rx.sv) | [形式验证](../formal/sequence.sv)、[Yosys 脚本](../formal/sequence.ys)、[独立序号检查](peer.md#重复序号与缺包的判定) |
 | §2.6.1.2 | DLLP 长时间静默时请求同速恢复、截止拍重启和全无限额度豁免 | [flow](../rtl/dl/pcie_flow.sv)、[dl](../rtl/dl/pcie_dl.sv) | [七档计时](data-link.md#控制包静默后的自动恢复)、[时序证明](../formal/flow.sv)、[线上测量](peer.md#静默与同速恢复) |
 | §2.6.1.2、§3.6.3.1、§5.3.2.1 | 三类 TLP 轮询、累计确认时限、UpdateFC 和 PM 优先级 | [dl](../rtl/dl/pcie_dl.sv)、[flow](../rtl/dl/pcie_flow.sv) | [dl](../sim/tb_dl.sv)、[dl_priority](../sim/tb_dl_priority.sv)、[发送顺序证明](data-link.md#控制包和数据包的发送顺序)、[独立对端](peer.md) |
+| §3.6.2.1、§3.6.3.1 | 双向丢失确认时合并重复 ACK，核对重传时限与连续发送机会 | [dl](../rtl/dl/pcie_dl.sv) | [双向重放](data-link.md#双向重放期间的重复确认)、[replay_duplex](../sim/tb_replay_duplex.sv)、[调度证明](../formal/schedule.sv) |
 | §3.6.2.1–2 | 任意槽内容保持、发送许可、重放进度、累计确认、三种位宽的重放计时及第四次重试触发的重训练 | [replay](../rtl/dl/pcie_replay.sv) | [形式验证](../formal/replay.sv)、[Yosys 脚本](../formal/replay.ys)、[连续损坏四次确认](data-link.md#在-pipe-数据线上注错) |
 | §4.2.2.3.3–4、§3.6.3.1 | EDS 后非法有序集的报错顺序与完整包交付 | [phy_rx](../rtl/phy/pcie_phy_rx.sv)、[rx_framer](../rtl/dl/pcie_rx_framer.sv) | [模块功能测试](phy.md#eds-后的非法有序集)、[独立对端恢复](peer.md#eds-后非法有序集与完整恢复) |
 | §4.2.1.2、§4.2.2.3 | 多通道定界、跨拍包头、作废包尾和定界错误的通道 | [rx_framer](../rtl/dl/pcie_rx_framer.sv) | [token_edges](../sim/tb_token_edges.sv)、[块尾 EDS](data-link.md#位于块尾的数据流结束标记)、[framer_cut](../sim/tb_framer_cut.sv) |

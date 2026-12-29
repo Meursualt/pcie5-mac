@@ -68,7 +68,10 @@ module pcie_dl #(
     logic [5:0] ack_age, fc_age;
     logic [1:0] resume_fc;
     wire [5:0] budget=gen==1 ? 6'd12 : gen==2 ? 6'd24 : 6'd32;
-    wire prompt=ack_dllp[7:0]==NAK || duplicate;
+    wire replaying, busy;
+    // During replay a fresh duplicate Ack can wait one beat. A stream of
+    // duplicate TLPs must not crowd out the replay STP (3.6.2.1).
+    wire prompt=ack_dllp[7:0]==NAK || (duplicate && (!replaying || ack_age!=0));
     wire urgent=prompt || ack_age>=budget;
     wire priority_fc=resume_fc[0] || fc_age>=budget;
     // At x16 W32, each DLLP leaves three idle symbol times. Two
@@ -83,7 +86,6 @@ module pcie_dl #(
     wire want_pm=pm_valid && dl_active;
     wire send_control=|{want_pm,choose_ack,want_fc};
     wire [31:0] control=choose_ack ? ack_dllp : want_fc ? fc_dllp : {24'b0,pm_type};
-    wire replaying, busy;
     // A replay pass starts at a fresh beat so the end of a preceding
     // TLP cannot start its retry timer.
     wire offer=in_l0 && (!replaying || !busy);

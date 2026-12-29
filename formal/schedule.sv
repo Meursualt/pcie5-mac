@@ -17,11 +17,16 @@ module proof_schedule #(parameter int WIDTH=32) (
     // Count uninterrupted data beats while a normal Gen1 Ack waits.
     localparam int BURST=12/(WIDTH/8);
     logic [3:0] stream;
+    // Bound repeated Ack contention even if both wake credits are due.
+    // Count only consecutive available beats with a replay request.
+    logic [2:0] blocked;
     logic [2:0] choice;
     wire [5:0] period=gen==1 ? 12 : gen==2 ? 24 : 32;
-    wire prompt=dut.ack_dllp[7:0]==NAK || dut.duplicate;
+    wire prompt=dut.ack_dllp[7:0]==NAK || (dut.duplicate && (!dut.replaying || ack!=0));
     wire window=in_l0 && !(dut.replaying && dut.busy);
     wire grant=window && dut.ready;
+    wire offering=grant && dut.dl_active && dut.replaying && dut.pending_tlp &&
+                  !ack_only && !pm_valid && !(dut.ack_valid && dut.ack_dllp[7:0]==NAK);
     // Reference priority order for the next transmit slot.
     always_comb begin
         choice=NONE;
@@ -38,6 +43,8 @@ module proof_schedule #(parameter int WIDTH=32) (
 
     always_ff @(posedge clk) begin
         started<=1;
+        if (!rst_n || !link_up || !offering || dut.retry.grant) blocked<=0;
+        else blocked<=blocked+1'b1;
         if (rst_n && link_up && dut.dl_active && gen==1 && dut.ack_valid && !prompt &&
             !ack_only && symbol_step && grant && choice==DATA) stream<=stream+1'b1;
         else stream<=0;
@@ -57,6 +64,9 @@ module proof_schedule #(parameter int WIDTH=32) (
     end
     always_comb if (!started) assume(!rst_n);
     always_comb if (started) begin
+        assert(blocked<=5);
+        if (blocked==5 && offering) assert(dut.retry.grant);
+        cover(rst_n && link_up && blocked==5 && offering && dut.retry.grant);
         assert(dut.ack_age==ack && dut.fc_age==fc);
         assert(stream<=BURST && stream*(WIDTH/8)<=ack);
         assert(dut.pm_turn==power_turn && wake<=2);
@@ -83,6 +93,7 @@ module proof_schedule #(parameter int WIDTH=32) (
             cover(choice==POWER && ack_only);
         end
         cover(rst_n && link_up && grant && choice==DATA && dut.ack_valid && dut.fc_valid);
+        cover(rst_n && link_up && grant && choice==DATA && dut.ack_valid && dut.duplicate && dut.replaying);
         cover(rst_n && link_up && gen==1 && grant && choice==ACKNAK &&
               !prompt && stream==BURST && dut.pending_tlp);
     end

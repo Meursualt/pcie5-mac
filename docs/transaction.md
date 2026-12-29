@@ -36,6 +36,8 @@ Base 5.0 表 2-3、§2.3.2 规定，失败的完成包以无数据格式返回�
 ./sim/run.ps1 cpl_format
 ```
 
+[32 Tag 形式模型](../formal/requester.sv)直接检查包头原始状态。接收握手时，只要包带数据且状态非零，就必须报告 Malformed。该包与 Unexpected 互斥，原请求继续保留，错误包本身不会触发配置重试或向应用返回数据。两种角色都在第 2 步覆盖包长正确但 Tag 超出范围的带数据 UR。RP 还在第 4 步覆盖了同一 Tag 的配置重发已提交给发送口、等待握手时收到带数据的 CRS，且请求者 ID 与 Tag 均匹配。
+
 ### 配置重试期间的在途状态
 
 Device Status 的 Transactions Pending 位在 068h 的第 21 位。按 Base 5.0 §2.3.2、§2.8 和表 7-21，收到合法的配置重试状态（CRS）后，本次请求结束。这个实现用 Non-Posted 发送口的握手作为发出新请求的时点。
@@ -215,7 +217,7 @@ yosys-smtbmc -s bitwuzla -c -t 6 build/tick.smt2
 ./sim/run.ps1 cpl_retire -Parameters @{ROOT=1; PREISSUE=1}
 ```
 
-[形式模型](../formal/requester.sv)跟踪任意一个 Tag，以出队序号和发包时记录的队尾判断旧包是否取完。EP 与 RP 都用 32 个 Tag 和 64 个返回槽，通过三步基础检查和时序归纳。EP 的 8 个覆盖点最晚在第 4 步到达，RP 的 14 个覆盖点最晚在第 5 步到达。
+[形式模型](../formal/requester.sv)跟踪任意一个 Tag，以出队序号和发包时记录的队尾判断旧包是否取完。EP 与 RP 都用 32 个 Tag 和 64 个返回槽，通过三步基础检查和时序归纳。EP 的 9 个覆盖点最晚在第 4 步到达，RP 的 16 个覆盖点最晚在第 5 步到达。
 
 ### 请求端返回空间的形式验证
 

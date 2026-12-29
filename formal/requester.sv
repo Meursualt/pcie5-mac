@@ -230,11 +230,10 @@ module proof_requester #(
                 if (dut.push && (dut.expire || dut.final_part)) owed[dut.finish_id]<=0;
             end
         end
-        for (genvar i=0;i<TAGS;i++)
+        for (genvar i=0;i<TAGS;i++) begin
+            wire [7:0] bus_num=dut.cfg_packet[i][71:64];
             always_comb if (started && dut.busy[i]) begin
                 if (dut.op[i]==CFG_RD || dut.op[i]==CFG_WR) begin
-                    logic [7:0] bus_num;
-                    bus_num=dut.cfg_packet[i][71:64];
                     assert(dut.cfg_packet[i][55:48]==8'(i));
                     if (pending[i])
                         assert(dut.cancelled[i]==(dut.cancel || d3hot || secondary_bus==0 ||
@@ -248,6 +247,7 @@ module proof_requester #(
                 end
                 if (!owed[i]) assert(!pending[i]);
             end
+        end
         // Capture the first wire request, independently of the retry RAM.
         logic [127:1] saved_cfg;
         logic [10:0] saved_len;
@@ -357,6 +357,17 @@ module proof_requester #(
             assert(dut.allocate==issue);
             assert(((dut.wide_rcb ^ large_rcb) & dut.busy)==0);
             cover(rst_n && last_page && page && dut.reserved==32 && !dut.push);
+            // The wire format alone rules out a payload on any failed
+            // Completion, including reserved status and stale Tag values.
+            if (dequeue && cpl[6] && |cpl[55:53]) begin
+                assert(dut.malformed_cpl);
+                cover(rst_n && cpl[7:0]==CPLD && cpl[55:53]==UR && cpl[15] && !dut.bad_size);
+                if (ROOT_PORT)
+                    cover(rst_n && cpl[7:0]==CPLD && cpl[55:53]==CRS && dut.retry[id] &&
+                          {cpl[15],cpl[11],cpl[87:80]}==10'(id) && !dut.bad_size &&
+                          {cpl[71:64],cpl[79:72]}==dut.source[id] &&
+                          tx_valid[1] && dut.retry_id==id && !tx_ready[1]);
+            end
             assert(!(dut.unexpected_cpl && dut.malformed_cpl));
             if (dut.unexpected_cpl || dut.malformed_cpl)
                 assert(!dut.push && !dut.retry_cfg && !dut.retire);

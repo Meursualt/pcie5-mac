@@ -28,6 +28,7 @@
 | §4.2.3、§4.2.6.3.6、§7.7.6.4 | 按通道检查 8 组 TS2 的均衡旁路能力、在线重配置期间保留有效增强控制字段 | [ltssm](../rtl/phy/pcie_ltssm.sv)、[config](../rtl/tl/pcie_config.sv) | [独立对端](peer.md#直升-gen5-的协商)、[关闭旁路与重新均衡](phy.md#直升后逐代重新均衡)、[1ACh 读回](phy.md#在线重配置期间的增强控制字段) |
 | §4.2.6.4.2.2、§7.5.3.20、§7.7.5–6 | 端点第一及第三阶段的退出次数、跳过调整、按速率读取结果 | [ltssm](../rtl/phy/pcie_ltssm.sv) | [loopback](../sim/tb_loopback.sv)、[独立对端](peer.md#第一阶段提前结束均衡) |
 | §4.2.3、§4.2.6.4.2.1.3、§4.2.6.4.2.2.3、表 8-1、PIPE 5.1 §7.1.7 | 拒绝与评分、评估窗口到期同拍时的候选保留、InvalidRequest 与回退重评 | [equalizer](../rtl/phy/pcie_equalizer.sv)、[pipe_bus](../rtl/phy/pcie_pipe_bus.sv) | [评估窗口结束](phy.md#对端拒绝与评估窗口结束)、[eq_feedback](../sim/tb_eq_feedback.sv) |
+| §4.2.6.4.2、§4.2.6.10 | 重训练后进入增强环回的分速率状态 | [ltssm](../rtl/phy/pcie_ltssm.sv) | [从三档训练成功到 Gen5 环回](phy.md#增强环回清除本速率的均衡结果) |
 | §4.2.6.4.2、§4.2.6.10 | 增强环回选择受测通道、其余通道 P4、动态系数更新、连续两组拒绝与合格评分同拍 | [equalizer](../rtl/phy/pcie_equalizer.sv)、[ts_watch](../rtl/phy/pcie_ts_watch.sv) | [环回预设](phy.md#受测通道与干扰通道的发送预设)、[eq_loop_lanes](../sim/tb_eq_loop_lanes.sv)、[拒绝优先](phy.md#对端拒绝与本端评分同时到达)、[eq_reject_edge](../sim/tb_eq_reject_edge.sv) |
 | §4.2.3、§4.2.6.4.1、§4.2.6.4.4、§3.2.1 | EP 在自主均衡回退后继续等待首个下行 DLLP，按初始通告决定等待条件 | [ltssm](../rtl/phy/pcie_ltssm.sv)、[flow](../rtl/dl/pcie_flow.sv) | [均衡回退](phy.md#均衡失败后仍由主机先发控制包)、[dllp_fallback](../sim/tb_dllp_fallback.sv) |
 | §4.2.3、§4.2.6.4.1–2 | 均衡系数应答保留已发送的预设编号，区分拒绝回显与发送器实际设置 | [equalizer](../rtl/phy/pcie_equalizer.sv)、[phy_tx](../rtl/phy/pcie_phy_tx.sv) | [双通道应答](phy.md#系数应答沿用上一次发出的预设编号)、[eq_coeff_reply](../sim/tb_eq_coeff_reply.sv) |

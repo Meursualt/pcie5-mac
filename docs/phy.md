@@ -593,6 +593,16 @@ Gen1、Gen2 按每个可能的字节起点检查 COM 和紧随的三个符号，
 
 [环回退出形式验证](../formal/loop_exit.sv)保存最近 15 个符号的 COM 和 IDL 标志，与当前输入拼接。从原始窗口重新计算每组有效性，逐拍核对三种位宽下的退出请求。允许任意字节、K 位、暂停和中断。运行 `./sim/run.ps1 loopback -Parameters @{G=2; FAST=1}` 可重现四组退出序列前紧邻一个多余 COM 的场景，检查完整 PHY 的环回退出及 2 ms 电气空闲。
 
+### 增强环回清除本速率的均衡结果
+
+按 Base 5.0 §4.2.6.4.2、§4.2.6.10，进入增强环回均衡时，当前速率的完成位和三个阶段的成功位一起清零。环回过程只调整受测通道，经过各阶段时这四位保持为零。其余速率的结果不受影响。`eq_done` 另行记录可复用的训练系数，软件读到的结果来自 `eq_status`。
+
+[单通道 RP 场景](../sim/tb_recovery_entry.sv)先以 Gen2 建链，再由软件把目标速率改为 Gen5，依次完成 Gen3、Gen4、Gen5 均衡。随后在未经过 Detect 的条件下重新配置链路，由对端请求增强环回。进入阶段 1 前三组结果合计为 `FFFh`，此后逐拍核对至 Loopback.Active，结果保持 `0FFh`。
+
+```powershell
+./sim/run.ps1 recovery_entry -Parameters @{ROOT=1; RESTORE=5; HISTORY=5; RETURN_GEN=5; SOFTWARE=1}
+```
+
 ### 进入环回时等待换钟
 
 Base 5.0 §4.2.6.10.1 规定环回从端在发完 EIOSQ 后保持 2 ms 电气空闲，在这段时间内切到目标速率。按 §4.2.5 的默认计时容差，允许的区间为 2 至 3 ms。

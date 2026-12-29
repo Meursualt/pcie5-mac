@@ -1007,11 +1007,13 @@ module pcie_ltssm #(
     for (genvar k=0;k<3;k++) begin : equalization_status
         always_ff @(posedge clk)
             if (!rst_n || next==DET_QUIET) eq_status[4*k+:4]<=0;
-            else if (gen==3+k && state!=next && !loop_eq && !loop_from_config)
+            // Loopback clears prior results on entry without reporting
+            // phase successes for the single Lane under test (4.2.6.4.2).
+            else if (gen==3+k && state!=next)
                 case (next)
                     EQ0, EQ1: if (next==EQ0 || state!=EQ0) eq_status[4*k+:4]<=0;
-                    EQ2: if (state==EQ1) eq_status[4*k+1]<=1;
-                    EQ3: if (state==EQ2) eq_status[4*k+2]<=1;
+                    EQ2: if (!loop_eq) eq_status[4*k+1]<=1;
+                    EQ3: if (!loop_eq) eq_status[4*k+2]<=1;
                     RC_LOCK: if (state==EQ3 || state==EQ1)
                         eq_status[4*k+:4]<=state==EQ3 ? 4'hf : 4'h3;
                     RC_EIOS: if (in_eq) eq_status[4*k]<=1;

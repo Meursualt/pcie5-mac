@@ -9,7 +9,7 @@ module tb_recovery_entry #(parameter bit ROOT=1, EQ_REQUEST=0, parameter int RES
     localparam bit SAME=CACHE && RETURN_GEN==5;
     localparam int G=RESTORE!=0 ? (CACHE ? 3 : RETURN_GEN) : EQ_REQUEST ? 3 : 2;
     localparam int LIMIT=RESTORE!=0 ? RESTORE : G;
-    bit clk, rst_n, upgrade, recover, retrain;
+    bit clk, rst_n, upgrade, recover, retrain, loopback;
     bit [2:0] target_speed=SAME && SOFTWARE ? 2 : LIMIT;
     bit [2:0] request_at, offer=CACHE || REUSE ? HISTORY : RESTORE!=0 ? 1 : G;
     wire [2:0] proposed_gen, eq_done;
@@ -31,18 +31,21 @@ module tb_recovery_entry #(parameter bit ROOT=1, EQ_REQUEST=0, parameter int RES
     wire direct=CACHE && offer==5;
     wire command=retrain || (REUSE && SOFTWARE && offer==4);
     wire change=RESTORE!=0 ? rates[7] || (!command && gen==request_at) : upgrade && gen==1;
-    wire peer_ts2=request==OS_TS2 || (state==RC_LOCK && (RESTORE!=0 ? !change : gen==G)) ||
+    wire resize=loopback && state==RC_CONFIG;
+    wire peer_ts2=(request==OS_TS2 && !resize) || (state==RC_LOCK && (RESTORE!=0 ? !change : gen==G)) ||
                   (!ROOT && (state==CFG_LANE_WAIT || state==CFG_LANE_ACCEPT));
     wire [2:0] cap=RESTORE!=0 && state<CFG_COMPLETE ? HISTORY[2:0] : offer;
     wire [7:0] rate={change,1'b0,rate_mask(cap),1'b0};
     wire [31:0] fields=gen<3 ? {4{peer_ts2 ? TS2_ID : TS1_ID}} :
                        peer_ts2 ? 32'h45454580 : state==EQ1 ? 32'h000c2821 :
-                       state==RC_LOCK ? 32'h00280020 : 32'h80280023;
+                       state==RC_LOCK || resize || state==CFG_WIDTH_START || state==LB_ENTRY ? 32'h00280020 : 32'h80280023;
     // A corrupt symbol in every fourth set delays the first run of
     // eight. Earlier requests still advance the ordinary TS2 count.
     wire broken=FRESH && HISTORY==2 && state==RC_CONFIG && gen==1 &&
                 ts2_count<32 && ts2_count%4==3;
-    wire [79:0] ts={fields,direct && state<=CFG_COMPLETE ? 8'h40 : 8'd0,rate,8'd32,16'd0,COM};
+    wire [7:0] ctrl=loopback && state==CFG_WIDTH_START ? 8'h44 : state==LB_ENTRY ? 8'h04 :
+                    direct && state<=CFG_COMPLETE ? 8'h40 : 8'd0;
+    wire [79:0] ts={fields,ctrl,rate,8'd32,16'd0,COM};
     wire finished=tx_enable && (beat==3 || (gen<3 && request==OS_DATA));
     wire cut=state==RC_CONFIG && gen==2 && fault!=0;
     wire eios=state==RC_WAIT || (cut && fault==1);
@@ -61,7 +64,7 @@ module tb_recovery_entry #(parameter bit ROOT=1, EQ_REQUEST=0, parameter int RES
     end
     pcie_ts_watch watch(
         .clk,.rst_n,.clear(clear_runs),.legacy(gen<3),.check_retimers(1'b0),.state,
-        .os_valid,.inverted(1'b0),.pad_link(polling),.pad_lane(polling || width_pad),
+        .os_valid,.inverted(1'b0),.pad_link(polling || resize),.pad_lane(polling || resize || width_pad),
         .os_kind,.ts,.keep(4'b0),.run,.ts2,.link_pad,.lane_pad,.disable_pair,.last(last_ts));
     pcie_ltssm #(.LANES(1),.MAX_GEN(LIMIT),.ROOT_PORT(ROOT)) dut(
         .clk,.rst_n,.enable(1'b1),.target_speed,.retrain(command ? recover : ROOT && upgrade),
@@ -94,7 +97,17 @@ module tb_recovery_entry #(parameter bit ROOT=1, EQ_REQUEST=0, parameter int RES
                     if (gen!=g || eq_done!=(1<<(g-2))-1)
                         $fatal(1,"expected Gen%0d, got Gen%0d EQ=%b",g,gen,eq_done);
                 end
-                $display("PASS no initial bypass at Target Gen2, Gen3/4/5 EQ=%b",eq_done);
+                // Re-enter Configuration with three trained rates and
+                // request Enhanced Loopback without a trip to Detect.
+                loopback=1; retrain=0; recover=1; @(negedge clk); recover=0;
+                wait(state==CFG_WIDTH_START); @(negedge clk);
+                if (dut.eq_status!==12'hfff) $fatal(1,"prior training %h",dut.eq_status);
+                wait(state==EQ1);
+                do begin
+                    @(negedge clk);
+                    if (dut.eq_status!==12'h0ff) $fatal(1,"loop EQ status %h state=%d",dut.eq_status,state);
+                end while (state!=LB_ACTIVE);
+                $display("PASS Gen2 to Gen5 stepwise EQ, Enhanced Loopback cleared only Gen5 status");
                 $finish;
             end
             wait(in_l0 && gen==5); @(negedge clk);

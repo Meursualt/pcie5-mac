@@ -1748,12 +1748,26 @@ module tb_controller #(
             cfg(0,12'h010,BASE[31:0] | 12);
             $display("PASS TxMargin: deferred update, speed change and next retrain");
         end else if (MANAGE==5 || MANAGE==6) begin
+            if (FASTEST<2) $fatal(1,"bandwidth notification needs two speeds");
             stage=18;
             if (MANAGE==6 && !HOST_ENUM) begin
                 csr(12'h054,32'hfee01000); csr(12'h058,1);
                 csr(12'h05c,32'hcafe); csr(12'h050,32'h10000);
             end
             csr(12'h070,32'hc0000800);
+            if (COMMON==FASTEST) begin
+                // Rewriting the current speed cannot generate a bandwidth
+                // event. Direct a downshift before enabling an actual rise.
+                csr(12'h090,FASTEST);
+                csr_addr=12'h070; repeat(4) @(negedge clk);
+                if (!(&l0) || |csr_rdata[0][31:30] || root_irq[0] || root_vectors!=expected_vectors)
+                    $fatal(1,"event without a speed change");
+                csr(12'h090,33); csr(12'h070,32'h820);
+                wait(&l0 && gen[0]==1 && gen[1]==1); @(negedge clk);
+                if (csr_rdata[0][31:30]!=1 || root_irq[0] || root_vectors!=expected_vectors)
+                    $fatal(1,"unexpected IRQ on masked downshift");
+                csr(12'h070,32'h40000800);
+            end
             csr(12'h090,FASTEST);
             wait(&l0 && gen[0]==FASTEST && gen[1]==FASTEST); @(negedge clk);
             csr_addr=12'h070; #1;

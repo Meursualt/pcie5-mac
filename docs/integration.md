@@ -569,6 +569,17 @@ Link Status 的带宽通知按 Base 5.0 §4.2.6 和 §7.5.3.8 区分。第 30 �
 ./sim/run.ps1 controller -Parameters @{N=4; G=5; W=16; MANAGE=8; REVERSE=1; RP_INVERT=5; EP_INVERT=10; WRITE_COUNT=128; WINDOW_GUARD=1; PM_RESTART=1; STRESS=1; SEQUENTIAL=1}
 ```
 
+#### 重写当前速率与真实变速的中断
+
+按 Base 5.0 §7.5.3.7–8，[双端控制器](../sim/tb_controller.sv)用 `MANAGE=5` 检查 RP 传统中断，用 `MANAGE=6` 检查 RP MSI。两端至少要共同支持 Gen2。若开始时已处在共同最高速率，重写相同的目标，先确认链路维持 L0、带宽事件位为零、中断计数保持。然后关闭管理通知，发起一次到 Gen1 的软件重训练。管理状态置位但不产生中断。清掉状态，放开自动调速，检查升回最高速率时只报告自主带宽事件。最后只启用管理通知，再由软件降回 Gen1，检查管理事件和中断。
+
+两组均先注入均衡请求，核对普通重训练保留已调好的参数，显式重新均衡从 P4 开始。反接 Gen5 ×16 采用 32 位 PIPE 和 RP MSI，变速前双向各写 16 KiB。反接 Gen4 ×2 采用 16 位 PIPE、99,000 ns 往返预算和 RP 传统中断。两组均完成枚举、BAR 访问、DMA 和全部带宽通知检查。主机端中断与设备端发送的 MSI 分开计数。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{N=16; G=5; W=32; REVERSE=1; RP_INVERT=21845; EP_INVERT=43690; SEQUENTIAL=1; EQ_CHANGE=1; EQ_REPAIR=1; RETRY_EQ=1; EQ_RTT=2001; ALL_RATES=1; MANAGE=6; POWER=0; POSTED_BYPASS=1; WRITE_COUNT=128; RP_CPL=32}
+./sim/run.ps1 controller -Parameters @{N=2; G=4; W=16; REVERSE=1; RP_INVERT=1; EP_INVERT=2; SEQUENTIAL=1; EQ_CHANGE=1; EQ_REPAIR=1; RETRY_EQ=1; EQ_RTT=99000; F1=125000; F2=500000; F3=1000000; ALL_RATES=1; MANAGE=5; POWER=0}
+```
+
 ### 升速失败后的等待
 
 Base 5.0 §6.11 要求普通变速失败后限制同一速率和更高速率的重试。RP 从返回 L0 的时刻起至少等待 200 ms（标称 203.2 ms）。内部以 0.25 ns 为单位倒计时。换钟确认前按两个可能周期中较短的一个计入，避免时钟已加快时提前重试。后续重训练和切换频率期间计时继续。若对端在新的训练序列中重新通告更高速率，可以提前恢复到该通告允许的档位。本次正在发送的速率掩码保持到本次协商结束。

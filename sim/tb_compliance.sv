@@ -117,7 +117,8 @@ module tb_compliance #(parameter int G=5, DELAY=0, F1=62500, parameter bit UPSTR
             end
         end
         if (enter && state==POLL_ACTIVE && !tx_idle) ts_before++;
-        if (cycles>1500000) $fatal(1,"compliance timeout state %0d",state);
+        // Two 2 ms idle windows at up to 1 GHz on this 32-bit PIPE.
+        if (cycles>4100000) $fatal(1,"compliance timeout state %0d",state);
     end
     initial begin
         wait(rst_n); wake=1; repeat(6) @(negedge clk); wake=0;

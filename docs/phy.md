@@ -86,6 +86,34 @@ python formal/pipe_matrix.py
 ./sim/run.ps1 controller -Parameters @{N=16; G=5; W=8; FLOOR=4000000; F1=4000000; F2=4000000; F3=4000000; F4=4000000; ALL_RATES=1; REVERSE=1; RP_INVERT=21845; EP_INVERT=43690; SEQUENTIAL=1; MANAGE=3; STRESS=1; WIRE_ERRORS=1; POWER=1; REMOTE_WAKE=1; RP_PRECODE=1; EP_PRECODE=0}
 ```
 
+### Detect 和一致性测试期间换钟
+
+按 Base 5.0 §4.2.6.1.1，进入 Detect.Quiet 时若还在其他速率，需要至少停留 1 ms 并切回 Gen1。Rate 引脚已请求 Gen1、PHY 尚未完成切换时，也保留这段等待。计时器从预备切换到收到时钟确认之间按两个周期中较短的一个累计，防止新时钟先加速导致提前退出。环回进入时也使用这一逻辑。PHY 需在进入 Detect.Quiet 起 1 ms 内完成 Gen1 的接收阻抗调整。
+
+按 §4.2.6.2.2，Polling.Compliance 的变速空闲要大于 1 ms 且至多 2 ms。控制器将目标取在中间的 1.5 ms，等满 93,750 个 16 ns 单位且 PHY 就绪才开始发送。直到采到 `clock_switched` 的边沿都按旧周期计时，下一拍开始按新周期计时。这样，即便旧时钟在请求后又运行了 1.7 ms，这段时间也会计入。
+
+**平台应分别核对时钟确认延迟和 PHY 完成时间。** PIPE 5.1 §8.6.1 规定换钟的握手次序，§8.21 表 8-2 要求 PHY 提供换速时间。本项目的 `clock_switched` 由外部时钟电路产生。下列预算是本实现的一组充分条件，便于换算目标 PHY 的参数。
+
+- 设旧、新周期为 P 和 Q。开始物理切换至采到确认共 n 个间隔，交接间隔位于两个周期之间，其余间隔采用新周期。计时误差至多为 `n × |P − Q|`。将其控制在 450 μs 内。比如 62.5 MHz 与 1 GHz 相差 15 ns，含交接和确认沿最多 30,000 个间隔。
+- 从进入变速空闲状态到 `pipe_ready` 持续有效至多 1.95 ms，包括许可、换钟、PhyStatus 和本次所需的预设表交换。给板级时钟偏差、时钟停顿和串行边界误差合计预留 40 μs，给数字接口首尾拍再预留 64 ns。在这些条件下，两个方向的空闲均在 1.009936 至 1.990064 ms 之间。
+- 上述预算用于测试模式。Detect 的 1 ms 约束以及 Recovery.Speed 的独立上下限需分别核算。数字仿真按标称 PCLK 计时，实物还要检查时钟偏差、阻抗和引脚电气空闲时刻。
+
+[单通道 32 位 PIPE 用例](../sim/tb_detect_clock.sv)分开控制物理换钟、时钟确认和 PHY 应答，并检查空闲前后的有效拍。默认 RP 的旧钟先运行 1.7 ms，Gen2 下额外延迟 PHY 应答 112 μs。下表中前两行从第一个有效空闲拍计至首个正确测试图样或返回的 TS1。后两行撤销使能后重新启用端口，让对端在发出 P1 命令后恢复活动，最后一列记录 Detect.Quiet 驻留时间。
+
+| 场景 | 进入测试时的空闲 | 退出测试时的空闲或 Detect 驻留 |
+| --- | --- | --- |
+| RP，Gen2，旧钟延迟切换 | 1.812060 ms | 1.948036 ms |
+| RP，Gen5，双向确认延迟 29,999 拍 | 1.0499935 ms | 1.9500255 ms |
+| RP，Gen2，直接回到 Detect，Gen1 PCLK 为 250 MHz | 1.500114 ms | 1.016314 ms |
+| EP，Gen5，在返回 Gen1 的确认前转入 Detect | 1.4385535 ms | 1.0307295 ms |
+
+```powershell
+./sim/run.ps1 detect_clock
+./sim/run.ps1 detect_clock -Parameters @{G=5; WAIT_UP=0; ACK_UP=29999; STATUS_UP=0; ACK_BACK=29999}
+./sim/run.ps1 detect_clock -Parameters @{F1=250000; WAIT_UP=3250; ACK_UP=28; STATUS_UP=2300; WAIT_BACK=4077; ACK_BACK=12001; TO_DETECT=1}
+./sim/run.ps1 detect_clock -Parameters @{G=5; ROOT_PORT=0; WAIT_UP=81250; ACK_UP=4095; STATUS_UP=400; WAIT_BACK=1250; ACK_BACK=2047; TO_DETECT=2}
+```
+
 ### 切换速率时的电气空闲窗口
 
 按 Base 5.0 §4.2.6.4.3 与 PIPE 5.1 §8.6.1，先等接收通道进入空闲。两端均已空闲后，成功协商至少保持 800 ns，失败回落至少保持 6 μs，额外等待上限为 1 ms。

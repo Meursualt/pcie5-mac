@@ -109,16 +109,17 @@ module pcie_ltssm #(
     logic [23:0] quiet;
     logic [5:0] prescale;
     wire [6:0] step_time=7'd64>>pclk_rate;
-    // Until clock_switched, either PCLK may be running. Count the
-    // shortest possible time for minimum idle and the longest for 1 ms.
+    // Use the shorter possible period for minimum waits during handover.
+    // Recovery.Speed also has a separate 1 ms deadline.
+    wire speed_switch=state==RC_SPEED || state==LB_CHANGE;
+    wire poll_switch=state==POLL_CHANGE || state==POLL_RETURN;
     logic [6:0] min_period, max_period;
     always @* begin
         min_period=step_time;
         max_period=step_time;
-        if (state==RC_SPEED) begin
-            if (target_pclk<pclk_rate) max_period=7'd64>>target_pclk;
-            else if (clock_request) min_period=7'd64>>target_pclk;
-        end
+        if ((speed_switch || state==DET_QUIET) && clock_request && target_pclk>pclk_rate)
+            min_period=7'd64>>target_pclk;
+        if (state==RC_SPEED && target_pclk<pclk_rate) max_period=7'd64>>target_pclk;
     end
     wire [6:0] elapsed={1'b0,prescale}+min_period;
     // Reserve entry to RcvrLock and the first sampled TX word. A late
@@ -719,6 +720,9 @@ module pcie_ltssm #(
 
     wire [5:0] sleep_target=enter_l2 ? L2_IDLE : L1_ENTRY;
     wire force_recovery=got_train || (!legacy && got_exit) || inferred_idle || recovery_req;
+    // Base 5.0 4.2.6.2.2. Center (1,2] ms on 1.5 ms. Count the old
+    // period through clock_switched so waiting to switch costs no error.
+    wire poll_idle_done=pipe_ready && ticks>=93750;
     // A state change that replaces a training set takes effect at its
     // boundary. Electrical idle and PHY handshakes have their own exits.
     always @* begin
@@ -881,11 +885,11 @@ module pcie_ltssm #(
                     (!disabled_eios && !got_eios && ticks>=125000)) next=DET_QUIET;
             end
             POLL_EIOS: if (finished && sent==OS_EIOS) next=POLL_CHANGE;
-            POLL_CHANGE: if (pipe_ready && ticks>=75000) next=POLL_COMPLIANCE;
+            POLL_CHANGE: if (poll_idle_done) next=POLL_COMPLIANCE;
             POLL_COMPLIANCE: if ((leave_test || test_exit) && finished)
                 next=forced || gen!=1 ? POLL_DRAIN : POLL_ACTIVE;
             POLL_DRAIN: if (finished && sent==OS_EIOS && count>=7) next=POLL_RETURN;
-            POLL_RETURN: if (pipe_ready && ticks>=75000) next=POLL_ACTIVE;
+            POLL_RETURN: if (poll_idle_done) next=POLL_ACTIVE;
             LB_EIOS: if (finished && sent==OS_EIOS && (gen!=2 || count!=0)) next=LB_CHANGE;
             // Leave one tick for the first valid idle sample (4.2.6.10.1).
             LB_CHANGE: if (pipe_ready && ticks>125000) begin
@@ -1083,7 +1087,8 @@ module pcie_ltssm #(
             pending_redo<=0; limit_rates<=0; use_initial<=0; directed_steps<=0;
             eq_done<=0; force_exit<=0; preamble<=0;
         end else if (next==DET_QUIET) begin
-            if (state!=DET_QUIET) wait_gen1<=gen!=1;
+            // Rate may already request Gen1 while the PHY is still changing.
+            if (state!=DET_QUIET) wait_gen1<=gen!=1 || ((speed_switch || poll_switch) && !pipe_ready);
             present<=0; active<=0; exits<=0; rx_polarity<=0;
             link_id<=LINK_NUMBER; reversed<=0; seed_index<=0;
             best_gen<=1; fastest_seen<=1; stable_gen<=1; proposed_gen<=1; change_to<=1;

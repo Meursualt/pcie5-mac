@@ -33,8 +33,11 @@ module pcie_pm #(
     assign aspm_reject=ROOT_PORT && dl_active &&
         (reject_pending || (in_l0 && rx_pm_aspm && gap<=step));
     always_ff @(posedge clk) begin
-        if (!rst_n || !dl_active) begin reject_pending<=0; gap<=0; end
-        else begin
+        // Recovery cancels an unsent rejection. Wait for the restarted
+        // request (5.2). A NAK already accepted by DL keeps its gap.
+        if (!rst_n || !dl_active || (!in_l0 && reject_pending)) begin
+            reject_pending<=0; gap<=0;
+        end else begin
             reject_pending<=aspm_reject && !reply_ready;
             if (in_l0) gap<=rx_pm_aspm ? 16'd38000 : gap>step ? gap-step : 0;
         end

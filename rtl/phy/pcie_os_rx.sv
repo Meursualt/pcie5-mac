@@ -9,7 +9,7 @@ module pcie_os_rx #(
     input  logic [1:0] header,
     input  logic [PIPE_WIDTH-1:0] data_in, raw,
     input  logic [PIPE_WIDTH/8-1:0] data_k,
-    output logic [PIPE_WIDTH/8-1:0] keep,
+    output logic [PIPE_WIDTH/8-1:0] keep, past_eios,
     output logic os_valid, truncated, drained,
     output logic [3:0] os_kind, os_tail,
     output logic [79:0] ts,
@@ -33,6 +33,7 @@ module pcie_os_rx #(
     wire [PIPE_WIDTH+23:0] control_bytes={raw,history[127:104]};
     wire [127:0] latest=window[8*B+:128];
     wire [31:0] last_dw=latest[127:96];
+    logic finished, finished_d;
     logic event_d, inverted_d, pad_link_d, pad_lane_d, margin_ok, damaged;
     logic [3:0] kind_d, tail_d;
     logic [79:0] ts_d;
@@ -69,6 +70,7 @@ module pcie_os_rx #(
                 collected=window[8*i+:128];
                 collected_k=window_k[i+:16];
             end
+        finished_d=drained && finished;
         // Select the block decoder only after scanning all byte positions.
         for (int i=0;i<B;i++) begin
             sym=raw[8*i+:8]; k=data_k[i]; short_kind=OS_DATA;
@@ -77,6 +79,11 @@ module pcie_os_rx #(
             idl1=keys[1] && recent[15:8]==IDL;
             idl2=keys[2] && recent[23:16]==IDL;
             idl3=k && sym==IDL;
+            // Check each four-symbol window in parallel with the parser.
+            // With two leading COMs the later candidate still has a byte left.
+            past_eios[i]=finished_d;
+            finished_d=finished_d || drained || (gen==1 && keys[0] && recent[7:0]==COM &&
+                  !(keys[1] && recent[15:8]==COM) && ((idl1 && idl2) || (idl3 && (idl1 || idl2))));
             // An IDL may have decoded as COM. Keep the older EIOS
             // candidate alive while parsing the possible new set.
             pending=idl_needed_d;
@@ -222,7 +229,7 @@ module pcie_os_rx #(
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            mode<=WAIT_HDR; count<=0; idl_needed<=0; damaged<=0; history<=0; history_k<=0;
+            mode<=WAIT_HDR; finished<=0; count<=0; idl_needed<=0; damaged<=0; history<=0; history_k<=0;
             os_valid<=0; os_kind<=OS_BAD; ts<=0; os_tail<=OS_DATA;
             pad_link<=0; pad_lane<=0; inverted<=0; margin<=0; margin_valid<=0;
         end else begin
@@ -232,8 +239,9 @@ module pcie_os_rx #(
             margin_valid<=0;
             if (idle) begin
                 mode<=legacy ? STREAM : WAIT_HDR;
-                count<=0; idl_needed<=0; damaged<=0;
+                history_k<=0; finished<=0; count<=0; idl_needed<=0; damaged<=0;
             end else if (step) begin
+                finished<=finished_d;
                 // A PHY may report bad disparity while returning the original
                 // bytes. Carry the fault only while collecting the same set.
                 damaged<=mode_d==COLLECT && (symbol_error || (damaged && count_d>5'(B)));

@@ -58,7 +58,8 @@ module pcie_phy_rx #(
         wire eios=os_valid[i] && (kind==OS_EIOS || tail==OS_EIOS);
         wire drained;
         wire idle=!rx_valid[i] || drained;
-        wire step=rx_data_valid[i] && !idle;
+        wire valid=rx_data_valid[i] && rx_valid[i];
+        wire step=valid && !drained;
         wire [B-1:0] keys=legacy ? rx_k[B*i+:B] : '0;
         wire [79:0] ts;
         wire [3:0] skp_check;
@@ -92,9 +93,18 @@ module pcie_phy_rx #(
         end
         assign os_valid[i]=raw_valid && (legacy || aligned_ts ||
                            (kind!=OS_TS1 && kind!=OS_TS2) || !recovery);
-        wire decode_error=step && rx_status[3*i+2];
+        // PIPE 8.15.1 and 9.4. Only a located decode error entirely
+        // beyond the four-symbol Gen1 EIOS belongs to the discarded tail.
+        wire [B-1:0] edb, marked, past_eios;
+        wire located=rx_status[3*i+:2]==0 && |edb;
+        wire tail_only=located && !(|(edb & ~past_eios));
+        // If the fourth symbol crosses a word boundary it can still
+        // carry a fault, even after several cycles without valid data.
+        wire reported=valid && !past_eios[0] && rx_status[3*i+2];
+        wire decode_error=reported && !tail_only;
         pcie_os_rx #(.PIPE_WIDTH(PIPE_WIDTH)) parser(
-            .clk,.rst_n,.idle(!rx_valid[i]),.step,.drained,.symbol_error(decode_error),.gen,.start_block(rx_start_block[i]),
+            .clk,.rst_n,.idle(!rx_valid[i]),.step(valid),.drained,.past_eios,
+            .symbol_error(rx_status[3*i+2]),.gen,.start_block(rx_start_block[i]),
             .header(rx_header[2*i+:2]), .data_in(data[i*PIPE_WIDTH+:PIPE_WIDTH]),
             .raw(rx_data[i*PIPE_WIDTH+:PIPE_WIDTH]),.data_k(rx_k[B*i+:B]),.keep(keep[B*i+:B]),.os_valid(raw_valid),.truncated,
             .os_kind(os_kind[4*i+:4]), .os_tail(os_tail[4*i+:4]),
@@ -124,19 +134,19 @@ module pcie_phy_rx #(
         always_ff @(posedge clk)
             if (!rst_n || idle || !capture_data || legacy) rejected<=0;
             else if (invalid_order || raw_valid) rejected<=invalid_order;
-        wire config_decode=legacy && state>=CFG_WIDTH_START && state<=CFG_IDLE && decode_error;
+        wire config_decode=legacy && state>=CFG_WIDTH_START && state<=CFG_IDLE && reported;
         // Initial lock may expose an incomplete training set. Check
         // framing while processing a stream or after arrival in L0.
         wire checking=capture_data && (data_stream[i] || state==L0);
         // Only RxStatus 100 can describe the queued Sync Header itself.
         // Buffer overflow and underflow still require immediate recovery.
-        wire pipe_fault=decode_error && (!(bad_sync[i] || truncated) || |rx_status[3*i+:2]);
+        wire pipe_fault=reported && (!(bad_sync[i] || truncated) || |rx_status[3*i+:2]);
         // PIPE 5.1 8.15.1-2. An EDB substitution can locate a decode
         // error. Disparity can affect any symbol of this lane's word.
-        wire code_fault=legacy && data_stream[i] && capture_data && decode_error &&
+        wire mark_word=legacy && data_stream[i] && capture_data && reported &&
                         (rx_status[3*i+:2]==0 || rx_status[3*i+:2]==3);
-        wire [B-1:0] edb, marked;
-        assign marked=code_fault ? (rx_status[3*i+:2]==0 && |edb ? edb : '1) : '0;
+        wire code_fault=mark_word && !tail_only;
+        assign marked=mark_word ? (located ? edb : '1) : '0;
         for (genvar j=0;j<B;j++) begin : symbol
             localparam int K=B*i+j;
             assign edb[j]=keys[j] && rx_data[8*K+:8]==EDB;
@@ -146,7 +156,7 @@ module pcie_phy_rx #(
         end
         assign aligned_k[B*i+:B]=legacy ? keys | marked : B'(invalid_order);
         assign ordered_fault[i]=code_fault && !(|(marked & keep[B*i+:B]));
-        wire immediate=config_decode || (checking && pipe_fault && !code_fault);
+        wire immediate=!tail_only && (config_decode || (checking && pipe_fault && !mark_word));
         // A slower lane can finish the same set after Recovery begins.
         logic started, in_set;
         wire bad_set=os_valid[i] && !rejected && !header_report &&
@@ -155,7 +165,7 @@ module pcie_phy_rx #(
         // Use the old stream state even when an EIOS shares this beat.
         wire malformed=bad_set && (in_set ? capture_data && started : checking);
         // PIPE 5.1 8.15.3. Report 101/110 on the affected data beat.
-        wire buffer_error=decode_error && ^rx_status[3*i+:2];
+        wire buffer_error=reported && ^rx_status[3*i+:2];
         assign buffer_fault[i]=state==L0 && active[i] && buffer_error;
         wire late_buffer=in_set && !rx_start_block[i] && buffer_error;
         // A malformed SKP can be recognized after its marker was queued.

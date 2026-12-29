@@ -32,19 +32,24 @@ module proof_idle_entry (
         logic [4:0] pos;
         logic [2:0] count;
         wire [B*8-1:0] word;
-        wire [B-1:0] keys, keep;
+        wire [B-1:0] keys, keep, past_eios;
+        // A second COM can open a later EIOS. Its last symbol can
+        // still carry a PIPE error when the older candidate completes.
+        wire [4:0] boundary=start+5'd4+5'(left[17:9]=={1'b1,COM});
         wire valid, drained;
         wire [3:0] kind, tail;
         wire advance=!idle && pos<length && step;
         for (genvar i=0;i<B;i++) begin
             assign {keys[i],word[8*i+:8]}=symbols[(pos+i)*9+:9];
-            always_comb if (rst_n && !idle)
+            always_comb if (rst_n && !idle) begin
                 assert(keep[i]==(advance && (pos+i<start || (high && pos+i>=length))));
+                if (advance) assert(past_eios[i]==(!high && pos+i>=boundary));
+            end
         end
         pcie_os_rx #(.PIPE_WIDTH(B*8)) dut(
             .clk,.rst_n,.idle,.step(advance),.symbol_error,.gen(high ? 3'd2 : 3'd1),
             .start_block(1'b0),.header(2'd0),.raw(word),.data_in(word),.data_k(keys),
-            .keep,.drained,.os_valid(valid),.os_kind(kind),.os_tail(tail));
+            .keep,.drained,.past_eios,.os_valid(valid),.os_kind(kind),.os_tail(tail));
         wire [2:0] total=count+3'(valid && kind==OS_EIOS)+3'(valid && tail==OS_EIOS);
         always_ff @(posedge clk) begin
             if (idle) begin count<=0; pos<=0; end
@@ -61,6 +66,8 @@ module proof_idle_entry (
             if (pos<first_end) assert(total==0);
             else if (!high || pos<start+(skip ? 9 : 7)) assert(total==1);
             if (high && pos>=length) assert(total==2);
+            cover(!high && advance && pos==boundary-1 &&
+                  left[17:9]=={1'b1,COM} && past_eios[0]==0);
             cover(!high && pos>=length && total==1 && skip && start==B-1 &&
                   right=={{3{1'b1,IDL}},1'b1,COM});
             cover(high && pos>=length && total==2 && skip && start==B-1 &&

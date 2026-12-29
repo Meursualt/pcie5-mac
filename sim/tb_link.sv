@@ -352,7 +352,7 @@ module tb_link #(
                 // Block framing queues a marker before every SKP. Dropping
                 // one marker forces recovery as soon as deskew sees it.
                 if (!DROP_MARKER || !mask_skip || !dut.receive_path.deskew_error ||
-                    !dut.receive_path.deskew.pop || |dut.receive_path.deskew.overflow ||
+                    dut.receive_path.deskew.pop!==1'b1 ||
                     dut.receive_path.lane_fault || dut.receive_path.deskew.marker!==({N{1'b1}}>>1))
                     $fatal(1,"%m unexpected L0 error, deskew %b markers %h",
                            dut.receive_path.deskew_error,dut.receive_path.deskew.marker);

@@ -642,10 +642,11 @@ module tb_controller #(
             if (p==0 && stage==19 && one_way_loss && dut.phy.receive_path.deskew_error) begin
                 if (loss_reported || LOSS_OVERFLOW==0 || state[p]!=RC_LOCK || width[p]!=CONNECTED ||
                     dut.phy.receive_path.rx_valid!==HIGH_HALF[S+:L] ||
-                    dut.phy.receive_path.deskew.overflow!==L'(LOSS_OVERFLOW) ||
+                    dut.phy.receive_path.deskew.pop!==1'b0 ||
+                    dut.phy.receive_path.deskew.no_room!==L'(LOSS_OVERFLOW) ||
                     errors[p]!==1 || dut.phy.receive_path.lane_fault || dut.framing_error ||
                     dut.bad_tlp || dut.bad_dllp || dut.replay_timeout || dut.replay_rollover)
-                    $fatal(1,"unexpected width recovery error on lanes %h",dut.phy.receive_path.deskew.overflow);
+                    $fatal(1,"unexpected width recovery error on lanes %h",dut.phy.receive_path.deskew.no_room);
                 loss_reported<=1;
             end else if (eb_event && (inject || |errors[p])) begin
                 if (errors[p]!==1 || !dut.rx_error || dut.bad_tlp || dut.bad_dllp ||

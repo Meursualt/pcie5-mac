@@ -1374,11 +1374,15 @@ Recovery.RcvrCfg 也按每条已配置通道记录 TS1 或 TS2。Gen1 和 Gen2 �
 | Gen2 ×2，32 位，125 MHz | 仅去掉通道 1 的 SKP | 16,000 拍。通道 0 收到 50 组 SKP |
 | Gen2 ×4 反接，16 位，250 MHz | 仅去掉通道 3 的 SKP | 32,000 拍。收到 SKP 的通道掩码为 `0x7` |
 | Gen4 ×2 反接，16 位，1 GHz | 全部输入静默 | 128,000 拍 |
+| Gen4 ×2 反接，16 位，1 GHz | 仅去掉通道 1 的 SKP | 3,023 拍。RP 最高 Gen4，EP 最高 Gen5，通道 0 的边界标志触发失配。恢复后双向数据正确 |
 | Gen5 ×4 反接，32 位，1 GHz | 仅去掉通道 3 的 SKP | 1,513 拍。通道 0 至 2 已收到块边界，通道 3 缺少边界，解偏斜器提前发现失配 |
 | Gen5 ×8 反接，32 位，1 GHz | 仅去掉通道 7 的 SKP | 1,513 拍。收到 SKP 的通道掩码为 `0x7F`，由块边界失配提前触发 |
 
+v0.327.0 修复两处仍引用旧信号 `deskew.overflow` 的仿真监视器。[链路台架](../sim/tb_link.sv)要求当拍实际读出了队首，读取会空出一整拍，因此错误来自标志不匹配。[控制器台架](../sim/tb_controller.sv)在单向丢失通道时要求当拍没有出队，再用 `no_room` 逐位检查拥塞的物理通道。这项区分与 v0.321.0 的空间计算一致。
+
 ```powershell
 ./sim/run.ps1 link -Parameters @{MAX_GEN=2; PEER_GEN=2; N=2; W=32; SILENCE=2}
+./sim/run.ps1 link -Parameters @{MAX_GEN=4; PEER_GEN=5; N=2; W=16; SILENCE=2; REVERSE=1; TRACE=1}
 ./sim/run.ps1 link -Parameters @{MAX_GEN=5; PEER_GEN=5; N=4; W=32; SILENCE=2; REVERSE=1}
 ```
 

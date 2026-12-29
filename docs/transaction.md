@@ -469,6 +469,14 @@ RP 通过本地系统错误接口报告，沿用原有的使能条件。内部 `
 
 TD 置位却缺少摘要，或 TD 清零却多出一个 DW，均记录 Malformed TLP。即使链路层已经 ACK，错误请求仍应丢弃。遇到错误完成包时，保留原 Tag 及预留空间，继续等待有效返回或超时。Device Status 的 Fatal Error Detected 可写 1 清除，此时 Transactions Pending 仍反映未完成请求。见[独立对端检查](peer.md#带摘要的请求和完成包)。
 
+### 毒化写请求和格式错误
+
+Base 5.0 表 7-4、表 7-11 要求接收端记录 Detected Parity Error。§6.2.3.2.3 还给出了同一包触发多种错误时的报告顺序建议。从 v0.284.0 起，[事务层](../rtl/tl/pcie_tl.sv)分别在 Posted、Non-Posted、Completion 三个接收口握手时检查带数据标志、EP 位、实际长度和 MPS。RP 的 Posted 口使用入队时的 MPS。PCI 状态记录与 PCIe 错误消息的选择分开处理。
+
+以载荷完整且跨过 4 KiB 边界的带毒化标记内存写为例，EP 的 Status 或 RP 的 Secondary Status 置位 15。控制器按格式错误报告 Fatal，目标数据保持原值。只有请求带毒时，保持位 8 原值。若另一笔独立的带毒配置写或 I/O 写在同一拍到达，仍按 §2.7.2.2 对那笔写返回 UR，并保留其 Non-Fatal 报告。
+
+运行 `./sim/run.ps1 tl -Parameters @{REQ_PARITY=1}`。[模块功能场景](../sim/tb_tl.sv)在每个角色各检查九种输入。跨页内存写、错误 TC 的非 Posted 写分别覆盖无毒、带毒但缺失声明的摘要、带毒且未声明摘要、带毒且摘要长度正确，再加双口同时出错。检查写 1 清除、Device Status、EP 发出的两级错误消息和 RP 仅允许 Non-Fatal 时的 `system_error`。这里只检查摘要长度，ECRC 校验能力保持关闭。
+
 ### 毒化完成包和奇偶错误
 
 v0.163.0 修正了迟到的毒化完成包漏记 PCI 状态的问题。接收端根据实际收到的载荷判断是否记录奇偶错误，再按原请求判断这份完成包的处理方式。依据为 Base 5.0 §2.3.2、§6.2.3.2.3、§6.2.7.1、§7.5.1.1.4 和 §7.5.1.3.7。

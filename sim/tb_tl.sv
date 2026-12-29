@@ -1,4 +1,4 @@
-module tl_events #(parameter bit ROOT=0, VDM=0, CPL_PARITY=0)(input logic clk,output logic done);
+module tl_events #(parameter bit ROOT=0, VDM=0, CPL_PARITY=0, REQ_PARITY=0)(input logic clk,output logic done);
     import pcie_tlp_pkg::*;
     localparam int T=1184;
     bit rst_n, csr_write, req_valid, irq_valid, turn_off, outstanding;
@@ -79,6 +79,8 @@ module tl_events #(parameter bit ROOT=0, VDM=0, CPL_PARITY=0)(input logic clk,ou
     endtask
     task automatic accept_rx(input logic [2:0] channels, input logic [3:0] expected);
         rx_tlp_valid=channels; #1;
+        if (REQ_PARITY && system_error!==(ROOT && expected[1]))
+            $fatal(1,"%m Non-Fatal gate");
         if ((channels & rx_ready)!==channels || errors!==expected)
             $fatal(1,"%m ready %b errors %b expected %b",rx_ready,errors,expected);
         @(negedge clk); rx_tlp_valid=0;
@@ -112,6 +114,45 @@ module tl_events #(parameter bit ROOT=0, VDM=0, CPL_PARITY=0)(input logic clk,ou
         end
         config_access(12'h068,0,15);
         config_access(12'h068,1,0);
+    endtask
+    // A complete poisoned write still sets PCI parity when a request
+    // field makes the TLP malformed. A missing Digest fails framing.
+    task automatic request_parity;
+        logic [11:0] status;
+        logic [31:0] clean;
+        status=ROOT ? 12'h01c : 12'h004;
+        clean=ROOT ? 32'h01f1 : 32'h00100046;
+        config_access(4,1,32'h46);
+        if (ROOT) begin
+            config_access(12'h03c,1,32'h10000);
+            config_access(12'h07c,1,2); // Only Non-Fatal can signal the system.
+        end
+        for (int fault=0;fault<9;fault++) begin
+            bit mixed;
+            mixed=fault==8;
+            config_access(12'h068,1,32'h000f000f);
+            rx_tlp[127:0]=request_header(MWR,12'hffc,0,0,0,0,2,15,15);
+            rx_tlp[96+:64]=64'habcdef1234567890;
+            rx_tlp[T+:128]=request_header(ROOT ? IO_WR : CFG_WR,4,16'h0100,0,0,1,1,15,0);
+            rx_tlp[T+12]=!mixed;
+            rx_tlp[22]=mixed || fault%4!=0;
+            rx_tlp[T+22]=rx_tlp[22];
+            rx_tlp[23]=fault[0];
+            rx_tlp[T+23]=rx_tlp[23];
+            rx_dwords[21:0]=fault[1:0]==3 ? {11'd5,11'd6} : {11'd4,11'd5};
+            accept_rx(mixed ? 3 : fault<4 ? 1 : 2,mixed ? 6 : 4);
+            if (tx_valid!=={mixed,1'b0,!ROOT} || (!ROOT && tx_tlp[63:56]!==8'h33) ||
+                (mixed && tx_tlp[2*T+53+:3]!==UR)) $fatal(1,"%m report %d",fault);
+            @(negedge clk);
+            if (mixed && !ROOT) begin
+                if (tx_valid!==1 || tx_tlp[63:56]!==8'h31) $fatal(1,"lost independent poison");
+                @(negedge clk);
+            end
+            if (tx_valid || system_error) $fatal(1,"extra report");
+            config_access(12'h068,0,mixed ? 32'h0006000f : 32'h0004000f);
+            config_access(status,0,clean | (mixed || fault[1] ? 32'h80000000 : 0));
+            config_access(status,1,32'h80000000,8);
+        end
     endtask
     // Keep one read live through framing and request-specific errors.
     task automatic cpl_parity;
@@ -602,21 +643,23 @@ module tl_events #(parameter bit ROOT=0, VDM=0, CPL_PARITY=0)(input logic clk,ou
     endtask
     initial begin
         done=0; repeat(2) @(negedge clk); rst_n=1;
-        if (CPL_PARITY) cpl_parity();
+        if (REQ_PARITY) request_parity();
+        else if (CPL_PARITY) cpl_parity();
         else if (VDM) vdm_routes();
         else events();
         done=1;
     end
 endmodule
-module tb_tl #(parameter bit VDM=0, CPL_PARITY=0);
+module tb_tl #(parameter bit VDM=0, CPL_PARITY=0, REQ_PARITY=0);
     bit clk;
     always #5 clk=!clk;
     wire [1:0] done;
-    tl_events #(0,VDM,CPL_PARITY) ep(clk,done[0]);
-    tl_events #(1,VDM,CPL_PARITY) rp(clk,done[1]);
+    tl_events #(0,VDM,CPL_PARITY,REQ_PARITY) ep(clk,done[0]);
+    tl_events #(1,VDM,CPL_PARITY,REQ_PARITY) rp(clk,done[1]);
     initial begin
         wait(&done);
-        if (CPL_PARITY) $display("PASS EP and RP: 24 Completion faults, poison parity, fatal reports and live reads");
+        if (REQ_PARITY) $display("PASS EP and RP: 18 write cases, PCI parity and independent error reporting");
+        else if (CPL_PARITY) $display("PASS EP and RP: 24 Completion faults, poison parity, fatal reports and live reads");
         else if (VDM) $display("PASS EP and RP: 288 VDM cases, parity and Device Status cleared independently");
         else $display("PASS TL events: PCI parity on discarded Completions, advisory errors, simultaneous faults, poison, MSI, INTx, PME, SERR, ISA and TurnOff");
         $finish;

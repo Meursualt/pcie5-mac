@@ -85,14 +85,19 @@ module pcie_equalizer #(
         initial $fatal(1,"Round trip must leave time for TS1s in the 100 us evaluation slot");
     wire [22:0] settle_cycles=23'((HOLD_NS+15)/16)<<pclk_rate;
     wire [22:0] retry_cycles=23'd6250<<pclk_rate;
-    logic reply, seen;
+    logic reply, seen, scored;
     wire echoed=reply && seen && match_phase && requested==trial;
-    assign eval_reject=requester && !accepted && echoed && ts[78];
+    // A second rejection can be registered on the PHY score edge.
+    // Mask it before the LTSSM can retire this preset (4.2.6.4.2).
+    assign eval_reject=requester && echoed && ts[78];
+    assign accepted=scored && !eval_reject;
     wire advance=age>=retry_cycles || eval_reject || (eval_req && eval_done && !eval_good);
 
     wire testing=state==POLL_COMPLIANCE || state==POLL_CHANGE || state==POLL_DRAIN;
     wire loop_setting=state==LB_CHANGE || state==LB_ENTRY || state==LB_ACTIVE;
-    assign deemph=gen>=3 ? (testing ? coeff[test_preset] : setting) :
+    // Only the lane under test participates in loopback equalization.
+    // Other lanes drive the P4 noise profile (Base 5.0 4.2.6.4.2).
+    assign deemph=gen>=3 ? (testing ? coeff[test_preset] : active ? setting : coeff[4]) :
                   gen==2 ? 18'(testing ? test_preset[0] :
                       loop_setting ? loop_deemphasis : select_deemphasis) : 18'd1;
     always @* begin
@@ -137,7 +142,7 @@ module pcie_equalizer #(
             loop_deemphasis<=0; compare_preset<=0; accepted_preset<=0; was_equalizing<=0;
             trained_presets<={ROOT_PORT ? GEN3_RX_HINT : 3'b111,12'hfff};
             reply<=0; seen<=0;
-            eval_req<=0; accepted<=0; age<=0; reject<=0; rejected<=0; remote_limits<=0;
+            eval_req<=0; scored<=0; age<=0; reject<=0; rejected<=0; remote_limits<=0;
         end else begin
             was_equalizing<=state>=EQ0 && state<=EQ3;
             if (state==RC_LOCK && was_equalizing && gen>=3)
@@ -164,6 +169,8 @@ module pcie_equalizer #(
                     preset<=requested; setting<=coeff[requested];
                 end
             end
+            // The PHY supplies target-rate taps during the idle interval.
+            if (state==LB_CHANGE) setting<=coeff[preset];
             if (state==LB_ENTRY && gen>=3 && !ts2 && run>=2 &&
                 ts[49:48]==(ROOT_PORT ? 2 : 3) && supported)
                 setting<=ts[55] ? coeff[requested] : {post,main,pre};
@@ -199,7 +206,7 @@ module pcie_equalizer #(
             reply<=requester && !advance && rx_ts1 && age>=settle_cycles;
             if (!requester) begin
                 candidate<=4; last_valid<=15; retry_last<=0;
-                age<=0; accepted<=0; eval_req<=0; seen<=0;
+                age<=0; scored<=0; eval_req<=0; seen<=0;
             end else if (!accepted) begin
                 if (tx_ts1 || age!=0) age<=age+1'b1;
                 if (reply) seen<=1;
@@ -211,9 +218,9 @@ module pcie_equalizer #(
                     // last accepted setting once before continuing the sweep.
                     if (!retry_last) candidate<=candidate==10 ? 0 : candidate+1'b1;
                     retry_last<=eval_reject && last_valid!=15 && last_valid!=trial;
-                    age<=0; eval_req<=0; seen<=0;
+                    age<=0; scored<=0; eval_req<=0; seen<=0;
                 end else if (eval_req && eval_done && eval_good) begin
-                    accepted<=1; eval_req<=0;
+                    scored<=1; eval_req<=0;
                     if (!ROOT_PORT) begin compare_preset<=1; accepted_preset<=trial; end
                 end
             end

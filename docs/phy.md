@@ -495,6 +495,17 @@ Gen1、Gen2 按每个可能的字节起点检查 COM 和紧随的三个符号，
 ./sim/run.ps1 loopback -Parameters @{G=5; N=2; TEST_LANE=1; ROOT=1; EQ=1; MIXED=1}
 ```
 
+### 受测通道与干扰通道的发送预设
+
+按 Base 5.0 §4.2.6.4.2 和 §4.2.6.10，进入增强环回均衡时，只有受测通道使用请求的预设。其他通道即使此前收到不同的 EQ TS1 请求，也要用 P4 产生干扰码型。启用动态系数时，切换速率期间按目标速率的 PHY 表重新读取系数。Polling.Compliance 仍使用该测试指定的预设。
+
+[双通道均衡测试](../sim/tb_eq_loop_lanes.sv)让两条通道分别收到 P7 和 P6 请求，随后选通道 0。从切速完成前到 Gen5 各个均衡阶段以及 Loopback.Active，检查通道 0 保持 P7，通道 1 为 P4。EP、RP 分别使用固定系数（FS 为 40）和切速期间才更新的动态表（FS 为 50）。
+
+```powershell
+./sim/run.ps1 eq_loop_lanes -Parameters @{ROOT=0; DYNAMIC=1}
+./sim/run.ps1 eq_loop_lanes -Parameters @{ROOT=1; DYNAMIC=0}
+```
+
 ## 端点结束均衡的条件
 
 Base 5.0 §4.2.6.4.2.2.2 和 §4.2.6.4.2.2.4 对两条路径规定了不同的 EC=00 接收次数。每条活动通道都要满足连续 TS1 的条件，且链路号和通道号正确。端点发完当前训练序列后进入 Recovery.RcvrLock。测试模式下进入 Loopback.Entry。
@@ -509,6 +520,17 @@ Base 5.0 §4.2.6.4.2.2.2 和 §4.2.6.4.2.2.4 对两条路径规定了不同的 E
 ```powershell
 ./sim/run.ps1 loopback -Parameters @{G=5; N=1; EQ=1; PHASE1_ONLY=1}
 ./sim/run.ps1 loopback -Parameters @{G=5; N=2; EQ=1; NOISE=1}
+```
+
+### 对端拒绝与本端评分同时到达
+
+EP 在阶段 2、RP 在阶段 3 请求对端改变发送设置。若第二组匹配的拒绝 TS1 恰好与 PHY 的合格评分同时到达，拒绝优先。本端撤销该候选通过的指示，继续尝试下一项，避免 LTSSM 提前结束当前阶段。依据为 Base 5.0 §4.2.6.4.2.1.3 和 §4.2.6.4.2.2.3。
+
+[均衡应答测试](../sim/tb_eq_reject_edge.sv)先送两组其他预设的拒绝和一组当前预设的拒绝，确认 P4 评估仍在进行。第二组 P4 拒绝与好评同拍时，检查 P4 被排除，随后 P5 通过。Gen3 至 Gen5 的两种角色共六组均通过，Gen4 和 Gen5 还切换了 Retimer Equalization Extend 位。
+
+```powershell
+./sim/run.ps1 eq_reject_edge -Parameters @{G=5; ROOT=0}
+./sim/run.ps1 eq_reject_edge -Parameters @{G=4; ROOT=1}
 ```
 
 ## 均衡请求与错误定位

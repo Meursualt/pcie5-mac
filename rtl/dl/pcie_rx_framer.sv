@@ -85,7 +85,7 @@ module pcie_rx_framer #(
         logic [2:0] legacy_mode, block_mode;
         logic [12:0] byte_bias, before_slot, body_bytes, boundary;
         logic [8:0] block_bytes;
-        logic complete, nullify, finish_dl, header, bad, broken_tlp, launch;
+        logic complete, nullify, legacy_end, finish_dl, header, bad, broken_tlp, launch;
         int t, f, pos, index, last, bad_pos;
         d=q;
         done=0; cancelled=0; numbers=0; sizes=0;
@@ -114,7 +114,7 @@ module pcie_rx_framer #(
             group=by_dw ? groups[32*j+:32] : {24'b0,data[8*j+:8]};
             keys=by_dw ? marks[4*j+:4] : {3'b0,data_k[j]};
             ch=j==0 ? data[7:0] : group[7:0];
-            token=by_dw ? group : joined[8*(HIST+j-3)+:32];
+            token=by_dw ? groups[32*j+:32] : joined[8*(HIST+j-3)+:32];
             length={token[14:8],token[7:4]};
             index=!by_dw || keys[0] ? 0 : keys[1] ? 1 : keys[2] ? 2 : 3;
             stop=group[8*index+:8];
@@ -131,7 +131,7 @@ module pcie_rx_framer #(
             in_body=!available[j] || end_header;
             header_due={&{is_stp,available[j],!end_header},header_due[2:1]};
             advance=&{slot,!legacy,available[j],end_header || ch!=0};
-            if (end_header || (wide && is_stp)) begin
+            if (end_header || &{wide,ch[3:0]}) begin
                 next_item=token==EDS_TOKEN ? TOKEN : TLP_BODY;
                 // An STP spans four bytes. In narrow mode the parser
                 // sees the completed header three bytes after its origin.
@@ -152,8 +152,13 @@ module pcie_rx_framer #(
             finished_length=legacy ? 11'((body_bytes-6)>>2) : d.length;
             // STP and EDB have different first bytes. Header detection
             // does not depend on whether a previous TLP is ending here.
-            header=&{slot,!legacy,available[j],end_header || (wide && is_stp)};
-            launch=0; complete=0; nullify=0; finish_dl=0; bad=0; broken_tlp=0;
+            header=&{slot,!legacy,available[j],end_header || &{wide,ch[3:0]}};
+            // Resolve both packet ends independently of error reporting.
+            legacy_end=body_bytes>=18 && (stop==EDB || (stop==END_K && body_bytes[1:0]==2));
+            complete=bit'(legacy) ? bit'(&{slot,legacy_mode==LEGACY_TLP,!bit'(keys==0),legacy_end}) :
+                                    &{bit'(slot),!bit'(in_body),block_mode==TLP_BODY,13'(pos)==boundary};
+            nullify=bit'(legacy) ? stop==EDB : ch==8'hc0;
+            launch=0; finish_dl=0; bad=0; broken_tlp=0;
             last=pos; bad_pos=pos; bad_bytes=0;
             if (slot) begin
                 if (legacy) begin
@@ -178,8 +183,7 @@ module pcie_rx_framer #(
                             if (&(before_slot+13'(stride))) begin bad=1; broken_tlp=1; end
                         end else begin
                             last=pos+index; bad_pos=last;
-                            if (body_bytes>=18 && (stop==EDB || (stop==END_K && body_bytes[1:0]==2))) begin
-                                complete=1; nullify=stop==EDB;
+                            if (legacy_end) begin
                                 for (int k=3;k>0;k--) if (k>index && keys[k] && group[8*k+:8]!=PAD) begin
                                     bad=1; bad_pos=pos+k;
                                 end
@@ -200,10 +204,7 @@ module pcie_rx_framer #(
                     bad=bit'(&{block_mode==DLLP_BODY,13'(pos+7)==boundary,ch!=SDP_TOKEN[15:8]} ||
                              (block_mode==EDB_BODY && ch!=8'hc0));
                 end else begin
-                    // A new token can also commit the preceding TLP.
-                    complete=block_mode==TLP_BODY && 13'(pos)==boundary;
-                    nullify=&{block_mode==TLP_BODY,13'(pos)==boundary,ch==8'hc0};
-                    if (nullify) begin
+                    if (&{block_mode==TLP_BODY,13'(pos)==boundary,ch==8'hc0}) begin
                         for (int k=1;k<4;k++) bad_bytes[k]=wide && group[8*k+:8]!=8'hc0;
                         bad=|bad_bytes;
                     end else if (link_width==2 && pos[0]) begin
@@ -243,7 +244,7 @@ module pcie_rx_framer #(
             // Each committed record owns its slot. Keep the enables
             // two-state like procedural if, then OR the disjoint fields.
             push_dllp=!malformed && finish_dl;
-            push_tlp=!malformed && complete;
+            push_tlp=~|{invalid,!complete};
             open_tlp=~|{invalid,!launch};
             dl_done|=ND'(push_dllp)<<f;
             dl_pos|=(push_dllp ? (ND*P)'(pos+stride-int'(legacy)) : 0) << (P*f);

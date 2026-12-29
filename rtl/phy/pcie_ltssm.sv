@@ -66,12 +66,13 @@ module pcie_ltssm #(
     // position wins ties. Every selected run must include an anchor.
     function automatic logic [LANES-1:0] widest(
         input logic [LANES-1:0] lanes, anchors, input logic [4:0] max_number);
-        logic [LANES-1:0] fits, includes, starts, bit0, best;
+        logic [LANES-1:0] fits, includes, starts, suffix, best;
         fits=lanes; includes=anchors; best=0;
         for (int w=1;w<=LANES;w*=2) begin
             starts=fits & includes;
-            bit0=starts & -starts;
-            if (|starts && max_number>=5'(w-1)) best=(bit0<<w)-bit0;
+            // Fill from the first start upward and cut off after w pins.
+            suffix=starts | -starts;
+            if (w==1 || (|starts && max_number>=5'(w-1))) best=suffix ^ (suffix<<w);
             fits=fits & (fits>>w);
             includes=includes | (includes>>w);
         end
@@ -294,14 +295,20 @@ module pcie_ltssm #(
     // use a continuous group including received 0 or the largest number.
     logic [LANES-1:0] group;
     always @* begin : choose_group
-        logic [LANES-1:0] eligible, high, ones;
+        logic [LANES-1:0] eligible, high, upper, lower, both;
         logic [4:0] largest;
         eligible=numbered & (state==CFG_LANE_ACCEPT ? active : echoed);
-        high=eligible;
-        for (int j=4;j>=0;j--) begin
-            ones=high & lane_bit[j];
-            largest[j]=|ones;
-            if (|ones) high=ones;
+        // Check both outcomes of the upper bit in parallel, retaining ties.
+        upper=eligible & lane_bit[4];
+        largest[4]=|upper;
+        high=largest[4] ? upper : eligible;
+        for (int j=3;j>0;j-=2) begin
+            upper=high & lane_bit[j];
+            lower=high & lane_bit[j-1];
+            both=high & (lane_bit[j] & lane_bit[j-1]);
+            largest[j]=|upper;
+            largest[j-1]=|upper ? |both : |lower;
+            high=|upper ? (|both ? both : upper) : (|lower ? lower : high);
         end
         group=ROOT_PORT && state==CFG_WIDTH_ACCEPT ?
               widest(offer | (present & ~pair_ts1),offer,31) :
@@ -316,7 +323,7 @@ module pcie_ltssm #(
         assign low_num[j]=|(low_pin & lane_bit[j]);
         assign high_num[j]=|(high_pin & lane_bit[j]);
     end
-    wire next_reversed=!ROOT_PORT && low_pin!=high_pin && low_num>high_num;
+    wire next_reversed=!ROOT_PORT && low_num>high_num;
     wire all_pad= &((link_pad & lane_pad & pair_ts1) | ~present);
     wire changed=|changed_number && |(pair_ts1 & ~link_pad);
     wire numbers_ready=changed || (ROOT_PORT ? &(confirmed | ~active) : |pair_ts2);

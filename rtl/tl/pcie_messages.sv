@@ -52,36 +52,39 @@ module pcie_messages #(parameter bit ROOT_PORT=0) (
     assign remote_errors=good && err_msg ? {code==8'h33,code==8'h31,code==8'h30} : 0;
 
     logic [2:0] pending;
-    logic off_queued, ack_queued, turn_q;
+    logic power_queued, turn_q;
     // Base 5.0 6.2.3.2. Serve every pending severity before repeating
     // the highest one. Only the lower two can remain after the first grant.
     logic [1:0] remaining;
     wire [2:0] batch=|remaining ? {1'b0,remaining} : pending;
     wire [2:0] selected=batch[2] ? 4 : batch[1] ? 2 : 1;
     wire [7:0] error_code=batch[2] ? 8'h33 : batch[1] ? 8'h31 : 8'h30;
-    wire send_ack=ack_queued && quiescent && pending==0;
-    assign valid=dl_up && (aspm_reject || (off_queued && quiescent) || send_ack || |pending);
-    assign packet=aspm_reject ? message_header(bdf,4,8'h14) :
-                  off_queued ? message_header(bdf,3,8'h19) :
-                  send_ack ? message_header(bdf,5,8'h1b) : message_header(bdf,0,error_code);
+    // Each role has one power message. Select its payload while waiting
+    // for outstanding requests to drain (5.3.3.2.1).
+    wire queue_power=ROOT_PORT ? turn_off && !turn_q : good && off_msg;
+    wire priority_msg=ROOT_PORT ? aspm_reject : |pending;
+    assign valid=(dl_up && priority_msg) || &{dl_up,power_queued,quiescent};
+    if (ROOT_PORT) assign packet=aspm_reject ? message_header(bdf,4,8'h14) :
+                                             message_header(bdf,3,8'h19);
+    else assign packet=|pending ? message_header(bdf,0,error_code) : message_header(bdf,5,8'h1b);
 
     always_ff @(posedge clk) begin
         if (!rst_n || !dl_up) begin
-            intx<=0; slot_power<=0; pending<=0; remaining<=0; off_queued<=0; ack_queued<=0;
+            intx<=0; slot_power<=0; pending<=0; remaining<=0; power_queued<=0;
             turn_off_seen<=0; turn_q<=rst_n && turn_off;
             turn_off_ack<=rst_n && ROOT_PORT && (turn_off || turn_off_seen || turn_off_ack);
         end else begin
             turn_q<=turn_off;
             if (good && int_event && !old_post) intx[code[1:0]]<=!code[2];
             if (good && power_limit) slot_power<=message[137:128];
-            if (ROOT_PORT && turn_off && !turn_q) begin
-                off_queued<=1; turn_off_ack<=0; turn_off_seen<=1;
+            if (queue_power) begin
+                power_queued<=1; turn_off_seen<=1;
+                if (ROOT_PORT) turn_off_ack<=0;
             end
-            if (good && off_msg) begin turn_off_seen<=1; ack_queued<=1; end
             if (good && ack_msg && !old_post) turn_off_ack<=1;
-            if (valid && ready && !aspm_reject) begin
-                if (off_queued) off_queued<=0;
-                if (send_ack) begin ack_queued<=0; turn_off_ack<=1; end
+            if (valid && ready && !priority_msg) begin
+                power_queued<=0;
+                if (!ROOT_PORT) turn_off_ack<=1;
             end
             if (!ROOT_PORT) begin
                 if (ready && valid) remaining<=batch[1:0] & ~selected[1:0];

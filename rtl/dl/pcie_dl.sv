@@ -59,7 +59,7 @@ module pcie_dl #(
     wire [11:0] seq;
     // A pending ASPM rejection is the next new TLP, even if it must
     // wait for a Posted credit. Retry and DLLP traffic still progress.
-    wire [2:0] eligible=credit_ok & tx_valid & (block_tlp ? 3'd0 : aspm_reject ? 3'd1 : 3'd7);
+    wire [2:0] eligible=credit_ok & (tx_valid & (block_tlp ? 3'd0 : aspm_reject ? 3'd1 : 3'd7));
     logic [1:0] rr, selected;
     // With traffic in both directions, a single cumulative Ack or
     // UpdateFC can cover several TLPs. Empty transmit slots still serve
@@ -78,21 +78,24 @@ module pcie_dl #(
     // intervening DLLPs would make the legacy PM gap 9 instead of <=8.
     logic pm_turn;
     wire pm_priority=ack_only || (pm_valid && pm_turn);
-    // Test eligibility in parallel. Resolve priority only for the
-    // selected payload and the grant returned to each producer.
-    wire spare=!(pending_tlp || pm_valid);
-    wire choose_ack=!pm_priority && ack_valid && (urgent || (!fc_valid && spare));
-    wire want_fc=!pm_priority && fc_valid && (priority_fc || !dl_active || spare);
+    // Resolve control contents before TLP credit checks finish. A normal
+    // Ack or UpdateFC fills an idle slot, but a due one preempts data.
+    wire ack_due=!pm_priority && ack_valid && urgent;
+    wire fc_due=!pm_priority && fc_valid && (priority_fc || !dl_active);
+    wire fill=!ack_only && !pm_valid;
+    wire choose_ack=ack_due || (fill && ack_valid && !fc_valid);
+    wire want_fc=fc_due || (fill && fc_valid);
     wire want_pm=pm_valid && dl_active;
-    wire send_control=|{want_pm,choose_ack,want_fc};
+    wire control_valid=|{choose_ack,want_fc,want_pm};
+    wire send_control=|{ack_due,fc_due,want_pm,control_valid && !pending_tlp};
     wire [31:0] control=choose_ack ? ack_dllp : want_fc ? fc_dllp : {24'b0,pm_type};
     // A replay pass starts at a fresh beat so the end of a preceding
     // TLP cannot start its retry timer.
     wire tx_enabled=in_l0 && !tx_hold;
     wire offer=tx_enabled && (!replaying || !busy);
     wire tx_grant=ready && offer;
-    wire ack_grant=tx_grant && choose_ack;
-    wire fc_grant=tx_grant && !choose_ack && want_fc;
+    wire ack_grant=tx_grant && send_control && choose_ack;
+    wire fc_grant=tx_grant && send_control && !choose_ack && want_fc;
     assign pm_ready=tx_grant && !choose_ack && !want_fc && want_pm;
     assign recovery_req=framing_error || replay_rollover || fc_timeout;
     assign tx_ready=new_ready ? (3'b001<<selected) & eligible : 0;
@@ -167,7 +170,7 @@ module pcie_dl #(
         .timeout(replay_timeout),.retrain(replay_rollover));
     pcie_tx_framer #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.MAX_PAYLOAD(MAX_PAYLOAD)) frame(
         .clk,.rst_n,.link_up,.legacy,.link_width,
-        .busy,.valid(offer && (send_control || pending_tlp)),.is_dllp(send_control),
+        .busy,.valid(offer && (control_valid || pending_tlp)),.is_dllp(send_control),
         .packet(send_control ? TLP_W'(control) : packet),.dwords(length),.seq,.lcrc,
         .ready,.sent_tlp,.new_end,.step(tx_take),.pause_req,.block_offset,.paused(stream_paused),
         .data(tx_data),.data_k(tx_k));

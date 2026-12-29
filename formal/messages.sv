@@ -54,6 +54,16 @@ module proof_messages (
         wire [2:0] group=due!=0 ? due : pending;
         wire [2:0] serve=group>=4 ? 4 : group>=2 ? 2 : group;
         wire [7:0] error_code=serve==4 ? 8'h33 : serve==2 ? 8'h31 : 8'h30;
+        // Track a request for PME_Turn_Off (RP) or PME_TO_Ack (EP)
+        // independently of the RTL power queue and the error arbiter.
+        logic previous_turn, waiting;
+        wire enqueue=rp ? turn_off && !previous_turn : accept && key==16'h3319;
+        wire power_msg=dl_up && waiting && quiescent && !aspm_reject && pending==0;
+        always_ff @(posedge clk) begin
+            previous_turn<=rst_n && turn_off;
+            if (!rst_n || !dl_up || (ready && power_msg)) waiting<=0;
+            else if (enqueue) waiting<=1;
+        end
         always_ff @(posedge clk) begin
             if (!rst_n || !dl_up) begin
                 levels<=0;
@@ -96,15 +106,23 @@ module proof_messages (
             if (pme) assert(pme_id=={message[39:32],message[47:40]});
             assert(intx==levels && slot_power==limit);
             assert(dut.pending==pending);
+            assert(waiting==dut.power_queued);
+            assert(valid==(power_msg || (dl_up && (aspm_reject || pending!=0))));
+            if (power_msg || (dl_up && aspm_reject)) begin
+                assert(packet=={64'b0,aspm_reject ? 8'h14 : rp ? 8'h19 : 8'h1b,
+                               8'b0,bdf[7:0],bdf[15:8],24'b0,aspm_reject ? 8'h34 : rp ? 8'h33 : 8'h35});
+            end
+            cover(rst_n && waiting && dl_up && !quiescent && valid && ready);
+            cover(rst_n && power_msg && ready);
             if (!rp) begin
-                assert(!dut.off_queued);
+                cover(rst_n && waiting && dl_up && quiescent && pending!=0 && ready);
                 assert(due=={1'b0,dut.remaining} && (due & ~pending)==0);
             end
             if (!rp && dl_up && pending!=0) begin
-                assert(valid);
                 assert(packet=={64'b0,error_code,8'b0,bdf[7:0],bdf[15:8],24'b0,8'h30});
             end
             if (rp) begin
+                assert(pending==0);
                 cover(intx==15 && old_post && accept && key==16'h3424);
                 cover(pme && old_post);
             end else begin

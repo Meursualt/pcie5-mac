@@ -76,17 +76,22 @@ Gen1 的数据提取可以在收到 COM 和两个 IDL 后停止。错误判断�
 
 与上面相同的 Gen5 ×16 RP 配置中，直接串联解析状态和错误屏蔽的初稿最长为 62 级。改为并行判断字符窗口后，Yosys 生成 71,291 个通用单元，最长 54 级。该数字用于比较逻辑结构，实际时钟上限还要结合目标器件和布线测量。
 
-[双端物理层](../sim/tb_link.sv)将数据、K 位和两种有效标志一起延迟，电气空闲指示只经过两拍同步。测试在每个引脚检查四个字符，等两端进入 P2 后由 EP 发 Beacon，恢复 L0 后双向各核对 96 拍数据。仿真中 `sleep_req` 表示上层已经完成低功耗协商。
+[双端物理层](../sim/tb_link.sv)将数据、K 位和两种有效标志一起延迟，电气空闲指示只经过两拍同步。测试在每个引脚检查四个字符，两端进入 P2 后，由 EP 发 Beacon 或由 RP 本地唤醒。恢复 L0 后双向各核对 96 拍数据。仿真中 `sleep_req` 表示上层已经完成低功耗协商。
 
 | Gen1 链路 | 每通道位宽 | PCLK | 数据延迟 | 从 Detect.Quiet 到首个 TS1 |
 | --- | ---: | ---: | ---: | ---: |
 | ×1 | 8 位 | 1000 MHz | 20 拍 | 23 ns |
 | ×2 反接 | 32 位 | 250 MHz | 9 拍 | 112 ns |
 | ×4 反接 | 16 位 | 250 MHz | 8 拍 | 112 ns |
+| ×2 反接 | 8 位 | 500 MHz | 12 拍 | 56 ns |
+| ×8 反接 | 32 位 | 250 MHz | 8 拍 | 112 ns |
+
+表中五组由 EP 发 Beacon。另在 Gen1 ×4 反接、16 位、500 MHz 下将接收数据延迟 12 拍，使用 `BEACON=2` 让 RP 从本地发起唤醒。两个端口都收齐缓冲中的 EIOS。RP 在双方线路仍为空闲时进入 P1 执行检测。EP 检测到载波后，从 Detect.Quiet 到首个 TS1 用时 56 ns。此组保留完整检测计时，从仿真开始到恢复后完成数据交换为 12.331837 ms。
 
 ```powershell
 ./sim/run.ps1 rx_idle_tail -Parameters @{W=32; LEAD=2}
 ./sim/run.ps1 rx_edb_tail
+./sim/run.ps1 link -Parameters @{MAX_GEN=1; PEER_GEN=1; N=4; W=16; REVERSE=1; BEACON=2; PCLK_GEN1_KHZ=500000; RX_DELAY=12}
 ./sim/run.ps1 link -Parameters @{MAX_GEN=1; PEER_GEN=1; N=2; W=32; REVERSE=1; BEACON=1; PCLK_GEN1_KHZ=250000; RX_DELAY=9}
 ```
 

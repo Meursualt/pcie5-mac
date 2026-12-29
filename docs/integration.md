@@ -824,10 +824,14 @@ python sim/host_probe.py
 
 两组在断线前每向传输 24,704 B，EP 在 193 笔写之间发送 193 次 MSI。两笔 4 KiB 读合计收到 64 份完成包。开发时逐拍观察到，第二组第 13,740 拍没有出队，引脚 4 和 5 各收到 4 个符号。引脚 4 已满，引脚 5 还有 4 个空位。测试平台核对故障引脚、Device Status 和写 1 清除。两组都保持数据链路，恢复到 Gen4 ×4 后读回原数据并继续双向访问。
 
+进一步在 6 拍延迟下接回线路并启用电源管理。台架核对物理引脚 4 和 6 的溢出并在 RP 清除错误后，接回线路，重训练后链路保持 Gen4 ×4。两次退出 L1 时，两类 UpdateFC 均在 2 ns 内开始发送。随后 EP 从物理引脚 3 发起 Beacon，RP 从对应的物理引脚 4 接收。恢复全宽后重新枚举，BAR 及 DMA 数据检查通过。
+
 ```powershell
 $traffic = @{G=4; N=8; W=32; REVERSE=1; LANE_LOSS=1; RP_INVERT=150; EP_INVERT=105; POWER=0; WRITE_COUNT=193; STRESS=1; POSTED_BYPASS=1; STREAM_MSI=1; SEQUENTIAL=1; TRACE=1; ALL_RATES=1}
 ./sim/run.ps1 controller -Parameters $traffic
 ./sim/run.ps1 controller -Parameters ($traffic + @{RP_DELAY=6; LOSS_OVERFLOW=80})
+$traffic.POWER = 1
+./sim/run.ps1 controller -Parameters ($traffic + @{RP_DELAY=6; LOSS_OVERFLOW=80; REJOIN=1; REMOTE_WAKE=1})
 ```
 
 这些场景用 Verilator 5.055 的定时模型执行。仿真顶层有固定周期的抽象时钟，状态机依据各代际 PCLK 编码计时。在具备 Verilator 和 C++20 工具链的环境中，可以用下面的命令生成模型。测试平台省略部分无关的输出引脚，参数和任务实参的位宽也可能触发工具警告。

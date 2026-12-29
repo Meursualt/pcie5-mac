@@ -331,7 +331,9 @@ module tb_controller #(
             end
             always @(posedge clk) if (state[p]==CFG_WIDTH_START && polarity!==SWAP)
                 $fatal(1,"p%0d lane%0d PHY polarity %b expected %b",p,j,polarity,SWAP);
-            localparam bit TUNE=j==(p==1 && REVERSE ? L-1 : 0);
+            // Tune both the original Lane 0 and its successor after a width loss.
+            localparam bit TUNE=j==(p==1 && REVERSE ? L-1 : 0) ||
+                                (LANE_LOSS && S+j==(p==0 ? RP_ZERO : EP_ZERO));
             localparam int FAILS=RETRY_EQ && TUNE ? p+1 : 0;
             pipe_sideband #(.REJECT_EVALS(FAILS),.SAMPLE_BITS(SAMPLED)) bus(
                 .clk,.rst_n,.link_up(link[p]),.gen(gen[p]),.m2p(m2p[j*8+:8]),
@@ -411,7 +413,8 @@ module tb_controller #(
                 always @(posedge clk) if (EQ_CHANGE && EQ_REPAIR && stage==1 && state[p]==EQ1 &&
                     (preset!==4 || dut.tx_deemph[18*j+:18]!=={6'd0,6'd40,6'd0}))
                     $fatal(1,"p%0d lane%0d Gen%0d restart preset %0d",p,j,gen[p],preset);
-                wire [17:0] expected_taps=!TUNE || repaired ? {6'd0,6'd40,6'd0} :
+                // Retired physical lanes return to P4 without a fresh FOM.
+                wire [17:0] expected_taps=!TUNE || !expected_lanes[j] || repaired ? {6'd0,6'd40,6'd0} :
                     p==0 ? {6'd0,6'd35,6'd5} : {6'd0,6'd36,6'd4};
                 always @(posedge clk) if (l0[p] && gen[p]>=3 && (MANAGE!=11 || stage!=28) &&
                     (bus.evaluations[gen[p]]!=FAILS+1+int'(repaired) || bus.taps!==expected_taps))

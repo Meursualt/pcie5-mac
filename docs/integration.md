@@ -742,6 +742,15 @@ yosys-smtbmc -s bitwuzla -c -t 16 build/pm_retrain.smt2
 ./sim/run.ps1 controller -Parameters @{N=4; G=5; W=32; REVERSE=1; RP_INVERT=5; EP_INVERT=10; LANE_LOSS=1; SEQUENTIAL=1; WRITE_COUNT=128; POWER=1; REMOTE_WAKE=1; TRACE=1}
 ```
 
+从 v0.308.0 起，合用 `RETRY_EQ=1` 和 `LANE_LOSS=1` 时，原来的逻辑通道 0 和缩宽后接替它的物理通道都参加预置重试。仿真台逐通道核对 FOM 评估次数和发送系数。重新升速后，继续工作的通道保留原来的均衡结果，退出的通道回到 P4，各通道都无需重新评分。
+
+下面两组采用 v0.305.0 的 RTL。正接 Gen3 ×2 降为 ×1，双方在第 7,628,736 拍恢复 Gen3。反接 Gen5 ×4 在故障前每向写入 173 个 256 B 包，EP 交错发送 173 次 MSI。经过包损坏、确认丢失和重放后再断开两条通道。双方第 30,550,235 拍回到 Gen1 ×2，第 30,555,638 拍恢复 Gen5 ×2。EP 从物理引脚 1 发送 Beacon，RP 在引脚 2 接收。重新接通全部通道后，第 31,100,041 拍双方数据链路就绪，重新枚举、BAR 和 DMA 读回通过。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{N=2; G=3; W=32; RP_INVERT=2; EP_INVERT=1; RETRY_EQ=1; LANE_LOSS=1; WRITE_COUNT=19; STREAM_MSI=1; POSTED_BYPASS=1; POWER=0; TRACE=1}
+./sim/run.ps1 controller -Parameters @{N=4; G=5; W=32; F1=250000; F2=250000; F3=500000; F4=500000; ALL_RATES=1; REVERSE=1; RP_INVERT=9; EP_INVERT=6; POSTED_BYPASS=1; RETRY_EQ=1; SEQUENTIAL=1; PAYLOAD=256; WRITE_COUNT=173; STREAM_MSI=1; WIRE_ERRORS=1; LANE_LOSS=1; POWER=1; REMOTE_WAKE=1; TRACE=1}
+```
+
 以下四组还在故障前同时发起两笔 4 KiB 读取，核对 64 个完成包。表中的拍数从仿真起点算起，恢复时刻取双方都回到 L0 的较晚一拍。各行按实测记录，Gen2、Gen3、Gen4、Gen5 分别基于 v0.193.0、v0.184.0、v0.191.0、v0.174.0 的 RTL，测试平台的状态清除操作会影响后续绝对拍号。重训练期间 LinkUp 和 DL_Active 保持。重新接通全部通道后，从 L2 唤醒并重新枚举，BAR 与 DMA 读回均通过。
 
 | 原链路 | 每向写入 | 降宽后的 Gen1 | 软件重训练后 | L2 唤醒后双方 DL_Active |

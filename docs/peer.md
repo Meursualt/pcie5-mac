@@ -192,6 +192,28 @@ Gen2 ×2 在连续传输后自主升至 Gen5，再由软件要求降至 Gen1。�
 -GHOST_ENUM=1 -GG=5 -GN=16 -GW=32 -GREVERSE=1 -GEP_INVERT=43801 -GRP_INVERT=17035 -GPOWER=1 -GPOSTED_BYPASS=1 -GWRITE_COUNT=4096 -GF1=250000 -GF2=250000 -GF3=500000 -GF4=500000 -GALL_RATES=1 -GSEQUENTIAL=1 -GCHECK_HINTS=1 -GSTRESS=1 -GSTREAM_MSI=1 -GREMOTE_WAKE=1
 ```
 
+### 完整等待后交替写入和中断
+
+以下三组均使用反接、每通道 32 位的 PIPE，外部主机按相应 Git 标签运行 `sim/host_probe.py`。这些版本按当时生效的 PCLK 档位和周期总数计算等待时间。从 v0.208.0 起，双端模型还会[核对实际的仿真时间](integration.md#双端仿真的时钟周期)。
+
+| 代码版本与链路 | 每次枚举前等待 100 ms | 每向 DMA 写入 | RP → EP 周期 | EP → RP 周期 | 主机收到的 EP 中断总数 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [v0.204.0](https://github.com/Meursualt/pcie5-mac/tree/v0.204.0) Gen4 ×4 | 50,000,000 拍，共 2 次 | 1,025 × 128 B | 11,196 | 12,181 | 1,027 |
+| [v0.204.0](https://github.com/Meursualt/pcie5-mac/tree/v0.204.0) Gen5 ×8 | 100,000,000 拍，共 2 次 | 4,097 × 128 B | 22,230 | 26,722 | 4,099 |
+| [v0.202.0](https://github.com/Meursualt/pcie5-mac/tree/v0.202.0) Gen5 ×16 | 100,000,000 拍，共 1 次 | 4,097 × 128 B | 11,561 | 18,566 | 4,098 |
+
+传输周期按上节的起止握手计数。每笔 EP 写之后有一笔 MSI，主机还在每轮枚举后接收一次 MSI。三组均发现 `01:00.0`，为 4 KiB BAR0 分配 `0x190000000`。两端在 NPH 用尽时都能发出写请求，两笔并发的 4 KiB 读共核对 64 个分段。每组还分别完成三轮接收端裕量采样。
+
+Gen4 ×4 在 L1 计满 50,000,000 拍后保持 Gen4 和 D3hot，唤醒后两类 UpdateFC 在两拍内开始发送。关机应答超时 1 ms 后复位。Gen5 ×8 降至 Gen1 时取消裕量操作，回到 Gen5 后核对控制状态，随后正常关机。这两组重新上电后都完成了第二轮枚举、BAR 访问和 DMA。Gen5 ×16 这一组关闭电源管理。
+
+按表中顺序选取一行替换上方 Verilator 参数，控制器、测试平台和主机脚本都使用该行对应的标签。
+
+```sh
+-GN=4 -GG=4 -GW=32 -GHOST_ENUM=1 -GHOST_TIMING=1 -GPOWER=1 -GPOWER_CYCLE=2 -GPM_RESTART=1 -GL1_TIMER_PORT=0 -GREVERSE=1 -GF1=250000 -GF2=250000 -GF3=500000 -GALL_RATES=1 -GRP_INVERT=9 -GEP_INVERT=6 -GWRITE_COUNT=1025 -GSTREAM_MSI=1 -GSTRESS=1 -GPOSTED_BYPASS=1 -GMARGIN_DWELL=1 -GCHECK_HINTS=1 -GTRACE=1
+-GN=8 -GG=5 -GW=32 -GHOST_ENUM=1 -GHOST_TIMING=1 -GPOWER=1 -GPOWER_CYCLE=1 -GREVERSE=1 -GMANAGE=4 -GF1=250000 -GF2=250000 -GF3=500000 -GF4=500000 -GALL_RATES=1 -GRP_INVERT=85 -GEP_INVERT=170 -GWRITE_COUNT=4097 -GSTREAM_MSI=1 -GSTRESS=1 -GPOSTED_BYPASS=1 -GMARGIN_DWELL=1 -GRETRY_EQ=1 -GTRACE=1
+-GN=16 -GG=5 -GW=32 -GHOST_ENUM=1 -GHOST_TIMING=1 -GPOSTED_BYPASS=1 -GSTRESS=1 -GREVERSE=1 -GRP_INVERT=21845 -GEP_INVERT=43690 -GPOWER=0 -GWRITE_COUNT=4097 -GSTREAM_MSI=1 -GMARGIN_DWELL=1 -GTRACE=1 -GF1=62500 -GF2=250000 -GF3=250000 -GF4=500000 -GALL_RATES=1 -GSEQUENTIAL=1 -GCHECK_HINTS=1
+```
+
 ### 区分设备和根端口的 MSI
 
 `HOST_ENUM=1` 时，主机给两个功能各分配一个向量。当前模型中两者都写 `0xfee00000`。RP 的数据为 `0x00`，EP 为 `0x20`。EP 通过链路发内存写，RP 直接使用主机侧 `root_msi_write`。主机按来源核对地址和数据，交给中断模型，再检查仅对应的事件置位并清除。每次链路事件都要求在软件检查状态时已收到恰好一次通知。最终再分来源核对总数。

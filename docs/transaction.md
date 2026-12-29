@@ -58,6 +58,8 @@ Device Status 的 Transactions Pending 位在 068h 的第 21 位。按 Base 5.0 
 
 [单笔访问证明](../formal/cfg_route.sv)允许总线窗口每拍变化。旧 Type 的请求遇到背压后，在暂停发送时切换 Type，恢复后核对新请求。另两条覆盖路径分别撤销出窗请求和直连 Device 缺失的请求。[32 Tag 证明](../formal/requester.sv)从首次握手独立保存任意一笔请求的 127 个不变位和原长度，核对每个等待 Tag 的取消条件。模型还覆盖了另一笔请求在途时完成改型、同拍取消和发送不同 Tag。两项均通过三步基础检查和时序归纳，4 个和 14 个覆盖点分别在五步内到达。
 
+比较 v0.284.0 和 v0.285.0 的 RP，配置为 Gen5 ×16、32 位 PIPE、128 B 最大载荷、32 个 Tag，并启用 L1 的 100 ms 等待。Yosys 展平并保留存储器后，通用单元从 67,650 增至 68,043。请求端最长组合路径均为 56 级，控制器最长路径均为 64 级。
+
 ```powershell
 ./sim/run.ps1 bridge_pm -Parameters @{ROUTE=1}
 ./sim/run.ps1 bridge_pm -Parameters @{PAIR=1}

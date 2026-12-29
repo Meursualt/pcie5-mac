@@ -74,6 +74,22 @@ python sim/host_probe.py
 python sim/host_probe.py
 ```
 
+### 反接链路上的窗口变化和唤醒
+
+在 v0.294.0 对应的 RTL 上，RP 支持 Gen5 ×4，EP 支持 Gen4 ×8，反向接通四条通道，协商到 Gen4 ×4。每通道 16 位。Gen1 和 Gen2 使用 500 MHz，Gen3 和 Gen4 使用 1 GHz。每次切速执行完整握手。均衡往返延迟设为 99 μs，选定通道在前一到两次评估失败后重试。
+
+RP 在第 7,150,001 拍、EP 在第 7,150,003 拍进入 DL_Active，仿真时刻分别为 13.2823495 ms 和 13.2823515 ms。枚举、BAR、读返回边界、双向 DMA、MSI 和接收机裕量均通过。两端在 Non-Posted 头额度用完时仍能发送 Posted 写。RP 暂停应用交付期间，依次改变总线主控、地址窗口、MPS 和电源状态，五笔排队写中三笔按序交付，其余两笔报告 UR。双向各用一个写包和一个完成包传送 256 B。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{G=4; RP_MAX=5; EP_MAX=4; N=4; RP_LANES=4; EP_LANES=8; W=16; ALL_RATES=1; F1=500000; F2=500000; F3=1000000; F4=1000000; REVERSE=1; RP_INVERT=5; EP_INVERT=160; EQ_RTT=99000; RETRY_EQ=1; PAYLOAD=256; RP_CPL=32; WINDOW_GUARD=1; POSTED_BYPASS=1; POWER=0; TRACE=1}
+```
+
+另一组较早的开发快照以 v0.277.0 为基础，加入均衡计时和 P2 异步接收检测的开发稿。反接 Gen4 ×2、32 位 PIPE 和 500 MHz 下，首次枚举和唤醒后重新枚举各等待 100 ms，进入和退出 D3hot 各等待 10 ms，合计 110,000,000 个等待周期。双向各写 11,136 B，用时分别为 1,838 和 2,097 拍，EP 同时发送 87 份 MSI。D3hot 下完成 32 次 PMCSR 读，随后在进入 P2 前给出一个时钟的本地唤醒脉冲。EP 从物理引脚 1 发送 Beacon，重新枚举并完成 DMA。全程约 224 ms 仿真时间。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{G=4; RP_MAX=5; EP_MAX=4; N=2; W=32; POWER=1; EARLY_WAKE=1; REMOTE_WAKE=1; PM_POLL=1; REVERSE=1; RP_INVERT=2; EP_INVERT=1; EQ_RTT=99000; RETRY_EQ=1; ALL_RATES=1; HOST_TIMING=1; POSTED_BYPASS=1; STREAM_MSI=1; WRITE_COUNT=87; TRACE=1}
+```
+
 ### Gen5 全宽端口的完整等待
 
 对 v0.161.0 的反接 Gen5 ×16 控制器，外部主机在首次下游配置前等满 100 ms。在 1 GHz 的 PCLK 设置下连续推进 100,000,000 拍，每拍都检查两端保持 L0、DL_Active 以及相同的 PCLK 档位。期间继续运行 SKP、流控及链路计时器。等待结束才开始[枚举与双向收发](peer.md#全宽链路等待一亿拍后枚举)。

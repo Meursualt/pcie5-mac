@@ -519,8 +519,16 @@ module pcie_ltssm #(
         exit_pending<=stay_idle && (state==L1_IDLE ? exit_pending || l1_exit :
                                     ticks>=4 && (exit_pending || wake_received));
     end
+    // The peer can keep transmitting Hot Reset TS1s for 2 ms. Observe
+    // the end of that burst at Gen1 in P0 before requesting P1 (PIPE 8.3).
+    logic hot_drain;
+    wire gen1_settled=!wait_gen1 || ticks>=62500 || state!=DET_QUIET;
+    always_ff @(posedge clk or negedge rst_n)
+        if (!rst_n) hot_drain<=0;
+        else if (state==HOT_RESET) hot_drain<=1;
+        else if (pipe_ready && gen1_settled && &rx_elec_idle) hot_drain<=0;
     assign target_power=(state==L2_IDLE && ticks>=4) || state==L2_WAKE ? 4'd3 :
-                        in_detect || state==L1_IDLE ? 4'd2 : 4'd0;
+                        (in_detect && !hot_drain) || state==L1_IDLE ? 4'd2 : 4'd0;
     // Downstream assigns Lane 0 to the lowest configured pin. Upstream
     // listens on every pin that could become Lane 0 after a new Detect.
     assign l2_listen=ROOT_PORT ? active & -active : '1;
@@ -714,8 +722,8 @@ module pcie_ltssm #(
     always @* begin
         next=state; restart_eq=0; loop_from_config=0;
         case (state)
-            DET_QUIET: if (enable && pipe_ready && &rx_termination && (!wait_gen1 || ticks>=62500) &&
-                         (ticks>=750000 || !(&rx_elec_idle))) next=DET_ACTIVE;
+            DET_QUIET: if (enable && pipe_ready && &rx_termination && gen1_settled &&
+                         (ticks>=750000 || (!hot_drain && !(&rx_elec_idle)))) next=DET_ACTIVE;
             DET_ACTIVE: if (detect_done) begin
                 if (&detected) next=POLL_ACTIVE;
                 else if (|detected) next=DET_WAIT;

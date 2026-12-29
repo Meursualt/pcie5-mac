@@ -2,11 +2,15 @@ module tb_link #(
     parameter int N=1, W=32, MAX_GEN=5, PEER_GEN=5, FLOOR=62500,
     parameter bit REVERSE=0, TRACE=0, BYPASS=0, parameter int SILENCE=0, ABORT_PM=0, HOT=0
 );
+    timeunit 1ns;
+    timeprecision 1ps;
     import pcie_pkg::*;
     localparam int D=N*W, B=D/8;
     bit clk, rst_n, wake, retrain, unplug_rx, sleep_req, pm_abort, hot_reset;
     bit [1:0] hot_done;
-    always #5 clk=!clk;
+    time hot_idle_at[2];
+    bit stuck_busy;
+    always #(HOT>=3 ? 8 : 5) clk=!clk;
     logic [2:0] target;
     wire [N-1:0] detect[2], tx_idle[2], tx_valid[2], tx_start[2], eval_req[2];
     wire [D-1:0] tx_data[2], dout[2];
@@ -50,7 +54,7 @@ module tb_link #(
             if (!mask_skip) skip_body<=0;
             else if (rx_data_valid[PIN]) skip_body<=block_skp;
         pipe_channel #(.N(N),.W(W),.REVERSE(REVERSE)) channel(
-            .clk,.rst_n,.wake,.present({N{1'b1}}),.local_rate(rate[p]),.local_power(power[p]),
+            .clk,.rst_n,.wake(wake || (p==0 && stuck_busy)),.present({N{1'b1}}),.local_rate(rate[p]),.local_power(power[p]),
             .pclk_rate,.pclk_change_ok,.pclk_change_ack,
             .remote_rate(rate[R]),.remote_power(power[R]),.detect(detect[p]),
             .tx_idle(tx_idle[R]),.tx_valid(tx_valid[R]),.tx_start(tx_start[R]),
@@ -117,6 +121,7 @@ module tb_link #(
                     if (state[p]!=DET_QUIET || !(&tx_idle[p]) || !(&tx_valid[p]) ||
                         gen[p]!=COMMON || symbols!=(COMMON==1 ? 4 : COMMON==2 ? 8 : 16))
                         $fatal(1,"%m invalid idle edge after %0d symbols",symbols);
+                    hot_idle_at[p]=$time;
                     hot_done[p]=1;
                 end
             end
@@ -281,10 +286,39 @@ module tb_link #(
         if (HOT!=0) begin
             wait(&l0 && gen[0]==COMMON && gen[1]==COMMON);
             @(negedge clk); hot_reset=1;
-            if (HOT==1) begin
+            if (HOT!=2) begin
                 wait(port[0].dut.training.hot_confirmed);
                 do @(negedge clk); while (port[0].dut.sent!=OS_TS1 || port[0].dut.block_offset!=W/8);
                 hot_reset=0;
+            end
+            if (HOT>=3) begin
+                // Gen1, 32-bit PIPE, 62.5 MHz. The EP is still sending
+                // TS1s when the RP enters Detect.Quiet.
+                if (COMMON!=1 || W!=32 || FLOOR!=62500) $fatal(1,"requires Gen1 32-bit PIPE at 62.5 MHz");
+                wait(hot_done[0]);
+                if (!(&port[0].rx_valid)) $fatal(1,"missing EP traffic");
+                // HOT=4 holds the RP's EI detector busy beyond the 12 ms
+                // timeout. Only the LTSSM may advance before real idle.
+                stuck_busy=HOT==4;
+                while (!(&port[0].rx_idle)) begin
+                    if (state[0]!=($time-hot_idle_at[0]<12ms ? DET_QUIET : DET_ACTIVE) ||
+                        power[0]!=0 || !(&tx_idle[0]) || |detect[0])
+                        $fatal(1,"RP state %0d power %0d during EP traffic at +%0d ns",state[0],power[0],$time-hot_idle_at[0]);
+                    if ($time-hot_idle_at[0]>=12ms+128ns) stuck_busy=0;
+                    @(negedge clk);
+                end
+                $display("RP waited %0d ns for EP electrical idle",$time-hot_idle_at[0]);
+                wait(power[0]==2 && power[1]==2 && port[0].dut.rate_ready && port[1].dut.rate_ready);
+                @(negedge clk);
+                if (state[0]!=(HOT==4 ? DET_ACTIVE : DET_QUIET) || state[1]!=DET_QUIET)
+                    $fatal(1,"unexpected Detect state after idle");
+                // RP reaches the 12 ms timeout before the EP. Its Polling
+                // TS1s should wake the EP without an injected idle exit.
+                wait(&detect[0]);
+                wait(&detect[1]);
+                if ($time-hot_idle_at[1]>=12ms || state[0]!=POLL_ACTIVE || |tx_idle[0] || &port[1].rx_idle)
+                    $fatal(1,"EP did not wake on RP traffic");
+                wait(&l0);
             end
             // Check the RP release or missing reply at the negotiated rate.
             // Gen1 also follows the EP for 2 ms after the last reset pair.
@@ -311,7 +345,7 @@ module tb_link #(
     end
     always @(posedge clk) begin
         cycles++;
-        if (HOT!=0 ? cycles>300000+(140000<<port[0].pclk_rate) :
+        if (HOT!=0 ? cycles>(HOT>=3 ? 900000 : 300000+(140000<<port[0].pclk_rate)) :
             cycles>(SILENCE ? 1500000 : 240000) ||
             cycles-last_change>(SILENCE ? 1100000 : 20000*(32/W)*(FLOOR>62500 ? FLOOR/62500 : 1)))
             $fatal(1,"timeout: states %0d/%0d, rates %0d/%0d, TS counts %0d/%0d, runs %h/%h",

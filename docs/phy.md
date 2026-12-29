@@ -908,6 +908,19 @@ Base 5.0 表 4-20 规定 RP 和 EP 在 Hot Reset 期间都清除 LinkUp。按 §
 ./sim/run.ps1 controller -Parameters @{N=2; G=4; W=32; MANAGE=2; REVERSE=1; REMOTE_WAKE=1; RP_INVERT=1; EP_INVERT=2; WRITE_COUNT=128}
 ```
 
+### 热复位后等待对端空闲
+
+RP 发完 EIOSQ 时，EP 仍可能按照自己的 2 ms 计时发送热复位 TS1。按 PIPE 5.1 §8.3、§8.9 和 Base 5.0 §4.2.6.1.1、§4.2.6.11，控制器在本端发送空闲后先保持 P0，等 Gen1 就绪、满足返回 Gen1 的驻留时间并看到所有接收引脚空闲，再申请 P1。只有进入 P1 才会在引脚上发起接收端检测。
+
+Detect.Quiet 的 12 ms 计时继续运行。若到期时接收端仍有活动，状态机进入 Detect.Active，等待接收侧空闲后再切 P1。若接收引脚持续报告活动，物理检测也会持续等待。
+
+[双端功能场景](../sim/tb_link.sv)使用反接的 Gen1、32 位 PIPE 和 62.5 MHz 时钟。从 RP 发出空闲起，×4 正常场景在 2,000,120 ns 观察到接收空闲。×8 场景额外把 RP 的接收活动保持到 12 ms 之后，实测等待 12,000,152 ns。两组均检查等待期间的供电状态和检测引脚。随后 RP 发出的 Polling TS1 在 EP 自己的 12 ms 到期前唤醒了 EP，双方重新进入 L0。
+
+```powershell
+./sim/run.ps1 link -Parameters @{N=4; W=32; REVERSE=1; MAX_GEN=1; PEER_GEN=1; FLOOR=62500; HOT=3}
+./sim/run.ps1 link -Parameters @{N=8; W=32; REVERSE=1; MAX_GEN=1; PEER_GEN=1; FLOOR=62500; HOT=4}
+```
+
 ## 接收静默与切速回退
 
 按 Base 5.0 §4.2.4.4、表 4-16 和 §4.2.6.4–5，L0 采用共用的 128 μs 窗口。每条已配置通道各自记录标准 SKP 或 Control SKP，收齐所有通道后开始新窗口。窗口末拍到达的符号也参与判断。若仍有活动通道缺少 SKP，端口请求结束当前数据流并进入 Recovery。该超时本身无需报错。锁定丢失和解码错误有各自的触发路径，可以更早发起恢复。

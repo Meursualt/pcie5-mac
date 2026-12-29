@@ -972,7 +972,7 @@ module pcie_ltssm #(
         lane_base=first(active);
         for (int i=0;i<LANES;i++)
             lane_id[8*i+:8]=loop_eq ? 8'(i) :
-                reversed ? 8'(lane_base+link_width-1-i) : 8'(i-lane_base);
+                reversed ? 8'(lane_base+link_width-(i+1)) : 8'(i-lane_base);
         tx_enable=active;
         pad_link=~active;
         pad_lane=~active;

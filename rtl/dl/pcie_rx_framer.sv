@@ -50,7 +50,7 @@ module pcie_rx_framer #(
     logic [NT*12-1:0] numbers;
     logic [ND-1:0] dl_done;
     logic [ND*P-1:0] dl_pos;
-    wire [ND-1:0] dl_emit;
+    wire [ND-1:0] dl_crc_bad;
     wire [ND*32-1:0] dl_data;
     logic malformed, ended, interrupted;
     logic [LANES-1:0] faults;
@@ -296,9 +296,10 @@ module pcie_rx_framer #(
         wire [15:0] check;
         pcie_crc #(.WIDTH(16),.SEED_ONES(1)) crc16(.data(frame[31:0]),.value(check));
         assign dl_data[32*i+:32]=frame[31:0];
-        assign dl_emit[i]=dl_done[i] && ~check==frame[47:32];
+        assign dl_crc_bad[i]=check!=~frame[47:32];
     end
-    wire dl_error=|(dl_done & ~dl_emit);
+    wire [ND-1:0] dl_emit=dl_done & ~dl_crc_bad;
+    wire dl_error=|(dl_done & dl_crc_bad);
 
     // Each completed TLP and the possible open tail have independent
     // spans [first,last). The previous beat contributes to span 0 only.

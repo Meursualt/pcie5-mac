@@ -86,8 +86,8 @@ module pcie_phy_rx #(
             else if (raw_valid && kind==OS_EIEOS) aligned_ts<=1;
             else if (state==L0 || (raw_valid && kind==OS_SDS)) aligned_ts<=0;
         end
-        assign os_valid[i]=raw_valid && (legacy || !recovery || aligned_ts ||
-                           (kind!=OS_TS1 && kind!=OS_TS2));
+        assign os_valid[i]=raw_valid && (legacy || aligned_ts ||
+                           (kind!=OS_TS1 && kind!=OS_TS2) || !recovery);
         wire decode_error=step && rx_status[3*i+2];
         pcie_os_rx #(.PIPE_WIDTH(PIPE_WIDTH)) parser(
             .clk,.rst_n,.idle,.step,.symbol_error(decode_error),.gen,.start_block(rx_start_block[i]),

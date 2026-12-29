@@ -418,7 +418,10 @@ class ElasticChannel:
             self.skip_left = 4 if self.legacy else 12
             for lane, fifo in enumerate(self.queue):
                 # At the two extremes, adjust only the last logical lane.
-                delta = edit if groups not in (1, 5) or lane == self.lanes-1 else 0
+                if isinstance(edit, tuple):
+                    delta = edit[lane]
+                else:
+                    delta = edit if groups not in (1, 5) or lane == self.lanes-1 else 0
                 status = 1 if delta > 0 else 2 if delta < 0 else 0
                 length = 1+groups+delta if self.legacy else 4*(groups+delta)
                 if not self.legacy and length in (0, 24):
@@ -467,6 +470,8 @@ class ElasticChannel:
             word |= flags << (168+36*self.lanes+5*lane)
         if self.skip_left:
             self.skip_left -= self.width
+        if self.legacy and word >> (171+36*self.lanes+5*(self.lanes-1)) & 3 == 2:
+            self.removal = word, data
         return word, data
 
 
@@ -562,7 +567,8 @@ class PipeLink(Link):
             for _ in range(self.divider-1):
                 self.clock(1 << 161, 0)
             if self.elastic:
-                inputs, packed = self.elastic.transfer(inputs, packed)
+                adjust = not self.legacy or word & 0xffffffff == self.SKP
+                inputs, packed = self.elastic.transfer(inputs, packed, adjust=adjust)
             self.clock(inputs, packed)
             if offset < idle_at <= offset+b:
                 self.idle_q = 0
@@ -596,7 +602,7 @@ class PipeLink(Link):
             self.offering -= 1
         if self.waking and self.wake_start is None and self.flags & (1 << 26):
             self.wake_start = self.time-self.symbols+1
-        if self.elastic:
+        if self.elastic and not self.recovery:
             assert self.flags & (1 << 26), "left L0 during elastic buffer adjustment"
         if self.power_check or self.elastic:
             assert not self.flags & (1 << 24), "unexpected parity mismatch"
@@ -1852,6 +1858,124 @@ class PipeLink(Link):
         assert not self.bad and not self.tlps and not any(d.type == D.NAK for d in self.dllps)
         print(f"PIPE credits: 36 writes, 4 replays at PH=0, 17 NP, {5 if self.root else 0} I/O Writes")
 
+    def ack_short_writes(self, consumed):
+        while self.tlps:
+            seq, pkt = self.tlps.popleft()
+            assert seq == self.dut_seq and pkt.fmt_type == T.MEM_WRITE
+            assert pkt.requester_id == (ROOT if self.root else EP)
+            assert pkt.address == self.remote_base+4*consumed
+            assert pkt.length == 1 and pkt.first_be == 15 and pkt.last_be == 0
+            assert pkt.data == (0xd7000000+consumed).to_bytes(4, "little")
+            self.dut_seq += 1
+            consumed += 1
+        self.control(Dllp.create_ack(self.dut_seq-1))
+        return consumed
+
+    def busy_ack(self, write, index):
+        # Split the original Posted credit grant over three recoveries.
+        # Start measuring only after two reverse TLPs appeared on PIPE.
+        self.remote_base = 0x80000000 if self.root else 0x42001000
+        self.offering = self.BURST//3
+        stop = index*self.offering
+        consumed = self.offer = stop-self.offering
+        self.until(lambda: len(self.tlps) >= 2)
+        self.ack_times = []
+        self.charge(write)
+        self.send(frame(write.pack(), self.seq, True))
+        end = self.peer_end  # The rolling ACKs below also update peer_end.
+        while consumed < stop:
+            self.until(lambda: len(self.tlps) >= min(4, stop-consumed))
+            consumed = self.ack_short_writes(consumed)
+        assert self.offer == consumed == stop and not self.offering
+        self.until(lambda: any(n == self.seq for n, _ in self.ack_times))
+        at = next(t for n, t in self.ack_times if n == self.seq)
+        self.ack_times = None
+        self.seq += 1
+        # Aligned DLLPs occupy one symbol at x8/x16. A write must
+        # precede the Ack and follow it, with at most one intervening DLLP.
+        starts = {a for a, b in self.intervals if a < b}
+        assert at-self.symbols in starts
+        following = at+self.symbols
+        if (following, following) in self.intervals:
+            following += self.symbols
+        assert following in starts
+        return end, at
+
+    def ack_recovery(self, busy=False):
+        # Base 5.0 3.6.3.1, Tables 3-7/8. Keep RxDataValid continuous
+        # even during same-speed Recovery, including the PIPE SKP edit.
+        base = self.memory_window()+0x500
+        assert self.register(0x68) & 0xe0 == 0
+        write = Tlp()
+        write.requester_id = EP if self.root else ROOT
+        write.fmt_type = T.MEM_WRITE if self.root else T.MEM_WRITE_64
+        self.power_check = True
+        speed, nominal = self.speed, self.ack_limit(128)
+
+        def measure(index):
+            write.set_addr_be_data(base+32*index, bytes(range(24*index, 24*index+24)))
+            # END in the first symbol time of its last PIPE word.
+            self.offset = 2 if self.lanes == 16 else 3
+            self.intervals.clear()
+            if busy and index:
+                end, at = self.busy_ack(write, index)
+            else:
+                seq = self.seq
+                self.request(write)
+                assert self.ack_seq == seq
+                end, at = self.peer_end, self.ack_start
+            elapsed = at-end
+            limit = self.delay_limit(end, nominal)
+            self.until(lambda: self.writes == index+1 and self.limits == self.expected)
+            print(f"PIPE Gen{self.speed} x{self.lanes} Recovery count {index}: "
+                  f"END {end:g}, ACK SDP {at:g}, {elapsed:g}/{limit:g} symbols (nominal {nominal})")
+            return elapsed, limit
+
+        samples = [measure(0)]
+        # Two prior insertions leave four symbols queued. A Retimer and
+        # the local PHY then remove SKPs before the first TS1. Gen2
+        # sends its mandatory EIEOS immediately before the scheduled SKP.
+        for index in range(1, 4 if busy else 2):
+            self.elastic = ElasticChannel(self, spacing=0)
+            # First leave lane zero on the direct path, one symbol
+            # behind its peers. Then fill and reuse all lane FIFOs.
+            split = busy and index == 1
+            if split:
+                remove = (0,)+(-1,)*(self.lanes-1)
+                drain = (-1,)+(0,)*(self.lanes-1)
+                self.elastic.edits = ((4, 1), (4, 1), (2, remove), (1, drain))
+            else:
+                self.elastic.edits = ((4, 1), (4, 1), (2, -1), (2, -1))
+            due = 316 if self.speed == 2 else 320
+            self.until(lambda: self.elastic.count == 2 and self.sent == due)
+            self.resume(sleeping=False)
+            assert self.speed == speed
+            word, data = self.elastic.removal
+            for i in range(self.lanes):
+                direct = split and i == 0
+                status = word >> (168+36*self.lanes+5*i) & 31
+                expected = 0xf_bc1c_1cbc if direct else 0x7_00bc_1cbc | self.number << 24
+                assert status == (0 if direct else 2 << 3) and data >> (36*i) & 0xf_ffffffff == expected
+            # The fourth set drains the peer FIFO before timing END.
+            self.until(lambda: self.elastic.count == 4)
+            assert not any(self.elastic.queue)
+            self.elastic = None
+            samples.append(measure(index))
+        read = Tlp()
+        read.requester_id = write.requester_id
+        read.fmt_type = T.MEM_READ if self.root else T.MEM_READ_64
+        read.set_addr_be(base, 32*len(samples))
+        self.request(read)
+        c = self.receive()
+        assert c.fmt_type == T.CPL_DATA and c.status == CplStatus.SC and c.tag == read.tag
+        assert c.requester_id == write.requester_id and c.completer_id == (ROOT if self.root else EP)
+        assert c.byte_count == len(c.data) == 32*len(samples) and c.lower_address == (base & 127)
+        for i in range(len(samples)):
+            assert c.data[32*i:32*i+24] == bytes(range(24*i, 24*i+24))
+        self.until(lambda: self.limits == self.expected)
+        assert self.writes == len(samples) and not self.bad and not any(d.type == D.NAK for d in self.dllps)
+        assert all(0 <= delay <= limit for delay, limit in samples), samples
+
     def ack_window(self):
         # Base 5.0 sections 3.5 and 3.6.2.2. Retain four unacknowledged
         # Completions, then request only the suffix not covered by ACKs.
@@ -2207,16 +2331,7 @@ class PipeLink(Link):
         updates = len(self.dllps)
         for _ in range(4096):
             if len(self.tlps) >= 4 or self.tlps and not self.offering:
-                while self.tlps:
-                    seq, pkt = self.tlps.popleft()
-                    assert seq == self.dut_seq and pkt.fmt_type == T.MEM_WRITE
-                    assert pkt.requester_id == (ROOT if self.root else EP)
-                    assert pkt.address == self.remote_base+4*consumed
-                    assert pkt.length == 1 and pkt.first_be == 15 and pkt.last_be == 0
-                    assert pkt.data == (0xd7000000+consumed).to_bytes(4, "little")
-                    self.dut_seq += 1
-                    consumed += 1
-                self.control(Dllp.create_ack(self.dut_seq-1))
+                consumed = self.ack_short_writes(consumed)
             elif len(ends) < self.BURST and len(ends) < self.limits[D.UPDATE_FC_P][0]:
                 wr = Tlp()
                 wr.fmt_type, wr.requester_id = (T.MEM_WRITE, EP) if self.root else (T.MEM_WRITE_64, ROOT)
@@ -2815,6 +2930,10 @@ class PipeLink(Link):
             self.ts(*lock)
         else:
             raise TimeoutError(f"Gen{self.speed} wake failed to lock: {self.counts}")
+        if self.elastic:
+            # A peer-initiated Recovery began in L0. Time the new L0 only.
+            assert not self.flags & (1 << 26)
+            self.wake_start, self.wake_updates = None, {}
         self.exchange_ts2(cfg, 16)
         if self.speed >= 4:
             self.block([codec.skip(control=True) for codec in self.encoders])
@@ -2822,7 +2941,7 @@ class PipeLink(Link):
             self.block([codec.sds() for codec in self.encoders])
             self.tx_stream = True
             self.sent_skips = 0
-        for _ in range(16):
+        for _ in range(32 if self.elastic else 16):
             self.tick()
         assert self.flags & 0x10 and self.after_first >= 16 and (self.speed < 3 or self.sds_seen)
         assert 1 + ((self.flags >> 9) & 7) == self.speed
@@ -4112,7 +4231,8 @@ if __name__ == "__main__":
     modes.add_argument("--elastic", nargs="?", const="normal", choices=("normal", "pair"),
                        help="Vary SKP lengths and lane delays, or accumulate two SKPs behind a long Gen1/2 write")
     modes.add_argument("--credit-window", action="store_true", help="Exhaust scaled header and data credits independently")
-    modes.add_argument("--ack-window", action="store_true", help="Exercise ACK validity and cumulative replay")
+    modes.add_argument("--ack-window", nargs="?", const="replay", choices=("replay", "recovery", "busy"),
+                       help="Exercise ACK replay or time ACKs across Recovery with optional reverse traffic")
     modes.add_argument("--rx-disparity", action="store_true", help="Inject Gen1/2 disparity at STP and after END")
     modes.add_argument("--sequence", action="store_true", help="Probe sequence gaps, duplicates and nullified TLPs")
     modes.add_argument("--wrap", action="store_true", help="Wrap both sequence and flow-credit spaces on PIPE")
@@ -4182,6 +4302,8 @@ if __name__ == "__main__":
     if args.first_pin < 0 or args.first_pin+lanes > pins or (pins != lanes and not args.pipe):
         parser.error("The connected group must fit inside the specified PIPE port")
     gen, root, pipe = args.gen or (1 if args.pipe else 5), int(args.root_port), int(args.pipe)
+    if args.ack_window in ("recovery", "busy") and (gen > 2 or lanes < 8 or args.width != 32 or ratios[gen-1] != 1):
+        parser.error(f"--ack-window {args.ack_window} needs native Gen1/2 x8/x16 W32 PIPE")
     initial_silence = args.timing == "initial-silence"
     if args.late_gen3 and not (pipe and root and gen == 3):
         parser.error("--late-gen3 requires --pipe --root-port --gen 3")
@@ -4284,7 +4406,7 @@ if __name__ == "__main__":
                     link.initial_silence()
                 for goal in range(5 if link.direct else 3, gen+1):
                     link.high_speed(goal)
-            if args.traffic:
+            if args.traffic or args.ack_window == "busy":
                 link.grant[D.UPDATE_FC_P] = (link.BURST, link.BURST)
             elif args.skp_tail:
                 link.grant[D.UPDATE_FC_P] = (3, 21)
@@ -4358,6 +4480,8 @@ if __name__ == "__main__":
                 link.elastic_data(args.elastic == "pair")
             elif args.credit_window:
                 link.credit_window()
+            elif args.ack_window in ("recovery", "busy"):
+                link.ack_recovery(args.ack_window == "busy")
             elif args.ack_window:
                 link.ack_window()
             elif args.rx_disparity:
@@ -4421,6 +4545,8 @@ if __name__ == "__main__":
                "digest sizes, malformed TLPs and Completion data" if args.digest else
                "lane delays and elastic buffer adjustment" if args.elastic else
                "P and NP credit windows, rejected updates and replay" if args.credit_window else
+               "ACK timing under reverse writes after three Recoveries" if args.ack_window == "busy" else
+               "ACK timing around same-speed Recovery" if args.ack_window == "recovery" else
                "ACK validity, Bad DLLP and suffix replay" if args.ack_window else
                "Gen1/2 Receiver Error at write boundaries" if args.rx_disparity else
                "TLP sequence gaps, duplicates and cancellation" if args.sequence else

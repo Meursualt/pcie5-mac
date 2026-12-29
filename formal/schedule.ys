@@ -1,3 +1,8 @@
+read_slang -Wno-unconnected-input-port -Wno-unconnected-output-port --top proof_schedule -G WIDTH=32 -G LANES=16 -f rtl/files.f formal/schedule.sv
+script formal/schedule.ys proof
+write_smt2 build/schedule_32_x16.smt2
+design -reset
+
 read_slang -Wno-unconnected-input-port -Wno-unconnected-output-port --top proof_schedule -G WIDTH=8 -f rtl/files.f formal/schedule.sv
 script formal/schedule.ys proof
 write_smt2 build/schedule_8.smt2

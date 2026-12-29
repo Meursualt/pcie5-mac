@@ -10,7 +10,7 @@ module pcie_os_rx #(
     input  logic [PIPE_WIDTH-1:0] data_in, raw,
     input  logic [PIPE_WIDTH/8-1:0] data_k, shortened,
     output logic [PIPE_WIDTH/8-1:0] keep, past_eios,
-    output logic os_valid, truncated, drained,
+    output logic os_valid, truncated, drained, collecting,
     output logic [3:0] os_kind, os_tail,
     output logic [79:0] ts,
     output logic pad_link, pad_lane, inverted,
@@ -39,6 +39,8 @@ module pcie_os_rx #(
     logic [79:0] ts_d;
     logic [14:0] margin_d;
     wire legacy=gen<3;
+    // A second symbol distinguishes an ordered set from a shortened SKP.
+    assign collecting=mode==COLLECT && count>=2;
     // PIPE 5.1 9.4. Gen1 discards all symbols past EIOS until loss
     // of RxValid. Gen2 consumes only the remaining IDL of this set.
     assign drained=gen==1 && mode==IDL_TAIL;

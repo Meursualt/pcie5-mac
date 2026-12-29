@@ -933,6 +933,32 @@ python sim/peer.py --pipe --gen 5 --lanes 16 --root-port --invert --precode both
 | RP Gen5 ×16 逐代均衡，动态预设和双向预编码 | 扩展 | 17 / 182 | 91407 | 80000 至 100000 |
 | EP Gen5 ×16 逐代均衡，反接、反相、保留预设与双向预编码 | 普通 | 9 / 182 | 27427 | 24000 至 31000 |
 
+### 同速重训后的累计确认
+
+依据 Base 5.0 §3.6.3.1 表 3-7 和表 3-8，从接收写包的 END 到发出对应累计 ACK 的 SDP，按各自在 PIPE 拍内的位置计时。两种模式都将 MPS 设为 128 B 并读回检查，每条通道 32 位，使用原生 PCLK，保持接收数据连续有效。
+
+`--ack-window recovery` 先送一笔 24 B 写，再从对端发起同速重训。重训前，两组补偿各增加两个符号，给各条通道的参考队列留出四个符号。第三组由 Retimer 和本地 PHY 各减一个 SKP。于是控制器在同一拍收到 `COM SKP COM Link` 和删除报告 `010`。后一个 COM 已经属于 TS1。Gen2 还在这组 SKP 前发送 EIEOS。恢复后第四组补偿用完参考队列的积压，再发写包，直接测量接收引脚上的 END。
+
+Gen1 ×16 EP 在改动前从 12 增至 64 个符号时间，超过 48 的上限。现在 Gen1 ×16 EP 和 Gen2 ×16 RP 在空闲返回方向均从重训前的 12 变为重训后的 32。两次写入均读回核对。
+
+`--ack-window busy` 连续做三轮。第一轮逻辑通道 0 在 TS1 前保留两个 SKP，直接进入有序集解析器。其他通道各少一个 SKP。后两轮每条通道都报告删除，检查队列持续工作时的延迟。每轮由控制器反向发送 32 笔单 DW 写，对端在收到两笔后发出被测写包，并在此后持续确认反向流量。要求 ACK 的前一拍出现写包，后一拍也应有写包，或先出现一份已解码的 DLLP 后紧接写包。最后一次读回核对四笔正向写入的内容、完成包长度、Byte Count 和 Lower Address。
+
+| 配置 | 重训前 | 第一轮 | 第二轮 | 第三轮 | 表中上限 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Gen1 ×8 EP，反接 | 12 | 44 | 44 | 44 | 67 |
+| Gen1 ×16 EP | 12 | 40 | 40 | 40 | 48 |
+| Gen2 ×8 RP | 12 | 56 | 56 | 56 | 118 |
+| Gen2 ×16 RP | 12 | 56 | 56 | 56 | 99 |
+
+表中单位为符号时间。四种配置均覆盖正常极性和极性翻转。对端另按实际发送区间判断截止时已有包占用链路的情况。表中实测值均在基础时限内。
+
+```sh
+python sim/peer.py --pipe --ack-window recovery --gen 1 --lanes 16 --width 32
+python sim/peer.py --pipe --ack-window busy --gen 1 --lanes 8 --width 32 --reverse --invert
+python sim/peer.py --pipe --ack-window busy --gen 1 --lanes 16 --width 32
+python sim/peer.py --pipe --ack-window busy --gen 2 --lanes 16 --width 32 --root-port --invert
+```
+
 ### 在长完成包中途确认上一包
 
 `--timing overlap` 让受测端和对端协商流控缩放，将最大有效载荷设为 4 KiB。独立对端先写满一页，再分别发出 4 字节读和 4 KiB 读。它先扣住短完成包的确认，直到从 PIPE 收到长完成包的开头或约一半时才发回 ACK。用线上首尾符号确认 ACK 确实落在长包内。随后重复一次旧确认，继续通告流控额度，等受测端重发长完成包。

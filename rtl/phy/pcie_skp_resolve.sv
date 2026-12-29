@@ -9,11 +9,11 @@ module pcie_skp_resolve #(
     input  logic [W/8-1:0] rx_k,
     input  logic [2:0] rx_status,
     input  logic compare_lane, reference_done, reference_valid, lane_zero,
-    input  logic [2:0] reference_head,
+    input  logic [3:0] reference_head,
     input  logic [63:0] markers,
     input  logic [6:0] space, reference_space,
     output logic locked, valid, extended, overflow,
-    output logic [2:0] train_head,
+    output logic [3:0] train_head, // shareable, prior word retired, prefix count
     output logic [W-1:0] raw,
     output logic [W/8-1:0] keys, shortened,
     output logic [2:0] status
@@ -51,17 +51,22 @@ module pcie_skp_resolve #(
         wire [A*W-1:0] window;
         wire [A*B-1:0] flags;
         wire [A-1:0] lost;
+        // The incoming word can complete the 16-symbol lookahead.
+        // Keep it in the FIFO for subsequent in-order delivery.
+        wire arriving=count==(S+1)'(A-1) && take;
         for (genvar j=0;j<A;j++) begin : look
-            assign window[j*W+:W]=q[j][W-1:0];
-            assign flags[j*B+:B]=q[j][W+:B];
-            assign lost[j]=count>j && !q[j][T-1];
+            wire use_input=j==A-1 && arriving;
+            wire [T-1:0] word=use_input ? incoming : q[j];
+            assign window[j*W+:W]=word[W-1:0];
+            assign flags[j*B+:B]=word[W+:B];
+            assign lost[j]=(count>j || use_input) && !word[T-1];
         end
         wire [B-1:0] com=match_k(window[W-1:0],flags[B-1:0],COM);
         wire [B-1:0] skp=match_k(window[W-1:0],flags[B-1:0],SKP);
         wire remove_one=q[0][T-1] && q[0][W+B+:3]==3'b010;
         wire ambiguous=remove_one && |(com & (com-1'b1));
-        wire complete=count>=(S+1)'(A) || |lost;
-        wire [B-1:0] bare, undecided, candidate;
+        wire complete=count>=(S+1)'(A) || arriving || |lost;
+        wire [B-1:0] bare, undecided, candidate, suspect;
         wire [1:0] offset[0:B-1];
         for (genvar j=0;j<B;j++) begin : position
             wire [127:0] item=window[8*j+:128];
@@ -69,9 +74,9 @@ module pcie_skp_resolve #(
             wire [7:0] first=item[15:8], id=item[63:56];
             // K.SDP instead of Link Number can mimic a packet start.
             // Only x16 can follow this DLLP with a TLP on the same row.
-            wire suspect=k[1] && first==SDP;
+            assign suspect[j]=k[1] && first==SDP;
             wire train=!(|lost[(j+15)/B:0]) && !(|k[15:3]) &&
-                       (!k[1] || first==PAD || suspect) && (!k[2] || item[23:16]==PAD) &&
+                       (!k[1] || first==PAD || suspect[j]) && (!k[2] || item[23:16]==PAD) &&
                        (id==TS1_ID || id==TS2_ID || id==~TS1_ID || id==~TS2_ID) &&
                        item[127:56]=={9{id}} && (item[55:48]==id || (item[55] ^ id[7]));
             wire ordered=k[1] && (first==SKP || first==EIE || first==IDL || first==FTS);
@@ -84,8 +89,11 @@ module pcie_skp_resolve #(
             wire [7:0] prefix=8'($countones(~(com | skp) & B'((1<<j)-1)));
             wire [7:0] distance=8'(space)-reference_space-prefix;
             // For the suspect DLLP, lane eight must carry STP here.
-            wire consult=compare_lane && (lane_zero==suspect);
-            wire same=lane_zero && reference_head[2] && distance== -8'(reference_head[1:0]);
+            wire consult=compare_lane && (lane_zero==suspect[j]);
+            // Lane zero checks lane eight for a concurrent STP. Other
+            // lanes can stop waiting as soon as lane zero is collecting
+            // an ordered set in this column, before the full TS arrives.
+            wire same=reference_head[3] && distance== -8'(reference_head[2:0]);
             assign offset[j]=prefix[1:0];
             wire [14:0] starts=15'(markers>>6'(-distance));
             wire packet=consult && !distance[7] && distance!=0 &&
@@ -99,8 +107,11 @@ module pcie_skp_resolve #(
         // In that column lane eight cannot also supply a packet start.
         always @* begin
             train_head=0;
-            if (ambiguous && complete && !pending)
-                for (int j=0;j<B;j++) if (candidate[j]) train_head={1'b1,offset[j]};
+            // A possible SDP on lane zero still needs lane eight.
+            // Only signal a stopped source after the prior word retires.
+            if (ambiguous && complete)
+                for (int j=0;j<B;j++) if (candidate[j])
+                    train_head={!lane_zero || !suspect[j],!pending,offset[j]};
         end
         // A separator behind a complete candidate must eventually
         // retire even when the other lane never established its stream.

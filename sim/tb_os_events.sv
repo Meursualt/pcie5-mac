@@ -24,7 +24,7 @@ module os_event_lane #(parameter int W=32) (output bit done);
     // on PIPE actually start or extend an ordered set.
     for (genvar i=0;i<B;i++)
         assign raw[i*8+:8]=payload[i] ? COM : data_in[i*8+:8];
-    pcie_os_rx #(.PIPE_WIDTH(W)) dut(.shortened('0),.extended(1'b0),.*,.drained(),.past_eios(),.truncated(),.skp_check());
+    pcie_os_rx #(.PIPE_WIDTH(W)) dut(.shortened('0),.extended(1'b0),.*,.collecting(),.drained(),.past_eios(),.truncated(),.skp_check());
 
     task automatic clock_event(input bit [B-1:0] wanted);
         #1;

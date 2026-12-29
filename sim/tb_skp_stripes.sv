@@ -1,8 +1,8 @@
-// Gen2 x16 W32. The second shortened SKP loses its final SKP on TARGET.
+// Gen2 x16 W32. The second shortened SKP loses its final SKP on TARGET, or on all lanes with ALL_SHORT.
 // MIXED puts ACK and MWr in one stripe. Lane 0 then looks like a TS
 // with K.SDP in place of Link Number, followed by a valid TS suffix.
 module tb_skp_stripes #(parameter bit TS_TWO=0, DLLP=0, REVERSE=0, FULL_RATE=0,
-                        parameter int SKEW=0, parameter bit MIXED=0);
+                        parameter int SKEW=0, parameter bit MIXED=0, ALL_SHORT=0);
     timeunit 1ns;
     timeprecision 1ps;
     import pcie_pkg::*;
@@ -57,7 +57,7 @@ module tb_skp_stripes #(parameter bit TS_TWO=0, DLLP=0, REVERSE=0, FULL_RATE=0,
     endfunction
 
     initial begin
-        bit [127:0] ts, mimic;
+        bit [127:0] ts, mimic, second;
         bit [95:0] header;
         bit [63:0] ack;
         bit [31:0] crc;
@@ -94,6 +94,14 @@ module tb_skp_stripes #(parameter bit TS_TWO=0, DLLP=0, REVERSE=0, FULL_RATE=0,
             for (int j=15;j<271;j++) expected[WR+j]={1'b0,8'(17*j+3)};
             for (int j=MIXED ? 2 : 0;j<15;j++)
                 expected[OFF+TARGET+j*16]={1'b0,mimic[8*(j+1)+:8]^mask[j]};
+            if (MIXED && ALL_SHORT) begin
+                // Lane zero must wait for STP on lane eight. Keep lane
+                // fifteen waiting for SDP on lane zero in that same row.
+                second=training(8'd15,TS_TWO ? TS1_ID : TS2_ID);
+                second[15:8]=header[39:32]^mask[0];
+                for (int j=1;j<15;j++)
+                    expected[OFF+15+j*16]={1'b0,second[8*(j+1)+:8]^mask[j]};
+            end
             crc='1;
             for (int j=1;j<271;j++) begin
                 d=expected[WR+j][7:0];
@@ -116,11 +124,11 @@ module tb_skp_stripes #(parameter bit TS_TWO=0, DLLP=0, REVERSE=0, FULL_RATE=0,
                 if (t<0 || t>=SYMBOLS/4*R || t%R!=0) continue;
                 t=t/R*4;
                 step[pin]=1;
-                if (i==TARGET && t==START) rx_status[3*pin+:3]=3'b010;
+                if ((ALL_SHORT || i==TARGET) && t==START) rx_status[3*pin+:3]=3'b010;
                 ts=training(8'(i),TS2_ID);
                 for (int j=0;j<4;j++) begin
                     n=t+j;
-                    row=n-START-(i==TARGET ? 3 : 4);
+                    row=n-START-(ALL_SHORT || i==TARGET ? 3 : 4);
                     if (n<16) sym={n==0,ts[8*n+:8]};
                     else if (n<START) sym={1'b0,mask[n-1]};
                     else if (row<0) sym={1'b1,n%2==0 ? COM : SKP};
@@ -132,6 +140,9 @@ module tb_skp_stripes #(parameter bit TS_TWO=0, DLLP=0, REVERSE=0, FULL_RATE=0,
                     if ((!DLLP || MIXED) && i==TARGET && row>=-1 && row<15 &&
                         sym!=={row==-1 || (MIXED && row==0),mimic[8*(row+1)+:8]})
                         $fatal(1,"TS image mismatch at symbol %0d",row+1);
+                    if (MIXED && ALL_SHORT && i==15 && row>=-1 && row<15 &&
+                        sym!=={row==-1,second[8*(row+1)+:8]})
+                        $fatal(1,"second TS image mismatch at symbol %0d",row+1);
                     {rx_k[pin*4+j],rx_data[32*pin+8*j+:8]}=sym;
                 end
             end
@@ -141,7 +152,7 @@ module tb_skp_stripes #(parameter bit TS_TWO=0, DLLP=0, REVERSE=0, FULL_RATE=0,
         repeat(22) @(negedge clk);
         if (received!=BYTES || trained!='1) $fatal(1,"received %0d bytes TS2 %h",received,trained);
         for (int i=0;i<16;i++) if (skipped[i]!=2) $fatal(1,"lane %0d SKPs %0d",i,skipped[i]);
-        $display("PASS Gen2 x16 W32 MIXED=%b TS_TWO=%b DLLP=%b reverse=%b skew=%0d rate=%0d",MIXED,TS_TWO,DLLP,REVERSE,SKEW,125*R);
+        $display("PASS Gen2 x16 W32 MIXED=%b ALL_SHORT=%b TS_TWO=%b DLLP=%b reverse=%b skew=%0d rate=%0d",MIXED,ALL_SHORT,TS_TWO,DLLP,REVERSE,SKEW,125*R);
         $finish;
     end
 endmodule

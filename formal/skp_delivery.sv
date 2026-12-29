@@ -9,7 +9,7 @@ module proof_skp_delivery #(
     input logic [B-1:0] rx_k,
     input logic [2:0] rx_status,
     input logic compare_lane, reference_done, reference_valid, lane_zero,
-    input logic [2:0] reference_head,
+    input logic [3:0] reference_head,
     input logic [63:0] markers,
     input logic [6:0] space, reference_space
 );
@@ -35,6 +35,26 @@ module proof_skp_delivery #(
     wire [S-1:0] last=count[S-1:0]-1'b1;
     // A simultaneous shift frees the last slot even at capacity.
     wire flush=append && retained==D && !dut.parallel.pop;
+
+    // Locate the candidate independently by counting data before each
+    // COM. Add the lead on the opposite side to avoid signed distances.
+    wire [B-1:0] same_column, needs_column;
+    wire [16/B-1:0] intact;
+    for (genvar i=0;i<16/B;i++) assign intact[i]=dut.parallel.q[i][T-1];
+    wire [B-1:0] candidates=dut.parallel.candidate;
+    for (genvar j=0;j<B;j++) begin : column
+        logic [7:0] position;
+        always_comb begin
+            position=8'(reference_space);
+            for (int n=0;n<j;n++)
+                if (!dut.parallel.q[0][W+n] ||
+                    (dut.parallel.q[0][8*n+:8]!=pcie_pkg::COM && dut.parallel.q[0][8*n+:8]!=pcie_pkg::SKP))
+                    position=position+1;
+        end
+        wire possible_sdp=dut.parallel.flags[j+1] && dut.parallel.window[8*(j+1)+:8]==pcie_pkg::SDP;
+        assign needs_column[j]=candidates[j] && lane_zero==possible_sdp && position>=8'(space);
+        assign same_column[j]=reference_head[3] && 8'(space)+reference_head[2:0]==position;
+    end
 
     always_ff @(posedge clk) begin
         started<=1;
@@ -62,6 +82,26 @@ module proof_skp_delivery #(
     always_comb begin
         if (!started) assume(!rst_n);
         if (started && rst_n) begin
+            if (count==16/B && arrive) begin
+                assert(dut.parallel.complete);
+                assert(dut.parallel.window[128+:W]==rx_data);
+                assert(dut.parallel.flags[16+:B]==rx_k);
+                assert(dut.parallel.lost[16/B]==!rx_valid);
+                if (!rx_valid) assert(!(|candidates[B-1:1]));
+            end else if (count==16/B && &intact && dut.parallel.ambiguous) begin
+                assert(!dut.parallel.pop);
+            end
+            if (dut.parallel.ambiguous && dut.parallel.complete) begin
+                if (!(|(candidates & ~same_column))) assert(dut.parallel.pop);
+                // Deskew reports at most 64 free entries plus one beat.
+                if (reference_space<=64+B && compare_lane && !reference_done &&
+                    (previous || reference_valid)) begin
+                    if (|(needs_column & ~same_column)) assert(!dut.parallel.pop);
+                    cover(dut.parallel.arriving && reference_head[2:0]!=0 &&
+                          |(needs_column & same_column) && dut.parallel.pop);
+                    cover(pending && reference_head[3] && |(needs_column & ~same_column));
+                end
+            end
             assert(overflow==dropped);
             assert(previous==dut.parallel.previous);
             assert(count<=D && used==count+pending);

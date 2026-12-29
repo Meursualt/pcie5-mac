@@ -76,7 +76,10 @@ module pcie_dl #(
     // During replay a fresh duplicate Ack can wait one beat. A stream of
     // duplicate TLPs must not crowd out the replay STP (3.6.2.1).
     wire prompt=ack_dllp[7:0]==NAK || (duplicate_due && (!replaying || ack_age!=0));
-    wire urgent=prompt || ack_age>=budget;
+    // At 2.5 GT/s x16 the 48-symbol limit includes compensation
+    // lookahead, a possible SKP and a PM turn. Allow two beats to aggregate.
+    wire short_ack=LANES==16 && PIPE_WIDTH==32 && gen==1 && link_width==16;
+    wire urgent=prompt || ack_age>=(short_ack ? 6'd8 : budget);
     wire priority_fc=fc_burst[0] || fc_age>=budget;
     // At x16 W32, each DLLP leaves three idle symbol times. Two
     // intervening DLLPs would make the legacy PM gap 9 instead of <=8.

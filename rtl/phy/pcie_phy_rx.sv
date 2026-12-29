@@ -50,13 +50,13 @@ module pcie_phy_rx #(
     wire stranded=state==L0 && |(active & ~available & ~data_stream);
     // The framer already reports a marker received without EDS.
     wire lane_fault=|(bad & active) || (bad_order && !framing_error);
-    wire [LANES-1:0] queue_full;
+    wire [LANES-1:0] queue_full, collecting;
     wire discard=|(queue_full & active) || (!legacy && (lane_fault || framing_error));
     wire [LANES*7-1:0] relative_space;
     localparam int PIN_BITS=LANES==1 ? 1 : $clog2(LANES);
     wire [PIN_BITS-1:0] first_pin=PIN_BITS'(lane_base+(reversed ? link_width[3:0]-1'b1 : 4'b0));
     logic [LANES-1:0] data_seen, stopped;
-    wire [2:0] train_head[LANES];
+    wire [3:0] train_head[LANES], reference_head[2];
     // Normally lane zero provides the first packet start after a SKP.
     // At x16 a DLLP may be followed by STP on lane eight in the same row.
     wire wide=LANES==16 && link_width==16;
@@ -67,7 +67,12 @@ module pcie_phy_rx #(
     for (genvar r=0;r<2;r++) begin : history
         wire [PIN_BITS-1:0] pin=r==0 ? first_pin : companion;
         wire [B-1:0] incoming=aligned[B*pin+:B];
-        // Correspond to committed columns only, before this beat.
+        // Keep committed markers at their old positions. A queued
+        // candidate follows this beat's data and its own prefix.
+        wire [2:0] lead=3'($countones(incoming))+3'(train_head[pin][1:0]);
+        wire [3:0] kind=os_kind[4*pin+:4];
+        wire in_set=collecting[pin] || (os_valid[pin] && (kind==OS_TS1 || kind==OS_TS2));
+        assign reference_head[r]=in_set ? 4'b1000 : {train_head[pin][3],lead};
         assign reference_space[r]=relative_space[7*pin+:7]+7'(B);
         assign reference_done[r]=stopped[pin];
         // After local lock loss only an active reference stream can
@@ -109,7 +114,8 @@ module pcie_phy_rx #(
             .rx_data(rx_data[i*PIPE_WIDTH+:PIPE_WIDTH]),.rx_k(rx_k[B*i+:B]),.rx_status(rx_status[3*i+:3]),
             .lane_zero(i==first_pin),.train_head(train_head[i]),
             .compare_lane(active[i] && (i!=first_pin || wide) && data_seen[i] && capture_data),
-            .reference_valid(reference_valid[peer_start]),.reference_head(train_head[companion]),
+            .reference_valid(reference_valid[peer_start]),
+            .reference_head(reference_head[peer_start]),
             .space(free_after),.reference_space(reference_space[peer_start]),
             .reference_done(reference_done[peer_start]),.markers(markers[peer_start]),
             .overflow(queue_full[i]),
@@ -165,7 +171,7 @@ module pcie_phy_rx #(
         wire reported=valid && !past_eios[0] && status[2];
         wire decode_error=reported && !tail_only;
         pcie_os_rx #(.PIPE_WIDTH(PIPE_WIDTH)) parser(
-            .clk,.rst_n,.idle(!locked),.step(valid),.drained,.past_eios,
+            .clk,.rst_n,.idle(!locked),.step(valid),.drained,.past_eios,.collecting(collecting[i]),
             .symbol_error(status[2]),.shortened,.extended(legacy ? extended : status==3'b001),.gen,.start_block(rx_start_block[i]),
             .header(rx_header[2*i+:2]), .data_in(data[i*PIPE_WIDTH+:PIPE_WIDTH]),
             .raw,.data_k(keys),.keep(keep[B*i+:B]),.os_valid(raw_valid),.truncated,

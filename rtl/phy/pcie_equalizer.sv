@@ -72,7 +72,8 @@ module pcie_equalizer #(
     logic [3:0] start_preset[0:2];
     logic was_equalizing;
     logic reject, loop_deemphasis;
-    logic [21:0] rejected;
+    logic [3:0] reply_preset, sent_preset;
+    logic [17:0] rejected;
     logic compare_preset;
     logic [3:0] accepted_preset;
     assign setting_error=!ROOT_PORT && compare_preset && state==RC_LOCK &&
@@ -113,7 +114,7 @@ module pcie_equalizer #(
             eq[1:0]=phase;
             // Keep a continuous scrambled sequence during receiver evaluation.
             eq[2]=requester && !accepted;
-            eq[6:3]=requester ? trial : preset;
+            eq[6:3]=requester ? trial : responder ? reply_preset : preset;
             eq[7]=requester;
             eq[13:8]=state==EQ1 ? FS : setting[5:0];
             eq[14]=gen==5 && tx_precode;
@@ -124,7 +125,7 @@ module pcie_equalizer #(
             if (!ROOT_PORT && state==EQ0 && preset>10) eq[30]=1;
             if (responder && reject) begin
                 eq[30]=1;
-                {eq[6:3],eq[29:24],eq[21:16],eq[13:8]}=rejected;
+                {eq[29:24],eq[21:16],eq[13:8]}=rejected;
             end
         end
         if (state==RC_LOCK && ROOT_PORT && preset_exchange) begin
@@ -144,6 +145,7 @@ module pcie_equalizer #(
             loop_deemphasis<=0; compare_preset<=0; accepted_preset<=0; was_equalizing<=0;
             trained_presets<={ROOT_PORT ? GEN3_RX_HINT : 3'b111,12'hfff};
             reply<=0; seen<=0; pending_advance<=0;
+            reply_preset<=4; sent_preset<=4;
             eval_req<=0; scored<=0; age<=0; reject<=0; rejected<=0; remote_limits<=0;
         end else begin
             was_equalizing<=state>=EQ0 && state<=EQ3;
@@ -192,11 +194,20 @@ module pcie_equalizer #(
             end
             if ((state==EQ0 || state==EQ1) && !ts2 && run>=2 && ts[49:48]==1)
                 remote_limits[gen-3]<={ts[69:64],ts[61:56]};
-            if (!responder) reject<=0;
-            else if (match_phase) begin
+            // Base 5.0 4.2.3. A coefficient reply repeats the last preset
+            // sent, including a TS1 launched on this edge. An EIEOS can
+            // leave a preset response pending. RcvrLock uses the applied one.
+            if (!responder) sent_preset<=preset;
+            else if (tx_ts1) sent_preset<=reply_preset;
+            if (!responder) begin
+                reject<=0;
+                reply_preset<=preset;
+            end else if (match_phase) begin
+                if (ts[55]) reply_preset<=requested;
+                else if (!tx_ts1) reply_preset<=sent_preset;
                 reject<=!supported;
                 if (!supported)
-                    rejected<=ts[55] ? {requested,setting} : {preset,post,main,pre};
+                    rejected<=ts[55] ? setting : {post,main,pre};
                 else begin
                     if (ts[55]) preset<=requested;
                     setting<=ts[55] ? coeff[requested] : {post,main,pre};

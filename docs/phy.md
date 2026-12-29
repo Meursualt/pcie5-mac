@@ -797,6 +797,19 @@ yosys-smtbmc -s bitwuzla --presat -t 7 build/initial_preset.smt2
 yosys-smtbmc -s bitwuzla -c -t 7 build/initial_preset.smt2
 ```
 
+### 系数应答沿用上一次发出的预设编号
+
+按 Base 5.0 §4.2.3 第 281 至 282 页，收到系数请求后，无论接受或拒绝，应答 TS1 的预设字段都沿用此前发出的编号。拒绝系数时，TS1 回显请求中的系数并置 Reject，发送器保留实际设置。回到 Recovery.RcvrLock 后，按 §4.2.6.4.1 使用实际采用的预设。
+
+例如，发送器正在使用 P7。对端请求保留编号 13，本端拒绝并已经在 TS1 中回显 13。对端随后改为请求一组系数，这时回复中的预设编号仍是 13。若中间插入 EIEOS，导致回显尚未发出，则沿用上一组真正发出的 TS1 编号。发送模块接收新 TS1 首拍的同时收到下一组有效请求时，首拍刚发出的编号也计入。
+
+[双通道功能用例](../sim/tb_eq_coeff_reply.sv)从已解码的训练序列驱动接收端，发送端经过实际的逐通道编码、解扰和有序集识别。两种角色都检查 Gen3、Gen4 和 Gen5 的首次系数请求、预设拒绝、系数接受与拒绝，以及回到 RcvrLock 时的字段和 `TxDeemph`。在 Gen5 连续两组 EIEOS 附近，通道 0 尚未发出 11，应答保留 7，通道 1 同拍发出 12，应答保留 12。测试覆盖数字接口，实际发射器系数生效的 500 ns 要求需在 PHY 上测量。
+
+```powershell
+./sim/run.ps1 eq_coeff_reply -Parameters @{ROOT=0}
+./sim/run.ps1 eq_coeff_reply -Parameters @{ROOT=1}
+```
+
 ### 重新建链后的通道预设
 
 按 Base 5.0 §2.9.1、§7.7.3.4、§7.7.5.9、§7.7.6.9，EP 记录训练中收到的预设。普通 Recovery 降速保持记录，进入 Detect.Quiet 后清除上一次连接留下的值。RP 硬件配置保持原值。

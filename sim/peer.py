@@ -97,7 +97,10 @@ class Link:
             raise RuntimeError(line or "Simulator stopped during a packet")
         raw, flags, writes, result, self.csr = line.split()
         self.flags, self.writes = int(flags, 16), int(writes)
+        app, self.flags = divmod(self.flags, 1 << 41)
+        self.posted_valid, self.pending = divmod(app, 2)
         if int(result, 16):
+            self.writes_at_result = self.writes
             self.results.append(int(result, 16))
         self.bad += (self.flags >> 3) & 1
         fault = ((self.flags >> 27) & 255) | ((self.flags >> 40) & 1) << 8
@@ -1887,6 +1890,53 @@ class PipeLink(Link):
         self.until(lambda: self.limits == self.expected)
         print("PIPE Posted: ERR_COR then 16 DMA and 16 MSI writes interleaved with one header at a time")
 
+    def posted_order(self):
+        address = self.memory_window()+0x254
+        write = Tlp()
+        write.fmt_type, write.requester_id = T.MEM_WRITE_64, ROOT
+        write.set_addr_be_data(address, b"keep")
+        self.until(lambda: self.limits == self.expected)
+        credits = self.limits[D.UPDATE_FC_P]
+        self.stall = 1 << (169+41*self.lanes)
+        self.request(write)
+        start = self.peer_end
+        self.until(lambda: self.posted_valid)
+
+        remote = 0x42004034
+        req = self.trigger(2, command(0, remote))
+        assert req.fmt_type == T.MEM_READ and req.requester_id == EP and req.address == remote
+        assert req.length == 1 and req.first_be == 15
+        self.release(req)
+        assert self.pending
+        cpl = Tlp.create_completion_data_for_tlp(req, ROOT)
+        cpl.set_data(b"read")
+        cpl.lower_address, cpl.byte_count = remote & 127, 4
+        self.request(cpl)  # Wait for the matching ACK on the wire.
+        self.until(lambda: not self.pending)
+        for _ in range(4):
+            self.tick()
+        assert self.posted_valid and not self.writes and not self.results
+        assert self.limits[D.UPDATE_FC_P] == credits
+
+        self.stall = 0
+        self.until(lambda: self.limits[D.UPDATE_FC_P] == self.expected[D.UPDATE_FC_P])
+        elapsed = (self.time-start)/(250 << (self.speed-1))
+        assert elapsed <= 10, elapsed
+        self.result(remote, int.from_bytes(cpl.data, "little"), 1, lower=remote & 127)
+        assert self.writes_at_result == 1 and not self.results
+        read = Tlp()
+        read.fmt_type, read.requester_id, read.tag = T.MEM_READ_64, ROOT, 0x1ab
+        read.set_addr_be(address, 4)
+        self.request(read)
+        reply = self.receive()
+        assert reply.fmt_type == T.CPL_DATA and reply.status == CplStatus.SC
+        assert (reply.requester_id, reply.completer_id, reply.tag) == (ROOT, EP, read.tag)
+        assert (reply.lower_address, reply.byte_count) == (address & 127, 4)
+        assert reply.data == write.data and self.writes == 1
+        assert not self.cfg(0x68) & (1 << 21)
+        self.until(lambda: self.limits == self.expected)
+        print(f"PIPE Posted: CplD ACK and TP clear during stall, write through UpdateFC-P {elapsed:.3f} us")
+
     def reads(self, host_128):
         # Reserve two Completion slots per request, using the maximum
         # 32 ordinary Tags. Hold the application while both halves arrive.
@@ -3407,6 +3457,7 @@ if __name__ == "__main__":
     modes.add_argument("--poison", action="store_true", help="Check poisoned writes and error reporting")
     modes.add_argument("--enumerate", action="store_true", help="Enumerate the PIPE Endpoint and deliver its MSI")
     modes.add_argument("--reads", action="store_true", help="32 outstanding reads with stalled response delivery")
+    modes.add_argument("--posted-order", action="store_true", help="Hold an EP write across a DMA Completion")
     modes.add_argument("--page", action="store_true", help="Full-page read, in-flight NAK and masked write")
     modes.add_argument("--timing", choices=("normal", "extended", "overlap", "silence", "initial-silence"),
                         help="Measure replay or Recovery after missing DLLPs on PIPE")
@@ -3441,6 +3492,8 @@ if __name__ == "__main__":
         parser.error("The selected traffic scenario requires --pipe")
     if args.d3_reports and (not args.pipe or args.root_port):
         parser.error("--d3-reports requires a PIPE Endpoint")
+    if args.posted_order and (not args.pipe or args.root_port):
+        parser.error("--posted-order requires a PIPE Endpoint")
     if args.enumerate and (not args.pipe or args.root_port):
         parser.error("--enumerate requires a PIPE Endpoint")
     if args.rcb_128 and (not args.reads or args.root_port):
@@ -3609,6 +3662,8 @@ if __name__ == "__main__":
                 link.overlap()
             elif args.margin:
                 link.margining()
+            elif args.posted_order:
+                link.posted_order()
             elif args.reads:
                 link.reads(args.rcb_128)
             elif args.page:
@@ -3664,6 +3719,7 @@ if __name__ == "__main__":
                "DLLP inactivity and same-speed Recovery" if args.timing == "silence" else
                "4 KiB Completion overlap and replay" if args.timing == "overlap" else
                "configuration and per-lane margining" if args.margin else
+               "DMA response ordered after a stalled Posted write" if args.posted_order else
                "32 Tags, response backpressure, split Completions and Tag reuse" if args.reads else
                "page read replay, byte enables and split Completions" if args.page else
                "Message routing, INTx and slot power" if args.messages else

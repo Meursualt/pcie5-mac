@@ -16,8 +16,8 @@ module tb_peer #(
     // request. This keeps the packet clock entirely controlled by the peer.
     // Five optional bits per logical lane carry the post-buffer
     // RxStatus, SyncHeader and a lane-specific RxDataValid gap.
-    // The top bit marks a block start with a 00 SyncHeader.
-    bit [168+41*LANES:0] stimulus;
+    // The final two bits mark a 00 SyncHeader and hold Posted writes.
+    bit [169+41*LANES:0] stimulus;
     wire [36*LANES-1:0] output_lanes;
     bit [2:0] gen;
     wire [31:0] csr_rdata;
@@ -48,6 +48,8 @@ module tb_peer #(
     bit mem_rsp_valid;
     bit [31:0] ram[0:1023];
     int writes;
+    wire transactions_pending;
+    wire mem_p_ready=!stimulus[169+41*LANES];
     wire rsp_ready=!stimulus[166+36*LANES];
     wire mem_np_ready=!stimulus[167+36*LANES];
     wire [W+63:0] result=rsp_valid && rsp_ready ?
@@ -81,7 +83,7 @@ module tb_peer #(
         .req_first_be(4'hf),.req_last_be(req_len==1 ? 4'h0 : 4'hf),.req_data(W'(stimulus[143:112])), \
         .rsp_cookie,.rsp_byte_count,.rsp_lower, \
         .rsp_ready,.rsp_valid,.rsp_status,.rsp_last,.rsp_poisoned,.rsp_len,.rsp_data, \
-        .mem_p_valid,.mem_p_ready(1'b1),.mem_p_addr,.mem_p_len,.mem_p_data,.mem_p_first_be,.mem_p_last_be, \
+        .transactions_pending,.mem_p_valid,.mem_p_ready,.mem_p_addr,.mem_p_len,.mem_p_data,.mem_p_first_be,.mem_p_last_be, \
         .mem_np_valid,.mem_np_ready,.mem_np_addr,.mem_np_len, \
         .mem_rsp_valid,.mem_rsp_ready,.mem_rdata,.mem_abort(1'b0), \
         .irq_valid(stimulus[32]),.irq_ready,.turn_off(stimulus[165+36*LANES]),.turn_off_ack
@@ -311,7 +313,7 @@ module tb_peer #(
         if (recovery_req!==fc_timeout || req_error || errors[0]!==(bad_tlp || bad_dllp || replay_timeout || config_fault || rx_fault))
             $fatal(1,"unexpected error %b",errors);
         if (mem_rsp_ready) mem_rsp_valid<=0;
-        if (mem_p_valid) begin
+        if (mem_p_valid && mem_p_ready) begin
             writes++;
             for (int i=0;i<mem_p_len;i++) begin
                 logic [3:0] be;
@@ -345,7 +347,7 @@ module tb_peer #(
             end
             #1;
             $display("%h %h %0d %0h %h",output_lanes,
-                {rx_fault,root_irq,intx,errors[3],fc_error,protocol_error,bad_dllp,fc_timeout,errors[2],system_error,errors[1],in_l0,pclk_wake_req,parity_mismatch,mem_np_valid,turn_off_ack,pclk_stop_ok,power_down,replay_timeout,tx_start_block,tx_header,
+                {mem_p_valid,transactions_pending,rx_fault,root_irq,intx,errors[3],fc_error,protocol_error,bad_dllp,fc_timeout,errors[2],system_error,errors[1],in_l0,pclk_wake_req,parity_mismatch,mem_np_valid,turn_off_ack,pclk_stop_ok,power_down,replay_timeout,tx_start_block,tx_header,
                  switch_now,rate[2:0],polarity,tx_idle,tx_step,detect,link_up,bad_tlp,
                  req_ready,irq_ready,dl_active},writes,result,csr_rdata);
             $fflush();

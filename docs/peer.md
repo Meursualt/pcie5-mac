@@ -809,6 +809,30 @@ python sim/peer.py --pipe --gen 5 --root-port --lanes 2 --invert --timing overla
 python sim/peer.py --pipe --gen 5 --lanes 16 --direct full --reverse --dynamic --invert --precode tx --timing overlap
 ```
 
+### 写入受阻时返回读结果
+
+`--posted-order` 用独立的 PIPE 主机给 EP 写入 4 B，同时让 EP 应用暂停接收这笔写。随后 EP 发出 DMA 读，主机返回带数据的完成包。主机核对这个完成包已获 ACK，EP 内部的请求已结束，应用仍未取走写入或读结果，写入占用的 Posted 额度也仍未归还。
+
+恢复接收后，先交付一次写入，再交付对应的 DMA 读结果。主机另外以 10 位 Tag `1ABh` 读回刚写入的地址，检查请求者、完成者、Tag、字节数、低地址和数据，并通过配置读确认 Device Status 的在途位已清零。这里使用 TC0 和默认排序属性，依据为 Base 5.0 §2.4.1、§3.4.2 和表 7-21。
+
+| EP 连接 | 每条通道 PIPE 位宽 | 对端设置 | 写包结束至收到归还额度的 UpdateFC-P |
+| --- | --- | --- | --- |
+| Gen1 ×4 | 16 | 反接，跳过特性交换 | 252 ns |
+| Gen2 ×1 | 32 | 反相 | 260 ns |
+| Gen3 ×2 | 8 | 反接、反相 | 81 ns |
+| Gen4 ×8 | 16 | 反接、反相，普通流控 | 31 ns |
+| Gen5 ×16 | 32 | 反接，双向预编码 | 17 ns |
+
+以上为 v0.257.0 控制器和本用例的 PIPE 仿真结果，按符号时间换算，取整到 ns。区间包括等待确认、DMA 读往返、应用暂停和控制包接收。五组都只交付一次写入，Posted 报头与数据的累计上限分别从 8 和 256 增至 9 和 257。
+
+```sh
+python sim/peer.py --pipe --gen 1 --lanes 4 --width 16 --reverse --dlf skip --posted-order
+python sim/peer.py --pipe --gen 2 --lanes 1 --width 32 --invert --posted-order
+python sim/peer.py --pipe --gen 3 --lanes 2 --width 8 --reverse --invert --posted-order
+python sim/peer.py --pipe --gen 4 --lanes 8 --width 16 --reverse --invert --dlf plain --posted-order
+python sim/peer.py --pipe --gen 5 --lanes 16 --width 32 --reverse --precode both --posted-order
+```
+
 ### 32 笔在途读和返回背压
 
 `--reads` 将请求端设为 32 个 Tag。先收齐 32 个内存读，确认所有普通 Tag 各使用一次。RP 各请求读取 256 B，按 128 B 分片，EP 缺省各读取 128 B，按 64 B 分片。加上 `--rcb-128` 时，独立主机通过配置写设置端点 Link Control 位 3 并读回确认。此时 EP 各读取 256 B，按 128 B 分片。对端先按请求倒序返回各笔前一半，再按照另一种排列返回后一半。应用端暂缓取数，使 64 份结果占满队列。第 33 笔请求始终保持有效，检查空间不足时仍然等待。

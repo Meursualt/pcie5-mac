@@ -49,7 +49,7 @@ module proof_credits (
         wire [1:0] init_d=negotiated ? dllp[21:20] : 0;
         assign nonzero[c]=hs!=0 && ds!=0;
         wire update=dl_up && dllp_valid && dllp[7:0]==(8'h80+c*16) &&
-                    (!scaled || (dllp[15:14]==hs && dllp[21:20]==ds));
+                    (!negotiated || (dllp[15:14]==hs && dllp[21:20]==ds));
         wire update_h=update && !infinite_h;
         wire update_d=update && !infinite_d;
         logic stalled;

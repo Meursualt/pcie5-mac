@@ -63,7 +63,8 @@ module pcie_flow #(
         for (genvar c=0;c<3;c++) begin : by_class
             assign initial_fc[c][j]=first && (is_fc1 || is_fc2[j]) && p[5:4]==2'(c);
             assign prior[c]=seen[c] || |(initial_fc[c] & EARLIER);
-            assign mismatch[c][j]=scaled && (hs[c]!=p[15:14] || ds[c]!=p[21:20]);
+            // Check the negotiated link even when VC0 recorded zero scales (2.6.1).
+            assign mismatch[c][j]=link_scaled && (hs[c]!=p[15:14] || ds[c]!=p[21:20]);
             assign update_fc[c][j]=dl_up && is_update[j] && p[5:4]==2'(c);
         end
         assign subsequent[j]=state==SECOND || first && &prior;

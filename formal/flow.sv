@@ -6,11 +6,12 @@ module proof_flow (
     input logic [7:0] dllp_valid,
     input logic [255:0] dllp
 );
-    wire dl_up, scaled, fc_error, fc_timeout, valid;
+    wire dl_up, feature_valid, fc_error, fc_timeout, valid;
+    wire [22:0] remote_features;
     wire tx_enabled=in_l0 && !tx_hold;
     pcie_flow #(.ND(8)) dut(.*,.old_post(1'b0),.posted_full(1'b0),.extended_sync(1'b0),.pclk_rate(5'(rate)),.mps(3'd0),
         .consume(3'd0),.released(3'd0),.costs(27'd0),.returned(27'd0),
-        .credit_ok(),.dl_active(),.feature_valid(),.have_fc(),.remote_features(),.packet());
+        .credit_ok(),.dl_active(),.scaled(),.have_fc(),.packet());
 
     // Count down 240 us in 4 GHz units. PCLK can change outside L0.
     logic timing=0, previous_l0;
@@ -107,7 +108,8 @@ module proof_flow (
                     8'h80,8'h90,8'ha0: begin
                         if (second) confirmed=1;
                         if (dl_up) begin
-                            if (scaled && {p[15:14],p[21:20]}!={dut.hs[c],dut.ds[c]}) bad=1;
+                            if (feature_valid && remote_features[0] &&
+                                {p[15:14],p[21:20]}!={dut.hs[c],dut.ds[c]}) bad=1;
                             else begin replace_fc[c]=1; limit[c]=p; end
                         end
                     end

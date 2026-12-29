@@ -1,4 +1,4 @@
-module tl_events #(parameter bit ROOT=0, VDM=0)(input logic clk,output logic done);
+module tl_events #(parameter bit ROOT=0, VDM=0, CPL_PARITY=0)(input logic clk,output logic done);
     import pcie_tlp_pkg::*;
     localparam int T=1184;
     bit rst_n, csr_write, req_valid, irq_valid, turn_off, outstanding;
@@ -112,6 +112,63 @@ module tl_events #(parameter bit ROOT=0, VDM=0)(input logic clk,output logic don
         end
         config_access(12'h068,0,15);
         config_access(12'h068,1,0);
+    endtask
+    // Keep one read live through framing and request-specific errors.
+    task automatic cpl_parity;
+        logic [95:0] reply;
+        logic [11:0] status;
+        logic [31:0] clean;
+        status=ROOT ? 12'h01c : 12'h004;
+        if (ROOT) begin
+            config_access(12'h020,1,0);
+            config_access(12'h07c,1,7);
+        end
+        operation=MRD;
+        for (int parity=0;parity<2;parity++) begin
+            config_access(4,1,ROOT ? 6 : 6 | (parity<<6));
+            if (ROOT) config_access(12'h03c,1,parity<<16);
+            clean=ROOT ? 32'h01f1 : 32'h00100006 | (parity<<6);
+            req_valid=1; #1;
+            if (!req_ready || req_error || tx_valid!==2) $fatal(1,"%m MRd");
+            reply=completion_header(tx_tlp[T+:64],ROOT ? 16'h0100 : 0,SC,1,4,0);
+            @(negedge clk); req_valid=0;
+            for (int fault=0;fault<6;fault++) begin
+                config_access(12'h068,1,32'h0004000f);
+                rx_tlp[2*T+:160]={64'hdeadbeef12345678,reply};
+                rx_tlp[2*T+22]=fault!=0;
+                rx_dwords[32:22]=4;
+                case (fault)
+                    0,2: rx_tlp[2*T+12]=1; // TC mismatch, clean then poisoned
+                    1: rx_tlp[2*T+23]=1;   // missing Digest
+                    3: rx_tlp[2*T]=1;      // CplDLk for an ordinary read
+                    4: rx_tlp[2*T+53+:3]=UR;
+                    5: begin                // complete payload, too large for this read
+                        rx_tlp[2*T+24+:8]=2;
+                        rx_dwords[32:22]=5;
+                    end
+                endcase
+                rx_tlp_valid=4; #1;
+                if (!rx_ready[2] || errors!==4 || system_error!==ROOT) $fatal(1,"%m fatal only");
+                @(negedge clk); rx_tlp_valid=0;
+                if (rsp_valid || tx_valid!==3'(!ROOT) ||
+                    (!ROOT && tx_tlp[127:0]!==message_header(bdf,0,8'h33))) $fatal(1,"%m ERR_FATAL");
+                @(negedge clk);
+                if (tx_valid || system_error || rsp_valid) $fatal(1,"%m extra report");
+                config_access(12'h068,0,32'h0024000f);
+                config_access(status,0,clean | (fault>=2 ? 32'h80000000 | (parity<<24) : 0));
+                if (fault>=2 && fault<5) config_access(status,1,32'h81000000,8);
+            end
+            config_access(12'h068,1,32'h00040000,4);
+            config_access(status,0,clean | 32'h80000000 | (parity<<24));
+            rx_tlp[2*T+:128]={32'h12345678,reply};
+            rx_dwords[32:22]=4;
+            accept_rx(4,0);
+            if (!rsp_valid || rsp_status!==SC || rsp_poisoned || rsp_data[31:0]!==32'h12345678)
+                $fatal(1,"%m lost read");
+            config_access(status,1,32'h81000000,8);
+            config_access(status,0,clean);
+            config_access(12'h068,0,15);
+        end
     endtask
     // Tables 2-25 and F-1. VDM0 is unsupported. VDM1 is discarded only
     // for defined routes. PCI parity still records every poisoned MsgD.
@@ -545,20 +602,22 @@ module tl_events #(parameter bit ROOT=0, VDM=0)(input logic clk,output logic don
     endtask
     initial begin
         done=0; repeat(2) @(negedge clk); rst_n=1;
-        if (VDM) vdm_routes();
+        if (CPL_PARITY) cpl_parity();
+        else if (VDM) vdm_routes();
         else events();
         done=1;
     end
 endmodule
-module tb_tl #(parameter bit VDM=0);
+module tb_tl #(parameter bit VDM=0, CPL_PARITY=0);
     bit clk;
     always #5 clk=!clk;
     wire [1:0] done;
-    tl_events #(0,VDM) ep(clk,done[0]);
-    tl_events #(1,VDM) rp(clk,done[1]);
+    tl_events #(0,VDM,CPL_PARITY) ep(clk,done[0]);
+    tl_events #(1,VDM,CPL_PARITY) rp(clk,done[1]);
     initial begin
         wait(&done);
-        if (VDM) $display("PASS EP and RP: 288 VDM cases, parity and Device Status cleared independently");
+        if (CPL_PARITY) $display("PASS EP and RP: 24 Completion faults, poison parity, fatal reports and live reads");
+        else if (VDM) $display("PASS EP and RP: 288 VDM cases, parity and Device Status cleared independently");
         else $display("PASS TL events: PCI parity on discarded Completions, advisory errors, simultaneous faults, poison, MSI, INTx, PME, SERR, ISA and TurnOff");
         $finish;
     end

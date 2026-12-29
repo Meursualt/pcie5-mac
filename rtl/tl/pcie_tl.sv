@@ -124,14 +124,15 @@ module pcie_tl #(
     wire [31:0] cfg_wdata, cfg_rdata;
     wire [15:0] cfg_target;
     wire cfg_write;
-    // PCI Status records a poisoned Completion even if its Tag is
-    // unexpected. Only a matched response can complete a request.
-    wire received_cpl=rx_tlp_valid[2] && rx_ready[2] && !malformed_cpl;
-    wire got_cpl=received_cpl && !unexpected_cpl;
+    // PCI parity follows the received payload even when a request
+    // check fails (7.5.1.1.4, 7.5.1.3.7).
+    wire received_cpl=rx_tlp_valid[2] && rx_ready[2];
+    wire got_cpl=received_cpl && !unexpected_cpl && !malformed_cpl;
     wire [2:0] cpl_status=rx_tlp[2*TLP_W+53+:3];
     wire received_ca=got_cpl && cpl_status==CA;
     wire received_ur=got_cpl && cpl_status!=SC && cpl_status!=CA && cpl_status!=CRS;
-    wire rx_poison_cpl=received_cpl && rx_tlp[2*TLP_W+6] && rx_tlp[2*TLP_W+22];
+    wire rx_poison_cpl=received_cpl && rx_tlp[2*TLP_W+6] && rx_tlp[2*TLP_W+22] &&
+                       !malformed_packet(rx_tlp[2*TLP_W+:32],rx_dwords[32:22],mps);
     wire rx_poison=|poison || rx_poison_cpl;
     // Base 5.0 Fig. 6-2. Without AER, advisory errors end before
     // Device Status and message generation. Keep independent packets

@@ -81,7 +81,6 @@ module tb_tx_stream #(parameter int W=32, PAYLOAD=128);
             #1;
             if (busy!==(stream.size()!=0) || ready!==(step && !pause_req && stream.size()<span))
                 $fatal(1,"x%0d start at beat %0d, queued %0d",n,beats,stream.size());
-            if (paused!==(step && pause_left==span)) $fatal(1,"x%0d pause beat %0d",n,beats);
             accepted=ready && valid;
             if (accepted) begin
                 if (stream.size()!=0) overlaps++;
@@ -89,6 +88,8 @@ module tb_tx_stream #(parameter int W=32, PAYLOAD=128);
                 append_frame(); index++; count++;
             end
             done=0; occupied=stream.size();
+            if (paused!==(step && (legacy ? occupied<=span : pause_left==span)))
+                $fatal(1,"x%0d pause beat %0d",n,beats);
             if (step) for (int j=0;j<span;j++) begin
                 if (stream.size()!=0) symbol=stream.pop_front();
                 else if (!legacy && pause_req && pause_left-j<=4)

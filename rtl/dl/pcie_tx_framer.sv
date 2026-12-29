@@ -48,9 +48,10 @@ module pcie_tx_framer #(
     // A beat can contain an old tail and the head of a longer TLP.
     assign new_end=step && start && last && !is_dllp;
     assign sent_tlp=new_end || (step && link_up && busy && remaining<=A'(beat_bytes) && !sending_dllp);
-    // A pause prevents a new start. Only the old tail can delay it.
-    assign paused=link_up && step && pause_req &&
-                  (legacy ? remaining<=A'(beat_bytes) : (emit_eds && block_left==9'(beat_bytes)));
+    // Legacy can yield at every frame boundary, including a packet
+    // started and finished on this beat. Block streams still need EDS.
+    assign paused=link_up && step &&
+                  (legacy ? last : (emit_eds && block_left==9'(beat_bytes)));
 
     // Prepare the DLLP and its CRC while the TLP grant is resolved.
     wire [15:0] check;

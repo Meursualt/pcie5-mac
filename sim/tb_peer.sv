@@ -16,8 +16,8 @@ module tb_peer #(
     // request. This keeps the packet clock entirely controlled by the peer.
     // Five optional bits per logical lane carry the post-buffer
     // RxStatus, SyncHeader and a lane-specific RxDataValid gap.
-    // The final two bits mark a 00 SyncHeader and hold Posted writes.
-    bit [169+41*LANES:0] stimulus;
+    // The final three bits mark a 00 SyncHeader and hold Posted writes or RAM responses.
+    bit [170+41*LANES:0] stimulus;
     wire [36*LANES-1:0] output_lanes;
     bit [2:0] gen;
     wire [31:0] csr_rdata;
@@ -47,16 +47,17 @@ module tb_peer #(
     wire [2:0] rsp_status;
     wire rsp_poisoned;
     bit [W-1:0] mem_rdata;
-    bit mem_rsp_valid;
+    bit mem_rsp_pending;
+    wire mem_rsp_valid=mem_rsp_pending && !stimulus[170+41*LANES];
     bit [31:0] ram[0:1023];
     int writes;
     wire transactions_pending;
     wire mem_p_ready=!stimulus[169+41*LANES];
     wire rsp_ready=!stimulus[166+36*LANES];
     wire mem_np_ready=!stimulus[167+36*LANES];
-    // Report accepted application requests, including I/O write data.
-    wire [98:0] np_access=mem_np_valid && mem_np_ready ?
-        {1'b1,mem_np_io,mem_np_write,mem_np_addr,mem_np_write ? mem_np_wdata : 32'b0} : 0;
+    // A nonzero DW count marks an accepted application request.
+    wire [108:0] np_access=mem_np_valid && mem_np_ready ?
+        {mem_np_len,mem_np_io,mem_np_write,mem_np_addr,mem_np_write ? mem_np_wdata : 32'b0} : 0;
     wire [W+63:0] result=rsp_valid && rsp_ready ?
         {rsp_cookie,3'd0,rsp_poisoned,rsp_last,rsp_status,5'd0,rsp_len,3'd0,rsp_byte_count,1'b0,rsp_lower,rsp_data} : 0;
     wire tx_idle, tx_step, detect, link_up, in_l0, polarity;
@@ -319,7 +320,7 @@ module tb_peer #(
         // The host matches every fatal or non-fatal event to an injected packet.
         if (recovery_req!==fc_timeout || req_error || errors[0]!==(bad_tlp || bad_dllp || replay_timeout || config_fault || rx_fault))
             $fatal(1,"unexpected error %b",errors);
-        if (mem_rsp_ready) mem_rsp_valid<=0;
+        if (mem_rsp_ready && mem_rsp_valid) mem_rsp_pending<=0;
         if (mem_p_valid && mem_p_ready) begin
             writes++;
             for (int i=0;i<mem_p_len;i++) begin
@@ -330,7 +331,7 @@ module tb_peer #(
             end
         end
         if (mem_np_valid && mem_np_ready) begin
-            mem_rsp_valid<=1;
+            mem_rsp_pending<=1;
             for (int i=0;i<mem_np_len;i++) mem_rdata[32*i+:32]<=ram[mem_np_addr[11:2]+i];
         end
     end

@@ -283,6 +283,29 @@ python sim/peer.py --pipe --root-port --gen 4 --lanes 4 --port-lanes 8 --first-p
 python sim/peer.py --pipe --root-port --gen 5 --lanes 16 --all-rates --dynamic --invert --np-windows
 ```
 
+### 主机读回途中降低载荷上限
+
+`--read-resize` 使用[独立 Python 对端](../sim/peer.py)扮演 EP，经 PIPE 写入 512 B 已知数据。再以 10 位 Tag `3A5h` 读取偏移 5 至 510 的 506 个字节。台架只延迟 RAM 应答，看到应用已接受从偏移 4 开始、长度 127 DW 的命令后，将 RP 的 Device Control MPS 从 512 B 改成 128 B，读回并释放数据。
+
+参考端按线上包头和有效字节独立比对。首尾各有一个字节被屏蔽。四个完成包都回送原 Tag 和正确的请求者、完成者 ID。
+
+| 包序 | 载荷长度 B | Byte Count | Lower Address | 对比的字节偏移 |
+| --- | ---: | ---: | ---: | --- |
+| 1 | 124 | 506 | 5 | 5–127 |
+| 2 | 128 | 383 | 0 | 128–255 |
+| 3 | 128 | 255 | 0 | 256–383 |
+| 4 | 128 | 127 | 0 | 384–510 |
+
+Gen1 ×1、Gen4 ×2 和 Gen5 ×16 使用 v0.310.0 的 RTL。每组仅观察到一次应用读、一次应用写，P 和 NP 的累计头部与数据额度分别为 9 / 288 和 9 / 8。最后一包确认后继续收取至少一份完整载荷的传输时间，检查额外的完成包或访问。Gen4 只接四通道端口的引脚 2、3，经过两轮检测和 12 ms 等待训练为 ×2。Gen5 ×16 使用动态预设，直接从 Gen1 提速。
+
+```sh
+python sim/peer.py --pipe --root-port --gen 1 --lanes 1 --width 8 --read-resize
+python sim/peer.py --pipe --root-port --gen 5 --lanes 16 --direct full --dynamic --all-rates --invert --read-resize
+python sim/peer.py --pipe --root-port --gen 4 --lanes 2 --width 16 --port-lanes 4 --first-pin 2 --invert --read-resize
+```
+
+`--model` 需配套的 [tb_peer](../sim/tb_peer.sv)。应用请求的观测字段现含真实 DW 数，RAM 返回可以单独暂停。更多读命令、缓存和寄存器同拍场景见[事务层用例](transaction.md#主机在读请求中途调整-mps)。
+
 ## 与普通流控对端互通
 
 `--dlf` 选择参考端启动时发送的内容。依据为 Base 5.0 §3.3、§3.4.2 与 §7.7.4。两种普通流控模式都检查每个 InitFC 和 UpdateFC 的缩放字段为 00b。EP 用线上配置读、RP 用本地寄存器读检查偏移 108h，区分收到零特性与完全跳过交换的情况。

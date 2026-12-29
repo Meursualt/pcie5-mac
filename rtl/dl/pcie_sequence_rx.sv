@@ -7,7 +7,7 @@ module pcie_sequence_rx #(
     input  logic [NT-1:0] valid, corrupt,
     input  logic [NT*12-1:0] seq,
     output logic [NT-1:0] accept,
-    output logic ack_valid, bad_tlp, duplicate,
+    output logic ack_valid, bad_tlp, duplicate, duplicate_due,
     output logic [31:0] ack_dllp
 );
     import pcie_dl_pkg::*;
@@ -22,6 +22,8 @@ module pcie_sequence_rx #(
         next=expected;
         pending=ack_valid && !ack_grant;
         need_nak=pending && send_nak;
+        // A NAK gets priority but does not retire a duplicate's ACK.
+        if (send_nak && duplicate_due) pending=1;
         scheduled_d=scheduled;
         for (int i=0;i<NT;i++) begin
             distance=next-seq[i*12+:12];
@@ -54,10 +56,11 @@ module pcie_sequence_rx #(
     always_ff @(posedge clk) begin
         if (!rst_n || !link_up) begin
             expected<=0; ack_valid<=0; send_nak<=0; scheduled<=0;
-            bad_tlp<=0; duplicate<=0;
+            bad_tlp<=0; duplicate<=0; duplicate_due<=0;
         end else begin
             expected<=next; ack_valid<=pending; send_nak<=need_nak; scheduled<=scheduled_d;
             bad_tlp<=invalid; duplicate<=repeated;
+            duplicate_due<=repeated || (duplicate_due && (send_nak || !ack_grant));
         end
     end
 endmodule

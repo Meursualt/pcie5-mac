@@ -50,7 +50,7 @@ module pcie_dl #(
     wire [ND-1:0] dv;
     assign received_dllp=|dv;
     wire [32*ND-1:0] dllps;
-    wire receiving, interrupted_tlp, ack_valid, duplicate, fc_valid, pending_tlp, new_ready, sent_tlp, new_end, ready;
+    wire receiving, interrupted_tlp, ack_valid, duplicate, duplicate_due, fc_valid, pending_tlp, new_ready, sent_tlp, new_end, ready;
     wire [31:0] ack_dllp, fc_dllp, lcrc;
     wire [2:0] credit_ok;
     wire [26:0] costs, returned;
@@ -72,7 +72,7 @@ module pcie_dl #(
     wire replaying, busy;
     // During replay a fresh duplicate Ack can wait one beat. A stream of
     // duplicate TLPs must not crowd out the replay STP (3.6.2.1).
-    wire prompt=ack_dllp[7:0]==NAK || (duplicate && (!replaying || ack_age!=0));
+    wire prompt=ack_dllp[7:0]==NAK || (duplicate_due && (!replaying || ack_age!=0));
     wire urgent=prompt || ack_age>=budget;
     wire priority_fc=fc_burst[0] || fc_age>=budget;
     // At x16 W32, each DLLP leaves three idle symbol times. Two
@@ -152,7 +152,7 @@ module pcie_dl #(
         .bad_dllp,.framing_error,.framing_lane,.expect_os,.stream_end(),.receiving_tlp(receiving),.interrupted_tlp);
     pcie_sequence_rx #(.NT(NT)) seq_check(
         .clk,.rst_n,.link_up(dl_up),.receiver_error((rx_error && receiving) || interrupted_tlp),.ack_grant,
-        .valid(tv),.corrupt(bad),.seq(numbers),.accept,.ack_valid,.bad_tlp,.duplicate,.ack_dllp);
+        .valid(tv),.corrupt(bad),.seq(numbers),.accept,.ack_valid,.bad_tlp,.duplicate,.duplicate_due,.ack_dllp);
     pcie_rx_queues #(.TLP_W(TLP_W),.NT(NT),.DEPTH(RX_DEPTH),.CPL_DEPTH(CPL_DEPTH),
         .POST_CFG_W(POST_CFG_W),.ROOT_PORT(ROOT_PORT)) store(
         .clk,.rst_n,.link_up(dl_up),.accept,.packets,.sizes,.posted_cfg,.rx_posted_cfg,.rx_np_master,.old_post,.posted_full,

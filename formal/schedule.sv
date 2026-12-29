@@ -11,7 +11,7 @@ module proof_schedule #(parameter int WIDTH=32) (
         .clk,.rst_n,.link_up,.in_l0,.tx_hold,.symbol_step,.gen,.pm_valid,.ack_only,.pm_type);
 
     localparam logic [2:0] NONE=0, ACKNAK=1, CREDIT=2, POWER=3, DATA=4;
-    logic started=0, power_turn, early_pair;
+    logic started=0, power_turn, early_pair, nak_first, waited;
     logic [5:0] ack, fc;
     logic [1:0] burst;
     // Count uninterrupted data beats while a normal Gen1 Ack waits.
@@ -21,7 +21,7 @@ module proof_schedule #(parameter int WIDTH=32) (
     // Count only consecutive available beats with a replay request.
     logic [2:0] blocked;
     wire [5:0] period=gen==1 ? 12 : gen==2 ? 24 : 32;
-    wire prompt=dut.ack_dllp[7:0]==NAK || (dut.duplicate && (!dut.replaying || ack!=0));
+    wire prompt=dut.ack_dllp[7:0]==NAK || (dut.duplicate_due && !(dut.replaying && ack==0));
     wire enabled=in_l0 && !tx_hold;
     wire window=enabled && !(dut.replaying && dut.busy);
     wire grant=window && dut.ready;
@@ -48,6 +48,11 @@ module proof_schedule #(parameter int WIDTH=32) (
 
     always_ff @(posedge clk) begin
         started<=1;
+        if (!rst_n || !link_up || !dut.dl_active || grant) begin
+            nak_first<=rst_n && link_up && dut.dl_active && grant && choice==ACKNAK &&
+                       dut.ack_dllp[7:0]==NAK && dut.duplicate_due && dut.pending_tlp;
+            waited<=0;
+        end else if (nak_first) waited<=1;
         early_pair<=rst_n && link_up && dut.dl_active && grant && choice==CREDIT &&
                     burst==0 && fc<period && dut.both_due;
         if (!rst_n || !link_up || !offering || dut.retry.grant) blocked<=0;
@@ -96,6 +101,14 @@ module proof_schedule #(parameter int WIDTH=32) (
             cover(control_choice==CREDIT);
         end
         assert(dut.ack_grant==(grant && choice==ACKNAK));
+        // Check the first available slot, including multi-beat NAKs.
+        if (nak_first && rst_n && link_up && dut.dl_active && grant && !ack_only && !pm_valid &&
+            dut.ack_valid && dut.duplicate_due && dut.ack_dllp[7:0]==ACK && !dut.replaying &&
+            dut.pending_tlp) begin
+            assert(dut.ack_grant && !dut.retry.grant);
+            cover(!waited && ack==0);
+            cover(waited && dut.fc_valid && (burst!=0 || fc>=period));
+        end
         assert(dut.fc_grant==(grant && choice==CREDIT));
         assert(dut.pm_ready==(grant && choice==POWER));
         assert((dut.pending_tlp && dut.retry.grant)==(grant && choice==DATA));
@@ -115,7 +128,7 @@ module proof_schedule #(parameter int WIDTH=32) (
             cover(choice==POWER && ack_only);
         end
         cover(rst_n && link_up && grant && choice==DATA && dut.ack_valid && dut.fc_valid);
-        cover(rst_n && link_up && grant && choice==DATA && dut.ack_valid && dut.duplicate && dut.replaying);
+        cover(rst_n && link_up && grant && choice==DATA && dut.ack_valid && dut.duplicate_due && dut.replaying);
         cover(rst_n && link_up && gen==1 && grant && choice==ACKNAK &&
               !prompt && stream==BURST && dut.pending_tlp);
     end

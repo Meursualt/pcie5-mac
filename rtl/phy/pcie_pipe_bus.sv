@@ -44,7 +44,7 @@ module pcie_pipe_bus #(
     logic [135:0] shadow, live;
     logic [16:0] dirty;
     logic ack_pending, read_pending, waiting, bus_ready;
-    localparam logic [2:0] NONE=0, FOM=1, MARGIN=2, CLEAR=3, PRESET=4;
+    localparam logic [2:0] NONE=0, FOM=1, MARGIN=2, CLEAR=3, PRESET=4, CLEAR_ACK=5;
     logic [2:0] posted;
     logic [2:0] prev_eval;
     logic clear_eval, clear_phase, invalid;
@@ -117,11 +117,11 @@ module pcie_pipe_bus #(
     logic [9:0] prev_margin;
     logic [1:0] count_reset;
     wire [9:0] margin_levels={margin_control[11:4],margin_control[1:0]};
-    // Discard a step's counter reset if the step was cancelled before
-    // it reached the bus. An independent error-log clear remains valid.
-    wire [1:0] requested=count_reset | margin_control[3:2];
-    wire [1:0] resets=margin_control[0] || (!prev_margin[0] && requested==1) ? requested : 0;
-    assign margin_idle=!prev_margin[0] && posted!=MARGIN;
+    // Only a step pulses its counter resets. A standalone Clear remains
+    // requested until its zero report, unless the measurement is aborted.
+    wire [1:0] resets=margin_control[3:2]==1 ? {1'b0,!clear_done} :
+                      margin_control[0] ? count_reset | margin_control[3:2] : 0;
+    assign margin_idle=!prev_margin[0] && posted!=MARGIN && posted!=CLEAR_ACK && posted!=CLEAR;
     wire [7:0] start_control={4'b0,resets,margin_control[1:0]};
     logic [2:0] prev_tx_margin;
     logic prev_align, prev_polarity, reset_pending;
@@ -250,13 +250,13 @@ module pcie_pipe_bus #(
             // Preserve both falling edges even across a stalled write ACK.
             if (prev_eval[0] && !eval_req) clear_eval<=1;
             if (prev_eval[1] && !eval_phase) clear_phase<=1;
-            count_reset<=resets;
+            count_reset<=resets[1] ? resets : 0;
             if (elastic_reset) reset_pending<=1;
             if (ack_in) begin
                 waiting<=0;
                 // PIPE Table 8-5. Periodic counter reports can precede
                 // the PHY's Write Ack. Only the following zero confirms it.
-                if (waiting && addr==0 && payload[3:2]==1) posted<=CLEAR;
+                if (waiting && posted==CLEAR_ACK) posted<=CLEAR;
             end
             case (tx_state)
                 IDLE: if (read_out) begin
@@ -280,6 +280,7 @@ module pcie_pipe_bus #(
                         12'h408: prev_tx_margin<=tx_margin;
                         12'h000,12'h001: begin
                             if (prev_margin!=margin_levels) posted<=MARGIN;
+                            else if (resets==1) posted<=CLEAR_ACK;
                             prev_margin<=margin_levels;
                             count_reset<=0;
                         end

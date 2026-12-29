@@ -136,10 +136,14 @@ yosys-smtbmc -s bitwuzla -c -t 12 build/training.smt2
 yosys -s formal/margin.ys
 for role in ep rp
 do
-  yosys-smtbmc -s bitwuzla -t 6 build/margin_$role.smt2
-  yosys-smtbmc -s bitwuzla -i -t 5 build/margin_$role.smt2
-  yosys-smtbmc -s bitwuzla -c -t 14 build/margin_$role.smt2
+  yosys-smtbmc -s bitwuzla --presat -t 12 build/margin_$role.smt2
+  yosys-smtbmc -s bitwuzla -i -t 12 build/margin_$role.smt2
+  yosys-smtbmc -s bitwuzla -c -t 18 build/margin_$role.smt2
 done
+yosys -s formal/pipe_clear.ys
+yosys-smtbmc -s bitwuzla --presat -t 18 build/pipe_clear.smt2
+yosys-smtbmc -s bitwuzla -i -t 8 build/pipe_clear.smt2
+yosys-smtbmc -s bitwuzla -c -t 23 build/pipe_clear.smt2
 yosys -s formal/balance.ys
 yosys-smtbmc -s bitwuzla -t 3 build/balance.smt2
 yosys-smtbmc -s bitwuzla -i -t 3 build/balance.smt2

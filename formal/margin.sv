@@ -17,21 +17,25 @@ module proof_margin #(parameter bit ROOT=0) (
     pcie_margin #(.ROOT_PORT(ROOT)) dut(.*);
 
     logic started=0, tracked, check_stop, check_clear, over, setting;
-    logic owed, eligible;
+    logic owed, eligible, prior_clear, seen;
     logic [5:0] next_limit, current_limit;
     logic [16:0] remaining;
     wire local_set=in_l0 && gen>=4 && control[6:3]==4'b0010 &&
                    control[2:0]==(ROOT ? 1 : 6) && control[15:14]==3;
-    wire interrupted=!rst_n || !dl_active || dut.terminate;
+    wire level=dut.held[3:2]==2'b01;
+    wire session=dut.have_step || level || dut.clear_pending;
+    wire interrupted=!rst_n || !dl_active ||
+                     (session && (gen!=dut.start_gen || (!in_l0 && !in_recovery)));
     wire running=dut.phase==2 && dut.execution==2;
     wire normal=dut.local_cmd && dut.normal;
-    // Track a valid Clear at the command register until the independent
-    // error reset pulse. A Start resets both counters and cannot pay it.
+    // Track a valid Clear at the command register until the first cycle of
+    // the independent error reset. A Start resets both counters and cannot pay it.
     wire enabled=in_l0 && gen>=4;
     wire busy=dut.phase==1 || dut.phase==3;
-    wire accept=enabled && busy && !dut.cleared && control[15:8]==8'h55 &&
+    wire request=control[15:8]==8'h55 &&
                 control[6:3]==4'b0010 && (control[2:0]==0 || control[2:0]==(ROOT ? 1 : 6));
-    wire issued=phy_control[3:2]==2'b01;
+    wire accept=enabled && request && !seen;
+    wire issued=level && !prior_clear;
     wire waiting=owed && !issued;
     wire [6:0] magnitude=control[5:3]==3 ? {1'b0,control[13:8]} : control[14:8];
     wire observe=!interrupted && tracked && running && !dut.clearing &&
@@ -57,25 +61,53 @@ module proof_margin #(parameter bit ROOT=0) (
         else if (tick_us && setting) remaining<=remaining-1'b1;
         check_stop<=observe && !dut.clear_pending;
         eligible<=enabled;
+        prior_clear<=level;
+        seen<=!interrupted && request && (enabled || seen);
         owed<=!interrupted && (accept || waiting);
-        check_clear<=!interrupted && waiting && enabled && !busy && !dut.clearing &&
-                     !dut.new_step && !dut.expired && !normal;
+        check_clear<=!interrupted && (accept || waiting) && enabled && !busy && !level &&
+                     !dut.new_step && !dut.expired && (!normal || dut.phase==0);
         over<=errors>current_limit;
+    end
+    // Retain the offset and request while a soft Stop waits for Clear.
+    // A rate change or link loss cancels the request, including idle Clear.
+    logic abort_q, hold_q, done_q, soft_q, stopped_q, changed_q;
+    logic [11:0] saved_control;
+    always_ff @(posedge clk) begin
+        saved_control<=dut.held;
+        abort_q<=interrupted;
+        hold_q<=level && !clear_done;
+        done_q<=level && clear_done;
+        soft_q<=started && !interrupted && level && normal && !clear_done;
+        stopped_q<=started && !interrupted && dut.phase==3 && level && clear_done;
+        changed_q<=started && rst_n && dl_active && level && dut.phase==0 && gen!=dut.start_gen;
+    end
+    always_comb if (started) begin
+        if (interrupted) assert(phy_control==0);
+        if (level) assert(dut.phase!=1);
+        if (abort_q) assert(dut.held==0 && !dut.clear_pending);
+        if (!abort_q && hold_q) assert(dut.held==saved_control);
+        if (done_q) assert(!level);
+        cover(soft_q && dut.phase==3 && phy_control[0]);
+        cover(stopped_q && !phy_control[0]);
+        cover(changed_q && !level);
     end
     always_comb if (!started) assume(!rst_n);
     always_comb if (started) begin
         assert(next_limit==(dut.limit_set ? dut.limit : 4));
         if (tracked) assert(dut.have_step && dut.limit==current_limit);
-        assert(phy_control[0]==(dut.phase==1 || dut.phase==2));
-        if (waiting) assert(dut.clear_pending);
-        if (issued) assert(eligible && dut.clearing && !dut.clear_pending);
+        assert(dut.held[0]==(dut.phase==1 || dut.phase==2 || (dut.phase==3 && level)));
+        assert(dut.clear_seen==seen && dut.clear_pending==waiting);
+        if (issued) assert(eligible && owed);
+        if (waiting || level) assert(!dut.cleared);
+        cover(accept && level && clear_done && !interrupted);
+        cover(waiting && normal && dut.phase==0 && !level && !interrupted);
         if (check_clear) assert(issued);
         cover(check_clear && running);
         cover(check_clear && dut.phase==0);
         cover(check_clear && dut.have_step && dut.execution==3);
         cover(waiting && in_recovery && !in_l0 && dut.phase==0);
         if (check_stop) begin
-            if (over) assert(dut.phase==3 && dut.execution==0 && phy_control==0);
+            if (over) assert(dut.phase==3 && dut.execution==0 && dut.held==0);
             else assert(running);
         end
         assert(dut.setting==setting);

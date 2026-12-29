@@ -52,7 +52,10 @@ module pcie_margin #(
     wire [7:0] response={2'b00,kind,RX_ID};
     assign tx_cmd=ROOT_PORT ? {arg,control[6:0]} : {8'h9c,7'h38};
     logic [1:0] phase, execution;
-    logic have_step, clearing, cleared, clear_pending, ended, limit_set;
+    logic have_step, clear_seen, clear_pending, ended, limit_set;
+    logic [11:0] held;
+    wire clearing=held[3:2]==1;
+    wire wait_clear=clearing && !clear_done;
     wire setting=have_step && execution==SETUP;
     logic [7:0] info;
     always @* begin
@@ -76,9 +79,14 @@ module pcie_margin #(
     wire changed=!have_step || last_step!={timing,offset};
     wire enabled=in_l0 && gen>=4;
     wire local_cmd=enabled && addressed;
-    wire clear_req=local_cmd && clear && !cleared;
+    wire clear_req=local_cmd && clear && !clear_seen;
+    wire cleared=clear_seen && !clear_pending && !clearing;
     wire new_step=local_cmd && step && changed && !ended;
-    wire terminate=have_step && (gen!=start_gen || !(in_l0 || in_recovery));
+    wire terminate=(have_step || clearing || clear_pending) &&
+                   (gen!=start_gen || !(in_l0 || in_recovery));
+    // Withdraw queued work on the arbitration edge itself. A write
+    // already captured by PIPE still runs through ACK and its report.
+    assign phy_control=rst_n && dl_active && !terminate ? held : 0;
     // Base 5.0 4.2.13.2. At +20300 ppm, 98000 ticks take 99.9894 ms,
     // leaving time to publish the registered status before 100 ms.
     wire expired=setting && tick_us && elapsed==17'd97999 && !new_step;
@@ -91,27 +99,30 @@ module pcie_margin #(
 
     always_ff @(posedge clk) begin
         if (!rst_n || !dl_active) begin
-            phase<=!rst_n || margin_idle ? IDLE : STOP;
-            execution<=SETUP; have_step<=0; clearing<=0; cleared<=0; clear_pending<=0;
+            phase<=!rst_n || (margin_idle && !clearing) ? IDLE : STOP;
+            execution<=SETUP; have_step<=0; clear_seen<=0; clear_pending<=0;
             start_gen<=0; ended<=0; limit_set<=0;
-            phy_control<=0; status<=0; limit<=4; elapsed<=0; snapshot<=0; last_step<=0;
+            held<=0; status<=0; limit<=4; elapsed<=0; snapshot<=0; last_step<=0;
         end else if (terminate) begin
             // A retained control register must not restart the previous
             // step after a sleep transition or a change of line rate.
-            phy_control<=0; status<=0; have_step<=0; ended<=step && !changed;
-            clearing<=0; cleared<=0; clear_pending<=0; limit_set<=0;
+            held<=0; status<=0; have_step<=0; ended<=step && !changed;
+            clear_seen<=0; clear_pending<=0; limit_set<=0;
             phase<=STOP;
         end else begin
             // A step retained through Recovery keeps its limit. A new
             // step uses four unless a limit was set in this L0 (4.2.13.2).
             if (!in_l0) limit_set<=0;
             if (!step || last_step!={timing,offset}) ended<=0;
-            phy_control[3:2]<=0;
-            if (!clear || !addressed) cleared<=0;
-            if (clearing && clear_done) begin clearing<=0; cleared<=1; snapshot<=0; end
+            held[3:2]<={1'b0,wait_clear};
+            clear_seen<=clear && addressed && (clear_seen || enabled);
+            if (clearing && clear_done) snapshot<=0;
             // The Retimer can acknowledge a broadcast Clear before the
             // local PHY has finished Start or Stop (Base 5.0 4.2.13.2).
-            if (clear_req && !settled) clear_pending<=1;
+            if (clear_req && !have_step) start_gen<=gen;
+            // A fresh command needs a reset dispatched after its arrival.
+            // An older report can only finish the reset already in flight.
+            if (clear_req) clear_pending<=1;
             // Recovery.Idle also carries a Control SKP just before SDS.
             if (gen>=4 && remote) begin
                 if (rx_valid) status<={rx_cmd[14:7],1'b0,rx_cmd[6:0]};
@@ -135,31 +146,35 @@ module pcie_margin #(
                 execution<=too_far ? NAK : SETUP; elapsed<=0;
             end
             if (local_cmd && normal) have_step<=0;
-            if (phase==STOP && margin_idle) begin
+            // A Retimer may have acknowledged the next Normal command.
+            // Keep Start and its mode intact until the local Clear finishes.
+            if (phase==STOP && !wait_clear) held<=0;
+            if (phase==STOP && margin_idle && !clearing) begin
                 phase<=IDLE;
                 if (execution==EXCEEDED) snapshot<=errors;
             end
-            if ((local_cmd && normal) || expired ||
+            // Once stopped, a held Normal must let the queued Clear run.
+            if ((local_cmd && normal && (phase!=IDLE || !clear_pending)) || expired ||
                 (new_step && (too_far || (turn && phase==RUN) || phase==START))) begin
                 if (expired) execution<=NAK;
-                phy_control<=0;
+                if (!wait_clear) held<=0;
                 if (phase==START || phase==RUN) phase<=STOP;
             end else if (phase==START) begin
                 if (phy_status[1]) begin
-                    phase<=STOP; phy_control<=0; execution<=NAK;
+                    phase<=STOP; held<=0; execution<=NAK;
                 end else if (phy_status[0]) begin phase<=RUN; execution<=ACTIVE; end
             end else if (settled && !clearing) begin
                 // A later step can be rejected or cancelled before Start.
                 // Complete the older Clear first, resuming it in L0.
                 if (clear_pending || clear_req) begin
                     if (enabled) begin
-                        phy_control[2]<=1; clearing<=1; clear_pending<=0;
+                        held[2]<=1; clear_pending<=0;
                     end
                 end else if (new_step || setting) begin
-                    phy_control<={request[7:0],2'b11,request[8],1'b1};
+                    held<={request[7:0],2'b11,request[8],1'b1};
                     phase<=START;
                 end else if (phase==RUN && errors>limit) begin
-                    execution<=EXCEEDED; phy_control<=0; phase<=STOP;
+                    execution<=EXCEEDED; held<=0; phase<=STOP;
                 end
             end
         end

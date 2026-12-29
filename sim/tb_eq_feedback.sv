@@ -58,7 +58,7 @@ module tb_eq_feedback #(parameter bit ROOT=0, parameter int G=5, MODE=1);
         end else begin
             source[61:56]=p==4 ? 0 : p-1;
             source[69:64]=40-source[61:56];
-            repeat(64<<RATE) @(negedge clk);
+            repeat(65<<RATE) @(negedge clk);
             echo(0); repeat(3) @(negedge clk); echo(0);
             wait(p2m==8'h50); @(negedge clk);
         end

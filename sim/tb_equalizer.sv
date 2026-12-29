@@ -26,7 +26,7 @@ module tb_equalizer #(parameter int RTT=500);
         tx_ts1=1; @(negedge clk); tx_ts1=0;
         repeat(WAIT_NS/4-1) echo();
         if (eval_req || !eq[2]) $fatal(1,"evaluation before the required settling window");
-        repeat(32) @(negedge clk);
+        repeat(64+WAIT_NS/50) @(negedge clk);
     endtask
 
     initial begin

@@ -83,9 +83,15 @@ module pcie_equalizer #(
     // TS1. Wait for 500 ns plus the round trip, and hold for at least 1 us.
     localparam int HOLD_NS=ROUND_TRIP_NS>500 ? 500+ROUND_TRIP_NS : 1000;
     if (ROUND_TRIP_NS<0 || ROUND_TRIP_NS>99000)
-        initial $fatal(1,"Round trip must leave time for TS1s in the 100 us evaluation slot");
-    wire [22:0] settle_cycles=23'((HOLD_NS+15)/16)<<pclk_rate;
-    wire [22:0] retry_cycles=23'd6250<<pclk_rate;
+        initial $fatal(1,"Round trip must be between 0 and 99000 ns");
+    // As in the LTSSM, use a 1.016 factor for the shortest PCLK.
+    // rx_ts1 marks the end. Allow one full Gen3 PIPE block (16 ns)
+    // so that both TS1s start after settling. Reserve at least 32
+    // more ticks for the pair and score in the nominal 100 us slot.
+    localparam int SETTLE=(HOLD_NS*635+9999)/10000+1;
+    localparam int RETRY=SETTLE+32>6250 ? SETTLE+32 : 6250;
+    wire [22:0] settle_cycles=23'(SETTLE)<<pclk_rate;
+    wire [22:0] retry_cycles=23'(RETRY)<<pclk_rate;
     logic reply, seen, scored, pending_advance;
     wire echoed=reply && seen && match_phase && requested==trial;
     // A second rejection can be registered on the PHY score edge.

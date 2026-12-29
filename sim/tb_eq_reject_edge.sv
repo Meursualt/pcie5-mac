@@ -37,7 +37,7 @@ module tb_eq_reject_edge #(parameter int G=5, parameter bit ROOT=0);
     endtask
     task automatic launch(input bit [3:0] p);
         tx_ts1=1; @(negedge clk); tx_ts1=0;
-        repeat(64<<(G-1)) @(negedge clk);
+        repeat(65<<(G-1)) @(negedge clk);
         repeat(2) echo(p,0,p==4,0);
         if (!eval_req || accepted) $fatal(1,"missing P%0d evaluation",p);
     endtask

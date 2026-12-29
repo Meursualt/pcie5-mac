@@ -2094,6 +2094,9 @@ module tb_controller #(
         cycles<=cycles+1;
         if (cycles>1800000*SCALE+REDETECT+host_cycles+rate_recovery_cycles || cycles-last_progress>
             (stage==19 ? (1550000<<port[0].pclk_rate) :
+             // Allow the initial preset, two retries and their feedback
+             // even with a 99 us round trip at the fastest PCLK.
+             (state[0]==EQ3 || state[1]==EQ2) ? (25600<<port[0].pclk_rate) :
              // Leave room for the +50% Hot Reset timeout and the TS1 exchange.
              state[1]==HOT_RESET ? (190000<<port[1].pclk_rate) :
             (state[0]==DET_WAIT || state[1]==DET_WAIT || state[0]==DET_QUIET || state[1]==DET_QUIET ?

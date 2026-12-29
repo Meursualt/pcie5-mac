@@ -699,6 +699,20 @@ vvp build/tb_training_response.vvp +mode=3
 ./sim/run.ps1 eieos_phase -Parameters @{G=5; W=32; CROSS_SKIP=1}
 ```
 
+### 恢复时的首个 TS2 与 EIEOS
+
+依据 Base 5.0 §4.2.4.3 和 §4.2.6.4.4，Gen2 至 Gen5 在 Recovery.RcvrCfg 第一次收到 TS2 时清零 EIEOS 间隔计数。以前若对端首个 TS2 和本端第 32 个训练序列一起结束，发送端会在下一拍多插入一组 EIEOS。现在由已解码的 TS2 直接重置计数，并保留接收采样时的状态，阻止前一状态的 TS2 触发清零。连续匹配和速率协商仍由原来的判据处理。
+
+[双通道功能测试](../sim/tb_rcfg_interval.sv)连接 PIPE 控制、训练状态机和实际发送逻辑。对端在接收译码接口送入训练序列。`EARLY=0` 表示两端同拍结束，`EARLY=1` 表示对端早一个 PCLK 结束。后一种情况下，译码事件恰好落在本端末拍。这里约定清零优先，只累计接收后新开始的完整训练序列。Gen2 的 32 位 PIPE 以 250 MHz 运行，每两个时钟发送一拍，测试台在末拍前的空拍送入提前事件。
+
+两个角色、四个速率、三种位宽和两种相位共 48 种组合在开发过程中均已回到 L0。Gen2 检查 COM、K 位、EIE 和实际 TS2 标识，变速前最后 32 组 TS2 必须连续。Gen3 和 Gen4 每满 32 组且仍需训练时插入一个 EIEOS，Gen5 插入两个。提前一拍时高速端发出 128 组 TS2 后直接转 EIOS。同拍结束的 Gen3 EP、32 位场景发出 129 组 TS2 和 4 个 EIEOS。
+
+```powershell
+./sim/run.ps1 rcfg_interval -Parameters @{G=2; ROOT=1; W=32; EARLY=1}
+./sim/run.ps1 rcfg_interval -Parameters @{G=3; ROOT=0; W=32; EARLY=0}
+./sim/run.ps1 rcfg_interval -Parameters @{G=5; ROOT=1; W=8; EARLY=1}
+```
+
 ### 有序集识别与训练
 
 v0.179.0 把逐字节扫描和块编码的选择放到整拍扫描之后。两种解码都从同一份寄存状态开始，Gen3 以上只保留块解码结果。没有增加流水拍。对 8、16 和 32 位版本分别使用 Yosys 比较整模块的时序逻辑，374、519、521 个比较点均通过。单通道 32 位识别器的通用单元由 680 降至 650，最长组合路径由 38 级缩至 34 级。

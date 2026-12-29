@@ -591,16 +591,15 @@ module pcie_ltssm #(
     // RcvrCfg also qualifies the run against more rate fields (4.2.6.4.4).
     assign clear_runs=~|{state==next,next==CFG_LANE_ACCEPT,next==CFG_COMPLETE,
                          next==RC_IDLE,next==CFG_IDLE};
-    // TS2s carried from Lanenum.Accept qualify the run, but only the
-    // first TS2 received in Complete resets its EIEOS interval (4.2.4.3).
-    // The parser reports the state of the preceding transfer.
-    logic cfg_sample, cfg_ts2_seen;
+    // The registered parser reports the previous transfer. Reset on
+    // its first in-state TS2 before another EIEOS can start (4.2.4.3).
+    wire interval_state=state==RC_CONFIG || (!legacy && state==CFG_COMPLETE);
+    logic interval_sample, interval_seen;
     always_ff @(posedge clk) begin
-        cfg_sample<=state==CFG_COMPLETE;
-        cfg_ts2_seen<=cfg_sample && (cfg_ts2_seen || got_ts2);
+        interval_sample<=interval_state;
+        interval_seen<=interval_sample && (interval_seen || got_ts2);
     end
-    assign reset_interval=(state==RC_CONFIG && active_ts2 && !received) ||
-                          (!legacy && state==CFG_COMPLETE && cfg_sample && got_ts2 && !cfg_ts2_seen) ||
+    assign reset_interval=(interval_state && interval_sample && got_ts2 && !interval_seen) ||
                           (state==(ROOT_PORT ? EQ2 : EQ3) && extend_training);
 
     assign target_power=(state==L2_IDLE && ticks>=4) || state==L2_WAKE || (p2_probe && in_detect) ? 4'd3 :

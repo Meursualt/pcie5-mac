@@ -78,7 +78,8 @@ module pcie_pipe #(
     assign width = W[1:0];
     assign ready = state == IDLE && !changing_rate && !changing_power;
     assign detect_done = state == REPORT;
-    assign tx_detect_rx = state == DETECT ? pending : '0;
+    // A fixed PHY may share TxDetectRx across all lanes (PIPE 5.1 section 10).
+    assign tx_detect_rx = {LANES{state == DETECT}};
     assign rx_standby = {LANES{power_down == P0 &&
         (state == RATE_CHANGE || (state == IDLE && changing_rate && payload_slot))}};
     assign tx_elec_idle = ~enabled;

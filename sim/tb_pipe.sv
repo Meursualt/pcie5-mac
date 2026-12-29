@@ -37,7 +37,7 @@ module pipe_scenario #(
         for (int i=N-1; i>=0; i--) begin
             if (ready || tx_elec_idle !== {N{1'b1}} || tx_step)
                 $fatal(1, "%m started early");
-            if (detection && tx_detect_rx !== ({N{1'b1}} >> (N-1-i)))
+            if (detection && (tx_detect_rx !== '1 || power_down!=2 || detect_done))
                 $fatal(1, "%m detect handshake");
             phy_status = 1 << i;
             rx_status = 0;
@@ -113,23 +113,25 @@ module pipe_scenario #(
         done=0; rst_n=0; phy_status='1; rx_status=0; target_gen=1;
         target_power=2; detect=0; tx_enable=0;
         repeat (2) @(negedge clk);
-        rst_n=1;
-        @(negedge clk);
-        if (ready || rate!=0 || power_down!=2 || tx_detect_rx!=0 || !(&tx_elec_idle))
-            $fatal(1,"%m reset");
-        phy_status=0;
+        rst_n=1; detect=1;
+        // Request detection while the lanes leave reset at different times.
+        repeat (N) begin
+            @(negedge clk);
+            if (ready || rate!=0 || power_down!=2 || tx_detect_rx!=0 || !(&tx_elec_idle))
+                $fatal(1,"%m reset");
+            phy_status=phy_status>>1;
+        end
         @(negedge clk);
         if (!ready) $fatal(1,"%m reset completion");
         prior_clk=pclk_rate;
-        detect=1;
         @(negedge clk);
-        detect=0;
+        detect=0; target_power=0; // P0 must wait for the last lane.
         respond(1);
-        if (!detect_done || tx_detect_rx!=0) $fatal(1,"%m detect done");
+        if (!detect_done || tx_detect_rx!=0 || power_down!=2) $fatal(1,"%m detect done");
         for (int i=0; i<N; i++)
             if (detected[i] !== (i%2==0)) $fatal(1,"%m wrong receiver mask");
-        target_power=0;
         repeat (2) @(negedge clk);
+        if (power_down!=0) $fatal(1,"%m missing queued P0");
         respond(0);
         for (int gen=1; gen<=5; gen++) begin
             if (gen>1) begin

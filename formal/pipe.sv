@@ -104,7 +104,7 @@ module proof_pipe #(
             assert(width==i && rate==speed && power_down==power);
             assert(pclk_rate==frequency && timer_pclk==applied);
             assert(ready==available && clock_request==request && pclk_change_ack==ack);
-            assert(tx_detect_rx==(probing ? pending : '0));
+            assert(tx_detect_rx=={LANES{probing}});
             assert(detected==result && detect_done==report);
             assert(rx_standby=={LANES{power==0 && (shifting || set_rate)}});
             assert(tx_elec_idle==~sending && tx_data_valid=={LANES{data_cycle}});

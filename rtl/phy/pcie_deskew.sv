@@ -20,18 +20,18 @@ module pcie_deskew #(
 );
     localparam int B=PIPE_WIDTH/8;
     localparam int A=$clog2(DEPTH);
-    wire [LANES-1:0] available, head, marker, overflow;
+    wire [LANES-1:0] available, head, marker, no_room;
     wire [LANES*PIPE_WIDTH-1:0] lanes;
     wire [LANES*B-1:0] codes;
-    wire pop = !clear && |active && &(available | ~active);
+    wire ready = |active && &(available | ~active);
+    wire pop = !clear && ready;
     wire mismatch = (|(head & active) && |(~head & active)) ||
                     (|(marker & active) && |(~marker & active));
-    assign error = |overflow || (pop && mismatch);
+    // Every pop frees a whole beat, enough for any arriving mask.
+    // Compare against registered space only when the head cannot retire.
+    assign error = !clear && (ready ? mismatch : |no_room);
     // Report physical Data Block lanes only when another lane has a marker.
     assign mixed_data=pop && |(marker & active) ? active & head & ~marker : '0;
-    // A pop frees B slots in every active lane. A beat can write at
-    // most B, so overflow and pop are mutually exclusive. The current
-    // head can retire independently of incoming symbol counts.
     wire aligned = pop && !mismatch;
     assign os_boundary = aligned && |(marker & active);
     assign valid = aligned && !(|(marker & active));
@@ -47,7 +47,7 @@ module pcie_deskew #(
         wire [A:0] n= $countones(mask);
         // Account for retiring words before the arriving symbols are counted.
         wire [A:0] room=space+(pop ? (A+1)'(B) : 0);
-        assign overflow[lane]=!clear && active[lane] && n>room;
+        assign no_room[lane]=active[lane] && n>space;
         assign available[lane]=space<=(A+1)'(DEPTH-B);
         assign head[lane]=mem[rp][9];
         assign marker[lane]=mem[rp][10];

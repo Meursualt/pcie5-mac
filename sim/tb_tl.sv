@@ -1,4 +1,4 @@
-module tl_events #(parameter bit ROOT=0)(input logic clk,output logic done);
+module tl_events #(parameter bit ROOT=0, VDM=0)(input logic clk,output logic done);
     import pcie_tlp_pkg::*;
     localparam int T=1184;
     bit rst_n, csr_write, req_valid, irq_valid, turn_off, outstanding;
@@ -112,6 +112,54 @@ module tl_events #(parameter bit ROOT=0)(input logic clk,output logic done);
         end
         config_access(12'h068,0,15);
         config_access(12'h068,1,0);
+    endtask
+    // Tables 2-25 and F-1. VDM0 is unsupported. VDM1 is discarded only
+    // for defined routes. PCI parity still records every poisoned MsgD.
+    task automatic vdm_routes;
+        logic [127:0] hdr;
+        logic [31:0] ctl, cmd;
+        logic ur, notify;
+        if (ROOT) config_access(12'h07c,1,2);
+        for (int mode=0;mode<3;mode++) begin
+            ctl=mode==0 ? 2 : mode==1 ? 10 : 0;
+            cmd=mode==2 ? 32'h100 : 0;
+            for (int v=0;v<2;v++) for (int form=0;form<3;form++) for (int r=0;r<8;r++) begin
+                config_access(12'h068,1,32'h000f0000 | ctl);
+                config_access(4,1,32'hc0000000 | cmd);
+                if (ROOT) config_access(12'h01c,1,32'h80000000,8);
+                hdr=message_header(ROOT ? 16'h0100 : 0,r[2:0],v ? 8'h7f : 8'h7e);
+                hdr[95:80]=16'h3412;
+                if (r==2 && !ROOT) hdr[79:64]=16'h0001;
+                hdr[6]=form!=0;
+                hdr[24]=form!=0;
+                hdr[22]=form==2;
+                rx_tlp[159:0]={32'h12345678,hdr};
+                rx_dwords[10:0]=form ? 5 : 4;
+                ur=!v || r==1 || r>=5;
+                notify=ur && mode!=0;
+                rx_tlp_valid=1; #1;
+                if (!rx_ready[0] || errors!==(ur ? 4'ha : 0) || system_error!==(ROOT && notify))
+                    $fatal(1,"%m VDM%0d form=%0d route=%0d mode=%0d errors=%h sys=%b",v,form,r,mode,errors,system_error);
+                @(negedge clk); rx_tlp_valid=0;
+                if (tx_valid!==3'(!ROOT && notify) ||
+                    (tx_valid[0] && tx_tlp[127:0]!==message_header(bdf,0,8'h31)))
+                    $fatal(1,"%m VDM%0d form=%0d route=%0d mode=%0d TX=%b",v,form,r,mode,tx_valid);
+                @(negedge clk);
+                if (tx_valid || system_error) $fatal(1,"duplicate VDM report");
+                config_access(12'h068,0,ctl | (ur ? 32'h000a0000 : 0));
+                config_access(4,0,32'h00100000 | cmd | (mode==2 && ur ? 32'h40000000 : 0) |
+                              (!ROOT && form==2 ? 32'h80000000 : 0));
+                if (ROOT) config_access(12'h01c,0,32'h01f1 | (form==2 ? 32'h80000000 : 0));
+                // Clear parity and Device Status independently on a poisoned UR.
+                if (v && form==2 && r==7 && mode<2) begin
+                    if (mode==0) config_access(12'h068,1,32'h000a0000,4);
+                    else config_access(ROOT ? 12'h01c : 12'h004,1,32'h80000000,8);
+                    config_access(12'h068,0,ctl | (mode==0 ? 0 : 32'h000a0000));
+                    config_access(ROOT ? 12'h01c : 12'h004,0,
+                                  (ROOT ? 32'h01f1 : 32'h00100000) | (mode==0 ? 32'h80000000 : 0));
+                end
+            end
+        end
     endtask
     task automatic ep_errors;
         config_access(12'h068,1,32'h000f000f);
@@ -389,9 +437,8 @@ module tl_events #(parameter bit ROOT=0)(input logic clk,output logic done);
         config_access(12'h050,1,0); config_access(4,1,32'h46);
         if (root_msi_write || root_irq) $fatal(1,"root interrupt persisted");
     endtask
-    initial begin
+    task automatic events;
         logic [127:0] h;
-        done=0; repeat(2) @(negedge clk); rst_n=1;
         if (!ROOT) ep_training_error();
         // Use Configuration TLPs on the EP and local CSR writes on the RP.
         for (int i=0;i<16;i++) begin
@@ -495,18 +542,24 @@ module tl_events #(parameter bit ROOT=0)(input logic clk,output logic done);
             @(negedge clk);
             if (req_ready || irq_ready || |tx_valid) $fatal(1,"request after quiescence");
         end
+    endtask
+    initial begin
+        done=0; repeat(2) @(negedge clk); rst_n=1;
+        if (VDM) vdm_routes();
+        else events();
         done=1;
     end
 endmodule
-module tb_tl;
+module tb_tl #(parameter bit VDM=0);
     bit clk;
     always #5 clk=!clk;
     wire [1:0] done;
-    tl_events #(0) ep(clk,done[0]);
-    tl_events #(1) rp(clk,done[1]);
+    tl_events #(0,VDM) ep(clk,done[0]);
+    tl_events #(1,VDM) rp(clk,done[1]);
     initial begin
         wait(&done);
-        $display("PASS TL events: PCI parity on discarded Completions, advisory errors, simultaneous faults, poison, MSI, INTx, PME, SERR, ISA and TurnOff");
+        if (VDM) $display("PASS EP and RP: 288 VDM cases, parity and Device Status cleared independently");
+        else $display("PASS TL events: PCI parity on discarded Completions, advisory errors, simultaneous faults, poison, MSI, INTx, PME, SERR, ISA and TurnOff");
         $finish;
     end
     initial #32000 $fatal(1,"TL event timeout");

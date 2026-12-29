@@ -13,7 +13,7 @@ module pcie_messages #(parameter bit ROOT_PORT=0) (
     output logic [2:0] remote_errors,
     output logic pme,
     output logic [15:0] pme_id,
-    output logic unsupported_msg, malformed_msg,
+    output logic unsupported_msg, malformed_msg, silent_msg,
     output logic valid,
     input  logic ready,
     output logic [127:0] packet
@@ -37,13 +37,16 @@ module pcie_messages #(parameter bit ROOT_PORT=0) (
     // Check the required TC before routing or support decisions.
     wire tc0_only=interrupt_code || error_code_match || code==0 || code==8'h50 ||
                   code==8'h14 || code==8'h18 || code==8'h19 || code==8'h1b;
-    wire silent=ignored || code==8'h7f;
+    // Tables 2-25 and F-1. Other routes are undefined combinations (2.3.1).
+    wire [2:0] route=kind[2:0];
+    wire vdm1=code==8'h7f && (route==0 || route==2 || route==3 || route==4);
+    assign silent_msg=message_valid && (ignored || vdm1);
     wire known=power_limit || unlock || active_nak || int_event || off_msg || ack_msg || pme_msg || err_msg;
     wire decoded=message_valid && !malformed_msg;
     wire good=decoded && !(message[6] && message[22]);
     assign malformed_msg=message_valid && ((tc0_only && message[14:12]!=0) ||
                          (power_limit && length_dw(message[31:0])!=1));
-    assign unsupported_msg=decoded && !known && !silent;
+    assign unsupported_msg=decoded && !known && !silent_msg;
     assign pme=good && pme_msg;
     assign pme_id=swap16(message[47:32]);
     assign remote_errors=good && err_msg ? {code==8'h33,code==8'h31,code==8'h30} : 0;

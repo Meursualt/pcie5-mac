@@ -108,7 +108,7 @@ module pcie_tl #(
     wire unexpected_cpl, malformed_cpl, cpl_timeout;
     wire [1:0] unsupported, poison;
     wire malformed, aborted;
-    wire message_valid, unsupported_msg, malformed_msg, send_msg;
+    wire message_valid, unsupported_msg, malformed_msg, silent_msg, send_msg;
     wire [159:0] message;
     wire [127:0] msg;
     wire [2:0] remote_errors;
@@ -136,7 +136,9 @@ module pcie_tl #(
     // Device Status and message generation. Keep independent packets
     // separate until after applying the precedence rules for each.
     wire ur=unsupported[0] || unsupported_msg;
-    wire poison_error=(poison[1] && !unsupported[1]) || (poison[0] && !ur && !malformed_msg);
+    // A discarded Type 1 VDM isolates the poisoned payload (6.2.3.2.4.3).
+    wire poison_error=(poison[1] && !unsupported[1]) ||
+                      (poison[0] && !ur && !malformed_msg && !silent_msg);
     wire tlp_fatal=fatal_error[1] || malformed || malformed_msg || malformed_cpl;
     wire tlp_nonfatal=poison_error || (ur && (report_enable[3] || serr_enable));
     wire [2:0] report;

@@ -13,7 +13,7 @@ module proof_messages (
     always_comb begin
         case (key)
             16'h3440,16'h3441,16'h3443,16'h3444,16'h3445,16'h3447,16'h3448: ignore_msg=1;
-            default: ignore_msg=code==8'h7f;
+            default: ignore_msg=code==8'h7f && message[2:0]!=1 && message[2:0]<5;
         endcase
         case (code)
             0,8'h14,8'h18,8'h19,8'h1b,8'h30,8'h31,8'h33,8'h50: tc0=1;
@@ -35,7 +35,7 @@ module proof_messages (
         wire [3:0] intx;
         wire [9:0] slot_power;
         wire [2:0] remote_errors;
-        wire pme, unsupported_msg, malformed_msg, valid, turn_off_ack, turn_off_seen;
+        wire pme, unsupported_msg, malformed_msg, silent_msg, valid, turn_off_ack, turn_off_seen;
         wire [15:0] pme_id;
         wire [127:0] packet;
         wire aspm_reject=rp && reject;
@@ -89,6 +89,7 @@ module proof_messages (
         end
         always_comb if (started) begin
             assert(malformed_msg==malformed);
+            assert(silent_msg==(message_valid && ignore_msg));
             assert(unsupported_msg==(message_valid && !malformed && !ignore_msg && !supported));
             assert(remote_errors==(rp && accept ? signals : 0));
             assert(pme==(rp && accept && key==16'h3018));

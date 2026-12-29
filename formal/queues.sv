@@ -1,17 +1,16 @@
 // Base 5.0 sections 2.4 to 2.6 and 2.9. Compare the four-way x16 input
 // against scalar, in-order insertion after retiring the three heads.
-module proof_queues #(parameter bit ROOT_PORT=0) (
+module proof_queues #(parameter bit ROOT_PORT=0, localparam int T=256*8+160) (
     input logic clk, rst_n, link_up,
     input logic [3:0] accept,
     input logic [132:0] posted_cfg,
-    input logic [4735:0] packets,
+    input logic [4*T-1:0] packets,
     input logic [43:0] sizes,
     input logic [2:0] ready,
     input logic [1:0] watch_queue,
     input logic [2:0] watch_slot
 );
     import pcie_dl_pkg::*;
-    localparam int T=1184;
     wire [2:0] valid;
     wire [2:0] rx_cpl_level, rx_cpl_prior;
     wire [132:0] rx_posted_cfg;
@@ -60,6 +59,22 @@ module proof_queues #(parameter bit ROOT_PORT=0) (
             assert(dut.queue[c].mem[watched][T+11+:133]==policy);
         if (ROOT_PORT && c==NONPOSTED) always_comb if (started && occupied)
             assert(dut.queue[c].mem[watched][T+11]==policy[0]);
+        if (c!=POSTED) begin : size_check
+            // Count data DW directly, independently of data-credit rounding.
+            wire [9:0] len={saved[17:16],saved[31:24]};
+            wire [10:0] payload=!saved[6] ? 0 : len==0 ? 11'd1024 : {1'b0,len};
+            wire too_big=payload>(11'd32<<policy[132:130]);
+            always_comb if (started && occupied) begin
+                assert(dut.queue[c].mem[watched][T+11+int'(ROOT_PORT && c==NONPOSTED)]==too_big);
+                if (distance==0 && available) begin
+                    assert(rx_oversize[c]==too_big);
+                    cover(rst_n && pop[c] && payload==64 && policy[132:130]==1 &&
+                          posted_cfg[132:130]==0 && !too_big);
+                    cover(rst_n && pop[c] && payload==64 && policy[132:130]==0 &&
+                          posted_cfg[132:130]==1 && too_big);
+                end
+            end
+        end
         if (c!=POSTED) for (genvar j=0;j<4;j++) begin : position
             wire [1:0] slot=head[c]+2'(j);
             always_comb if (started && j<used[c]) begin

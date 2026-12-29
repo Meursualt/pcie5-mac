@@ -99,8 +99,12 @@ module pcie_config #(
     wire training=(state>=CFG_WIDTH_START && state<=CFG_IDLE) ||
                   (state>=RC_LOCK && state<=EQ3) || state==RC_EXIT || state==DIRECT_EXIT;
     wire ask_retrain=ROOT_PORT && offset==12'h070 && clear_bits[5];
+    // EIOS can win the L0 exit. Keep Training visible through the
+    // shared L1/L2 handshake, but reissue only on the L1 path.
+    wire pm_handshake=state==PM_EXIT || state==PM_EIOS || state==PM_WAIT;
+    wire pm_pending=dl_up && retrain_busy && (pm_handshake || state==L1_ENTRY);
     wire [1:0] link_bw=bandwidth | {1'b0,BW && dl_up && trained && retrain_busy};
-    wire [15:0] link_status={link_bw,ROOT_PORT && dl_active,1'b1,ROOT_PORT && (training || retrain),
+    wire [15:0] link_status={link_bw,ROOT_PORT && dl_active,1'b1,ROOT_PORT && (training || retrain || pm_pending),
                              1'b0,1'b0,link_width,1'b0,gen};
     wire [15:0] link_status2={8'b0,retimers,eq_requests[0],eq_status[3:0],gen==2 && gen2_deemphasis};
     wire [15:0] cmd_mask=ROOT_PORT ? 16'h0547 : 16'h0546;
@@ -319,9 +323,11 @@ module pcie_config #(
             dev_status<=(dev_status & ~(offset==12'h068 ? clear_bits[19:16] : 4'h0)) | errors;
             // Base 5.0 7.5.3.7-8. A write during training is serviced
             // by that training. Report completion on return to L0.
-            if (ask_retrain && !training) retrain<=1;
-            else if (state==L0) retrain<=0;
-            if (ask_retrain) retrain_busy<=dl_up;
+            if (pm_handshake || state==L2_IDLE) retrain<=0;
+            else if ((ask_retrain && !training) || (pm_pending && state==L1_ENTRY)) retrain<=1;
+            else if (state==L0 || (retrain_busy && !dl_up)) retrain<=0;
+            if (state==L2_IDLE) retrain_busy<=0;
+            else if (ask_retrain) retrain_busy<=dl_up;
             else if (trained || !dl_up) retrain_busy<=0;
             if (BW) bandwidth<=(link_bw & ~clear_bandwidth) | (dl_up ? bw_event : 2'b0);
             if (write) begin

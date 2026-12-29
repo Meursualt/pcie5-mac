@@ -1,0 +1,7 @@
+read_slang -Wno-unconnected-output-port --top proof_pm_retrain rtl/pcie_pkg.sv rtl/tl/pcie_config.sv formal/pm_retrain.sv
+prep -top proof_pm_retrain -flatten
+chformal -lower
+memory_map
+opt_clean -purge
+dffunmap
+write_smt2 build/pm_retrain.smt2

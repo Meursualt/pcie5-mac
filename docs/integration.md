@@ -644,6 +644,31 @@ Base 5.0 §6.11 要求普通变速失败后限制同一速率和更高速率的�
 ./sim/run.ps1 recovery -Parameters @{RETRY=10}
 ```
 
+#### 休眠握手期间写入重训练命令
+
+Base 5.0 §4.2.6.5、§4.2.6.7.2、§5.3.2.1 和 §7.5.3.7–8 规定了电源管理握手、退出 L1、软件重训练命令与状态的关系。当端口已经应答 PM_Enter_L1，收到对端的 EIOS 时先完成休眠握手。v0.288.0 的 RP 复用原有待处理标志，保持 Link Training 可见。确定进入 L1 后重新发出请求。先回到 L0，再执行定向 Recovery，第二次回到 L0 时报告带宽管理事件。
+
+L2 路径会经过断链。这里在 L2 入口撤销旧命令。退出 L1 的 Recovery 途中若转入 DL_Down，也撤销属于旧链路的请求。在 DL_Down 当拍或之后另写的命令可在新链路执行。按 §7.5.3.8 中 Link Bandwidth Management Status 的条件，跨越 DL_Down 的命令不产生这项中断。
+
+[联合场景](../sim/tb_pm_retrain.sv)连接配置空间、电源管理、训练状态机和 PIPE 控制逻辑，对端从有序集事件接口提供激励。Gen1 ×2、62.5 MHz 下，`PHASE=0` 在对端 EIOS 前一拍写 070h，1 在同拍，2 在本端排空发送流期间，3 在本端发 EIOS 时写入。`MODE=0` 核对 L1 唤醒、定向重训练和中断，1 走 L2 和重新连接，2 在退出 L1 时断链，3 再在 Detect 中写入新命令。最终 L0 连续检查 16 拍。下列八组使用同拍及更晚写入。
+
+```powershell
+foreach ($phase in 1..3) {
+    foreach ($mode in 0,1) { ./sim/run.ps1 pm_retrain -Parameters @{MODE=$mode; PHASE=$phase} }
+}
+./sim/run.ps1 pm_retrain -Parameters @{MODE=2; PHASE=1}
+./sim/run.ps1 pm_retrain -Parameters @{MODE=3; PHASE=2}
+```
+
+[配置寄存器证明](../formal/pm_retrain.sv)独立给定休眠、唤醒、断链与重连的顺序，允许握手停顿、外部唤醒和重复写入。检查命令保持、旧请求撤销、首次和最终 L0 的状态读数、中断和写 1 清除。18 步基础检查和时序归纳通过，六个场景在 13 步内可达，包括断链同拍写入新命令，以及多次写入合并后的完成通知。物理状态的推进由环境给出。
+
+```powershell
+yosys -s formal/pm_retrain.ys
+yosys-smtbmc -s bitwuzla --presat -t 18 build/pm_retrain.smt2
+yosys-smtbmc -s bitwuzla -i -t 5 build/pm_retrain.smt2
+yosys-smtbmc -s bitwuzla -c -t 16 build/pm_retrain.smt2
+```
+
 #### 从 L1 唤醒后发起重训练
 
 按 Base 5.0 §7.5.3.7–8、§7.7.3.2，软件在 L1 请求重训练和重新均衡时，RP 先回到 L0，再发起所请求的训练。第一次进入 L0 时仍有请求待处理，Link Training 保持为 1。等重训练结束后，Link Training 清零，Link Bandwidth Management Status（LBMS）置位并按设置通知主机。

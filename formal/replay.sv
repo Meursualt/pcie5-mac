@@ -20,7 +20,7 @@ module proof_replay #(parameter int WIDTH=32) (
     // Count backwards from the last issue. The number of packets newer
     // than an Ack/Nak may shrink within a beat, but must never grow.
     logic started=0, invalid, expected_error, nak;
-    logic retry_again, restart_due;
+    logic retry_again, restart_due, last_in_flight;
     logic [11:0] todo;
     logic [11:0] issued, level, left, finished;
     always_comb begin
@@ -66,9 +66,10 @@ module proof_replay #(parameter int WIDTH=32) (
     // requires leaving L0 before the held replay can start on the wire.
     logic [3:0] attempts;
     logic recover;
-    wire begin_retry=request && (todo==0 || expired);
+    wire in_pass=todo!=0 || last_in_flight;
+    wire begin_retry=request && (!in_pass || expired);
     wire sending=link_up && in_l0 && !recover;
-    wire admit=sending && !replaying && !request && level<4;
+    wire admit=sending && todo==0 && !request && level<4;
     // An advancing ACK leaves an older complete original, or the
     // current frame must finish before it can be timed.
     wire waiting=finished>level-left || (left!=0 ? sent_tlp : issue && new_end);
@@ -80,7 +81,7 @@ module proof_replay #(parameter int WIDTH=32) (
             attempts<=1; recover<=0;
         end else begin
             stamp<=after_tick;
-            elapsed_pulse<=expired && (!nak || todo!=0);
+            elapsed_pulse<=expired && (!nak || in_pass);
             if (advanced) attempts<=1;
             else if (begin_retry) attempts<={attempts[2:0],attempts[3]};
             recover<=(begin_retry && !advanced && attempts[3]) || (recover && in_l0);
@@ -101,7 +102,7 @@ module proof_replay #(parameter int WIDTH=32) (
                      finished>level-left;
         if (!rst_n || !link_up) begin
             issued<=0; level<=0; finished<=0; expected_error<=0; watched<=watch_slot;
-            todo<=0; retry_again<=0;
+            todo<=0; retry_again<=0; last_in_flight<=0;
         end else begin
             issued<=issued+12'(issue);
             level<=left+12'(issue);
@@ -111,7 +112,9 @@ module proof_replay #(parameter int WIDTH=32) (
             else if (sent_tlp) finished<=left;
             else finished<=finished>level-left ? finished-(level-left) : 0;
             expected_error<=invalid;
-            retry_again<=todo!=0 && request && !expired;
+            retry_again<=in_pass && request && !expired;
+            last_in_flight<=!begin_retry && left!=0 &&
+                ((last_in_flight && !sent_tlp && !issue) || (retry_accepted && remaining==1 && !new_end));
             todo<=begin_retry ? left : remaining-12'(retry_accepted);
             if (issue && issued[1:0]==watched) saved<={lcrc,dwords,packet};
         end
@@ -140,7 +143,12 @@ module proof_replay #(parameter int WIDTH=32) (
         assert(protocol_error==expected_error);
         assert(dut.next_seq==issued && dut.acked==head-12'd1);
         if (12'(distance)<level) assert(dut.ram[watched]==saved);
-        assert(replaying==(todo!=0));
+        assert(replaying==(todo!=0) && dut.replay_tail==last_in_flight);
+        assert(!last_in_flight || (todo==0 && level!=0 && from_cursor==0));
+        cover(rst_n && link_up && in_l0 && last_in_flight && nak && !advanced && !expired && !sent_tlp);
+        cover(rst_n && link_up && in_l0 && last_in_flight && sent_tlp && issue);
+        cover(rst_n && link_up && in_l0 && last_in_flight && sent_tlp &&
+              retry_again && advanced && left!=0 && !nak && issue);
         assert(dut.deferred==retry_again);
         assert(new_ready==(admit && grant));
         assert(valid==(replaying ? (sending && !begin_retry && remaining!=0) : (admit && new_valid)));

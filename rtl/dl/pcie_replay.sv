@@ -26,7 +26,7 @@ module pcie_replay #(
     logic [11:0] next_seq, acked, cursor, ack_d;
     logic [1:0] retries;
     logic [16:0] timer;
-    logic timer_on, nak, invalid, wait_first, first_started, deferred;
+    logic timer_on, nak, invalid, wait_first, first_started, deferred, replay_tail;
     wire [11:0] used=next_seq-acked-1'b1;
     wire [11:0] delta;
     wire [11:0] live=used-delta;
@@ -38,8 +38,11 @@ module pcie_replay #(
     // A NAK can wait for the pass to finish or a later ACK to supersede
     // it. Expiry can wait only for the frame already on the wire (3.6.2.1).
     wire requested=(nak || (deferred && !progress) || expired) && live!=0;
-    wire start_retry=requested && (!replaying || expired);
-    wire can_issue=link_up && in_l0 && !retrain && !start_retry;
+    // A Nak during the final replay frame still waits for its last
+    // Symbol. Without a retry request a new TLP can share that beat.
+    wire retry_due=requested && (!replaying || expired);
+    wire start_retry=retry_due && (!replay_tail || expired);
+    wire can_issue=link_up && in_l0 && !retrain && !retry_due;
     wire room=used<12'(DEPTH);
     wire accepted=grant && valid;
     wire fresh=accepted && !replaying;
@@ -98,13 +101,15 @@ module pcie_replay #(
         if (!rst_n || !link_up) begin
             next_seq<=0; acked<=12'hfff; cursor<=0; retries<=0;
             timer<=0; timer_on<=0; replaying<=0; retrain<=0; unfinished<=0;
-            wait_first<=0; first_started<=0; deferred<=0;
+            wait_first<=0; first_started<=0; deferred<=0; replay_tail<=0;
             protocol_error<=0; timeout<=0;
         end else begin
             protocol_error<=invalid;
             // A NAK outside replay resets the timer even at its deadline (3.6.2.1).
-            timeout<=expired && (!nak || replaying);
+            timeout<=expired && (!nak || replaying || replay_tail);
             deferred<=requested && !start_retry;
+            if (start_retry || live==0 || accepted || sent_tlp)
+                replay_tail<=accepted && replaying && !new_end && read_seq+12'd1==next_seq;
             acked<=ack_d;
             if (fresh) next_seq<=next_seq+1'b1;
             if (fresh || sent_tlp) unfinished<=fresh && !new_end;

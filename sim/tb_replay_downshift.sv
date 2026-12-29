@@ -2,9 +2,11 @@
 // After Recovery at x1 the first replay takes longer than the limit.
 // MODE 0 retires all, 1 ACKs a prefix after the restart, 2 waits for
 // rollover, 3 advances the head while the expiring pass is still on wire.
+// MODE 4/5 place a duplicate Nak inside the last frame before/at expiry.
 module tb_replay_downshift #(parameter int MODE=0);
     import pcie_pkg::*;
     import pcie_dl_pkg::*;
+    localparam int PACKETS=MODE>=4 ? 184 : 256;
     bit clk, rst_n, l0, narrow, send, pause_req;
     bit [1183:0] cpl;
     bit [31:0] response;
@@ -40,7 +42,7 @@ module tb_replay_downshift #(parameter int MODE=0);
                 if (seq==0 || (MODE==3 && passes==1 && timeouts==2)) begin
                     if (passes && count<128) $fatal(1,"short replay prefix");
                     passes++;
-                    if (passes!=timeouts) $fatal(1,"unexpected restart");
+                    if (passes!=timeouts) $fatal(1,"pass %0d after %0d timeouts, interval %0d symbols",passes,timeouts,symbols-origin);
                     count=MODE==3 && passes==2 ? 192 : 0;
                     if (passes==2) begin
                         delay=symbols-origin;
@@ -61,9 +63,9 @@ module tb_replay_downshift #(parameter int MODE=0);
         end
     end
 
-    task automatic ack(input logic [11:0] n);
+    task automatic ack(input logic [11:0] n, input bit nak=0);
         logic [31:0] p;
-        p=ack_packet(0,n);
+        p=ack_packet(nak,n);
         @(negedge clk); keys=1; response={p[23:0],SDP};
         @(negedge clk); keys=8; response={END_K,dllp_crc(p),p[31:24]};
         @(negedge clk); keys=0; response=0;
@@ -74,7 +76,7 @@ module tb_replay_downshift #(parameter int MODE=0);
         wait(active);
         @(negedge clk);
         send=1;
-        for (int n=0;n<256;n++) begin
+        for (int n=0;n<PACKETS;n++) begin
             cpl[95:0]=pcie_tlp_pkg::completion_header({8'hff,8'(n),16'h1234,32'h20000000},
                                                       16'h100,3'd0,11'd32,13'd128,7'd0);
             do @(posedge clk); while (!ready[2]);
@@ -86,6 +88,15 @@ module tb_replay_downshift #(parameter int MODE=0);
         repeat(7000) @(negedge clk);
         if (!active || !outstanding || timeouts) $fatal(1,"retrain lost retry state");
         narrow=1; l0=1; pause_req=0;
+        if (MODE>=4) begin
+            wait(count==PACKETS);
+            // Two beats for SDP through END, one for the decoded Nak.
+            if (MODE==5) wait(symbols-origin>=26989);
+            ack(12'hfff,1);
+            if (tail==0 || timeouts!=1 || !dut.retry.nak || dut.retry.progress ||
+                dut.retry.expired!==(MODE==5))
+                $fatal(1,"Nak missed last replay frame");
+        end
         if (MODE==3) begin
             wait(timeouts==2);
             if (tail==0 || count>=192) $fatal(1,"expiry missed active frame");
@@ -107,16 +118,16 @@ module tb_replay_downshift #(parameter int MODE=0);
             l0=1; pause_req=0;
             wait(passes==4);
         end
-        if (MODE==1 || MODE==2) begin
+        if (MODE==1 || MODE==2 || MODE>=4) begin
             // The current sequence 0 must finish before skipping to 128.
             ack(127);
             count=128;
         end
         if (MODE!=0) begin
-            do @(negedge clk); while (count!=256 || tail!=0);
+            do @(negedge clk); while (count!=PACKETS || tail!=0);
             if (!outstanding) $fatal(1,"unacknowledged suffix lost");
         end
-        ack(255);
+        ack(PACKETS-1);
         wait(tail==0);
         repeat(3) @(negedge clk);
         if (outstanding || timeouts!=(MODE==2 ? 4 : 2)) $fatal(1,"retry retirement");

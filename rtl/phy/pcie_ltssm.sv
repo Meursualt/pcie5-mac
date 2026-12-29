@@ -155,6 +155,8 @@ module pcie_ltssm #(
     // Align the event with the updated run and last_ts from the watcher.
     always_ff @(posedge clk) new_ts<=os_valid & training;
     wire [LANES-1:0] fresh_ts=new_ts & ts_any & active;
+    // Tables 4-6/4-7: Symbol 5[7:6] is reserved during live reconfiguration.
+    wire enhanced_training=MAX_GEN==5 && !link_up && state>=POLL_ACTIVE && state<=CFG_COMPLETE;
 
     // On a new TS1 last_ts still holds the preceding set. Only use the
     // saved field with a qualified pair on this lane (4.2.6.3.1, 4.2.6.10.1).
@@ -584,7 +586,7 @@ module pcie_ltssm #(
             if (next==DET_QUIET || next==HOT_RESET || next==DISABLED ||
                 loop_from_config || next==LB_ENTRY)
                 enhanced_rx<=0;
-            else if (MAX_GEN==5 && state>=POLL_ACTIVE && state<=CFG_COMPLETE && |fresh_ts)
+            else if (enhanced_training && |fresh_ts)
                 enhanced_rx<=last_ts[80*first(fresh_ts)+46+:2];
             eq_event<=0;
             if (state==RC_CONFIG) begin
@@ -916,8 +918,7 @@ module pcie_ltssm #(
         rates={speed_change && (state==RC_CONFIG || state==RC_LOCK),1'b0,tx_rates,1'b0};
         if (MAX_GEN>1 && ((state==RC_CONFIG && ROOT_PORT) || (state==RC_LOCK && !ROOT_PORT)))
             rates[6]=select_deemphasis;
-        if (MAX_GEN==5 && !disable_bypass && (!ROOT_PORT || target_speed==5) &&
-            !link_up && state>=POLL_ACTIVE && state<=CFG_COMPLETE)
+        if (enhanced_training && !disable_bypass && (!ROOT_PORT || target_speed==5))
             control[7:6]=2'b01;
         request=OS_TS1;
         case (state)

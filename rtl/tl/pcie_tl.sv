@@ -106,7 +106,7 @@ module pcie_tl #(
     wire [1:0] rq_valid, rq_ready;
     wire [2*TLP_W-1:0] rq_tlp;
     wire [21:0] rq_len;
-    wire unexpected_cpl, malformed_cpl, cpl_timeout;
+    wire wire_pending, unexpected_cpl, malformed_cpl, cpl_timeout;
     wire [1:0] unsupported, poison;
     wire malformed, aborted;
     wire message_valid, unsupported_msg, malformed_msg, silent_msg, send_msg;
@@ -173,7 +173,7 @@ module pcie_tl #(
         .MAX_PAYLOAD(MAX_PAYLOAD),.BAR0_BYTES(BAR0_BYTES),.VENDOR_ID(VENDOR_ID),
         .DEVICE_ID(DEVICE_ID),.CLASS_CODE(CLASS_CODE),.ROOT_ID(ROOT_ID),
         .REQUEST_PRECODE(REQUEST_PRECODE)) registers(
-        .*,.hot_reset(reset_config),
+        .*,.hot_reset(reset_config),.transactions_pending(wire_pending),
         .write(ROOT_PORT ? csr_write : cfg_write),.addr(ROOT_PORT ? csr_addr : cfg_addr),
         .be(ROOT_PORT ? csr_be : cfg_be),.wdata(ROOT_PORT ? csr_wdata : cfg_wdata),
         .target_id(cfg_target),.rdata(cfg_rdata),.signaled_ca(aborted));

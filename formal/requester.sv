@@ -23,12 +23,12 @@ module proof_requester #(
     input logic [1183:0] cpl
 );
     import pcie_tlp_pkg::*;
-    wire req_ready, req_error, rsp_valid;
+    wire req_ready, req_error, rsp_valid, transactions_pending, wire_pending;
     wire [1:0] tx_valid;
     pcie_requester #(.ROOT_PORT(ROOT_PORT),.TAGS(TAGS),.CPL_DEPTH(64)) dut(
         .*,.req_cookie(16'd0),.req_data(1024'd0),.rsp_cookie(),.rsp_status(),.rsp_len(),
         .rsp_byte_count(),.rsp_lower(),.rsp_last(),.rsp_poisoned(),.rsp_data(),
-        .tx_tlp(),.tx_len(),.cpl_ready(),.transactions_pending(),.unexpected_cpl(),
+        .tx_tlp(),.tx_len(),.cpl_ready(),.unexpected_cpl(),
         .malformed_cpl(),.cpl_timeout());
 
     // A priority scan is the reference for the three parallel selectors.
@@ -93,6 +93,23 @@ module proof_requester #(
             assert(dut.older==tail-departures);
             assert(!issue || tx_id!=watched);
         end
+    end
+
+    // A received final Completion (including CRS) ends a wire request.
+    // A queued retry starts another only at the next actual NP handshake.
+    logic [TAGS-1:0] sent_tags;
+    always_ff @(posedge clk)
+        if (!rst_n || !dl_up) sent_tags<=0;
+        else begin
+            if (tx_valid[1] && tx_ready[1]) sent_tags[tx_id]<=1;
+            if (dut.good && dut.final_part) sent_tags[id]<=0;
+            if (dut.cpl_timeout) sent_tags[dut.timeout_id]<=0;
+        end
+    always_comb if (started) begin
+        assert(sent_tags==(dut.cancel_all ? '0 : dut.busy & ~dut.retry));
+        assert(wire_pending==(dl_up && |sent_tags));
+        assert(transactions_pending==(|dut.busy));
+        if (ROOT_PORT) cover(rst_n && tx_valid[1] && !tx_ready[1] && !wire_pending && dut.retry[tx_id]);
     end
 
     // The FIFO level already accounts for a dequeue on the issue edge.
@@ -200,8 +217,7 @@ module proof_requester #(
     end
 
     if (ROOT_PORT) begin : crs
-        // A CRS leaves the original request pending until the actual
-        // NP header is accepted, or its local timeout/abort is delivered.
+        // Keep a CRS retry queued until its NP handshake or local abort.
         logic [TAGS-1:0] pending, owed;
         always_ff @(posedge clk) begin
             if (!rst_n) begin pending<=0; owed<=0; end

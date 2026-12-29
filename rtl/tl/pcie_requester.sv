@@ -40,7 +40,7 @@ module pcie_requester #(
     output logic cpl_ready,
     input  logic [TLP_W-1:0] cpl,
     input  logic [10:0] cpl_len,
-    output logic transactions_pending, unexpected_cpl, malformed_cpl, cpl_timeout
+    output logic transactions_pending, wire_pending, unexpected_cpl, malformed_cpl, cpl_timeout
 );
     import pcie_tlp_pkg::*;
     localparam int A=$clog2(TAGS), Q=$clog2(CPL_DEPTH);
@@ -147,6 +147,8 @@ module pcie_requester #(
         dl_active && (!legal || (posted ? tx_ready[0] : (np_room && tx_ready[1])));
     assign req_error=req_valid && req_ready && (!legal || (local_only && posted));
     assign transactions_pending=|busy;
+    // Device Status counts issued requests. PM also waits for queued CRS retries.
+    assign wire_pending=dl_up && !cancel_all && |(busy & ~retry);
     wire request_np=req_valid && legal && !posted;
     wire local_ur=request_np && local_only && local_slot;
     wire allocate=request_np && !local_only && req_ready;

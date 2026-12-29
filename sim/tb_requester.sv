@@ -23,7 +23,7 @@ module tb_requester #(parameter bit ROOT=1, CFG_SCAN=0, parameter int TAGS=4);
     wire [21:0] tx_len;
     bit [1183:0] cpl;
     logic [127:0] sent;
-    pcie_requester #(.ROOT_PORT(ROOT),.TAGS(TAGS)) req(.*,.rx_post_pop(1'b0),.rx_cpl_prior('0),.rx_cpl_level(7'(cpl_valid && !cpl_ready)),
+    pcie_requester #(.ROOT_PORT(ROOT),.TAGS(TAGS)) req(.*,.wire_pending(),.rx_post_pop(1'b0),.rx_cpl_prior('0),.rx_cpl_level(7'(cpl_valid && !cpl_ready)),
         .bdf(16'h0010),.bus_master(1'b1),.memory_enable(1'b1),.io_enable(1'b1),.d3hot(1'b0),.timeout_disable(1'b0),
         .isa_enable(1'b0),.mps(3'd0),.mrrs(3'd5),.secondary_bus(8'd2),.subordinate_bus(8'd3),
         .io_base(32'h00001000),.io_limit(32'h00001fff),

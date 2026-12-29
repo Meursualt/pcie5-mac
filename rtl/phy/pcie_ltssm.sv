@@ -884,7 +884,9 @@ module pcie_ltssm #(
             RC_LOCK: begin
                 if (gen>=3 && (need_eq || (!ROOT_PORT && &(ec_nonzero | ~active)))) begin
                     next=ROOT_PORT ? EQ1 : EQ0;
-                    restart_eq=gen==stable_gen && eq_done[gen-3];
+                    // Eight nonzero-EC TS1s can also start Phase 0 after
+                    // a plain speed return restored the final FIR taps.
+                    restart_eq=eq_done[gen-3] && (gen==stable_gen || !need_eq);
                 end else if (sent_ts && &(lock_ok | ~active) &&
                          (!extended_sync || count>=1023)) next=RC_CONFIG;
                 else if (exit_timeout) begin

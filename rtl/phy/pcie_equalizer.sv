@@ -70,6 +70,9 @@ module pcie_equalizer #(
     assign peer_limits=gen>=3 ? remote_limits[gen-3] : 0;
     logic [21:0] saved[0:2];
     logic [3:0] start_preset[0:2];
+    // With no new EQ TS2, choose a supported starting preset (Base 5.0 p353).
+    wire [3:0] prior=start_preset[gen-3];
+    wire [3:0] redo_preset=!ROOT_PORT && restore_eq && prior>10 ? 4'd4 : prior;
     logic was_equalizing;
     logic reject, loop_deemphasis;
     logic [3:0] reply_preset, sent_preset;
@@ -157,12 +160,11 @@ module pcie_equalizer #(
             was_equalizing<=state>=EQ0 && state<=EQ3;
             if (state==RC_LOCK && was_equalizing && gen>=3)
                 saved[gen-3]<={preset,setting};
-            // A same-rate redo uses the old starting preset. A plain
-            // speed return uses the final, tuned coefficients instead.
+            // Keep the starting preset separate from the final, tuned FIR.
             if (state==EQ1) start_preset[gen-3]<=preset;
             if (restart_eq) begin
-                preset<=start_preset[gen-3];
-                setting<=coeff[start_preset[gen-3]];
+                preset<=redo_preset;
+                setting<=coeff[redo_preset];
             end
             if (state==DET_QUIET) begin
                 remote_limits<=0;

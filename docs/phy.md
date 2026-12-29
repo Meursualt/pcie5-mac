@@ -980,6 +980,18 @@ yosys-smtbmc -s bitwuzla -c -t 7 build/initial_preset.smt2
 ./sim/run.ps1 controller -Parameters @{G=5; N=8; W=32; EQ_CHANGE=1; EQ_REPAIR=1; RETRY_EQ=1; SEQUENTIAL=1; CHECK_HINTS=1; PM_RESTART=1; POWER=1; WRITE_COUNT=384; REVERSE=1}
 ```
 
+### 返回旧速率后由对端重新发起均衡
+
+Base 5.0 §4.2.3 和 §4.2.6.4.1–2 分别规定了恢复训练结果和进入均衡时的发送设置。EP 经过普通 TS2 回到已训练的速率，先在 RcvrLock 使用上次调好的均衡系数。若每条已配置通道随后都收到连续八组符合条件且 EC 非零的 TS1，进入 Phase 0 时改用起始预设和该预设对应的系数。此轮没有新的 EQ TS2，历史编号为保留值时选 P4。实际收到保留值时的回显与拒绝处理保持原样。
+
+[双通道返速场景](../sim/tb_eq_return.sv)先在 Gen3 用 P6 和保留编号 P15 进入均衡，Phase 3 接受前游标、主游标、后游标为 3、30、7 的显式设置。降至 Gen1 再回到 Gen3 后，两条通道先后收到 9 组和 8 组 EC=01 的 TS1。旧逻辑在 Phase 0 仍然通告这组显式系数。修订后两条通道分别使用 P6 的 5、35、0 和 P4 的 0、40、0，回到 Gen3 L0。
+
+8、16、32 位 PIPE 均由接收编解码器解扰发送字节。跨越状态切换的那组 TS1 从首拍到尾拍保持同一份均衡字段和校验位，下一整组使用新字段。这里检查 MAC 侧的数字设置。消息总线提交和 PHY 引脚实际生效时间需分别按 PIPE 5.1 §8.8、§9.9 核对。
+
+```powershell
+./sim/run.ps1 eq_return -Parameters @{W=16}
+```
+
 ### 直升后逐代重新均衡
 
 Base 5.0 §4.2.3、表 4-3、表 7-56 和表 7-72 规定了软件选择均衡路径时的起始速率与控制位。使用直升时，Gen3 与 Gen4 的系数尚未训练。如需为这两档建立设置，软件应先暂停新请求并等在途事务收尾，再按以下顺序操作。

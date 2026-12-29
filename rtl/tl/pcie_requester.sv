@@ -191,9 +191,12 @@ module pcie_requester #(
     wire [A-1:0] tx_id=have_retry ? retry_id : free_id;
     wire matched=tag<10'(TAGS) && busy[id] && !retry[id] && ahead[id]==0 &&
                  swap16(cpl[79:64])==source[id];
-    wire bad_packet=MAX_PAYLOAD==128 ? malformed_packet(cpl[31:0],cpl_len,mps) :
-                    packet_dw(cpl[31:0])!=cpl_len || cpl_oversize;
-    wire bad_len=status==SC ? has_data==op[id][0] : has_data;
+    wire bad_size=MAX_PAYLOAD==128 ? malformed_packet(cpl[31:0],cpl_len,mps) :
+                  packet_dw(cpl[31:0])!=cpl_len || cpl_oversize;
+    // A failed Completion cannot carry data, even for an unknown Tag.
+    // Report Malformed before Unexpected (2.3.2, 6.2.3.2.3).
+    wire bad_packet=bad_size || (has_data && status!=SC);
+    wire bad_len=status==SC && has_data==op[id][0];
     // A PCI-X bridge may report just the first fragment's byte count.
     // The application sees the same remaining-count convention throughout.
     wire bcm=cpl[52];

@@ -24,6 +24,18 @@
 - 内存读完成包的请求者和 Tag 匹配，只有 Byte Count、Lower Address 或这两个字段不符时，按 Base 5.0 §2.3.2 脚注 28 的建议作为 Unexpected Completion 丢弃。保留原请求、剩余字节数和缓冲预留。若 TC、长度、分段或 BCM 同时违规，仍按 Malformed TLP 处理。检查分段边界使用原请求的下一字节地址。
 - 配置请求收到 CRS 后，原请求在线上结束。重发被阻塞时，提前收到的同 Tag 完成包按 Unexpected Completion 处理。只有 Non-Posted 发送端的 `valid` 与 `ready` 同拍为 1 后才重新开放匹配。参考 Base 5.0 §2.3.2。
 
+### 失败完成包的格式检查
+
+Base 5.0 表 2-3、§2.3.2 规定，失败的完成包以无数据格式返回，保留的完成状态按 UR 处理。§6.2.3.2.3 建议同一个包同时出错时优先报告 Malformed。本实现采用这一顺序。
+
+请求端先检查实际包长、载荷上限及失败状态是否带数据。收到带数据的失败完成包时，即使 Tag 越界、请求者 ID 不符，或同一 Tag 正在等候 CRS 重发，仍会报告 Malformed。Device Status 置位 Fatal，原请求保持原状。成功完成包是否应当带数据，还要根据匹配的原请求判断。
+
+[RP 事务层场景](../sim/tb_cpl_format.sv)发起一笔配置读，核对错误分类、Fatal 写 1 清除和在途位。格式正确的错 Tag、错 ID 和重发前的旧回复归入 Unexpected。合法 CRS 等到实际获准发送后才重发一次，最后用无数据的保留状态完成。应用只收到一次 UR，配置读数据为全 1，Secondary Status 记录收到主设备中止。
+
+```powershell
+./sim/run.ps1 cpl_format
+```
+
 ### 配置重试期间的在途状态
 
 Device Status 的 Transactions Pending 位在 068h 的第 21 位。按 Base 5.0 §2.3.2、§2.8 和表 7-21，收到合法的配置重试状态（CRS）后，本次请求结束。这个实现用 Non-Posted 发送口的握手作为发出新请求的时点。

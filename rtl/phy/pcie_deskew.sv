@@ -13,14 +13,14 @@ module pcie_deskew #(
     input  logic [LANES*PIPE_WIDTH-1:0] data_in,
     input  logic [LANES*PIPE_WIDTH/8-1:0] data_k, keep,
     output logic valid, block_start, os_boundary, error,
-    output logic [LANES-1:0] mixed_data,
+    output logic [LANES-1:0] mixed_data, available,
     output logic [PIPE_WIDTH/8-1:0] idle_symbols,
     output logic [LANES*PIPE_WIDTH-1:0] data_out,
     output logic [LANES*PIPE_WIDTH/8-1:0] k_out
 );
     localparam int B=PIPE_WIDTH/8;
     localparam int A=$clog2(DEPTH);
-    wire [LANES-1:0] available, head, marker, no_room;
+    wire [LANES-1:0] head, marker, no_room;
     wire [LANES*PIPE_WIDTH-1:0] lanes;
     wire [LANES*B-1:0] codes;
     wire ready = |active && &(available | ~active);

@@ -10,7 +10,7 @@ module pcie_os_rx #(
     input  logic [PIPE_WIDTH-1:0] data_in, raw,
     input  logic [PIPE_WIDTH/8-1:0] data_k,
     output logic [PIPE_WIDTH/8-1:0] keep,
-    output logic os_valid,
+    output logic os_valid, truncated,
     output logic [3:0] os_kind, os_tail,
     output logic [79:0] ts,
     output logic pad_link, pad_lane, inverted,
@@ -38,6 +38,8 @@ module pcie_os_rx #(
     logic [79:0] ts_d;
     logic [14:0] margin_d;
     wire legacy=gen<3;
+    // The next header exposes the missing end of the previous block.
+    assign truncated=!legacy && start_block && mode!=WAIT_HDR && !(mode==STREAM && count==16);
 
     always @* begin : extract
         logic [7:0] sym, id;
@@ -141,7 +143,7 @@ module pcie_os_rx #(
             // All block boundaries and all legal SKP tails are aligned
             // to a PIPE word. Advance the entire word in one decision.
             if (start_block) begin
-                if (mode!=WAIT_HDR && !(mode==STREAM && count==16)) event_d=1;
+                if (truncated) event_d=1;
                 count_d=0;
                 if (header==HDR_DATA) mode_d=STREAM;
                 else if (header==HDR_OS) mode_d=raw[7:0]==skp_id(gen) ? SKIP_RUN : COLLECT;
@@ -159,7 +161,7 @@ module pcie_os_rx #(
             if (mode_d!=WAIT_HDR) count_d=count_d+5'(B);
             case (mode_d)
                 STREAM: begin
-                    if (count_d<=16) keep={B{step && !idle}};
+                    if (count_d<=16) keep={B{step && !idle && !truncated}};
                     else begin event_d=1; mode_d=WAIT_HDR; end
                 end
                 SKIP_END: if (count_d==4) begin
@@ -173,7 +175,10 @@ module pcie_os_rx #(
                 end
                 COLLECT: begin
                     if (count_d==4 && last_dw=={4{EIOS}}) begin
-                        event_d=1; kind_d=OS_EIOS; mode_d=WAIT_HDR;
+                        // Preserve OS_BAD before a one-word EIOS.
+                        if (event_d) tail_d=OS_EIOS;
+                        else kind_d=OS_EIOS;
+                        event_d=1; mode_d=WAIT_HDR;
                     end else if (count_d==16) begin full=1; mode_d=WAIT_HDR; end
                 end
                 default: ;

@@ -35,7 +35,7 @@ module pcie_phy_rx #(
     localparam int B=PIPE_WIDTH/8;
     wire [LANES*PIPE_WIDTH-1:0] data, aligned_data;
     wire [LANES*B-1:0] keep, aligned, aligned_k;
-    wire [LANES-1:0] bad, ordered, data_stream, bad_sync, ordered_fault;
+    wire [LANES-1:0] bad, ordered, available, data_stream, bad_sync, ordered_fault;
     wire deskew_error, marker;
     wire legacy=gen<3;
     wire recovery=state==RC_EXIT || (state>=RC_LOCK && state<=EQ3);
@@ -45,6 +45,9 @@ module pcie_phy_rx #(
     logic bad_order;
     always_ff @(posedge clk)
         bad_order<=rst_n && !legacy && marker && (!block_start || |stream_k);
+    // An empty lane that has left the stream can no longer supply
+    // the missing word. Subsequent SKPs alone can keep L0 active.
+    wire stranded=state==L0 && |(active & ~available & ~data_stream);
     // The framer already reports a marker received without EDS.
     wire lane_fault=|(bad & active) || (bad_order && !framing_error);
     wire discard=!legacy && (lane_fault || framing_error);
@@ -69,7 +72,7 @@ module pcie_phy_rx #(
             .controls({keys,rx_data[i*PIPE_WIDTH+:PIPE_WIDTH]}),
             .data_in(rx_data[i*PIPE_WIDTH+:PIPE_WIDTH]), .data_out(data[i*PIPE_WIDTH+:PIPE_WIDTH]),
             .lfsr(), .parity(), .parity_error(parity_fault),.retimer_error);
-        wire raw_valid;
+        wire raw_valid, truncated;
         wire [3:0] kind=os_kind[4*i+:4], tail=os_tail[4*i+:4];
         logic aligned_ts;
         // Base 5.0 4.2.2.2.1. Each receiver has to see a valid EIEOS
@@ -89,7 +92,7 @@ module pcie_phy_rx #(
         pcie_os_rx #(.PIPE_WIDTH(PIPE_WIDTH)) parser(
             .clk,.rst_n,.idle,.step,.symbol_error(decode_error),.gen,.start_block(rx_start_block[i]),
             .header(rx_header[2*i+:2]), .data_in(data[i*PIPE_WIDTH+:PIPE_WIDTH]),
-            .raw(rx_data[i*PIPE_WIDTH+:PIPE_WIDTH]),.data_k(rx_k[B*i+:B]),.keep(keep[B*i+:B]),.os_valid(raw_valid),
+            .raw(rx_data[i*PIPE_WIDTH+:PIPE_WIDTH]),.data_k(rx_k[B*i+:B]),.keep(keep[B*i+:B]),.os_valid(raw_valid),.truncated,
             .os_kind(os_kind[4*i+:4]), .os_tail(os_tail[4*i+:4]),
             .ts, .pad_link(pl), .pad_lane(pn), .inverted(inverted[i]),
             .margin(margin[15*i+:15]), .margin_valid(margin_valid[i]),.skp_check);
@@ -103,7 +106,7 @@ module pcie_phy_rx #(
             .decoded(data[i*PIPE_WIDTH+:PIPE_WIDTH]),.data_k(keys),.keep(keep[B*i+:B]),
             .status(pattern_status[8*i+:8]));
         wire [7:0] id=rx_data[i*PIPE_WIDTH+:8];
-        assign bad_sync[i]=!legacy && data_stream[i] && undefined_header;
+        assign bad_sync[i]=!legacy && data_stream[i] && undefined_header && !truncated;
         wire invalid_order=capture_data && ordered[i] && sync==HDR_OS &&
                            id!=skp_id(gen) && id!=EIEOS && id!=EIOS;
         // Gen3+ has no K codes. Carry the fault on the queued marker.
@@ -121,7 +124,7 @@ module pcie_phy_rx #(
         wire checking=capture_data && (data_stream[i] || state==L0);
         // Only RxStatus 100 can describe the queued Sync Header itself.
         // Buffer overflow and underflow still require immediate recovery.
-        wire pipe_fault=decode_error && (!bad_sync[i] || |rx_status[3*i+:2]);
+        wire pipe_fault=decode_error && (!(bad_sync[i] || truncated) || |rx_status[3*i+:2]);
         // PIPE 5.1 8.15.1-2. An EDB substitution can locate a decode
         // error. Disparity can affect any symbol of this lane's word.
         wire code_fault=legacy && data_stream[i] && capture_data && decode_error &&
@@ -137,9 +140,29 @@ module pcie_phy_rx #(
         end
         assign aligned_k[B*i+:B]=legacy ? keys | marked : B'(invalid_order);
         assign ordered_fault[i]=code_fault && !(|(marked & keep[B*i+:B]));
-        assign bad[i]=config_decode || (checking && ((pipe_fault && !code_fault) ||
-                       (os_valid[i] && !rejected && !header_report && (kind==OS_BAD || tail==OS_BAD))));
-        assign lane_error[i]=active[i] && (bad[i] || code_fault || invalid_order || header_report ||
+        wire immediate=config_decode || (checking && pipe_fault && !code_fault);
+        // A slower lane can finish the same set after Recovery begins.
+        logic started, in_set;
+        wire bad_set=os_valid[i] && !rejected && !header_report &&
+                     (kind==OS_BAD || tail==OS_BAD);
+        // Once discarded, a late result from the same set is lane-only.
+        // Use the old stream state even when an EIOS shares this beat.
+        wire malformed=bad_set && (in_set ? capture_data && started : checking);
+        wire late_buffer=in_set && !rx_start_block[i] && decode_error && ^rx_status[3*i+:2];
+        // A malformed SKP can be recognized after its marker was queued.
+        // Stop this lane at the fault and retire its older words first.
+        logic pending;
+        wire drain=!legacy && capture_data && (malformed || pending);
+        always_ff @(posedge clk)
+            pending<=rst_n && drain && active[i] && !deskew_error && !discard;
+        always_ff @(posedge clk)
+            if (!rst_n || idle || legacy) in_set<=0;
+            else if (step && rx_start_block[i] && !truncated)
+                in_set<=ordered[i] && active[i] && capture_data && !drain && !discard && !deskew_error;
+            else if (raw_valid) in_set<=0;
+        assign bad[i]=immediate || (legacy ? malformed : drain && (!available[i] || stranded) && !framing_error);
+        assign lane_error[i]=active[i] && (immediate || (bad_set && (checking || in_set)) ||
+            late_buffer || code_fault || invalid_order || header_report ||
             (os_valid[i] && os_kind[4*i+:4]==OS_CTL && !margin_valid[i]));
         // Match PIPE errors to the parser's registered event. A fault
         // on the next word must not hide a preceding good TS. A trailing
@@ -155,7 +178,6 @@ module pcie_phy_rx #(
             .ts2(ts2[i]), .link_pad(link_pad[i]), .lane_pad(lane_pad[i]), .last(last_ts[80*i+:80]));
         // The first data following TS2 or SDS defines symbol time zero
         // independently on each physical lane, before removing lane skew.
-        logic started;
         wire start=os_valid[i] && (legacy ? kind==OS_TS2 :
                    kind==OS_SDS && (!recovery || aligned_ts));
         wire closing=os_valid[i] && (kind==OS_TS1 || kind==OS_EIEOS ||
@@ -168,8 +190,8 @@ module pcie_phy_rx #(
         // reaches the framer after every preceding data beat on every lane.
         assign data_stream[i]=(started || start) && !closing;
         assign ordered[i]=!legacy && step && rx_start_block[i] && data_stream[i] &&
-                          sync!=HDR_DATA;
-        assign aligned[B*i+:B]=ordered[i] ? '1 : data_stream[i] ? keep[B*i+:B] : 0;
+                          sync!=HDR_DATA && !truncated;
+        assign aligned[B*i+:B]=drain ? '0 : ordered[i] ? '1 : data_stream[i] ? keep[B*i+:B] : 0;
     end
     // Base 5.0 4.2.6.3.6 and 4.2.6.4.5. Qualify eight common Idle
     // Symbol Times. Only deskewed Data Stream symbols can contribute.
@@ -189,7 +211,7 @@ module pcie_phy_rx #(
         .clk,.rst_n,.clear(!capture_data || discard),.active, .start_block(rx_start_block & {LANES{!legacy}} & ~bad_sync),
         .link_width,.lane_base,.reversed,.data_in(aligned_data),.data_k(aligned_k),
         .keep(aligned),.ordered,.os_boundary(marker),.idle_symbols,
-        .valid(stream_valid),.block_start,.error(deskew_error),.mixed_data,
+        .valid(stream_valid),.block_start,.error(deskew_error),.mixed_data,.available,
         .data_out(stream_data),.k_out(stream_k));
     assign block_align_control={LANES{!legacy && state!=LB_ACTIVE && !(|(data_stream & active))}};
     // A removed SKP can precede retirement of an earlier END on another lane.

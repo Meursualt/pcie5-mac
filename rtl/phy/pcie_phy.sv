@@ -8,7 +8,7 @@ module pcie_phy #(
     parameter logic [7:0] LINK_NUMBER=0, N_FTS=32,
     parameter logic [3*LANES-1:0] GEN3_RX_HINTS='0,
     parameter int EQ_ROUND_TRIP_NS=500,
-    parameter bit L1_100MS_TIMEOUT=0
+    parameter bit L1_100MS_TIMEOUT=0, ASYNC_DETECT=0
 ) (
     input  logic clk, rst_n, enable,
     input  logic [2:0] target_speed,
@@ -122,7 +122,7 @@ module pcie_phy #(
         .*,.tx_detect_rx(detect_pins),.tx_elec_idle(data_idle),.ready(rate_ready),.block_start());
     assign pipe_ready=rate_ready && (!DYNAMIC_PRESETS || &presets_ready);
     pcie_ltssm #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.MAX_GEN(MAX_GEN),
-        .ROOT_PORT(ROOT_PORT),.LINK_NUMBER(LINK_NUMBER),.L1_100MS_TIMEOUT(L1_100MS_TIMEOUT)) training(
+        .ROOT_PORT(ROOT_PORT),.LINK_NUMBER(LINK_NUMBER),.L1_100MS_TIMEOUT(L1_100MS_TIMEOUT),.ASYNC_DETECT(ASYNC_DETECT)) training(
         .*,.at_p1(power_down==2),.pclk_rate(timer_pclk),.target_pclk(pclk_rate),.packet_start(data_valid && |packet_mark),
         .recovery_req(|{recover_after_idle,recovery_req,rx_error,active & ~rx_valid & ~rx_elec_idle}));
 

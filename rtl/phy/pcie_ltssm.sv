@@ -4,7 +4,7 @@ module pcie_ltssm #(
     parameter int LANES=4, PIPE_WIDTH=32, MAX_GEN=5,
     parameter bit ROOT_PORT=0,
     parameter logic [7:0] LINK_NUMBER=0,
-    parameter bit L1_100MS_TIMEOUT=0
+    parameter bit L1_100MS_TIMEOUT=0, ASYNC_DETECT=0
 ) (
     input  logic clk, rst_n, enable,
     input  logic [2:0] target_speed,
@@ -557,8 +557,20 @@ module pcie_ltssm #(
     // synchronizer stages to refill after PIPE completes a rate change.
     logic [2:0] gen1_samples;
     always_ff @(posedge clk) begin
-        if (!rst_n || gen!=1) gen1_samples<=0;
+        if (!rst_n || gen!=1 || state==L2_IDLE || state==L2_WAKE) gen1_samples<=0;
         else if (pipe_ready || gen1_samples[1]) gen1_samples<={gen1_samples[1:0],1'b1};
+    end
+    // A Beacon or incoming Polling TS1 can stay active until we transmit.
+    // P1 requires idle both ways. A PHY offering asynchronous detection
+    // can probe in P2 after returning through P0 at Gen1 (PIPE 5.1 8.9).
+    logic wake_detect, p2_probe;
+    always_ff @(posedge clk) begin
+        wake_detect<=rst_n && enable && ASYNC_DETECT &&
+                     (state==L2_IDLE || state==L2_WAKE || (wake_detect && state==DET_QUIET));
+        // A failed probe stays in P2. Only a fresh idle exit may bypass
+        // the next Quiet timeout when the same Beacon remains present.
+        p2_probe<=rst_n && ASYNC_DETECT && enable && in_detect && (p2_probe ||
+                  (wake_detect && state==DET_QUIET && !at_p1 && next==DET_ACTIVE));
     end
     wire gen1_settled=!wait_gen1 || ticks>=MS || state!=DET_QUIET;
     wire enter_p1=gen1_samples[1] && gen1_settled && &rx_elec_idle;
@@ -576,7 +588,7 @@ module pcie_ltssm #(
                            active_ts2 && !received) ||
                           (state==(ROOT_PORT ? EQ2 : EQ3) && extend_training);
 
-    assign target_power=(state==L2_IDLE && ticks>=4) || state==L2_WAKE ? 4'd3 :
+    assign target_power=(state==L2_IDLE && ticks>=4) || state==L2_WAKE || (p2_probe && in_detect) ? 4'd3 :
                         detect_power || state==L1_IDLE ? 4'd2 : 4'd0;
     // In Hot Reset count starts with the final complete TS1, then the
     // EIOSQ at the current rate (Base 5.0 4.2.4.3 and 4.2.6.11).
@@ -746,7 +758,8 @@ module pcie_ltssm #(
         next=state; restart_eq=0; loop_from_config=0;
         case (state)
             DET_QUIET: if (enable && pipe_ready && &rx_termination && gen1_settled &&
-                         (ticks>=12*MS || (at_p1 && !(&rx_elec_idle)))) next=DET_ACTIVE;
+                         (ticks>=12*MS || ((at_p1 || (wake_detect && gen1_samples[1])) &&
+                          !(&rx_elec_idle)) || (p2_probe && |(idle_q & ~rx_elec_idle)))) next=DET_ACTIVE;
             DET_ACTIVE: if (detect_done) begin
                 if (&detected) next=POLL_ACTIVE;
                 else if (|detected) next=DET_WAIT;

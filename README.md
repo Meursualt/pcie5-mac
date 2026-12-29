@@ -27,6 +27,7 @@
 | `PCLK_MIN_KHZ` | PHY 输入 PCLK 的最低频率，单位 kHz | 从 62500 开始按 2 倍递增。8、16、32 位模式的上限依次为 4000000、500000、250000 |
 | `PCLK_GEN1_KHZ` 至 `PCLK_GEN4_KHZ` | 各代际独立指定 PCLK，单位 kHz | 默认 0，按下限自动选频。非零值须满足下表和时钟下限 |
 | `HANDSHAKE_ALL_RATES` | 依 PHY 手册选择切速时的 PclkChangeOk/Ack | 0 仅在 PCLK 改变时握手，1 每次切速均握手 |
+| `ASYNC_DETECT` | 从 L2 唤醒时可在 P2 检测接收端 | 默认 0。PHY 声明 `AsynchReceiverDetectSupport` 时可置 1。依靠持续 Beacon 唤醒并重新建链时，两端都需支持并启用。见 [P2 检测握手](docs/phy.md#p2-异步接收检测) |
 | `L1_100MS_TIMEOUT` | 按 PHY 在 L1 的接收端直流阻抗选择 | 默认 0。若在 L1 无法满足 2.5 GT/s 的 ZRX-DC 要求，设为 1，实际 Gen3 至 Gen5 在 L1.Idle 的 100 ms 门限到期后进入 Recovery，计入时钟余量时标称为 101.6 ms。见[计时依据](docs/integration.md#l1-中的-100-ms-计时) |
 | `DYNAMIC_PRESETS` | Gen3 至 Gen5 的发送均衡系数来源 | 0 用固定全摆幅表，1 通过 PIPE 分速率、分通道读取 P0 至 P10 |
 | `MIN_FOM` | 接受当前接收评估结果的最低分 | 8 位，默认 1。按 PHY 对目标误码率给出的分值配置 |

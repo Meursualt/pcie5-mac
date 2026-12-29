@@ -46,10 +46,12 @@ module proof_pipe #(
         logic [3:0] speed, power;
         logic [4:0] applied;
         logic [LANES-1:0] pending, result, ack, previous;
-        logic startup, shifting, moving, probing, report, switched;
+        logic startup, shifting, moving, probing, draining, report, switched;
+        logic [LANES-1:0] sample, delayed;
+        wire async_probe=probing && power==3;
         wire [4:0] frequency=speed==0 ? C1 : speed==1 ? C2 : speed==2 ? C3 : speed==3 ? C4 : C5;
         wire change=speed+1!=target_gen;
-        wire free_bus=!(startup || moving || shifting || probing || report);
+        wire free_bus=!(startup || moving || shifting || probing || draining || report);
         wire available=free_bus && !change && power==target_power;
 
         // Position in PCLKs within a full 64-beat group. Fast PCLKs
@@ -66,32 +68,37 @@ module proof_pipe #(
         wire adjust=free_bus && !available && data_cycle;
         wire set_rate=adjust && change && (power==0 || power==2);
         wire set_power=adjust && !set_rate;
-        wire probe=available && power==2 && detect;
+        wire probe=available && detect && target_gen==1 && (power==2 || power==3);
 
         wire handshake=shifting && (ALWAYS || switched || frequency!=applied);
         wire request=handshake && !switched && &pclk_change_ok;
         wire commit=request && clock_switched;
-        wire [LANES-1:0] response=phy_status & (handshake ? ack : '1);
+        wire [LANES-1:0] response=async_probe ? delayed : phy_status & (handshake ? ack : '1);
         wire [LANES-1:0] remaining=pending & ~response;
         wire finished=!(|remaining) && !(|pclk_change_ok);
 
         always_ff @(posedge clk) begin
             if (!rst_n) begin
-                startup<=1; shifting<=0; moving<=0; probing<=0; report<=0;
+                startup<=1; shifting<=0; moving<=0; probing<=0; draining<=0; report<=0;
                 speed<=0; power<=2; applied<=C1;
                 switched<=0; ack<=0; pending<=0; result<=0;
-                position<=0; previous<=0;
+                position<=0; previous<=0; sample<=0; delayed<=0;
             end else begin
                 startup<=startup && |phy_status;
                 shifting<=set_rate || (shifting && !finished);
                 moving<=set_power || (moving && !finished);
                 probing<=probe || (probing && !finished);
-                report<=probing && finished;
+                // Discard samples outside the P2 command and release.
+                // P1 still reports immediately after the final lane pulse.
+                sample<=async_probe || draining ? phy_status : '0;
+                delayed<=async_probe || draining ? sample : '0;
+                draining<=(async_probe && finished) || (draining && |delayed);
+                report<=(probing && power==2 && finished) || (draining && !(|delayed));
                 if (set_rate) speed<=4'(target_gen)-1'b1;
                 if (set_power) power<=power==0 ? target_power : 0;
                 pending<=adjust || probe ? '1 : remaining;
                 for (int j=0;j<LANES;j++)
-                    if (probing && pending[j] && phy_status[j]) result[j]<=rx_status[3*j+:3]==3;
+                    if (probing && pending[j] && response[j]) result[j]<=rx_status[3*j+:3]==3;
                 if (commit) applied<=frequency;
                 switched<=commit || (switched && !finished);
                 ack<=commit ? '1 : ack & pclk_change_ok;
@@ -100,6 +107,7 @@ module proof_pipe #(
             end
         end
 
+        always_comb if (!rst_n) assert(!tx_detect_rx && !detect_done);
         always_comb if (started && rst_n) begin
             assert(width==i && rate==speed && power_down==power);
             assert(pclk_rate==frequency && timer_pclk==applied);
@@ -113,14 +121,16 @@ module proof_pipe #(
 
             // Strengthen induction by relating the external model to
             // the occupied operation, outstanding lanes and data phase.
-            assert(speed<=4 && power<=3 && $onehot0({startup,shifting,moving,probing,report}));
-            assert(dut.state==(startup ? 0 : shifting ? 2 : moving ? 3 : probing ? 4 : report ? 5 : 1));
+            assert(speed<=4 && power<=3 && $onehot0({startup,shifting,moving,probing,draining,report}));
+            assert(dut.state==(startup ? 0 : shifting ? 2 : moving ? 3 : probing ? 4 : report ? 5 : draining ? 6 : 1));
             assert(dut.pending==pending && dut.active_q==previous);
-            if (free_bus || startup || report) assert(!(|pending));
+            assert(dut.detect_meta==sample && dut.detect_sync==delayed);
+            if (free_bus || startup || draining || report) assert(!(|pending));
             if (!free_bus || power!=0) assert(!(|previous) && position==0);
             if (!handshake) assert(!switched);
             if (!handshake || switched) assert(applied==frequency);
-            if (probing || report) assert(power==2);
+            if (probing || report) assert(speed==0 && (power==2 || power==3));
+            if (draining) assert(power==3 && speed==0 && !ready && !detect_done && !tx_detect_rx);
             if (shifting) assert(dut.clock_done==switched && dut.switch_needed==handshake);
             if (!switched) assert(!(|ack));
             if (handshake && !switched) assert(&pending);
@@ -130,12 +140,47 @@ module proof_pipe #(
                               11'(dut.beat)<<shift)-dut.delay_count));
 
             cover(power==3 && set_power);
+            cover(report && power==2);
+            cover(available && detect && speed==4 && power==2 && !tx_detect_rx);
+            cover(available && detect && speed==4 && power==3 && !tx_detect_rx);
             cover(report && result==LANES'(16'h5555));
             cover(step && speed==4);
             if (LANES>1) begin
                 cover(probing && |pending && !(&pending));
                 if (ALWAYS || C1!=C5 || C2!=C5 || C3!=C5 || C4!=C5) cover(|ack && !(&ack) && |pending);
                 if (i==2) cover(start && speed==4 && |previous && |(sending & ~previous));
+            end
+        end
+
+        // Require one complete x2 transaction with staggered assertion
+        // and release. This witness adds no assumptions to the proof.
+        if (LANES==2) begin : held_status
+            logic slow, valid, queued, withdrawn;
+            always_ff @(posedge clk) begin
+                if (!rst_n || probe) begin
+                    slow<=0; valid<=1;
+                end else if (async_probe) begin
+                    if (|(sample & ~phy_status) || (phy_status[0] && rx_status[2:0]!=3) ||
+                        (phy_status[1] && rx_status[5:3]!=0)) valid<=0;
+                end else if (draining) begin
+                    if (|(phy_status & ~sample)) valid<=0;
+                    if (delayed==2'b10) slow<=1;
+                end
+                // The caller withdraws Detect before the last lane answers,
+                // then requests P0 during release and holds it to completion.
+                if (!rst_n || detect) withdrawn<=0;
+                else if (async_probe && pending==2'b10 && !phy_status[1]) withdrawn<=1;
+                if (!rst_n || target_power!=0 || target_gen!=1) queued<=0;
+                else if (draining && |delayed && $past(target_power)==3) queued<=1;
+            end
+            always_comb if (started && valid) begin
+                // The synchronous reference retains the interrupted phase
+                // on the edge where reset already suppresses the DUT pins.
+                cover(!rst_n && async_probe && sample==2'b01 && !delayed);
+                cover(!rst_n && draining && delayed==2'b11 && |sample);
+                cover(rst_n && withdrawn && !detect && power==3 && detect_done && detected==2'b01);
+                cover(rst_n && withdrawn && !detect && slow && queued &&
+                      ready && power_down==0 && rate==0 && detected==2'b01);
             end
         end
     end

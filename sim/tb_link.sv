@@ -1,6 +1,7 @@
 module tb_link #(
     parameter int N=1, W=32, MAX_GEN=5, PEER_GEN=5, FLOOR=62500,
-    parameter bit REVERSE=0, TRACE=0, BYPASS=0, parameter int SILENCE=0, ABORT_PM=0, HOT=0, DISABLE=0
+    parameter bit REVERSE=0, TRACE=0, BYPASS=0, parameter int SILENCE=0, ABORT_PM=0, HOT=0, DISABLE=0,
+    parameter int BEACON=0, PCLK_GEN1_KHZ=0, PCLK_GEN2_KHZ=0
 );
     timeunit 1ns;
     timeprecision 1ps;
@@ -10,7 +11,10 @@ module tb_link #(
     bit [1:0] hot_done;
     time hot_idle_at[2];
     bit stuck_busy;
-    if (HOT!=5) always #(HOT>=3 ? 8 : 5) shared_clk=!shared_clk;
+    localparam bit LOCAL_CLOCK=HOT==5 || BEACON!=0;
+    bit leave_l2;
+    wire [1:0] stop_ok;
+    if (!LOCAL_CLOCK) always #(HOT>=3 ? 8 : 5) shared_clk=!shared_clk;
     wire clk=port[0].pclk;
     logic [2:0] target;
     wire [N-1:0] detect[2], tx_idle[2], tx_valid[2], tx_start[2], eval_req[2];
@@ -36,16 +40,17 @@ module tb_link #(
         wire clock_request, got_eios;
         logic clock_switched;
         bit pclk;
-        if (HOT==5) begin : local_clock
+        if (LOCAL_CLOCK) begin : local_clock
             // Both dividers start in phase. Switch on an edge common to
             // the old and new PCLK, even when the ports switch separately.
-            int half_ps, phase_ps;
-            bit [4:0] applied; // Gen1 starts at 62.5 MHz in this scenario
+            int half_ps, phase_ps=0;
+            bit [4:0] applied;
             initial begin
                 #8ns; pclk=1;
                 forever begin
                     #1ps; // sample the committed code after the rising edge
-                    if (dut.timer_pclk!==applied) $fatal(1,"p%0d PCLK code %0d, expected %0d",p,dut.timer_pclk,applied);
+                    if (!rst_n) applied=dut.timer_pclk;
+                    else if (dut.timer_pclk!==applied) $fatal(1,"p%0d PCLK code %0d, expected %0d",p,dut.timer_pclk,applied);
                     half_ps=8000>>applied;
                     #((half_ps-1)*1ps); pclk=0;
                     phase_ps=(phase_ps+2*half_ps)%16000;
@@ -89,7 +94,7 @@ module tb_link #(
             else if (rx_data_valid[PIN]) skip_body<=block_skp;
         // Rate changes can precede PCLK handover. Keep carrier visible
         // while discarding words sampled at a different clock frequency.
-        wire aligned=HOT!=5 || dut.timer_pclk==port[R].dut.timer_pclk;
+        wire aligned=!LOCAL_CLOCK || dut.timer_pclk==port[R].dut.timer_pclk;
         pipe_channel #(.N(N),.W(W),.REVERSE(REVERSE)) channel(
             .clk(pclk),.rst_n,.wake(wake || (p==0 && stuck_busy)),.present({N{1'b1}}),.local_rate(rate[p]),.local_power(power[p]),
             .pclk_rate,.pclk_change_ok,.pclk_change_ack,
@@ -99,6 +104,7 @@ module tb_link #(
             .phy_status,.rx_valid,.rx_data_valid,.rx_start,.rx_idle,.eval_done,.rx_status,.rx_data,.rx_k,.rx_header);
 
         pcie_phy #(.LANES(N),.PIPE_WIDTH(W),.MAX_GEN(p==0 ? MAX_GEN : PEER_GEN),
+            .ASYNC_DETECT(BEACON!=0),.PCLK_GEN1_KHZ(PCLK_GEN1_KHZ),.PCLK_GEN2_KHZ(PCLK_GEN2_KHZ),
             .PCLK_MIN_KHZ(FLOOR),.ROOT_PORT(p==0),.REQUEST_PRECODE(1)) dut(
             .clk(pclk),.rst_n,.enable(1'b1),.target_speed(target),.retrain(retrain && p==0),
             .link_disable(p==0 && link_disable),.hot_reset(p==0 && hot_reset),.dl_active(&link_up),.received_dllp(1'b0),.recovery_req(p && pm_abort),
@@ -107,7 +113,8 @@ module tb_link #(
             .force_eq(1'b0),.select_deemphasis(1'b0),
             .enter_compliance(1'b0),.modified_compliance(1'b0),.compliance_sos(1'b0),
             .compliance_preset(4'd0),.tx_margin(3'd0),
-            .got_eios,.enter_sleep(p ? sleep_req : ABORT_PM==2 && got_eios),.enter_l2(1'b0),.wake_link(1'b0),
+            .got_eios,.enter_sleep(p ? sleep_req : (ABORT_PM==2 || BEACON!=0) && got_eios),
+            .enter_l2(BEACON!=0),.wake_link(leave_l2 && BEACON==(p ? 1 : 2)),.pclk_stop_ok(stop_ok[p]),
             .phy_status,.rx_valid(missing ? {N{1'b0}} : rx_valid),
             .rx_data_valid(rx_data_valid & ~(N'(hide)<<PIN) & ~N'(drop_eios)),
             .rx_start_block(rx_start),.rx_elec_idle(sensed_idle),
@@ -122,6 +129,58 @@ module tb_link #(
             .data_out(dout[p]),.k_out(kout[p]),.data_valid(data_valid[p]),.rx_error(rx_error[p]),
             .state(state[p]),.gen(gen[p]),.link_width(width[p]),.link_up(link_up[p]),.in_l0(l0[p]),
             .eq_done(eq_done[p]),.reversed(reversed[p]),.tx_precode(precoded[p]));
+        // With a directed RP wake only the EP sees a continuous carrier.
+        // With an EP Beacon both ports must detect without entering P1.
+        if (BEACON==2 && p==0) begin : check_local
+            initial begin
+                wait(&stop_ok);
+                wait(|detect[p]);
+                if (gen[p]!=1 || power[p]!=2 || !(&rx_idle) || !(&tx_idle[p]))
+                    $fatal(1,"RP did not probe the idle link in P1");
+            end
+        end else if (BEACON!=0) begin : check_wake
+            realtime quiet_at;
+            bit [N-1:0] answered;
+            initial begin
+                wait(&stop_ok);
+                wait(state[p]==DET_QUIET);
+                quiet_at=$realtime;
+                do begin
+                    @(posedge pclk);
+                    if (power[p]==2 || link_up[p] || stop_ok[p] || &rx_idle || !(&tx_idle[p]))
+                        $fatal(1,"%m invalid Detect with carrier, power %0d RX idle %h",power[p],rx_idle);
+                    if (COMMON>1 && state[p]!=DET_QUIET && $realtime-quiet_at<1016us)
+                        $fatal(1,"%m short Gen1 return");
+                end while (!(|detect[p]));
+                if ($realtime-quiet_at>(COMMON>1 ? 1016us : 0)+512ns)
+                    $fatal(1,"%m missed carrier after %.3f ns",$realtime-quiet_at);
+                // PIPE 5.1 8.9. Hold the request and each positive result
+                // through the last lane, then wait for PhyStatus to drop.
+                while (|detect[p]) begin
+                    if (state[p]!=DET_ACTIVE || gen[p]!=1 || power[p]!=3 || !(&detect[p]) ||
+                        !(&tx_idle[p]) || &rx_idle || |(answered & ~phy_status))
+                        $fatal(1,"%m P2 detection interrupted");
+                    for (int i=0;i<N;i++)
+                        if (phy_status[i] && rx_status[3*i+:3]!==3'b011)
+                            $fatal(1,"%m lane %0d RxStatus",i);
+                    answered|=phy_status;
+                    @(posedge pclk);
+                end
+                if (!(&answered) || power[p]!=3 || !(|phy_status)) $fatal(1,"%m early TxDetectRx or PhyStatus withdrawal");
+                while (|phy_status) begin
+                    if (|detect[p] || power[p]!=3 || gen[p]!=1) $fatal(1,"%m early P2 exit");
+                    @(posedge pclk);
+                end
+                while (&tx_idle[p]) begin
+                    if (|detect[p] || power[p]==2) $fatal(1,"%m repeated detection");
+                    @(posedge pclk);
+                end
+                if (state[p]!=POLL_ACTIVE || power[p]!=0 || gen[p]!=1 || |tx_idle[p] || !(&tx_valid[p]) ||
+                    dut.sent!=OS_TS1 || tx_data[p][7:0]!=COM || !tx_k[p][0])
+                    $fatal(1,"%m missing initial Polling TS1");
+                $display("%m Detect.Quiet to first TS1 %.3f ns",$realtime-quiet_at);
+            end
+        end
         if (DISABLE!=0) begin : check_disable
             logic [3:0] prev_power;
             logic [N-1:0] prev_rx_idle, prev_tx_idle;
@@ -337,6 +396,28 @@ module tb_link #(
         end
     endtask
 
+    task automatic wake_from_l2;
+        wait(&l0 && gen[0]==COMMON && gen[1]==COMMON);
+        repeat(8) @(negedge clk);
+        sleep_req=1; @(negedge clk); sleep_req=0;
+        wait(&stop_ok); @(negedge clk);
+        for (int p=0;p<2;p++)
+            if (state[p]!=L2_IDLE || power[p]!=3 || !(&tx_idle[p]) || !link_up[p])
+                $fatal(1,"p%0d L2 entry",p);
+        // Drive only the initiator. The other port wakes on PIPE RxElecIdle.
+        leave_l2=1; @(negedge clk); leave_l2=0;
+        if (BEACON==1) begin
+            if (state[1]!=L2_WAKE) $fatal(1,"missing Beacon");
+            while (state[1]==L2_WAKE) begin
+                if (power[1]!=3 || |detect[1] || ~tx_idle[1]!=(N'(1)<<(REVERSE ? N-1 : 0)))
+                    $fatal(1,"invalid EP Beacon");
+                @(negedge port[1].pclk);
+            end
+        end
+        wait(state[1]==DET_QUIET);
+        exchange(COMMON);
+        $display("PASS L2 wake %0d Gen%0d x%0d W%0d, 96 beats per direction",BEACON,COMMON,N,W);
+    endtask
     task automatic disable_link;
         wait(&l0 && gen[0]==COMMON && gen[1]==COMMON);
         @(negedge clk); link_disable=1;
@@ -386,13 +467,14 @@ module tb_link #(
         $display("PASS Disable Gen%0d x%0d W%0d early=%b P1 and bidirectional traffic",COMMON,N,W,DISABLE==1);
     endtask
     initial begin
-        if (HOT>=3 && (W!=32 || FLOOR!=62500 || (HOT==5 ? COMMON<=1 : COMMON!=1)))
+        if (!BEACON && HOT>=3 && (W!=32 || FLOOR!=62500 || (HOT==5 ? COMMON<=1 : COMMON!=1)))
             $fatal(1,"Hot Reset needs 32-bit PIPE, 62.5 MHz floor and HOT=5 for Gen2+");
         target=COMMON; drive[0]=0; drive[1]=0;
         repeat (4) @(negedge clk);
         rst_n=1; wake=1;
         repeat (5) @(negedge clk);
         wake=0;
+        if (BEACON!=0) begin wake_from_l2(); $finish; end
         if (HOT!=0) begin
             wait(&l0 && gen[0]==COMMON && gen[1]==COMMON);
             @(negedge clk); hot_reset=1;
@@ -469,7 +551,7 @@ module tb_link #(
                  N,W,COMMON,REVERSE,eq_done[0]);
         $finish;
     end
-    if (HOT==5) initial #20ms $fatal(1,"Hot Reset timeout: states %0d/%0d",state[0],state[1]);
+    if (LOCAL_CLOCK) initial #20ms $fatal(1,"PHY timeout: states %0d/%0d",state[0],state[1]);
     else always @(posedge clk) begin
         cycles++;
         if (DISABLE!=0 ? cycles>300000 : HOT!=0 ? cycles>(HOT>=3 ? 900000 : 300000+(140000<<port[0].pclk_rate)) :

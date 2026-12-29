@@ -1,11 +1,12 @@
 // Split P1/P2 acknowledgements, with synchronized local or remote wake
 // while the second lane still owes PhyStatus.
-module tb_pipe_pm_wake #(parameter bit ROOT=1, LOCAL=0, BACKOFF=0);
+module tb_pipe_pm_wake #(parameter bit ROOT=1, LOCAL=0, BACKOFF=0, AGAIN=0);
     timeunit 1ns;
     timeprecision 1ns;
     import pcie_pkg::*;
     bit clk, rst_n, enter_sleep, enter_l2, manual, pulse;
     bit [1:0] idle, reply, beat;
+    bit [1:0] found=3;
     bit stalled=BACKOFF;
     bit [3:0] previous=2;
     wire [5:0] state;
@@ -23,7 +24,8 @@ module tb_pipe_pm_wake #(parameter bit ROOT=1, LOCAL=0, BACKOFF=0);
     end
     pcie_pipe #(.LANES(2)) pipe_ctl(
         .clk,.rst_n,.target_gen,.target_power,.detect,.tx_enable,.phy_status,
-        .rx_status({2{3'b011}}),.pclk_change_ok(2'b0),.clock_switched(1'b0),
+        .rx_status({found[1] ? 3'b011 : 3'b000,found[0] ? 3'b011 : 3'b000}),
+        .pclk_change_ok(2'b0),.clock_switched(1'b0),
         .ready(pipe_ready),.detect_done,.detected,.power_down,.tx_elec_idle,.tx_detect_rx,.tx_step);
 
     wire polling=state==POLL_ACTIVE || state==POLL_CONFIG;
@@ -35,7 +37,7 @@ module tb_pipe_pm_wake #(parameter bit ROOT=1, LOCAL=0, BACKOFF=0);
     wire [159:0] last_ts;
     for (genvar i=0;i<2;i++)
         assign last_ts[80*i+:80]={40'd0,8'd2,8'd32,lane_id[8*i+:8],8'd0,COM};
-    pcie_ltssm #(.LANES(2),.ROOT_PORT(ROOT),.MAX_GEN(1)) training(
+    pcie_ltssm #(.LANES(2),.ROOT_PORT(ROOT),.MAX_GEN(1),.ASYNC_DETECT(AGAIN)) training(
         .clk,.rst_n,.enable(1'b1),.target_speed(3'd1),.retrain(1'b0),
         .link_disable(1'b0),.hot_reset(1'b0),.dl_active(link_up),
         .recovery_req(1'b0),.received_dllp(1'b0),.disable_bypass(1'b0),
@@ -91,6 +93,61 @@ module tb_pipe_pm_wake #(parameter bit ROOT=1, LOCAL=0, BACKOFF=0);
             if (state!==DET_QUIET || pclk_stop_ok) $fatal(1,"Beacon did not stop");
         end
     endtask
+    if (AGAIN) begin : retry_p2
+        // PIPE 5.1 8.9. Stagger both the assertion and the release.
+        task automatic probe(input bit [1:0] result, input logic [5:0] expected);
+            wait(&tx_detect_rx);
+            #3ns; found=result; reply=1;
+            repeat(5) @(negedge clk);
+            if (tx_detect_rx!==3 || detect_done) $fatal(1,"lost second P2 lane");
+            #2ns; reply=3;
+            do @(negedge clk); while (|tx_detect_rx);
+            #3ns; reply=2;
+            repeat(4) begin
+                @(negedge clk);
+                if (detect_done || pipe_ready || |tx_detect_rx) $fatal(1,"early P2 release");
+            end
+            reply=0;
+            do @(negedge clk); while (!detect_done);
+            if (detected!==result) $fatal(1,"P2 result %b, expected %b",detected,result);
+            @(negedge clk);
+            if (state!==expected) $fatal(1,"after %b state %0d, expected %0d",result,state,expected);
+        endtask
+        task automatic dwell(input logic [5:0] from_state, to_state);
+            time start;
+            start=$time;
+            while (state==from_state) begin
+                if (|tx_detect_rx) $fatal(1,"retriggered by old carrier");
+                @(negedge clk);
+            end
+            // At 62.5 MHz the transition follows the last timer tick.
+            if (state!==to_state || $time-start!=time'(12192us+16ns))
+                $fatal(1,"left state %0d after %0t",from_state,$time-start);
+        endtask
+        always @(posedge clk)
+            if (manual && state<=DET_REPEAT && (power_down!=3 || tx_elec_idle!==3 || link_up))
+                $fatal(1,"left P2 during detection");
+        initial begin
+            sleep(1,2'b01,REMOTE,DET_QUIET);
+            idle=2; manual=0;
+            wait(power_down==0);
+            wait(power_down==3 && pipe_ready); @(negedge clk); manual=1;
+            probe(0,DET_QUIET);
+            repeat(8) @(negedge clk);
+            if (state!=DET_QUIET || power_down!=3) $fatal(1,"old carrier retriggered");
+            idle=0; @(negedge clk);
+            if (state!=DET_ACTIVE) $fatal(1,"new lane did not wake Detect");
+            probe(1,DET_WAIT);
+            dwell(DET_WAIT,DET_REPEAT);
+            probe(2,DET_QUIET);
+            dwell(DET_QUIET,DET_ACTIVE);
+            probe(3,POLL_ACTIVE);
+            manual=0; wait(in_l0);
+            if (!link_up || power_down!=0) $fatal(1,"P2 retry failed to retrain");
+            $display("PASS P2 x2: absent, new carrier, partial, mismatch, timeout and L0");
+            $finish;
+        end
+    end else
     // Width negotiation times out. Sample one slot with both lanes idle,
     // then let the peer restart while the second P1 confirmation is pending.
     if (BACKOFF) initial begin
@@ -139,5 +196,5 @@ module tb_pipe_pm_wake #(parameter bit ROOT=1, LOCAL=0, BACKOFF=0);
         $display("PASS PIPE wake during P1/P2 entry, delayed lane Ack, ROOT=%0b LOCAL=%0b",ROOT,LOCAL);
         $finish;
     end
-    initial #(BACKOFF ? 3ms : 500us) $fatal(1,"timeout state %0d power %0d",state,power_down);
+    initial #(AGAIN ? 26ms : BACKOFF ? 3ms : 500us) $fatal(1,"timeout state %0d power %0d",state,power_down);
 endmodule

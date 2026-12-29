@@ -1,5 +1,5 @@
 // Original PIPE 5.1, common PCLK driven into the PHY. A command is held
-// until every lane has returned its own PhyStatus pulse (secs. 8 and 10).
+// until every lane has returned its own PhyStatus response (secs. 8 and 10).
 module pcie_pipe #(
     parameter int LANES = 4,
     parameter int PIPE_WIDTH = 32,
@@ -30,7 +30,7 @@ module pcie_pipe #(
     localparam int W = $clog2(PIPE_WIDTH / 8);
     localparam int MIN_CLK = $clog2(PCLK_MIN_KHZ / 62500);
     localparam int WORDS = 128 / PIPE_WIDTH;
-    localparam logic [3:0] P0 = 0, P1 = 2;
+    localparam logic [3:0] P0 = 0, P1 = 2, P2 = 3;
 
     // Table 3-1. A bit in 'allowed' represents 62.5 MHz * 2^index.
     // Zero selects the lowest legal clock at or above the requested floor.
@@ -54,13 +54,28 @@ module pcie_pipe #(
         MIN_CLK > (W == 0 ? 6 : W == 1 ? 3 : 2))
         initial $fatal(1, "Unsupported PCLK floor");
 
-    typedef enum logic [2:0] {RESET, IDLE, RATE_CHANGE, POWER_CHANGE, DETECT, REPORT} state_t;
+    typedef enum logic [2:0] {RESET, IDLE, RATE_CHANGE, POWER_CHANGE, DETECT, REPORT, DRAIN} state_t;
     state_t state;
     logic [LANES-1:0] pending;
     logic clock_done;
     wire switch_needed=HANDSHAKE_ALL_RATES || pclk_rate!=timer_pclk || clock_done;
     assign clock_request=state==RATE_CHANGE && switch_needed && !clock_done && &pclk_change_ok;
-    wire [LANES-1:0] response=state==RATE_CHANGE && switch_needed ?
+    // PIPE 5.1 8.9: P2 holds PhyStatus and RxStatus until TxDetectRx
+    // drops. Synchronize the qualifier, then sample the held status bus.
+    // Flush the power-entry pulse before starting a new detection.
+    wire async_detect=state==DETECT && power_down==P2;
+    (* async_reg="true" *) logic [LANES-1:0] detect_meta, detect_sync;
+    always_ff @(posedge clk) begin
+        if (async_detect || state==DRAIN) begin
+            detect_meta<=phy_status;
+            detect_sync<=detect_meta;
+        end else begin
+            detect_meta<='0;
+            detect_sync<='0;
+        end
+    end
+    wire [LANES-1:0] response=async_detect ? detect_sync :
+                              state==RATE_CHANGE && switch_needed ?
                               phy_status & pclk_change_ack : phy_status;
     wire changing_rate = rate != {1'b0, target_gen} - 4'd1;
     wire changing_power = power_down != target_power;
@@ -78,8 +93,6 @@ module pcie_pipe #(
     assign width = W[1:0];
     assign ready = state == IDLE && !changing_rate && !changing_power;
     assign detect_done = state == REPORT;
-    // A fixed PHY may share TxDetectRx across all lanes (PIPE 5.1 section 10).
-    assign tx_detect_rx = {LANES{state == DETECT}};
     assign rx_standby = {LANES{power_down == P0 &&
         (state == RATE_CHANGE || (state == IDLE && changing_rate && payload_slot))}};
     assign tx_elec_idle = ~enabled;
@@ -91,6 +104,7 @@ module pcie_pipe #(
             power_down <= P1;
             pending <= '0;
             detected <= '0;
+            tx_detect_rx <= '0;
             timer_pclk <= CLK1;
             clock_done <= 0;
             pclk_change_ack <= 0;
@@ -111,7 +125,9 @@ module pcie_pipe #(
                         state <= POWER_CHANGE;
                     end
                     pending <= '1;
-                end else if (detect && power_down == P1) begin
+                end else if (detect && ready && rate==0 && (power_down==P1 || power_down==P2)) begin
+                    // Register the shared command for the asynchronous P2 PHY.
+                    tx_detect_rx <= '1;
                     pending <= '1;
                     state <= DETECT;
                 end
@@ -125,13 +141,17 @@ module pcie_pipe #(
                 pending <= pending & ~response;
                 if (state == DETECT)
                     for (int i=0; i<LANES; i++)
-                        if (pending[i] && phy_status[i])
+                        if (pending[i] && response[i])
                             detected[i] <= rx_status[i*3+:3] == 3'b011;
                 if (!(|(pending & ~response)) && !(|pclk_change_ok)) begin
-                    if (state == DETECT) state <= REPORT;
-                    else state <= IDLE;
+                    if (state == DETECT) begin
+                        tx_detect_rx <= '0;
+                        if (async_detect) state <= DRAIN;
+                        else state <= REPORT;
+                    end else state <= IDLE;
                 end
             end
+            DRAIN: if (!(|detect_sync)) state <= REPORT;
             REPORT: state <= IDLE;
             default: state <= RESET;
         endcase

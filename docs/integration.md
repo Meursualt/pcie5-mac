@@ -194,7 +194,7 @@ python sim/host_probe.py
 
 1. 每条通道完成 P2 的 PhyStatus 握手后，控制器在 PCLK 上升沿置位 `pclk_stop_ok`。外部时钟管理器确认许可、复位已解除且无唤醒请求后，使用无毛刺时钟门控停止 PCLK。
 2. `pclk_wake_req` 是异步电平。P2 期间，本地 `wake`、撤销 `enable` 或指定通道的 RxElecIdle 下降会触发请求。RP 监听逻辑 0 号通道，在线缩宽后对应保留的最低物理引脚。EP 监听全部可能成为 0 号通道的引脚，包括当前闲置的通道。依据为 Base 5.0 §4.2.6.8.1 和 PIPE 5.1 §8.12。外部常开逻辑负责捕获唤醒并恢复稳定时钟。请求优先于停钟许可，复位期间也要恢复 PCLK。
-3. 保持本地 `wake` 到停钟许可撤销。RP 收到本地请求或 Beacon 后回到 Detect。EP 收到电气空闲退出才回到 Detect。两端各自在进入 Detect 时清除链路状态，按 P2 → P0 → 切回 Gen1（如需）→ P1 的顺序执行命令。常开域应维持时钟至控制器撤销停钟许可，并保证进入 Detect 前主电源稳定。
+3. 保持本地 `wake` 到停钟许可撤销。RP 收到本地请求或 Beacon 后回到 Detect。EP 收到电气空闲退出才回到 Detect。两端各自在进入 Detect 时清除链路状态，经 P0 回到 Gen1。双向空闲时按 P1 路径检测，持续有载波时可选用 [P2 检测](phy.md#p2-异步接收检测)。常开域应维持时钟至控制器撤销停钟许可，并保证进入 Detect 前主电源稳定。
 
 [独立对端的主动唤醒检查](peer.md#有待发请求时主动退出-l1)分别让主机端在没有 NPH 时挂起配置读、设备端在协商中暂存 UR 完成包。检查进入 P1 后，即使对端持续电气空闲，本端仍会主动恢复链路。
 
@@ -304,13 +304,13 @@ yosys-smtbmc -s bitwuzla -c -t 5 build/l1.smt2
 
 采用支持 Beacon 发送的 PIPE PHY 时，EP 在 P2 收到本地 `wake` 会进入 L2.TransmitWake。在本次协商的逻辑通道 0 拉低 TxElecIdle，数字发送器保持空闲，由 PHY 产生线上 Beacon。即便撤销 `wake`，EP 也会继续发送，直到接收器检测到对端退出电气空闲。EP 先恢复 TxElecIdle，下一拍才发起 P2 → P0。依据为 Base 5.0 §4.2.6.8.2 与 PIPE 5.1 §8.10、§8.12。
 
-PIPE 的 Beacon 发送能力可选。若 PHY 缺少这项能力，EP 在 P2 应保持 `wake` 为低，由平台唤醒主机。外部电源与时钟管理器要锁存短暂的唤醒指示并恢复时钟。EP 的本地请求仅用于指示发送 Beacon。主电源被移除后，重新上电按前文的基本复位流程处理。
+Beacon 发送与 P2 异步接收检测是两项独立的 PHY 能力。若系统依赖持续 Beacon 和随后的 Polling 唤醒对端，两个 PHY 均需声明异步接收检测支持，并在对应控制器设置 `ASYNC_DETECT=1`。默认配置下，若回到 Gen1 后接收侧始终有信号，P1 检测将等待空闲。若 PHY 缺少 Beacon 发送能力，EP 在 P2 应保持 `wake` 为低，由平台唤醒主机。外部电源与时钟管理器要锁存短暂的唤醒指示并恢复时钟。EP 的本地请求仅用于指示发送 Beacon。主电源被移除后，重新上电按前文的基本复位流程处理。
 
 `tb_recovery POWER=1` 覆盖对端 EIOS 早到、迟到和丢失。持续静默达到 128 μs 后进入 Recovery。`tb_pipe` 逐通道错开 PhyStatus 验证电源切换。`tb_controller` 在两端都允许停钟后暂停仿真时钟，并检查状态、地址和唤醒。默认由主机发起。`REMOTE_WAKE=1` 只向 EP 给出本地请求，经过数字通道将 EP 的 Beacon 传到 RP，核对引脚、重新枚举、BAR 和 DMA 读回。反接 Gen5 ×4 经物理引脚 3 唤醒 RP，随后重新协商到 Gen5 ×4。
 
 另一次 Gen1 ×2 测试先切断设备到主机方向的物理通道 0，链路缩为 ×1。两端的逻辑通道 0 都落在引脚 1。设备从引脚 1 唤醒主机。仿真通道在主机返回 Detect 后修复接线，两端恢复 ×2，重新枚举和双向读写通过。
 
-Gen4 的 ×2 主机反接 ×4 设备时，设备端在 L0 及 L1 只接通高两条通道的端接。在 P2 逐个激活 EP 的四个引脚，检查每个引脚都能请求恢复时钟。在 RP 上只激活 0 号以外的引脚，恢复六拍时钟，检查仍然处于 L2。主机本地唤醒时，再从 EP 闲置的引脚触发退出，检查两端分别返回 Gen1 Detect。采用 16 位 PIPE 且由 EP 发起时，设备端经过 125 MHz 下的 1,500,001 拍等待再次检测，完成第二次枚举和双向传输。
+Gen4 的 ×2 主机反接 ×4 设备时，设备端在 L0 及 L1 只接通高两条通道的端接。在 P2 逐个激活 EP 的四个引脚，检查每个引脚都能请求恢复时钟。在 RP 上只激活 0 号以外的引脚，恢复六拍时钟，检查仍然处于 L2。主机本地唤醒时，再从 EP 闲置的引脚触发退出，检查两端分别返回 Gen1 Detect。早期未加入时钟余量时，采用 16 位 PIPE 且由 EP 发起，设备端经过 125 MHz 下的 1,500,001 拍等待再次检测，完成第二次枚举和双向传输。
 
 ```powershell
 ./sim/run.ps1 controller -Parameters @{N=2; G=2; W=16; REVERSE=1; ALL_RATES=1}
@@ -325,6 +325,29 @@ Gen4 的 ×2 主机反接 ×4 设备时，设备端在 L0 及 L1 只接通高两
 
 ```powershell
 ./sim/run.ps1 controller -Parameters @{G=5; N=16; W=8; FLOOR=4000000; REVERSE=1; EP_INVERT=21845; RP_INVERT=42330; PM_RESTART=1; POWER=1; POSTED_BYPASS=1; WRITE_COUNT=512; ALL_RATES=1; SEQUENTIAL=1; CHECK_HINTS=1; STRESS=1}
+```
+
+### 持续载波下的重新建链
+
+设备发出 Beacon 后要继续发送，直到接收到主机的活动。主机发出 Polling TS1 时，刚醒来的设备也会看到持续的信号。两端均可在 P2 检测时，就能在保持发送空闲的条件下确认接收器，再回 P0 发送。接线与保持时间要求见 [P2 异步接收检测](phy.md#p2-异步接收检测)。
+
+[物理层双端场景](../sim/tb_link.sv)分别驱动两个端口的 PCLK，使用同一参考时钟。两端在公共边沿换钟，整个场景保持时钟运行。各行从本端进入 Detect.Quiet 计到首个 Polling TS1。所有场景重新进入原速率、原宽度的 L0，双向各核对 96 拍数据。
+
+| 发起方 | 链路及每通道 PIPE 位宽 | RP 检测 | EP 检测 |
+| --- | --- | --- | --- |
+| EP | Gen1 ×2，32 位 | P2，448 ns | P2，448 ns |
+| EP | Gen2 ×2，32 位，Gen1 用 250 MHz，Gen2 用 125 MHz | P2，1,016,092 ns | P2，1,016,092 ns |
+| RP | Gen5 ×4，32 位 | 双向空闲，走 P1 | P2，1,016,367 ns |
+| EP | Gen5 ×8，16 位，逐级均衡 | P2，1,016,181 ns | P2，1,016,183.5 ns |
+
+[完整控制器](../sim/tb_controller.sv)另行验证停钟、唤醒和重新枚举。此处 RP 和 EP 共用仿真 PCLK，接收空闲指示经过顶层两级同步。在 Gen2 ×2 反接、Gen1 频率高于 Gen2 的场景，设备进入 D3hot 后响应了 13 次 PMCSR 读取。进入 L2 后停钟，设备从物理引脚 1 唤醒主机。另一组 Gen5 链路用 ×4 主机和 ×8 设备，只接两条通道且反接。设备响应 78 次 PMCSR 读取，停钟后从物理引脚 7 唤醒主机。两端先后检测，部分通道命中后各等待 762,001 拍复查。两组均恢复原宽度，完成重新枚举、BAR 检查和双向 DMA。仿真 PHY 模拟 Beacon 的活动指示，实际波形和时钟恢复由目标 PHY 验收。
+
+```powershell
+./sim/run.ps1 link -Parameters @{BEACON=1; MAX_GEN=2; PEER_GEN=2; W=32; N=2; REVERSE=1; PCLK_GEN1_KHZ=250000; PCLK_GEN2_KHZ=125000}
+./sim/run.ps1 link -Parameters @{BEACON=2; MAX_GEN=5; PEER_GEN=5; W=32; N=4; REVERSE=1; BYPASS=1}
+./sim/run.ps1 link -Parameters @{BEACON=1; MAX_GEN=5; PEER_GEN=5; W=16; N=8; REVERSE=1; FLOOR=125000}
+./sim/run.ps1 controller -Parameters @{G=2; N=2; W=32; POWER=1; REVERSE=1; EP_INVERT=2; RP_INVERT=1; PM_POLL=1; F1=250000; F2=125000; ALL_RATES=1; REMOTE_WAKE=1; POSTED_BYPASS=1; WRITE_COUNT=137; STREAM_MSI=1; RP_CPL=32}
+./sim/run.ps1 controller -Parameters @{G=5; N=4; RP_LANES=4; EP_LANES=8; CONNECTED=2; W=32; POWER=1; REMOTE_WAKE=1; PM_POLL=1; REVERSE=1; RP_INVERT=1; EP_INVERT=128; RETRY_EQ=1; ALL_RATES=1; POSTED_BYPASS=1; WRITE_COUNT=113}
 ```
 
 ## PHY 要求

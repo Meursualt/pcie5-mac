@@ -60,11 +60,37 @@ P0 下同一组引脚还用来指定环回通道。增强环回可在其他通�
 
 [PIPE 模块功能测试](../sim/tb_pipe.sv)在各通道依次退出复位时就给出检测请求，进入检测后立即请求 P0。让通道从高编号到低编号逐一应答，交错返回有接收器和无接收器，逐拍检查 P1、全通道请求、结果及后续 P0 命令。五种通道数和三种位宽的组合与三个额外的时钟下限场景共 18 组均通过。
 
+### P2 异步接收检测
+
+Base 5.0 §4.2.6.1、§8.4.5.7 规定接收检测使用 Gen1。PIPE 5.1 §8.3 要求进入 P1 时收发方向均空闲。退出 L2 后，对端可能一直发送 Beacon 或 Polling TS1，单靠等候两端同时空闲会让双方互相等待。按 PIPE 5.1 §8.9、§8.21、§8.22，支持 `AsynchReceiverDetectSupport` 的 PHY 可在 P2 完成检测。板级参数 `ASYNC_DETECT` 默认关闭，应按 PHY 手册选择。
+
+- 从 L2 进入 Detect.Quiet 后先经 P0 回到 Gen1。若从更高速率返回，等满标称 1.016 ms，再使用已同步的接收空闲状态。线上已空闲时申请 P1。启用异步检测且此时对端仍在发送，才重新申请 P2。两条路径均只在 Gen1 发出检测命令。
+- P2 检测时保持 TxElecIdle 和 MAC 时钟。PHY 在每条通道上保持 PhyStatus 与 RxStatus，直到 MAC 释放 TxDetectRx。控制器为每条通道同步两拍 PhyStatus，首次应答时采样该路保持稳定的 RxStatus。收齐后统一撤销请求，等所有通道的 PhyStatus 经同步回到低电平才报告结果。布线与时序约束需保证状态总线在采样沿满足建立时间。
+- 若仅部分通道有接收器，保持 P2 等 12 ms 再检测。两次结果不同或首次完全未检出时返回 Detect.Quiet。持续的旧载波只触发一次。再次退出空闲的通道或新的 12 ms 超时可以触发下一轮。离开 Detect 后按正常顺序回到 P0。停钟许可仅用于 L2.Idle。
+
+[PIPE 场景](../sim/tb_pipe_async_detect.sv)在两个 PCLK 边沿之间改变应答，检查两路错开、连续检测、高速请求被抑制和恢复 Gen1 后重新检测。[LTSSM 和 PIPE 场景](../sim/tb_pipe_pm_wake.sv)从 L2 唤醒，经全未命中、新通道活动、部分命中与复查不一致，最后两路均成功并进入 L0。在 62.5 MHz 下，两段等待均为 762,000 拍加一个状态切换沿。
+
+```powershell
+./sim/run.ps1 pipe_async_detect
+./sim/run.ps1 pipe_pm_wake -Parameters @{AGAIN=1}
+```
+
+[双通道形式模型](../formal/pipe.sv)用 16 位 PIPE、Gen1 125 MHz、Gen2 250 MHz、每次变速握手的配置通过 4 拍基础检查和时序归纳。12 个覆盖点在 32 步内全部到达。第 8 和 10 步分别覆盖首级同步及等待释放时复位，第 17 步覆盖第二条通道应答前撤销检测意图后仍报告 `01`，第 21 步覆盖等待释放期间申请 P0 并持续至就绪。这里检查逐拍逻辑，实际异步路径还需在目标工艺下检查。
+
+```powershell
+$recipe = Get-Content -Raw formal/pipe.ys
+$recipe.Replace('--top proof_pipe','--top proof_pipe -G LANES=2 -G FIRST=260 -G COUNT=1').Replace('build/pipe.smt2','build/pipe_p2.smt2') | Set-Content -Encoding ascii build/pipe_p2.ys
+yosys -s build/pipe_p2.ys
+yosys-smtbmc -s bitwuzla --presat -t 4 build/pipe_p2.smt2
+yosys-smtbmc -s bitwuzla -i -t 4 build/pipe_p2.smt2
+yosys-smtbmc -s bitwuzla -c -t 32 build/pipe_p2.smt2
+```
+
 ### 时钟与有效数据拍
 
 [PIPE 形式验证](../formal/pipe.sv)根据外部输入独立预测每条通道的命令、应答、时钟和数据引脚。首拍复位，之后允许任意时刻复位、修改目标速率与电源状态，各通道可独立给出许可和完成信号。目标速率为 Gen1 至 Gen5，目标电源为 P0、P0s、P1 或 P2。默认自动选频的三组 ×16 接口为 8 位固定 4 GHz、16 位最低 250 MHz 并在每次变速时握手、32 位原生频率。
 
-[验证脚本](../formal/pipe.ys)配合 Bitwuzla 通过 4 拍基础检查和时序归纳。检查命令互斥、变速前的电气空闲与接收待机、换钟请求与应答、计时频率更新、检测结果和完成拍。用独立的 PCLK 计数器核对发送节拍、块起点和补偿拍。80 拍内的可达性检查覆盖错开完成检测、部分通道先撤销换钟许可及从 P2 返回 P0。第 72 步找到 32 位 Gen5 连发 64 拍、经过补偿槽后加入新通道的路径。性质针对时序安全。PHY 应答时延、时钟稳定性和实际频率由外部器件保证。命令见[项目说明](../README.md)。
+加入 P2 检测之前，[验证脚本](../formal/pipe.ys)配合 Bitwuzla 通过 4 拍基础检查和时序归纳。检查命令互斥、变速前的电气空闲与接收待机、换钟请求与应答、计时频率更新、检测结果和完成拍。用独立的 PCLK 计数器核对发送节拍、块起点和补偿拍。80 拍内的可达性检查覆盖错开完成检测、部分通道先撤销换钟许可及从 P2 返回 P0。第 72 步找到 32 位 Gen5 连发 64 拍、经过补偿槽后加入新通道的路径。性质针对时序安全。PHY 应答时延、时钟稳定性和实际频率由外部器件保证。命令见[项目说明](../README.md)。
 
 [全部时钟组合](../formal/pipe_matrix.py)在项目根目录用 Python、Yosys 的 read_slang、yosys-smtbmc 和 Bitwuzla 运行。每条通道的位宽决定可选频率，Gen1 到 Gen4 逐代指定，Gen5 固定。每种通道数有 280 个编号。0 至 139 只在换钟时握手，140 至 279 每次切速都握手。每组从引脚输入独立计算速率、供电状态、分频和发送位置，允许在命令等待期间任意修改目标值。每批共享输入，每个实例分别断言。对五种通道数的 1,400 个实例分别进行 4 拍基础检查和时序归纳，全部通过。可达性搜索单独用于默认自动选频组合。
 

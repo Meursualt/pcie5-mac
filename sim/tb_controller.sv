@@ -53,8 +53,11 @@ module tb_controller #(
     endfunction
     localparam int SAMPLED=MARGIN_DWELL && COMMON>=4 ?
         (COMMON==5 ? 32000000 : 16000000)/expected_khz(COMMON) : 0;
-    // Hot Reset and Link Disable each repeat the 12 ms partial Detect.
-    localparam int REDETECT=RESET_TEST && CONNECTED<PINS ? 2*762000*SCALE : 0;
+    // Hot Reset and Disable each repeat a partial Detect. On Beacon
+    // wake the two ports can probe in sequence, one 12 ms wait each.
+    localparam int WAKE_WAITS=REMOTE_WAKE && POWER && !POWER_CYCLE ?
+        int'(CONNECTED<RP_LANES)+int'(CONNECTED<EP_LANES) : 0;
+    localparam int REDETECT=((RESET_TEST && CONNECTED<PINS ? 2 : 0)+WAKE_WAITS)*762000*SCALE;
     localparam logic [63:0] BASE=64'h1_90000000;
     // The external host assigns a 32-bit target. Exercise 4-DW MSI
     // writes in the directed setup by locating the vector above 4 GiB.
@@ -416,7 +419,7 @@ module tb_controller #(
                         p,j,gen[p],bus.evaluations[gen[p]],bus.taps,expected_taps);
             end
         end
-        pcie_controller #(.L1_100MS_TIMEOUT(p==L1_TIMER_PORT),.LANES(L),.PIPE_WIDTH(W),.MAX_GEN(p==0 ? RP_MAX : EP_MAX),.PCLK_MIN_KHZ(FLOOR),
+        pcie_controller #(.L1_100MS_TIMEOUT(p==L1_TIMER_PORT),.ASYNC_DETECT(REMOTE_WAKE),.LANES(L),.PIPE_WIDTH(W),.MAX_GEN(p==0 ? RP_MAX : EP_MAX),.PCLK_MIN_KHZ(FLOOR),
             .EQ_ROUND_TRIP_NS(EQ_RTT),.GEN3_RX_HINTS(p==0 && CHECK_HINTS ? HINTS[3*L-1:0] : {3*L{1'b0}}),
             .PCLK_GEN1_KHZ(F1),.PCLK_GEN2_KHZ(F2),.PCLK_GEN3_KHZ(F3),.PCLK_GEN4_KHZ(F4),
             .HANDSHAKE_ALL_RATES(ALL_RATES),.MAX_PAYLOAD(PAYLOAD),
@@ -2076,15 +2079,17 @@ module tb_controller #(
             if (link[0] || dl[0] || stop_ok[0]) $fatal(1,"restoration failed to drop LinkUp");
             wait(power[0]!=3);
             if (power[0]!=0) $fatal(1,"illegal P2 exit");
-            wait(power[0]==2 && port[0].dut.phy.pipe_ready);
-            if (gen[0]!=1) $fatal(1,"Detect at the wrong rate");
+            if (REMOTE_WAKE) wait(|detect[0]);
+            else wait(power[0]==2 && port[0].dut.phy.pipe_ready);
+            if (gen[0]!=1 || power[0]!=(REMOTE_WAKE ? 3 : 2)) $fatal(1,"Detect rate or power");
             if (!REMOTE_WAKE)
                 ep_activity=(&port[1].expected_lanes) ? EP_LANES'(1) : ~port[1].expected_lanes;
             wait(state[1]==DET_QUIET); @(negedge clk); ep_activity=0;
             if (link[1] || dl[1] || stop_ok[1]) $fatal(1,"EP retained link after exit");
             if (REMOTE_WAKE && (power[1]!=3 || !(&tx_idle[1]))) $fatal(1,"P2 exit with active Beacon");
-            wait(power[1]==2 && port[1].dut.phy.pipe_ready);
-            if (gen[1]!=1) $fatal(1,"EP Detect at the wrong rate");
+            if (REMOTE_WAKE) wait(|detect[1]);
+            else wait(power[1]==2 && port[1].dut.phy.pipe_ready);
+            if (gen[1]!=1 || power[1]!=(REMOTE_WAKE ? 3 : 2)) $fatal(1,"EP Detect rate or power");
             if (REMOTE_WAKE) begin
                 wait(&dl && &l0); @(negedge clk);
                 if (width[0]!=CONNECTED || width[1]!=CONNECTED) $fatal(1,"width after Beacon");

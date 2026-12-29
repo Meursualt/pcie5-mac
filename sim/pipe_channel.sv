@@ -39,16 +39,17 @@ module pipe_channel #(
         // the peer's rate. Preserve per-lane flight time in P0.
         wire active=present[i] && (remote_power==0 || remote_power==3) && !tx_idle[J];
         wire on=active && local_power==0 && remote_power==0 && local_rate==remote_rate;
-        wire detecting=detect[i] && local_power==2;
+        wire detecting=detect[i] && (local_power==2 || local_power==3);
+        wire reply=changing || (detecting && (local_power==3 || !detect_q[i]));
         always @(posedge clk) begin
             if (!rst_n || (phy_status[i] && pclk_change_ack[i])) pclk_change_ok[i]<=0;
             else if (handshake) pclk_change_ok[i]<=1;
             mid<={active,on,tx_valid[J],tx_start[J],tx_header[J*2+:2],tx_k[J*B+:B],tx_data[J*W+:W]};
             delayed<=mid;
-            response<=changing || (detecting && !detect_q[i]);
+            response<=reply;
             found<=detecting && present[i];
             phy_status[i]<=!rst_n || (pclk_change_ok[i] && pclk_change_ack[i] && !phy_status[i]) ||
-                           (i%2 ? response : changing || (detecting && !detect_q[i]));
+                           (i%2 ? response : reply);
             rx_status[3*i+:3]<= (i%2 ? found : detecting && present[i]) ? 3'b011 : 3'b000;
         end
         assign {rx_active,rx_valid[i],rx_data_valid[i],rx_start[i],rx_header[2*i+:2],

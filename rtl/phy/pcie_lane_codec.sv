@@ -120,24 +120,35 @@ module pcie_lane_codec #(
                 if (kind_d==EXIT_IDLE && pos_d==15) lfsr_d=seed(seed_index);
                 pos_d=pos_d+1'b1;
             end
-            scrambled=symbols ^ (word[PIPE_WIDTH-1:0] & apply_mask);
-            data_out=scrambled;
             if (RX) begin
+                scrambled=symbols ^ (word[PIPE_WIDTH-1:0] & apply_mask);
+                data_out=scrambled;
                 if (gen==5 && precode)
                     for (int i=0;i<B;i++) if (apply_mask[8*i]) begin
                         data_out[8*i+:8]=scrambled[8*i+:8] ^ {symbols[8*i+:7],prev_d};
                         prev_d=symbols[8*i+7];
                     end
             end else begin
+                // Form the full DATA word once, before choosing bypass
+                // symbols. A DC correction never enters the precoder.
+                scrambled=data_in ^ word[PIPE_WIDTH-1:0];
                 // A bypassed symbol contributes no bits to the prefix.
                 for (int j=0;j<PIPE_WIDTH;j++)
                     prefix[j]=^{prev_d,scrambled & apply_mask & ({PIPE_WIDTH{1'b1}}>>(PIPE_WIDTH-1-j))};
-                for (int i=0;i<B;i++) if (gen==5 && precode && apply_mask[8*i])
-                    data_out[8*i+:8]=prefix[8*i+:8];
                 if (gen==5 && precode) prev_d=prefix[PIPE_WIDTH-1];
+                else prefix=scrambled;
+                data_out=symbols;
+                for (int i=0;i<B;i++) if (apply_mask[8*i])
+                    data_out[8*i+:8]=prefix[8*i+:8];
             end
-            if (kind_d==DATA)
-                parity_d=parity ^ (^(RX ? data_out ^ word[PIPE_WIDTH-1:0] : scrambled));
+            // DATA masks every byte. On RX the precoder's adjacent XORs
+            // cancel in pairs, leaving only the incoming and outgoing bits.
+            if (kind_d==DATA) begin
+                if (!RX) parity_d=^{parity,scrambled};
+                else if (gen==5 && precode)
+                    parity_d=^{parity,data_in[PIPE_WIDTH-1],start_block || prev};
+                else parity_d=^{parity,data_in};
+            end
         end
     end
 

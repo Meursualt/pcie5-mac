@@ -179,11 +179,11 @@ module tb_lane_numbers #(parameter int N=8, parameter bit ROOT=0, RESET_GAPS=0, 
         if (link_up) $fatal(1,"Endpoint LinkUp during Hot Reset");
         // Keep renewing beyond the 2 ms timeout. Then substitute SKP
         // only on the reset Lane, retaining its most recent TS1 and run.
-        repeat(125016) @(negedge clk);
+        repeat(127016) @(negedge clk);
         if (state!=HOT_RESET) $fatal(1,"ignored fresh Hot Reset pairs");
         skip=reset_request;
         @(negedge clk); // watcher presents the last pair
-        repeat(125000) @(negedge clk);
+        repeat(127000) @(negedge clk);
         if (state!=HOT_RESET) $fatal(1,"Hot Reset ended before 2 ms");
         expect_state(DET_QUIET,8); // finish TS1 and EIOS
         $display("PASS Hot Reset x%0d: 2 ms from final matching TS1 pair across SKP",N);
@@ -210,7 +210,7 @@ module tb_lane_numbers #(parameter int N=8, parameter bit ROOT=0, RESET_GAPS=0, 
             if (state!=HOT_RESET || link_up) $fatal(1,"foreign Lane accepted");
             numbers[8*N-1-:8]=8'(N-1);
         end else begin
-            repeat(125000-20) @(negedge clk);
+            repeat(127000-20) @(negedge clk);
             if (state!=HOT_RESET || link_up) $fatal(1,"short RP Hot Reset wait");
         end
         expect_state(DET_QUIET,8);
@@ -247,7 +247,7 @@ module tb_lane_numbers #(parameter int N=8, parameter bit ROOT=0, RESET_GAPS=0, 
         if (ts_count<16 || ts_count>32 || idle_sets!=1 || |tx_enable)
             $fatal(1,"Disabled sent %0d TS1 and %0d EIOS",ts_count,idle_sets);
         if (DISABLE_TEST==2 || DISABLE_TEST==3)
-            repeat(125000-elapsed) @(negedge clk);
+            repeat(127000-elapsed) @(negedge clk);
         if (state!=DISABLED) $fatal(1,"left before EIOS timeout");
         if (DISABLE_TEST==5) begin
             electrical_idle=pin;
@@ -256,7 +256,7 @@ module tb_lane_numbers #(parameter int N=8, parameter bit ROOT=0, RESET_GAPS=0, 
         end else if (DISABLE_TEST==1 || DISABLE_TEST==2) begin
             if (DISABLE_TEST==2) begin
                 eios=pin; seen=pin; @(negedge clk); eios=0; seen=0;
-                if (state!=DISABLED) $fatal(1,"discarded EIOS at 2 ms");
+                if (state!=DISABLED) $fatal(1,"discarded EIOS on timeout edge");
             end
             electrical_idle=pin;
             repeat(6) @(negedge clk);

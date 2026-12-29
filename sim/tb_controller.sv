@@ -54,7 +54,7 @@ module tb_controller #(
     localparam int SAMPLED=MARGIN_DWELL && COMMON>=4 ?
         (COMMON==5 ? 32000000 : 16000000)/expected_khz(COMMON) : 0;
     // Hot Reset and Link Disable each repeat the 12 ms partial Detect.
-    localparam int REDETECT=RESET_TEST && CONNECTED<PINS ? 2*750000*SCALE : 0;
+    localparam int REDETECT=RESET_TEST && CONNECTED<PINS ? 2*762000*SCALE : 0;
     localparam logic [63:0] BASE=64'h1_90000000;
     // The external host assigns a 32-bit target. Exercise 4-DW MSI
     // writes in the directed setup by locating the vector above 4 GiB.
@@ -476,9 +476,9 @@ module tb_controller #(
                 $fatal(1,"p%0d termination %b active %b",p,term,expected_lanes);
             if (state[p]==DET_WAIT) detect_wait++;
             else if (detect_wait!=0) begin
-                if (state[p]!=DET_REPEAT || (1<<pclk_rate)!=SCALE || detect_wait!=750000*SCALE+1)
+                if (state[p]!=DET_REPEAT || (1<<pclk_rate)!=SCALE || detect_wait!=762000*SCALE+1)
                     $fatal(1,"p%0d repeat Detect after %0d clocks at PCLK code %0d",p,detect_wait,pclk_rate);
-                $display("PASS p%0d partial Detect: 12 ms at %0d kHz, %0d clocks until repeat",
+                $display("PASS p%0d partial Detect: 12.192 ms at %0d kHz, %0d clocks until repeat",
                          p,62500<<pclk_rate,detect_wait);
                 detect_wait=0;
             end
@@ -1410,7 +1410,7 @@ module tb_controller #(
             // The peer still receives all lanes until the change is negotiated.
             // A fast link can spend one 24 ms receiver-lock timeout
             // at its original clock before returning to Gen1.
-            if (COMMON>1) rate_recovery_cycles=1520000<<port[0].pclk_rate;
+            if (COMMON>1) rate_recovery_cycles=1550000<<port[0].pclk_rate;
             one_way_loss=1;
             wait(!l0[0]);
             wait(&l0 && width[0]==CONNECTED/2 && width[1]==CONNECTED/2);
@@ -1826,7 +1826,7 @@ module tb_controller #(
                 if (MANAGE==10 && gen[0]!=COMMON) $fatal(1,"reset at wrong speed");
                 wait(state[1]==HOT_RESET); @(negedge clk);
                 if (link[1] || dl[1]) $fatal(1,"EP kept LinkUp after receiving Hot Reset");
-                rate_recovery_cycles+=125001<<port[1].pclk_rate;
+                rate_recovery_cycles+=127001<<port[1].pclk_rate;
                 repeat(80) @(negedge clk);
                 if (|link || |dl || bar0[1] || bdf[1]) $fatal(1,"hot reset state");
                 csr(12'h03c,0);
@@ -1899,7 +1899,7 @@ module tb_controller #(
                 speed=gen[0];
                 wait(state[L1_TIMER_PORT[0]]==L1_IDLE); @(negedge clk);
                 start_cycle=cycles; started=$time;
-                delay=6250000<<port[0].pclk_rate;
+                delay=6350000<<port[0].pclk_rate;
                 host_cycles+=delay;
                 repeat(delay) begin
                     @(negedge clk);
@@ -1907,7 +1907,7 @@ module tb_controller #(
                         $fatal(1,"early L1 exit at %0d clocks",cycles-start_cycle);
                     last_progress=cycles;
                 end
-                if ($time-started!=100ms) $fatal(1,"L1 wait %0d ps",$time-started);
+                if ($time-started!=101600us) $fatal(1,"L1 wait %0d ps",$time-started);
                 @(negedge clk);
                 if (state[L1_TIMER_PORT[0]]!=RC_LOCK || !(&dl)) $fatal(1,"missed timed L1 exit");
                 wait(&l0); @(negedge clk);
@@ -2093,11 +2093,11 @@ module tb_controller #(
     always @(posedge clk) begin
         cycles<=cycles+1;
         if (cycles>1800000*SCALE+REDETECT+host_cycles+rate_recovery_cycles || cycles-last_progress>
-            (stage==19 ? (1520000<<port[0].pclk_rate) :
+            (stage==19 ? (1550000<<port[0].pclk_rate) :
              // Leave room for the +50% Hot Reset timeout and the TS1 exchange.
              state[1]==HOT_RESET ? (190000<<port[1].pclk_rate) :
             (state[0]==DET_WAIT || state[1]==DET_WAIT || state[0]==DET_QUIET || state[1]==DET_QUIET ?
-             760000 : 18000)*SCALE))
+             780000 : 18000)*SCALE))
             $fatal(1,"stage=%0d, states=%0d/%0d Gen=%0d/%0d FC=%0d/%0d PM=%0d/%0d TLP valid=%b/%b outstanding=%b/%b",
                 stage,state[0],state[1],gen[0],gen[1],port[0].dut.dl.flow.state,port[1].dut.dl.flow.state,
                 port[0].dut.pm.phase,port[1].dut.pm.phase,port[0].dut.tx_valid,port[1].dut.tx_valid,

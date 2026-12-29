@@ -125,10 +125,10 @@ module tb_rewidth #(parameter bit FOREIGN=0, parameter int G=1, GAP=0);
         if (GAP!=0) begin
             if (GAP==2) narrow(4'b1100,4'b1100,1);
             events=0; checking_gap=1;
-            silence(L0,8000<<(G-1));
+            silence(L0,8128<<(G-1));
             if (state!=RC_EXIT) $fatal(1,"missing SKP masked by another Lane");
             wait(state==RC_CONFIG); @(negedge clk);
-            silence(RC_CONFIG,G<=2 ? 32 : 250000<<(G-1));
+            silence(RC_CONFIG,G<=2 ? 32 : 254000<<(G-1));
             if (GAP==2 || G==1) begin
                 if (state!=RC_CONFIG) $fatal(1,"unexpected speed fallback");
                 resume=1; pulse=active;
@@ -147,7 +147,7 @@ module tb_rewidth #(parameter bit FOREIGN=0, parameter int G=1, GAP=0);
         if (FOREIGN) begin
             recovery_req=1; @(negedge clk); recovery_req=0;
             wait(state==RC_LOCK); @(negedge clk);
-            repeat(1500000<<(G-1)) begin
+            repeat(1524000<<(G-1)) begin
                 if (state!=RC_LOCK || !link_up) $fatal(1,"early exit %d",state);
                 @(negedge clk);
             end

@@ -120,13 +120,13 @@ module tb_speed #(
             target_speed=TARGET; retrain=1; @(negedge clk); retrain=0;
         end
         wait(measure); wait(!measure); @(negedge clk);
-        if (PARTIAL_LOCK && lock_cycles!=1500001) $fatal(1,"partial lock %0d",lock_cycles);
+        if (PARTIAL_LOCK && lock_cycles!=1524001) $fatal(1,"partial lock %0d",lock_cycles);
         if (REJECT) begin
             if (state!=RC_IDLE || sets!=28 || idle_exits!=1) $fatal(1,"idle path %d sets=%0d",state,sets);
         end else begin
             if (state!=RC_EIOS) $fatal(1,"speed path %d",state);
             if (EQ) begin
-                period=62500<<(START-1);
+                period=63500<<(START-1);
                 elapsed=cycles-1-first_eq;
                 if (!first_eq || elapsed<period || elapsed>period+8)
                     $fatal(1,"missed 1ms window %0d",elapsed);

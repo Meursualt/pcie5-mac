@@ -17,7 +17,8 @@ module proof_speed_window (
         return c==g-1 || (g<=2 && c==2) || (g==3 && c==3);
     endfunction
 
-    localparam int MAX_IDLE=4000000;
+    // At +2.03% period error the 980 us guard expires before 1 ms.
+    localparam int MAX_IDLE=3920000;
     wire [6:0] old_p=7'd64>>old_code, p=7'd64>>code;
     wire [6:0] shortest=old_p<p ? old_p : p, longest=old_p>p ? old_p : p;
     wire [17:0] plan={old_gen,gen,old_code,code,final_beat};
@@ -73,7 +74,7 @@ module proof_speed_window (
         wire [6:0] lead=(gap ? 2*native_p : native_p)-old_p;
         wire [27:0] lower={dut.ticks,dut.prescale};
         wire [23:0] upper=dut.quiet;
-        wire [23:0] minimum=dut.failed ? 24000 : 3200;
+        wire [23:0] minimum=dut.failed ? 24384 : 3264;
         wire valid=legal(W,old_gen,old_code) && legal(W,gen,code) &&
                    (gen!=old_gen || code==old_code);
         // Start at real entry, or after an arbitrary whole number of

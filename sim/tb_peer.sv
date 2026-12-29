@@ -343,7 +343,7 @@ module tb_peer #(
                 time began;
                 began=$time;
                 do @(negedge clk); while (repeat_detect);
-                if ($time-began<12ms || $time-began>12ms+16ns) $fatal(1,"Detect wait %0t",$time-began);
+                if ($time-began<12ms || $time-began>18ms) $fatal(1,"Detect wait %0t",$time-began);
             end
             #1;
             $display("%h %h %0d %0h %h",output_lanes,

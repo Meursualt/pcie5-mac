@@ -105,9 +105,12 @@ module pcie_ltssm #(
     logic idle_after_timeout;
     // Base 5.0 4.2.6.7.2. A PHY that cannot retain the 2.5 GT/s
     // ZRX-DC in L1 needs a 100 ms exit timer at Gen3 and above.
+    // Board contract: elapsed time is 0.9847 to 1.0203 times nominal.
+    // 63,500 nominal 16 ns ticks still cover 1 ms at the fast end.
+    localparam MS=63500;
     localparam bit TIMED_L1=L1_100MS_TIMEOUT && MAX_GEN>=3;
     logic [21+int'(TIMED_L1):0] ticks;
-    wire l1_expired=TIMED_L1 && gen>=3 && 23'(ticks)>=23'd6250000;
+    wire l1_expired=TIMED_L1 && gen>=3 && 23'(ticks)>=23'(100*MS);
     logic [23:0] quiet;
     logic [5:0] prescale;
     wire [6:0] step_time=7'd64>>pclk_rate;
@@ -126,7 +129,8 @@ module pcie_ltssm #(
     wire [6:0] elapsed={1'b0,prescale}+min_period;
     // Reserve entry to RcvrLock and the first sampled TX word. A late
     // PclkChangeOk may already lengthen the next edge on a downclock.
-    wire speed_expired=quiet>24'd4000000-24'({max_period,1'b0});
+    // 980 us at the slow end takes at most 999.894 us.
+    wire speed_expired=quiet>24'd3920000-24'({max_period,1'b0});
     wire legacy=gen<3;
     wire in_eq=state>=EQ0 && state<=EQ3;
     wire at_idle=state==CFG_IDLE || state==RC_IDLE;
@@ -448,13 +452,14 @@ module pcie_ltssm #(
         (!eq_done[proposed_gen-3] || pending_redo);
     assign restore_eq=gen>=3 && eq_done[gen-3] && !use_initial;
     wire wait_all= &(exits | ~present);
-    wire exit_timeout=ticks>=1500000;
+    wire exit_timeout=ticks>=24*MS;
     // Base 5.0 Table 4-16. Count quarter-nanoseconds independently of
     // the state timeout so a mid-tick activity restarts the entire window.
     wire [23:0] quiet_next=quiet+24'(clock_request ? max_period : step_time);
     wire watch_skp=state==L0 || state==PM_WAIT;
-    wire [23:0] quiet_limit=watch_skp ? 512000 :
-        state==RC_CONFIG ? (gen==1 ? 2048 : gen==2 ? 1024 : 16000000) :
+    // Table 4-16 time windows need margin. UI counts track the PHY.
+    wire [23:0] quiet_limit=watch_skp ? 520192 :
+        state==RC_CONFIG ? (gen==1 ? 2048 : gen==2 ? 1024 : 16256000) :
         failed ? (gen==1 ? 3200 : gen==2 ? 12800 : gen==3 ? 8000 : gen==4 ? 4000 : 2000) :
                  (gen==1 ? 2048 : gen==2 ? 1024 : gen==3 ? 2340 : gen==4 ? 1170 : 585);
     wire exit_seen=gen==1 ? |(rx_valid & ~rx_elec_idle & active) : got_exit;
@@ -545,8 +550,9 @@ module pcie_ltssm #(
     wire disable_sent=count>=DISABLE_SETS+(gen==2 ? 11'd2 : 11'd1);
     // An EIOS can be recognized after four bytes. Allow the remaining
     // 12 ns at Gen3 (less at other rates) and 8 ns to reach idle.
+    localparam logic [23:0] EIOS_DELAY=24'd82; // 20.5 ns nominal
     wire disabled_idle=state==DISABLED && disable_sent &&
-                       (gen==1 ? disabled_eios || got_eios : disabled_eios && quiet>=80);
+                       (gen==1 ? disabled_eios || got_eios : disabled_eios && quiet>=EIOS_DELAY);
     // Only Gen1 provides reliable RxElecIdle entry. Allow the two input
     // synchronizer stages to refill after PIPE completes a rate change.
     logic [2:0] gen1_samples;
@@ -554,7 +560,7 @@ module pcie_ltssm #(
         if (!rst_n || gen!=1) gen1_samples<=0;
         else if (pipe_ready || gen1_samples[1]) gen1_samples<={gen1_samples[1:0],1'b1};
     end
-    wire gen1_settled=!wait_gen1 || ticks>=62500 || state!=DET_QUIET;
+    wire gen1_settled=!wait_gen1 || ticks>=MS || state!=DET_QUIET;
     wire enter_p1=gen1_samples[1] && gen1_settled && &rx_elec_idle;
     wire detect_power=(in_detect || disabled_idle) && (at_p1 || enter_p1);
     wire [2:0] requested_gen, test_gen;
@@ -575,7 +581,7 @@ module pcie_ltssm #(
     // In Hot Reset count starts with the final complete TS1, then the
     // EIOSQ at the current rate (Base 5.0 4.2.4.3 and 4.2.6.11).
     wire hot_release=ROOT_PORT && (hot_confirmed || reset_pair) ?
-                     !hot_reset : ticks>=125000 && !reset_pair;
+                     !hot_reset : ticks>=2*MS && !reset_pair;
     wire ts2_sent=finished && sent==OS_TS2;
     wire config_complete=all_trained && tx_after_rx && post_count>=15;
     wire [5:0] eq_complete=loop_eq ? LB_ENTRY : RC_LOCK;
@@ -707,7 +713,7 @@ module pcie_ltssm #(
             if (got_standard) standard_seen<=1;
             if (select_offer) begin saved_lane<=source_lane; saved_offer<=speed_offer; end
             if (!(|preset_seen) && |presets)
-                preset_deadline<=ticks[21:0]+22'd62500+22'(prescale!=0);
+                preset_deadline<=ticks[21:0]+22'(MS)+22'(prescale!=0);
             preset_seen<=presets;
             preset_valid<=target_preset;
             pre_seen<=pre_next;
@@ -740,13 +746,13 @@ module pcie_ltssm #(
         next=state; restart_eq=0; loop_from_config=0;
         case (state)
             DET_QUIET: if (enable && pipe_ready && &rx_termination && gen1_settled &&
-                         (ticks>=750000 || (at_p1 && !(&rx_elec_idle)))) next=DET_ACTIVE;
+                         (ticks>=12*MS || (at_p1 && !(&rx_elec_idle)))) next=DET_ACTIVE;
             DET_ACTIVE: if (detect_done) begin
                 if (&detected) next=POLL_ACTIVE;
                 else if (|detected) next=DET_WAIT;
                 else next=DET_QUIET;
             end
-            DET_WAIT: if (ticks>=750000) next=DET_REPEAT;
+            DET_WAIT: if (ticks>=12*MS) next=DET_REPEAT;
             DET_REPEAT: if (detect_done) next=detected==present ? POLL_ACTIVE : DET_QUIET;
             POLL_ACTIVE: begin
                 if (enter_compliance && force_on_entry) next=requested_gen==1 ? POLL_COMPLIANCE : POLL_CHANGE;
@@ -762,7 +768,7 @@ module pcie_ltssm #(
             end
             POLL_CONFIG: begin
                 if (tx_after_rx && post_count>=15 && |(polling_match & present)) next=CFG_WIDTH_START;
-                else if (ticks>=3000000) next=DET_QUIET;
+                else if (ticks>=48*MS) next=DET_QUIET;
             end
             CFG_WIDTH_START: begin
                 if (ROOT_PORT ? link_disable : peer_disable) next=DISABLED;
@@ -779,12 +785,12 @@ module pcie_ltssm #(
                 if (all_pad) next=DET_QUIET;
                 else if (sent_ts && |group && ((ROOT_PORT ? offer : group)==present || settled))
                     next=CFG_LANE_WAIT;
-                else if (ticks>=125000) next=DET_QUIET;
+                else if (ticks>=2*MS) next=DET_QUIET;
             end
             CFG_LANE_WAIT: begin
                 if (all_pad) next=DET_QUIET;
                 else if (sent_ts && numbers_ready) next=CFG_LANE_ACCEPT;
-                else if (ticks>=125000) next=DET_QUIET;
+                else if (ticks>=2*MS) next=DET_QUIET;
             end
             CFG_LANE_ACCEPT: begin
                 if (all_pad) next=DET_QUIET;
@@ -792,11 +798,11 @@ module pcie_ltssm #(
                 // The partner can reassign the same pins in the other order.
                 else if (sent_ts && settled && |group && (group!=active || next_reversed!=reversed))
                     next=CFG_LANE_WAIT;
-                else if (ticks>=125000) next=DET_QUIET;
+                else if (ticks>=2*MS) next=DET_QUIET;
             end
             CFG_COMPLETE: begin
                 if (config_complete) next=CFG_IDLE;
-                else if (ticks>=125000) next=can_try_idle ? CFG_IDLE : DET_QUIET;
+                else if (ticks>=2*MS) next=can_try_idle ? CFG_IDLE : DET_QUIET;
             end
             CFG_IDLE, RC_IDLE: begin
                 if (state==RC_IDLE && idle_target!=RC_IDLE)
@@ -804,7 +810,7 @@ module pcie_ltssm #(
                 else if (idle_complete) next=L0;
                 // A timeout after SDS must end the data stream with
                 // EDS before restarting training with EIEOS.
-                else if (ticks>=125000) next=idle_retries==8'hff ? DET_QUIET :
+                else if (ticks>=2*MS) next=idle_retries==8'hff ? DET_QUIET :
                                               legacy ? RC_LOCK : DIRECT_EXIT;
             end
             DIRECT_EXIT: if (stream_paused) next=exit_to;
@@ -855,45 +861,45 @@ module pcie_ltssm #(
                 else if (speed_change && speed_ok && speed_sent && ts2_sent &&
                          (gen>1 || agreed>1)) next=RC_EIOS;
                 else if (config_complete) next=RC_IDLE;
-                else if (ticks>=3000000) next=can_try_idle ? RC_IDLE : DET_QUIET;
+                else if (ticks>=48*MS) next=can_try_idle ? RC_IDLE : DET_QUIET;
             end
             RC_EIOS: if (finished && sent==OS_EIOS && (gen!=2 || count!=0)) next=RC_WAIT;
             RC_WAIT: begin
                 if (idle_seen || got_eios || (gen==1 && &(rx_elec_idle | ~active)) ||
                     inferred_idle) next=RC_SPEED;
-                else if (ticks>=3000000) next=DET_QUIET;
+                else if (ticks>=48*MS) next=DET_QUIET;
             end
             RC_SPEED: begin
                 // Base 5.0 4.2.6.4.3: hold idle for 6 us or 800 ns.
                 // Allow one 16 ns tick for the last EIOS to reach the
                 // next TxDataValid edge.
                 if (speed_expired) next=DET_QUIET;
-                else if (pipe_ready && ticks>(failed ? 375 : 50)) next=RC_LOCK;
+                else if (pipe_ready && ticks>(failed ? 381 : 51)) next=RC_LOCK;
             end
             EQ0: begin
                 if (sent_ts && &(ec1 | ~active)) next=EQ1;
-                else if (ticks>=750000) next=eq_timeout;
+                else if (ticks>=12*MS) next=eq_timeout;
             end
             EQ1: begin
                 if (ROOT_PORT && sent_ts && &(ec1 | ~active)) next=EQ2;
                 else if (!ROOT_PORT && sent_ts && &(ec2 | ~active)) next=EQ2;
                 else if (!ROOT_PORT && sent_ts && &(ec0 | ~active)) next=eq_complete;
-                else if (ticks>=(ROOT_PORT ? 1500000 : 750000)) next=eq_timeout;
+                else if (ticks>=(ROOT_PORT ? 24*MS : 12*MS)) next=eq_timeout;
             end
             EQ2: begin
                 if (sent_ts && (ROOT_PORT ? &(ec3 | ~active) : eq_ready && &(ec2 | ~active)))
                     next=EQ3;
-                else if (ticks>=(ROOT_PORT ? 2000000 : 1500000)) next=eq_timeout;
+                else if (ticks>=(ROOT_PORT ? 32*MS : 24*MS)) next=eq_timeout;
             end
             EQ3: begin
                 if (sent_ts && (ROOT_PORT ? eq_ready && &(ec3 | ~active) : &(ec0 | ~active)))
                     next=eq_complete;
-                else if (ticks>=(ROOT_PORT ? 1500000 : 2000000)) next=eq_timeout;
+                else if (ticks>=(ROOT_PORT ? 24*MS : 32*MS)) next=eq_timeout;
             end
             HOT_RESET: if (finished && sent==OS_EIOS && (gen!=2 || count==2)) next=DET_QUIET;
             DISABLED: if (disable_sent) begin
                 if (ROOT_PORT ? !link_disable : disabled_exit || leave_idle ||
-                    (!disabled_eios && !got_eios && ticks>=125000)) next=DET_QUIET;
+                    (!disabled_eios && !got_eios && ticks>=2*MS)) next=DET_QUIET;
             end
             POLL_EIOS: if (finished && sent==OS_EIOS) next=POLL_CHANGE;
             POLL_CHANGE: if (poll_idle_done) next=POLL_COMPLIANCE;
@@ -903,7 +909,7 @@ module pcie_ltssm #(
             POLL_RETURN: if (poll_idle_done) next=POLL_ACTIVE;
             LB_EIOS: if (finished && sent==OS_EIOS && (gen!=2 || count!=0)) next=LB_CHANGE;
             // Leave one tick for the first valid idle sample (4.2.6.10.1).
-            LB_CHANGE: if (pipe_ready && ticks>125000) begin
+            LB_CHANGE: if (pipe_ready && ticks>2*MS) begin
                 if (loop_eq) next=ROOT_PORT ? EQ1 : EQ0;
                 else next=LB_ENTRY;
             end
@@ -914,7 +920,7 @@ module pcie_ltssm #(
             LB_ACTIVE: if (|(loop_end & active)) next=LB_EXIT;
             // The first valid PCLK edge can trail entry by 16 ns.
             // Allow that tick before the 2 ms idle (Base 4.2.6.10.3).
-            LB_EXIT: if (ticks>125000) next=DET_QUIET;
+            LB_EXIT: if (ticks>2*MS) next=DET_QUIET;
             default: next=DET_QUIET;
         endcase
         if (!enable) begin next=DET_QUIET; restart_eq=0; end
@@ -1026,7 +1032,7 @@ module pcie_ltssm #(
                 idle_seen<=((next==RC_WAIT || next==PM_EIOS) && (idle_seen || got_eios)) ||
                            ((next==RC_EIOS || next==PM_EXIT) && got_eios);
             end else begin
-                if (state==RC_SPEED || (state==DISABLED && disabled_eios && quiet<80)) quiet<=quiet_next;
+                if (state==RC_SPEED || (state==DISABLED && disabled_eios && quiet<EIOS_DELAY)) quiet<=quiet_next;
                 else if (activity) quiet<=0;
                 else if (!inferred_idle && (watch_skp || state==RC_CONFIG || state==RC_WAIT))
                     quiet<=quiet_next;
@@ -1070,10 +1076,10 @@ module pcie_ltssm #(
             else if (state!=RC_EIOS && next==RC_EIOS && fallback && gen>stable_gen && gen<attempted)
                 attempted<=gen;
             if (next==L0 && gen<attempted) begin
-                retry_time<=30'd800000000;
+                retry_time<=30'(200*MS*64);
                 retry_cap<=attempted-1'b1;
             end else if (retry_time!=0) begin
-                retry_time<=retry_time>30'(step_time) ? retry_time-30'(step_time) : 0;
+                retry_time<=retry_time>30'(min_period) ? retry_time-30'(min_period) : 0;
                 if ((state==RC_LOCK || state==RC_CONFIG) && |fresh_ts && common>retry_cap)
                     retry_cap<=common;
             end

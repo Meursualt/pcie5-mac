@@ -5,10 +5,10 @@ module tb_pipe_speed_idle #(
     parameter bit ALL_RATES=0, EXPECT_TIMEOUT=0, RX_RESTART=0,
     // Extra old clocks, new clocks before confirmation and clocks
     // beyond the first PhyStatus opportunity after PclkChangeAck.
-    parameter int CLK_WAIT=0, CLK_ACK_DELAY=0, STATUS_DELAY=0, RETURN_NS=HOLD_NS
+    parameter int CLK_WAIT=0, CLK_ACK_DELAY=0, STATUS_DELAY=0, RETURN_NS=HOLD_NS, PERIOD_PPM=0
 );
     timeunit 1ps;
-    timeprecision 1ps;
+    timeprecision 1fs;
     import pcie_pkg::*;
     localparam int B=W/8;
     localparam int G=F3 ? 3 : 2, FAST=F3 ? F3 : F2;
@@ -16,13 +16,17 @@ module tb_pipe_speed_idle #(
     bit peer_idle, clk, rst_n, retrain, pclk_change_ok, clock_switched;
     wire clock_request, pclk_change_ack, rx_standby;
     wire [3:0] target_power, power_down, rate, request;
-    int half_ps=500000000/F1;
+    // Scale physical PCLK only. The requested PIPE codes stay nominal.
+    function automatic int half_period_fs(input int khz);
+        return int'(64'(500000000/khz) * 64'(1000000+PERIOD_PPM) / 1000);
+    endfunction
+    int half_fs=half_period_fs(F1);
     int switch_cycles, status_cycles;
     always begin
-        #(half_ps) clk=1; #(half_ps) clk=0;
+        #(half_fs*1fs) clk=1; #(half_fs*1fs) clk=0;
         // Wait on the old clock, then run the new clock before confirming.
         clock_switched=clock_request && switch_cycles>=CLK_WAIT+CLK_ACK_DELAY;
-        if (clock_request && switch_cycles>=CLK_WAIT) half_ps=500000000/(rate==0 ? F1 : FAST);
+        if (clock_request && switch_cycles>=CLK_WAIT) half_fs=half_period_fs(rate==0 ? F1 : FAST);
         switch_cycles=clock_request ? switch_cycles+1 : 0;
     end
     wire [5:0] state;
@@ -39,7 +43,7 @@ module tb_pipe_speed_idle #(
         old_power<=power_down;
         old_rate<=rate;
         if (rate!=old_rate && HANDSHAKE) begin
-            wait_cycles<=(hold_ns*500+half_ps-1)/half_ps;
+            wait_cycles<=int'((hold_ns*64'd500000+half_fs-1)/half_fs);
             pclk_change_ok<=hold_ns==0;
         end else if (wait_cycles!=0) begin
             wait_cycles<=wait_cycles-1;

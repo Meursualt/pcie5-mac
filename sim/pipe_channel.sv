@@ -32,15 +32,18 @@ module pipe_channel #(
     wire changing=(local_rate!=rate_q && !handshake) || local_power!=power_q;
     for (genvar i=0;i<N;i++) begin : route
         localparam int J=REVERSE ? N-1-i : i;
-        logic [W+B+4:0] mid, delayed;
+        logic [W+B+5:0] mid, delayed;
+        wire rx_active;
         logic response, found;
-        wire on=present[i] && local_power==0 && remote_power==0 &&
-                local_rate==remote_rate && !tx_idle[J];
+        // Electrical activity is visible before the receiver can decode
+        // the peer's rate. Preserve per-lane flight time in P0.
+        wire active=present[i] && (remote_power==0 || remote_power==3) && !tx_idle[J];
+        wire on=active && local_power==0 && remote_power==0 && local_rate==remote_rate;
         wire detecting=detect[i] && local_power==2;
         always @(posedge clk) begin
             if (!rst_n || (phy_status[i] && pclk_change_ack[i])) pclk_change_ok[i]<=0;
             else if (handshake) pclk_change_ok[i]<=1;
-            mid<={on,tx_valid[J],tx_start[J],tx_header[J*2+:2],tx_k[J*B+:B],tx_data[J*W+:W]};
+            mid<={active,on,tx_valid[J],tx_start[J],tx_header[J*2+:2],tx_k[J*B+:B],tx_data[J*W+:W]};
             delayed<=mid;
             response<=changing || (detecting && !detect_q[i]);
             found<=detecting && present[i];
@@ -48,9 +51,8 @@ module pipe_channel #(
                            (i%2 ? response : changing || (detecting && !detect_q[i]));
             rx_status[3*i+:3]<= (i%2 ? found : detecting && present[i]) ? 3'b011 : 3'b000;
         end
-        assign {rx_valid[i],rx_data_valid[i],rx_start[i],rx_header[2*i+:2],
+        assign {rx_active,rx_valid[i],rx_data_valid[i],rx_start[i],rx_header[2*i+:2],
             rx_k[i*B+:B],rx_data[i*W+:W]}= i%2 ? delayed : mid;
-        assign rx_idle[i]=!wake && (local_power==0 ? !rx_valid[i] :
-                          (remote_power!=0 && remote_power!=3) || !present[i] || tx_idle[J]);
+        assign rx_idle[i]=!wake && !(local_power==0 ? rx_active : active);
     end
 endmodule

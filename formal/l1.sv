@@ -6,7 +6,7 @@ module proof_l1 (
     input logic [2:0] gen, rate
 );
     import pcie_pkg::*;
-    localparam logic [28:0] LIMIT=400000000; // 100 ms in quarter nanoseconds
+    localparam logic [28:0] LIMIT=406400000; // Guarded 101.6 ms in quarter nanoseconds
     for (genvar i=0;i<4;i++) begin : port
         localparam bit ROOT=i>=2, ARMED=(i%2)==1;
         wire [5:0] state;
@@ -79,7 +79,7 @@ module proof_l1 (
                 end
             end
             if (ARMED) begin
-                cover(idle && state==L1_IDLE && age>=399999936 && age<LIMIT);
+                cover(idle && state==L1_IDLE && age>=LIMIT-64 && age<LIMIT);
                 cover(idle && state==L1_IDLE && age==LIMIT && !pipe_ready);
                 cover(idle && state==RC_LOCK && on_deadline);
             end else cover(idle && state==L1_IDLE && age>=268435392);

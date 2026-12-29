@@ -216,7 +216,7 @@ module tb_link #(
     task automatic lose_signal;
         int window, quiet;
         bit [N-1:0] observed;
-        window=8000<<port[0].pclk_rate;
+        window=8128<<port[0].pclk_rate;
         // An idle stream with real SKP sets must keep L0 alive.
         repeat(window+1) begin
             @(negedge clk);
@@ -374,10 +374,10 @@ module tb_link #(
                 // timeout. Only the LTSSM may advance before real idle.
                 stuck_busy=HOT==4;
                 while (!(&port[0].rx_idle)) begin
-                    if (state[0]!=($time-hot_idle_at[0]<12ms ? DET_QUIET : DET_ACTIVE) ||
+                    if (state[0]!=($time-hot_idle_at[0]<12192us ? DET_QUIET : DET_ACTIVE) ||
                         power[0]!=0 || !(&tx_idle[0]) || |detect[0])
                         $fatal(1,"RP state %0d power %0d during EP traffic at +%0d ns",state[0],power[0],$time-hot_idle_at[0]);
-                    if ($time-hot_idle_at[0]>=12ms+128ns) stuck_busy=0;
+                    if ($time-hot_idle_at[0]>=12192us+128ns) stuck_busy=0;
                     @(negedge clk);
                 end
                 $display("RP waited %0d ns for EP electrical idle",$time-hot_idle_at[0]);

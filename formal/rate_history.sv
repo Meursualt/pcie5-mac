@@ -99,9 +99,9 @@ module proof_rate_history #(localparam int N=4) (
                       !saved[4] && rates[4] && dut.fastest_seen<5);
             end
             if (idle && !done) begin
-                assert(gen>=3 && dut.ticks>=(cfg ? 125000 : 3000000));
-                cover(legal && cfg && dut.ticks==125000 && good[low] && offer>dut.fastest_seen);
-                cover(legal && !cfg && dut.ticks==3000000 && !good && seen[low] && offer<dut.best_gen);
+                assert(gen>=3 && dut.ticks>=(cfg ? 127000 : 3048000));
+                cover(legal && cfg && dut.ticks==127000 && good[low] && offer>dut.fastest_seen);
+                cover(legal && !cfg && dut.ticks==3048000 && !good && seen[low] && offer<dut.best_gen);
             end
         end
     end

@@ -53,7 +53,7 @@ module tb_eq_retry;
         repeat(3) @(negedge clk); rst_n=1;
         wait(in_l0); @(negedge clk); upgrade=1;
         wait(state==EQ0); @(negedge clk);
-        repeat(3000000) @(negedge clk);
+        repeat(3048000) @(negedge clk);
         if (state!=EQ0) $fatal(1,"early Phase 0 timeout");
         @(negedge clk);
         if (state!=RC_EIOS || eq_status[3:0]!=1) $fatal(1,"missing Phase 0 timeout");
@@ -68,5 +68,5 @@ module tb_eq_retry;
         $display("PASS EP Gen3 Phase 0 12 ms, Gen1 fallback, standard TS2, eight EC=01, Gen3 L0");
         $finish;
     end
-    initial #6100000 $fatal(1,"timeout Gen%0d state=%0d",gen,state);
+    initial #6200000 $fatal(1,"timeout Gen%0d state=%0d",gen,state);
 endmodule

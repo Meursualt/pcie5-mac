@@ -154,7 +154,8 @@ module tb_loopback #(parameter int G=3, N=1, TEST_LANE=0, ENTRY_KHZ=0, CLK_ACK_D
         end
         if (ENTRY_KHZ!=0 && entry_idle!=0 && !tx_idle[TEST_LANE]) begin
             $display("Gen1 %0d kHz to Gen%0d %0d kHz, Ack delay %0d: PIPE idle %0d ps",ENTRY_KHZ,gen,62500<<pclk_rate,CLK_ACK_DELAY,$time-entry_idle);
-            if (!tx_data_valid[TEST_LANE] || gen!=G || $time-entry_idle<2000000000 ||
+            if (half_ps*(62500<<pclk_rate)!=500000000 || !tx_data_valid[TEST_LANE] ||
+                gen!=G || $time-entry_idle<2032000000 ||
                 $time-entry_idle>3000000000) $fatal(1,"Loopback.Entry idle duration");
             if (G>=3 && (!tx_start_block[TEST_LANE] || tx_header[2*TEST_LANE+:2]!==HDR_OS ||
                           tx_data[32*TEST_LANE+:32]!==32'(exit_pattern(gen))))
@@ -176,7 +177,7 @@ module tb_loopback #(parameter int G=3, N=1, TEST_LANE=0, ENTRY_KHZ=0, CLK_ACK_D
         repeat(4) @(negedge clk); rst_n=1; wake=1;
         repeat(8) @(negedge clk); wake=0;
         wait(active); @(negedge clk);
-        if (gen!=G || (G>=2 && cycles<125000*(1<<(G-1)))) $fatal(1,"loop speed or delay");
+        if (gen!=G || (G>=2 && cycles<127000*(1<<(G-1)))) $fatal(1,"loop speed or delay");
         if (G>=3 && !FAST && entry_sets<2) $fatal(1,"missing TS1 pair");
         if (dut.eq_status!==0) $fatal(1,"loopback changed link equalization status");
         if (EQ && eq_seen!==(ROOT ? 4'he : PHASE1_ONLY ? 4'h3 : 4'hf))
@@ -187,8 +188,10 @@ module tb_loopback #(parameter int G=3, N=1, TEST_LANE=0, ENTRY_KHZ=0, CLK_ACK_D
         if (G==2 && tx_deemph[18*TEST_LANE+:18]!=1) $fatal(1,"loop de-emphasis");
         if (ENTRY_KHZ!=0) begin
             if (!checked_entry) $fatal(1,"missed entry idle interval");
-            $display("PASS Loopback.Entry speed change to active");
-            $finish;
+            if (!EXIT_GAP) begin
+                $display("PASS Loopback.Entry speed change to active");
+                $finish;
+            end
         end
         if (EXIT_GAP && G>=3) begin
             // The 25 injected words finish on Tx beat 64, just before the header gap.
@@ -211,9 +214,9 @@ module tb_loopback #(parameter int G=3, N=1, TEST_LANE=0, ENTRY_KHZ=0, CLK_ACK_D
         if (EXIT_GAP && tx_data_valid[TEST_LANE]) $fatal(1,"missed exit gap");
 
         wait(state==DET_QUIET);
-        if (!idle_start || cycles-idle_start<125000*(1<<pclk_rate) ||
-            cycles-idle_start>125001*(1<<pclk_rate)) $fatal(1,"loop idle duration %0d",cycles-idle_start);
-        $display("PASS loopback Gen%0d x%0d lane=%0d ROOT=%b fast=%b EQ=%b noise=%b offers=%0d entry=%0d EC=00 count=%0d PIPE bypass, EIOS and 2 ms idle",G,N,TEST_LANE,ROOT,FAST,EQ,NOISE,offers,entry_sets,ec0_count);
+        if (!idle_start || cycles-idle_start<127000*(1<<pclk_rate) ||
+            cycles-idle_start>127001*(1<<pclk_rate)) $fatal(1,"loop idle duration %0d",cycles-idle_start);
+        $display("PASS loopback Gen%0d x%0d lane=%0d ROOT=%b fast=%b EQ=%b noise=%b offers=%0d entry=%0d EC=00 count=%0d PIPE bypass, EIOS and %0d idle clocks",G,N,TEST_LANE,ROOT,FAST,EQ,NOISE,offers,entry_sets,ec0_count,cycles-idle_start);
         $finish;
     end
 endmodule

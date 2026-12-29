@@ -86,6 +86,30 @@ python formal/pipe_matrix.py
 ./sim/run.ps1 controller -Parameters @{N=16; G=5; W=8; FLOOR=4000000; F1=4000000; F2=4000000; F3=4000000; F4=4000000; ALL_RATES=1; REVERSE=1; RP_INVERT=21845; EP_INVERT=43690; SEQUENTIAL=1; MANAGE=3; STRESS=1; WIRE_ERRORS=1; POWER=1; REMOTE_WAKE=1; RP_PRECODE=1; EP_PRECODE=0}
 ```
 
+### 时钟偏差与训练计时
+
+Base 5.0 §4.2.5 对一般训练超时给出下限和最多一半的延长量。均衡的部分阶段另用 24 至 26 ms、32 至 36 ms 的窄窗口。计时若只按标称周期计算，快钟会提前到期。
+
+本实现给板级时钟的条件是在每个计时窗口内，累计的实际 PCLK 时间位于标称值的 0.9847 至 1.0203 倍之间。这个范围参考 Base 5.0 表 8-16 的 REFCLK 绝对周期，按公共时钟、同源倍分频建立预算。PIPE 5.1 §8.1 规定时钟关系，具体 PCLK 仍应根据 PHY 和板卡实测确认。短窗也要满足这个条件。停钟、换频交接和串行引脚延迟按各状态的独立约束计入。
+
+| 等待条件 | 计时器的标称门限 | 按上述周期范围换算 |
+| --- | ---: | ---: |
+| Disabled 收到 EIOS 后的尾部和转换 | 20.5 ns | 20.186 至 20.916 ns |
+| 1 ms 最短等待 | 63,500 个 16 ns 单位 | 1.000455 至 1.036625 ms |
+| 12 ms 接收检测 | 12.192 ms | 12.005462 至 12.439498 ms |
+| 24 ms 均衡阶段 | 24.384 ms | 24.010925 至 24.878995 ms |
+| 32 ms 均衡阶段 | 32.512 ms | 32.014566 至 33.171994 ms |
+
+表中为计数门限，实际转移还包括采样、比较和 PHY 等待。毫秒下限统一使用每毫秒 63,500 个 16 ns 单位，表 4-16 中的 128 μs 和 4 ms 分别用标称 130.048 μs 和 4.064 ms。按 UI 定义的窗口继续跟随线速。
+
+在 [Detect 功能用例](../sim/tb_detect.sv)中，Gen1 周期为 15.998402 ns，比标称快约 100 ppm。原版本无接收器时只等了 11.998817 ms。使用新门限后，无接收器、部分接线后结果变化、连续两次确认 ×2 这三段等待都为 12.190798 ms。再把 PCLK 周期分别调到板级范围的两端，三段各测得 12.005478 ms 和 12.439514 ms，均位于 12 至 18 ms 内。
+
+```powershell
+./sim/run.ps1 detect -Parameters @{HALF_FS=7999201}
+./sim/run.ps1 detect -Parameters @{HALF_FS=7877600}
+./sim/run.ps1 detect -Parameters @{HALF_FS=8162400}
+```
+
 ### Detect 和一致性测试期间换钟
 
 按 Base 5.0 §4.2.6.1.1，进入 Detect.Quiet 时若还在其他速率，需要至少停留 1 ms 并切回 Gen1。Rate 引脚已请求 Gen1、PHY 尚未完成切换时，也保留这段等待。计时器从预备切换到收到时钟确认之间按两个周期中较短的一个累计，防止新时钟先加速导致提前退出。环回进入时也使用这一逻辑。PHY 需在进入 Detect.Quiet 起 1 ms 内完成 Gen1 的接收阻抗调整。
@@ -128,25 +152,31 @@ python formal/pipe_matrix.py
 
 ### 换钟确认晚于实际切换
 
-`CLK_WAIT` 指许可到达后继续运行的旧时钟周期数，`CLK_ACK_DELAY` 指切换后额外等待多少个新时钟周期才确认，`STATUS_DELAY` 指从首次可回报 PhyStatus 起再等多少拍。`HOLD_NS` 和 `RETURN_NS` 分别延迟升速和失败回落的换钟许可，按当时的 PCLK 周期向上取整。下表来自切换前后频率不同的连续时钟。
+Recovery.Speed 既有下限也有上限。成功与失败分别预留标称 816 ns、6.096 μs，再加上前述首拍余量。提前终止的门限取标称 980 μs，最慢时钟下折合 999.894 μs。握手必须在扣除两拍储备前就绪，最快时钟下可能仅有约 965 μs。如果目标 PHY 的交接或串行延迟需要更多时间，应重新核对这项板级预算。
 
-| 每通道位宽和切换方向 | 旧钟等待、确认延迟、状态延迟（拍） | v0.253.0 的行为 | 本版观测 |
-| --- | --- | --- | --- |
-| 32 位，Gen1 → Gen3，62.5 → 500 MHz | 1、8、5 | 701 ns 后发数 | 841 ns 后发数 |
-| 16 位，Gen2 → Gen1，250 → 500 MHz | 2、20、1 | 5,979 ns 后发数 | 6,025 ns 后发数 |
-| 32 位，Gen3 → Gen1，250 → 62.5 MHz | 1、12、2 | 1,000,102 ns 后发数 | 999,974 ns 保持空闲返回 Detect |
-| 32 位，Gen2 → Gen1，125 → 62.5 MHz | 2、2、1 | — | 999,972 ns 恢复发送 |
-| 32 位，Gen2 → Gen1，125 → 62.5 MHz | 0、4、2 | — | 999,984 ns 保持空闲返回 Detect |
+`PERIOD_PPM` 调整仿真的实际周期，正值使时钟变慢。表中为设置的偏差。时钟半周期按 1 fs 取整（4 GHz、−15,300 ppm 时为 123,087 fs），结果按 1 ps 显示。`CLK_WAIT`、`CLK_ACK_DELAY`、`STATUS_DELAY` 分别延迟换钟、时钟确认和 PhyStatus，按拍计数。`HOLD_NS` 和 `RETURN_NS` 设定升速与失败回落的换钟许可延迟。
+
+| 每通道位宽 | Gen1 到目标 PCLK | 周期偏差 | 成功变速 | 协商失败回到 Gen1 |
+| --- | --- | ---: | ---: | --- |
+| 8 位 | 4 GHz → 1 GHz | −15,300 ppm | 845.488 ns | 6.021539 μs |
+| 16 位 | 125 MHz → 1 GHz | +20,300 ppm | 890.211 ns | 6.377386 μs |
+| 32 位 | 62.5 → 125 MHz | −15,300 ppm | 838.964 ns | 6.061814 μs |
+| 32 位 | 62.5 → 125 MHz | +20,300 ppm | 通过 | 999.694021 μs 恢复发送 |
+| 32 位 | 62.5 → 125 MHz | +20,300 ppm | 通过 | 999.877675 μs 保持空闲返回 Detect |
+| 32 位 | 62.5 → 125 MHz | 标称 | 1.540 μs | 979.964 μs 恢复发送 |
+| 32 位 | 62.5 → 125 MHz | 标称 | 1.548 μs | 979.984 μs 返回 Detect，等对端空闲后进入 P1 再发 TS1 |
 
 ```powershell
-./sim/run.ps1 pipe_speed_idle -Parameters @{W=32; F1=62500; F3=500000; CLK_WAIT=1; CLK_ACK_DELAY=8; STATUS_DELAY=5}
-./sim/run.ps1 pipe_speed_idle -Parameters @{W=16; F1=500000; F2=250000; CLK_WAIT=2; CLK_ACK_DELAY=20; STATUS_DELAY=1}
-./sim/run.ps1 pipe_speed_idle -Parameters @{W=32; F1=62500; F3=250000; HOLD_NS=1500; RETURN_NS=999792; CLK_WAIT=1; CLK_ACK_DELAY=12; STATUS_DELAY=2; EXPECT_TIMEOUT=1}
-./sim/run.ps1 pipe_speed_idle -Parameters @{W=32; F1=62500; F2=125000; HOLD_NS=1400; RETURN_NS=999816; CLK_WAIT=2; CLK_ACK_DELAY=2; STATUS_DELAY=1}
-./sim/run.ps1 pipe_speed_idle -Parameters @{W=32; F1=62500; F2=125000; HOLD_NS=1400; RETURN_NS=999976; CLK_ACK_DELAY=4; STATUS_DELAY=2; EXPECT_TIMEOUT=1}
+./sim/run.ps1 pipe_speed_idle -Parameters @{W=8; F1=4000000; F3=1000000; PERIOD_PPM=-15300; CLK_WAIT=3; CLK_ACK_DELAY=37; STATUS_DELAY=3}
+./sim/run.ps1 pipe_speed_idle -Parameters @{W=16; F1=125000; F3=1000000; PERIOD_PPM=20300; CLK_WAIT=5; CLK_ACK_DELAY=17; STATUS_DELAY=3}
+./sim/run.ps1 pipe_speed_idle -Parameters @{W=32; F1=62500; F2=125000; PERIOD_PPM=-15300}
+./sim/run.ps1 pipe_speed_idle -Parameters @{W=32; F1=62500; F2=125000; PERIOD_PPM=20300; RETURN_NS=999600}
+./sim/run.ps1 pipe_speed_idle -Parameters @{W=32; F1=62500; F2=125000; PERIOD_PPM=20300; RETURN_NS=1000000; EXPECT_TIMEOUT=1}
+./sim/run.ps1 pipe_speed_idle -Parameters @{W=32; F1=62500; F2=125000; HOLD_NS=1400; RETURN_NS=979808; CLK_WAIT=2; CLK_ACK_DELAY=2; STATUS_DELAY=1}
+./sim/run.ps1 pipe_speed_idle -Parameters @{W=32; F1=62500; F2=125000; HOLD_NS=1420; RETURN_NS=980000; CLK_ACK_DELAY=4; STATUS_DELAY=2; EXPECT_TIMEOUT=1; RX_RESTART=1}
 ```
 
-较早版本还[测量了固定 PCLK 和首个新沿即确认的情况](https://github.com/Meursualt/pcie5-mac/blob/v0.256.0/docs/phy.md#切换速率时的电气空闲窗口)，其中包含每通道 8 位、固定 4 GHz 的场景。
+[此前的标称周期记录](https://github.com/Meursualt/pcie5-mac/blob/v0.271.0/docs/phy.md#换钟确认晚于实际切换)保留了加入时钟余量前的临界观测。
 
 [切速计时证明](../formal/speed_window.sv)在三个 PIPE 位宽上分别任选起始、目标代际和合法 PCLK。将 140 套完整时钟计划按这四项去重，得到 314 种配对（8、16、32 位分别有 185、71、58 种），其中升频 112 种、降频 112 种、保持 90 种。参考模型独立累计实际经过时间，允许一次换钟、确认滞后任意拍，以及换钟前后 PHY 忙。初始条件包含从 RC_WAIT 实际进入和已等待任意多个旧时钟周期的情况。
 
@@ -569,7 +599,7 @@ Base 5.0 §4.2.6.10.1 规定环回从端在发完 EIOSQ 后保持 2 ms 电气空
 
 最后一组 EIOSQ 结束后，首个有效空闲采样最多还需 16 ns。控制器为它预留一格。外部时钟可能已经加快，确认信号还在路上。仅在环回进入的 `LB_CHANGE` 状态且 `clock_request` 有效时，训练计时器按新旧 PCLK 中较短的周期累计。收到确认后按新周期继续，保留不足一格的时间。
 
-[环回从端场景](../sim/tb_loopback.sv)切换实际仿真时钟，用两个有效 PIPE 采样边沿测量从空闲到重新发送的间隔，并核对首个 EIEOS。四组均从 Gen1、32 位、62.5 MHz 开始。
+[环回从端场景](../sim/tb_loopback.sv)切换实际仿真时钟，用两个有效 PIPE 采样边沿测量从空闲到重新发送的间隔，并核对首个 EIEOS。以下四组在加入时钟余量前均从 Gen1、32 位、62.5 MHz 开始。新版本把 2 ms 最短等待设为标称 2.032 ms。
 
 | 目标 | 换钟后等待的上升沿数 | 数字空闲时长 |
 | --- | ---: | ---: |
@@ -585,11 +615,18 @@ Gen3 两个场景修正前分别只有 1,999,938 和 1,999,866 ns。若外部仍
 ./sim/run.ps1 loopback -Parameters @{G=5; ENTRY_KHZ=62500; CLK_ACK_DELAY=12}
 ```
 
+开启 `ENTRY_KHZ` 和 `EXIT_GAP` 可以在同一次环回中切换 PCLK 并在块头补偿空拍退出。Gen4 ×2 RP 的通道 1 从 62.5 MHz 切换到 500 MHz，确认延迟 17 拍，进入环回时的发送空闲实测 2.032011 ms。退出时保持到首个有效空闲采样，之后又等了 1,016,007 拍（2.032014 ms）才回到 Detect。Gen5 ×1 EP 从 250 MHz 切换到 1 GHz，确认延迟 23 拍。首个恢复发送拍还核对实际 PCLK 半周期。进入和退出分别等待 2.0320035 ms 和 2,032,015 拍（2.032015 ms）。
+
+```powershell
+./sim/run.ps1 loopback -Parameters @{G=4; N=2; ROOT=1; TEST_LANE=1; CLK_ACK_DELAY=17; ENTRY_KHZ=62500; EXIT_GAP=1}
+./sim/run.ps1 loopback -Parameters @{G=5; N=1; ROOT=0; CLK_ACK_DELAY=23; ENTRY_KHZ=250000; EXIT_GAP=1}
+```
+
 ### 在发送空拍中退出环回
 
-进入 Loopback.Exit 后，若 `TxDataValid` 为低，受测通道保持环回。首个有效拍同时释放 `TxDetectRx/Loopback` 并让所有通道的 `TxElecIdle` 置位。从进入状态到 PHY 采到命令，Gen1 至 Gen5 的最大等待依次为 16、8、8、4、2 ns，包含高代际的块头补偿。计时器多留一格 16 ns，使 PIPE 采到空闲命令至 Detect.Quiet 的间隔落在 2 ms 到 2 ms 加 16 ns 之间。依据为 Base 5.0 §4.2.5、§4.2.6.10.3 和 PIPE 5.1 §8.16、§8.19、§8.22。
+进入 Loopback.Exit 后，若 `TxDataValid` 为低，受测通道保持环回。首个有效拍同时释放 `TxDetectRx/Loopback` 并让所有通道的 `TxElecIdle` 置位。从进入状态到 PHY 采到命令，Gen1 至 Gen5 的最大等待依次为 16、8、8、4、2 ns，包含高代际的块头补偿。计时器多留一格 16 ns，使 PIPE 采到空闲命令至 Detect.Quiet 的标称间隔落在 2.032 ms 到 2.032 ms 加 16 ns 之间。依据为 Base 5.0 §4.2.5、§4.2.6.10.3 和 PIPE 5.1 §8.16、§8.19、§8.22。
 
-32 位 PIPE、250 MHz 下，Gen1 在三个空拍后转入空闲，从首个有效空闲拍到 Detect.Quiet 共 500,001 拍，即 2,000,004 ns。Gen3 在块头补偿空拍退出，共 500,003 拍，即 2,000,012 ns。×2 RP 另在物理通道 1 检查退出区间，发送预设也从受测通道读取。外接 PHY 在串行侧发出 EIOS、进入电气空闲的实际延迟需按其数据手册和测量结果核对。
+加入时钟余量前，32 位 PIPE、250 MHz 下，Gen1 在三个空拍后转入空闲，从首个有效空闲拍到 Detect.Quiet 共 500,001 拍，即 2,000,004 ns。Gen3 在块头补偿空拍退出，共 500,003 拍，即 2,000,012 ns。×2 RP 另在物理通道 1 检查退出区间，发送预设也从受测通道读取。外接 PHY 在串行侧发出 EIOS、进入电气空闲的实际延迟需按其数据手册和测量结果核对。
 
 ```powershell
 ./sim/run.ps1 loopback -Parameters @{G=1; EXIT_GAP=1}
@@ -908,7 +945,7 @@ v0.245.0 先比较通道编号的最高位，再每次比较两位，保留所�
 
 ## 禁用后重新检测
 
-按 Base 5.0 §4.2.6.9，进入 Disabled 后，本端先发送 16 到 32 组带 Disable Link 的 TS1，随后发送 EIOSQ，最后切到电气空闲。RP 等待软件解除禁用。EP 在任一活动通道上收到 EIOS 后，单独检测每条活动通道退出电气空闲的边沿。该边沿可以在本端仍发送 TS1 时出现。若到 2 ms 时仍未收到 EIOS，EP 回到 Detect。末拍的有效 EIOS 也会被接收。
+按 Base 5.0 §4.2.6.9，进入 Disabled 后，本端先发送 16 到 32 组带 Disable Link 的 TS1，随后发送 EIOSQ，最后切到电气空闲。RP 等待上层解除禁用，包括[断链后等待接收空间](data-link.md#带着待交付写入重连)。EP 在任一活动通道上收到 EIOS 后，单独检测每条活动通道退出电气空闲的边沿。该边沿可以在本端仍发送 TS1 时出现。若到 2 ms 门限（标称 2.032 ms）时仍未收到 EIOS，EP 回到 Detect。末拍的有效 EIOS 也会被接收。
 
 如果禁用命令在 Linkwidth.Start 的一组 TS1 中途生效，原组的最后一拍可能落在 Disabled。原组的 Disable Link 位仍为零。计数门限现在为 17，容纳这一组尾拍后，线上仍有 16 或 17 组完整的禁用 TS1。
 
@@ -925,14 +962,14 @@ v0.245.0 先比较通道编号的最高位，再每次比较两位，保留所�
 | `DISABLE_TEST` | 通道数 | 对端行为 | 结果 |
 | ---: | ---: | --- | --- |
 | 1 | ×2 | 本端发 TS1 时送入 EIOS，随后仅一条通道进入和退出电气空闲 | 保持 Disabled 到该通道退出 |
-| 2 | ×4 | 在 62.5 MHz 的 125,000 拍边界送入 EIOS | 等待退出沿，避免误判超时 |
+| 2 | ×4 | 在 62.5 MHz 的 127,000 拍边界送入 EIOS | 等待退出沿，避免误判超时 |
 | 3 | ×1 | 全程没有 EIOS | 等满 2 ms 后回到 Detect |
 | 4 | ×16 | 本端仍在发送 TS1 时，对端一条通道短暂退出电气空闲 | 记住退出沿，发完本端 EIOS 后回到 Detect |
 | 5 | ×8 | 引脚 0 收到第一个 EIOS 的同一拍，引脚 7 退出电气空闲 | 捕获同拍的两个事件，回到 Detect |
 
 ### 进入 P1 前的通道检查
 
-按 PIPE 5.1 §6.1.3、§8.3、§8.6.1、§8.9，进入 P1 前发送和接收两侧都要空闲。Gen2 及更高代际的接收空闲入口需要逻辑判断。控制器在 Disabled 内发完本端的禁用序列，收到对端 EIOS 后给尾部符号和电气转换至少 20 ns，再请求切回 Gen1。这个时间包括 Gen3 下识别前 4 个字节后余下的 12 ns，以及发射器进入空闲的 8 ns。更早解除禁用时在 Detect 中完成回落。
+按 PIPE 5.1 §6.1.3、§8.3、§8.6.1、§8.9，进入 P1 前发送和接收两侧都要空闲。Gen2 及更高代际的接收空闲入口需要逻辑判断。控制器在 Disabled 内发完本端的禁用序列，收到对端 EIOS 后给尾部符号和电气转换至少 20 ns（标称计数门限 20.5 ns），再请求切回 Gen1。这个时间包括 Gen3 下识别前 4 个字节后余下的 12 ns，以及发射器进入空闲的 8 ns。更早解除禁用时在 Detect 中完成回落。
 
 Gen1 的 PIPE 切换完成后留出两拍，供顶层同步接收空闲指示。首次可信采样没有可靠的前一拍，此时仅在已收到 EIOS 的活动通道上识别重新出现的活动。后续采样按每条活动通道从空闲到活动的变化判断。即使只唤醒一条通道，EP 也会退出 Disabled。其余通道一直报告活动时，控制器在 Detect 中继续等待双向空闲。
 
@@ -976,7 +1013,7 @@ Base 5.0 表 4-20 规定 RP 和 EP 在 Hot Reset 期间都清除 LinkUp。按 §
 ./sim/run.ps1 link -Parameters @{HOT=1; MAX_GEN=5; PEER_GEN=5; BYPASS=1}
 ```
 
-`tb_lane_numbers` 的 RP ×4 场景让测试器提前解除本地指令，分别检查单个 TS1、错误链路号和错误通道号，随后通过通道 3 给出有效应答。第二次保留指令但一直发送错误链路号，62.5 MHz 下核对第 125,000 拍及返回 Detect 的时刻。`tb_recovery` 另在 Gen3 先撤销对端确认，再由本地解除指令，检查已收到的确认仍然有效。
+`tb_lane_numbers` 的 RP ×4 场景让测试器提前解除本地指令，分别检查单个 TS1、错误链路号和错误通道号，随后通过通道 3 给出有效应答。第二次保留指令但一直发送错误链路号，62.5 MHz 下核对第 127,000 拍及返回 Detect 的时刻。`tb_recovery` 另在 Gen3 先撤销对端确认，再由本地解除指令，检查已收到的确认仍然有效。
 
 ```powershell
 ./sim/run.ps1 lane_numbers -Parameters @{N=4; ROOT=1; RESET_GAPS=1}
@@ -985,7 +1022,7 @@ Base 5.0 表 4-20 规定 RP 和 EP 在 Hot Reset 期间都清除 LinkUp。按 §
 
 依据 Base 5.0 §4.2.6.11，EP 接收同一条已分配通道上编号匹配、连续置位 Hot Reset 的两组 TS1 后，重启 2 ms 计时器。后续每一对都可重新计时。SKP 会保留上一组训练信息，计时器只采纳该通道本次收到的 TS1。其他通道收到的普通 TS1 对计时没有影响。
 
-`tb_lane_numbers` 在反接 ×2 链路上经过训练和 Recovery 后进入热复位。先持续发出复位请求超过 2 ms，再让该通道改发 SKP，另一条通道继续传输普通 TS1。在 62.5 MHz 下检查最后一对有效请求之后的 125,000 拍和返回 Detect 的时刻。双端测试另经 Gen4、降速、热复位、禁用、重新枚举和 Beacon 唤醒后验证双向传输。
+`tb_lane_numbers` 在反接 ×2 链路上经过训练和 Recovery 后进入热复位。先持续发出复位请求超过 2 ms，再让该通道改发 SKP，另一条通道继续传输普通 TS1。在 62.5 MHz 下检查最后一对有效请求之后的 127,000 拍和返回 Detect 的时刻。双端测试另经 Gen4、降速、热复位、禁用、重新枚举和 Beacon 唤醒后验证双向传输。
 
 ```powershell
 ./sim/run.ps1 lane_numbers -Parameters @{N=2; ROOT=0; RESET_GAPS=1}
@@ -998,7 +1035,7 @@ RP 发完 EIOSQ 时，EP 仍可能按照自己的 2 ms 计时发送热复位 TS1
 
 Detect.Quiet 的 12 ms 计时继续运行。若到期时接收端仍有活动，状态机进入 Detect.Active，等待接收侧空闲后再切 P1。若接收引脚持续报告活动，物理检测也会持续等待。
 
-[双端功能场景](../sim/tb_link.sv)使用反接的 Gen1、32 位 PIPE 和 62.5 MHz 时钟。从 RP 发出空闲起，×4 正常场景在 2,000,120 ns 观察到接收空闲。×8 场景额外把 RP 的接收活动保持到 12 ms 之后，实测等待 12,000,152 ns。两组均检查等待期间的供电状态和检测引脚。随后 RP 发出的 Polling TS1 在 EP 自己的 12 ms 到期前唤醒了 EP，双方重新进入 L0。
+[双端功能场景](../sim/tb_link.sv)使用反接的 Gen1、32 位 PIPE 和 62.5 MHz 时钟。加入时钟余量前，从 RP 发出空闲起，×4 正常场景在 2,000,120 ns 观察到接收空闲。×8 场景额外把 RP 的接收活动保持到 12 ms 之后，实测等待 12,000,152 ns。两组均检查等待期间的供电状态和检测引脚。随后 RP 发出的 Polling TS1 在 EP 自己的 12 ms 到期前唤醒了 EP，双方重新进入 L0。
 
 ```powershell
 ./sim/run.ps1 link -Parameters @{N=4; W=32; REVERSE=1; MAX_GEN=1; PEER_GEN=1; FLOOR=62500; HOT=3}
@@ -1007,9 +1044,9 @@ Detect.Quiet 的 12 ms 计时继续运行。若到期时接收端仍有活动，
 
 ## 接收静默与切速回退
 
-按 Base 5.0 §4.2.4.4、表 4-16 和 §4.2.6.4–5，L0 采用共用的 128 μs 窗口。每条已配置通道各自记录标准 SKP 或 Control SKP，收齐所有通道后开始新窗口。窗口末拍到达的符号也参与判断。若仍有活动通道缺少 SKP，端口请求结束当前数据流并进入 Recovery。该超时本身无需报错。锁定丢失和解码错误有各自的触发路径，可以更早发起恢复。
+按 Base 5.0 §4.2.4.4、表 4-16 和 §4.2.6.4–5，L0 采用共用的 128 μs 窗口（标称计时 130.048 μs）。每条已配置通道各自记录标准 SKP 或 Control SKP，收齐所有通道后开始新窗口。窗口末拍到达的符号也参与判断。若仍有活动通道缺少 SKP，端口请求结束当前数据流并进入 Recovery。该超时本身无需报错。锁定丢失和解码错误有各自的触发路径，可以更早发起恢复。
 
-Recovery.RcvrCfg 也按每条已配置通道记录 TS1 或 TS2。Gen1 和 Gen2 的窗口为 1280 UI，Gen3 以上为 4 ms。在没有收到任何 TS2 的前提下，只要有一条活动通道缺少训练序列，就按本次恢复的变速历史决定是否回退。收到首个 TS2 的同一拍优先记录该事件。进入 Recovery.Speed 后，要等到接收侧都已空闲，此时任何一条活动通道的相关接收都会重新计时。
+Recovery.RcvrCfg 也按每条已配置通道记录 TS1 或 TS2。Gen1 和 Gen2 的窗口为 1280 UI，Gen3 以上为 4 ms（标称计时 4.064 ms）。在没有收到任何 TS2 的前提下，只要有一条活动通道缺少训练序列，就按本次恢复的变速历史决定是否回退。收到首个 TS2 的同一拍优先记录该事件。进入 Recovery.Speed 后，要等到接收侧都已空闲，此时任何一条活动通道的相关接收都会重新计时。
 
 切速时，接收端按状态分别观察 TS1/TS2 或电气空闲退出。独立计时器以 0.25 ns 为单位，每拍按当前 PCLK 累加，保留完整等待窗口。首次协商成功后若新速率无法工作，先回到进入 Recovery 时的速率。继续失败且速率仍高于 Gen1 时回到 Gen1。Gen1 的接收锁定超时会检查链路号和通道号，再决定重新协商宽度或返回 Detect。
 

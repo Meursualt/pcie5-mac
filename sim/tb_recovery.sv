@@ -92,7 +92,7 @@ module tb_recovery #(parameter bit TIMING=0, TAIL=0, POWER=0, HISTORY=0, IDLE_EX
         if (failed) begin
             mute_cfg=1; recovery_req=1; @(negedge clk); recovery_req=0;
             wait(state==RC_CONFIG); @(negedge clk);
-            repeat(999999) @(negedge clk);
+            repeat(1015999) @(negedge clk);
             if (state!=RC_CONFIG) $fatal(1,"short 4 ms RcvrCfg timeout");
             @(negedge clk); mute_cfg=0;
             if (state!=RC_EIOS) $fatal(1,"RcvrCfg inference");
@@ -118,7 +118,7 @@ module tb_recovery #(parameter bit TIMING=0, TAIL=0, POWER=0, HISTORY=0, IDLE_EX
         @(negedge clk); enter_sleep=0; peer_idle=0;
         if (!early) begin
             wait(state==PM_WAIT); @(negedge clk);
-            repeat(lost ? 8000 : 57) begin
+            repeat(lost ? 8128 : 57) begin
                 if (state!=PM_WAIT || tx_enable || target_power!=0 || !link_up)
                     $fatal(1,"did not wait in P0 for peer EIOS");
                 @(negedge clk);
@@ -135,7 +135,7 @@ module tb_recovery #(parameter bit TIMING=0, TAIL=0, POWER=0, HISTORY=0, IDLE_EX
                 bit timed;
                 timed=L1_TIMER && L1_GEN>=3;
                 // Count whole nominal clock periods from the L1.Idle edge.
-                clocks=(timed ? 6250000 : 9375000)<<(L1_GEN-1);
+                clocks=(timed ? 6350000 : 9375000)<<(L1_GEN-1);
                 @(negedge clk);
                 repeat(clocks) begin
                     @(negedge clk);
@@ -216,8 +216,8 @@ module tb_recovery #(parameter bit TIMING=0, TAIL=0, POWER=0, HISTORY=0, IDLE_EX
             if (!rates[7] || rates[5:1]!=3) $fatal(1,"missing Gen3 wait at Gen2");
             wait(in_l0); @(negedge clk);
             if (gen!=2 || managed!=prior_changes+1) $fatal(1,"unexpected rate");
-            while (elapsed_ns<199999992) @(negedge clk);
-            if (elapsed_ns!=199999992) $fatal(1,"wrong clock boundary");
+            while (elapsed_ns<203199992) @(negedge clk);
+            if (elapsed_ns!=203199992) $fatal(1,"wrong clock boundary");
             train_again(); count_window=0;
             if (!rates[7] || rates[5:1]!=7) $fatal(1,"lost time across PCLK change");
             offered=7; wait(in_l0); @(negedge clk);
@@ -228,7 +228,7 @@ module tb_recovery #(parameter bit TIMING=0, TAIL=0, POWER=0, HISTORY=0, IDLE_EX
         // A directed retrain still asserts speed_change (4.2.6.5).
         // For a failed ordinary upgrade keep the offer below Gen2
         // until 200 ms have elapsed or the partner offers Gen2 again.
-        clocks=RETRY==1 ? 2 : RETRY==2 ? 12500000 : RETRY==3 ? 12499999 : 8;
+        clocks=RETRY==1 ? 2 : RETRY==2 ? 12700000 : RETRY==3 ? 12699999 : 8;
         if (RETRY==4 || RETRY==6 || RETRY==8) target_speed=3;
         if (RETRY==5) target_speed=5;
         if (RETRY==10) target_speed=2;
@@ -273,7 +273,7 @@ module tb_recovery #(parameter bit TIMING=0, TAIL=0, POWER=0, HISTORY=0, IDLE_EX
             wait(in_l0 && gen==3); @(negedge clk);
             idle_ok=0; train_again();
             wait(state==RC_IDLE); @(negedge clk);
-            repeat (500000) @(negedge clk);
+            repeat (508000) @(negedge clk);
             if (state!=RC_IDLE) $fatal(1,"short Recovery.Idle interval");
             @(negedge clk);
             repeat (7) begin

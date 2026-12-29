@@ -135,6 +135,7 @@ module pcie_controller #(
     wire [$clog2(CPL_DEPTH):0] rx_cpl_level;
     wire [$clog2(RX_DEPTH):0] rx_cpl_prior;
     wire [pcie_tlp_pkg::POST_CFG_W-1:0] posted_cfg, rx_posted_cfg;
+    wire [2:1] rx_oversize;
     wire [TLP_W*3-1:0] tx_tlp, rx_tlp;
     wire [32:0] tx_dwords, rx_dwords;
     wire bad_tlp, bad_dllp, replay_timeout, replay_rollover, protocol_error;

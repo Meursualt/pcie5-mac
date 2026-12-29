@@ -10,6 +10,7 @@ module pcie_rx_queues #(
     input  logic [NT*11-1:0] sizes,
     input  logic [POST_CFG_W-1:0] posted_cfg,
     output logic [POST_CFG_W-1:0] rx_posted_cfg,
+    output logic [2:1] rx_oversize,
     output logic [2:0] valid,
     input  logic [2:0] ready,
     output logic [3*TLP_W-1:0] data,
@@ -28,10 +29,17 @@ module pcie_rx_queues #(
     wire [2:0] full;
     wire [1:0] category[0:NT-1];
     wire [NT-1:0] reject;
+    // The Posted policy starts with MPS. Only a variable-MPS receiver
+    // needs to remember the size check for its NP and Completion slots.
+    localparam bit VARIABLE_MPS=TLP_W>8*(128+20) && POST_CFG_W>=3;
+    wire [NT-1:0] oversize;
     // Check only packets accepted after LCRC and sequence validation.
     // With no VC Capability, all inbound TCs share VC0 (Base 5.0 section 2.5).
     // The Transaction Layer checks TC restrictions by packet type.
     for (genvar i=0;i<NT;i++) begin : classify
+        if (VARIABLE_MPS)
+            assign oversize[i]=data_credits(packets[TLP_W*i+:32])>(9'd8<<posted_cfg[POST_CFG_W-1-:3]);
+        else assign oversize[i]=0;
         assign category[i]=sizes[11*i+:11]>11'(TLP_W/32) ? INVALID :
                            credit_class(packets[TLP_W*i+:8]);
         assign reject[i]=accept[i] && category[i]==INVALID;
@@ -53,12 +61,14 @@ module pcie_rx_queues #(
         wire live=link_up || KEEP;
         logic [A:0] count;
         logic [A-1:0] read_ptr, write_ptr;
-        localparam int WORD=TLP_W+11+(c==POSTED ? POST_CFG_W : int'(ROOT_PORT && c==NONPOSTED));
+        localparam int EXTRA=c==POSTED ? POST_CFG_W : int'(ROOT_PORT && c==NONPOSTED);
+        localparam int WORD=TLP_W+11+EXTRA+int'(c!=POSTED && VARIABLE_MPS);
         logic [WORD-1:0] mem[0:N-1];
         logic [PA:0] prior[0:N-1];
         // Base 5.0 Table 7-3. Keep the RP master enable at arrival
         // even if an older Posted request delays the NP head.
-        if (c==NONPOSTED) assign rx_np_master=ROOT_PORT && mem[read_ptr][WORD-1];
+        if (c==NONPOSTED) assign rx_np_master=ROOT_PORT && mem[read_ptr][TLP_W+10+EXTRA];
+        if (c!=POSTED) assign rx_oversize[c]=VARIABLE_MPS && mem[read_ptr][WORD-1];
         if (c==POSTED) begin : posted
             logic [PA:0] prior_link;
             assign posted_level=(PA+1)'(count);
@@ -84,7 +94,12 @@ module pcie_rx_queues #(
         assign {dwords[c*11+:11],data[c*TLP_W+:TLP_W]}=mem[read_ptr][TLP_W+10:0];
         assign returned[9*c+:9]=data_credits(data[c*TLP_W+:32]);
         wire [A-1:0] dest[0:NT-1];
+        localparam int META=c==POSTED ? POST_CFG_W : 1+EXTRA;
+        wire [META-1:0] policy[0:NT-1];
         for (genvar i=0;i<NT;i++) begin : position
+            if (c==POSTED) assign policy[i]=posted_cfg;
+            else if (ROOT_PORT && c==NONPOSTED) assign policy[i]={oversize[i],posted_cfg[0]};
+            else assign policy[i]=oversize[i];
             // Preserve wire order through the last vacant slot, including
             // a slot retired this cycle. Discard only the excess TLPs.
             wire [31:0] rank=$countones(offered & NT'((1<<i)-1));
@@ -104,7 +119,7 @@ module pcie_rx_queues #(
                         if (prior[j]!=0) prior[j]<=prior[j]-1'b1;
                 for (int i=0;i<NT;i++) begin
                     if (pushes[c][i]) begin
-                        mem[dest[i]]<=WORD'({posted_cfg,sizes[11*i+:11],packets[TLP_W*i+:TLP_W]});
+                        mem[dest[i]]<=WORD'({policy[i],sizes[11*i+:11],packets[TLP_W*i+:TLP_W]});
                         if (c!=POSTED)
                             prior[dest[i]]<=posted_level-pop[POSTED]+
                                 (PA+1)'($countones(pushes[POSTED] & NT'((1<<i)-1)));

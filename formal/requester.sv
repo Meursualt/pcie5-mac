@@ -26,7 +26,7 @@ module proof_requester #(
     wire req_ready, req_error, rsp_valid, transactions_pending, wire_pending;
     wire [1:0] tx_valid;
     pcie_requester #(.ROOT_PORT(ROOT_PORT),.TAGS(TAGS),.CPL_DEPTH(64)) dut(
-        .*,.req_cookie(16'd0),.req_data(1024'd0),.rsp_cookie(),.rsp_status(),.rsp_len(),
+        .*,.cpl_oversize(1'b0),.req_cookie(16'd0),.req_data(1024'd0),.rsp_cookie(),.rsp_status(),.rsp_len(),
         .rsp_byte_count(),.rsp_lower(),.rsp_last(),.rsp_poisoned(),.rsp_data(),
         .tx_tlp(),.tx_len(),.cpl_ready(),.unexpected_cpl(),
         .malformed_cpl(),.cpl_timeout());

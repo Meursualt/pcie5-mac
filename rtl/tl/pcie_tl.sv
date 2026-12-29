@@ -35,6 +35,7 @@ module pcie_tl #(
     output logic [32:0] tx_dwords,
     output logic [pcie_tlp_pkg::POST_CFG_W-1:0] posted_cfg,
     input  logic [pcie_tlp_pkg::POST_CFG_W-1:0] rx_posted_cfg,
+    input  logic [2:1] rx_oversize,
     input  logic rx_np_master, old_post,
     input  logic [$clog2(CPL_DEPTH):0] rx_cpl_level,
     input  logic [$clog2(RX_DEPTH):0] rx_cpl_prior,
@@ -133,11 +134,14 @@ module pcie_tl #(
     wire received_ca=got_cpl && cpl_status==CA;
     wire received_ur=got_cpl && cpl_status!=SC && cpl_status!=CA && cpl_status!=CRS;
     wire posted_cfg_t saved=rx_posted_cfg;
+    wire [2:0] oversize={rx_oversize,1'b0};
     wire [2:0] poisoned_rx;
     for (genvar q=0;q<3;q++) begin : parity
         wire [31:0] dw0=rx_tlp[q*TLP_W+:32];
-        assign poisoned_rx[q]=rx_tlp_valid[q] && rx_ready[q] && dw0[6] && dw0[22] &&
-            !malformed_packet(dw0,rx_dwords[q*11+:11],q==0 ? saved.mps : mps);
+        wire bad=q==0 || MAX_PAYLOAD==128 ?
+            malformed_packet(dw0,rx_dwords[q*11+:11],q==0 ? saved.mps : mps) :
+            packet_dw(dw0)!=rx_dwords[q*11+:11] || oversize[q];
+        assign poisoned_rx[q]=rx_tlp_valid[q] && rx_ready[q] && dw0[6] && dw0[22] && !bad;
     end
     wire rx_poison_cpl=poisoned_rx[2];
     wire rx_poison=|poisoned_rx;
@@ -192,11 +196,11 @@ module pcie_tl #(
         .memory_enable(window_enable[1]),.io_enable(window_enable[0]),
         .tx_valid(rq_valid),.tx_ready(rq_ready),.tx_tlp(rq_tlp),.tx_len(rq_len),
         .cpl_valid(rx_tlp_valid[2]),.cpl_ready(rx_ready[2]),.rx_post_pop(rx_tlp_valid[0] && rx_ready[0]),
-        .cpl(rx_tlp[2*TLP_W+:TLP_W]),.cpl_len(rx_dwords[32:22]));
+        .cpl(rx_tlp[2*TLP_W+:TLP_W]),.cpl_len(rx_dwords[32:22]),.cpl_oversize(rx_oversize[2]));
     pcie_completer #(.ROOT_PORT(ROOT_PORT),.MAX_PAYLOAD(MAX_PAYLOAD),
         .BAR0_BYTES(BAR0_BYTES)) completer(
         .*,.bus_master(rx_np_master),.rx_valid(rx_tlp_valid[1:0]),.rx_ready(rx_ready[1:0]),
-        .rx_tlp(rx_tlp[2*TLP_W-1:0]),.rx_len(rx_dwords[21:0]),
+        .rx_tlp(rx_tlp[2*TLP_W-1:0]),.rx_len(rx_dwords[21:0]),.np_oversize(rx_oversize[1]),
         .cpl_valid(tx_valid[2]),.cpl_ready(tx_ready[2]),.cpl(tx_tlp[2*TLP_W+:TLP_W]),
         .cpl_len(tx_dwords[32:22]));
     pcie_messages #(.ROOT_PORT(ROOT_PORT)) messages(

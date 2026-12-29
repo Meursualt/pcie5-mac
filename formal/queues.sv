@@ -15,6 +15,7 @@ module proof_queues #(parameter bit ROOT_PORT=0) (
     wire [2:0] valid;
     wire [2:0] rx_cpl_level, rx_cpl_prior;
     wire [132:0] rx_posted_cfg;
+    wire [2:1] rx_oversize;
     wire [3*T-1:0] data;
     wire [32:0] dwords;
     wire [26:0] returned;

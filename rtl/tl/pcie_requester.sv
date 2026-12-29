@@ -33,7 +33,7 @@ module pcie_requester #(
     input  logic [1:0] tx_ready,
     output logic [2*TLP_W-1:0] tx_tlp,
     output logic [21:0] tx_len,
-    input  logic cpl_valid,
+    input  logic cpl_valid, cpl_oversize,
     input  logic [$clog2(CPL_DEPTH):0] rx_cpl_level,
     input  logic [$clog2(RX_DEPTH):0] rx_cpl_prior,
     input  logic rx_post_pop,
@@ -191,7 +191,8 @@ module pcie_requester #(
     wire [A-1:0] tx_id=have_retry ? retry_id : free_id;
     wire matched=tag<10'(TAGS) && busy[id] && !retry[id] && ahead[id]==0 &&
                  swap16(cpl[79:64])==source[id];
-    wire bad_packet=malformed_packet(cpl[31:0],cpl_len,mps);
+    wire bad_packet=MAX_PAYLOAD==128 ? malformed_packet(cpl[31:0],cpl_len,mps) :
+                    packet_dw(cpl[31:0])!=cpl_len || cpl_oversize;
     wire bad_len=status==SC ? has_data==op[id][0] : has_data;
     // A PCI-X bridge may report just the first fragment's byte count.
     // The application sees the same remaining-count convention throughout.

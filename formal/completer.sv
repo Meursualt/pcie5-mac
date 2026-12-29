@@ -39,7 +39,7 @@ module proof_completer(
     wire [3:0] mem_np_first_be, mem_np_last_be;
     wire cpl_valid, mem_np_valid, mem_np_io, mem_np_write, mem_rsp_ready, malformed;
     pcie_completer #(.MAX_PAYLOAD(4096)) dut(
-        .clk,.rst_n,.dl_up,.bdf(16'h3400),.bar0(bar),.mps,.memory_enable(1'b1),
+        .clk,.rst_n,.dl_up,.np_oversize(1'b0),.bdf(16'h3400),.bar0(bar),.mps,.memory_enable(1'b1),
         .bus_master(1'b0),.io_enable(1'b0),.isa_enable(1'b0),.io_base('0),.io_limit('0),
         .mem_window('0),.pref_window('0),.pref_upper_base('0),.pref_upper_limit('0),
         .rx_valid({valid,1'b0}),.rx_ready,.rx_tlp({T'(packet),{T{1'b0}}}),

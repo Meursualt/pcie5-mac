@@ -277,11 +277,12 @@ module tb_peer #(
         assign link_up=rst_n;
         assign in_l0=rst_n;
         wire [pcie_tlp_pkg::POST_CFG_W-1:0] posted_cfg, rx_posted_cfg;
+        wire [2:1] rx_oversize;
         wire rx_np_master, old_post;
         wire [6:0] rx_cpl_level;
     wire [3:0] rx_cpl_prior;
         pcie_dl #(.POST_CFG_W(pcie_tlp_pkg::POST_CFG_W),.ROOT_PORT(ROOT_PORT),.LANES(1),.MAX_PAYLOAD(PAYLOAD),.CPL_DEPTH(64)) dl(
-            .posted_cfg,.rx_posted_cfg,.rx_np_master,.old_post,.rx_cpl_prior,.rx_cpl_level,
+            .posted_cfg,.rx_posted_cfg,.rx_np_master,.old_post,.rx_cpl_prior,.rx_cpl_level,.rx_oversize,
             .clk,.rst_n,.link_up(rst_n),.in_l0(rst_n),.tx_hold(1'b0),.capture_data(rst_n),
             .gen,.mps,.link_width(5'd1),.pclk_rate(5'(gen)-5'd1),.tx_k,
             .symbol_step(rst_n),.tx_take(rst_n),.pause_req(1'b0),.block_offset(offset),.tx_data,
@@ -293,7 +294,7 @@ module tb_peer #(
             .bad_tlp,.bad_dllp,.protocol_error,.fc_error,.overflow,.malformed_tlp,
             .replay_timeout,.replay_rollover,.framing_error);
         pcie_tl #(.LANES(1),.MAX_PAYLOAD(PAYLOAD),.ROOT_PORT(ROOT_PORT),.ROOT_ID(16'h0008)) dut(
-            .posted_cfg,.rx_posted_cfg,.rx_np_master,.old_post,.rx_cpl_prior,.rx_cpl_level,
+            .posted_cfg,.rx_posted_cfg,.rx_np_master,.old_post,.rx_cpl_prior,.rx_cpl_level,.rx_oversize,
             .clk,.rst_n,.tick_us(1'b0),.cpl_tick_us(1'b0),.link_up(rst_n),.dl_up,.dl_active,.outstanding,.aspm_reject(1'b0),
             .state(pcie_pkg::L0),.gen,.link_width(5'd1),.tx_precode(1'b0),
             .feature_valid,.remote_features,.eq_status(12'hfff),.eq_event(3'b0),.enhanced_rx(2'b0),

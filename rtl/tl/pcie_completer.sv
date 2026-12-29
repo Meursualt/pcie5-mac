@@ -5,7 +5,7 @@ module pcie_completer #(
     parameter int MAX_PAYLOAD=128, BAR0_BYTES=4096,
     localparam int W=MAX_PAYLOAD*8, TLP_W=W+160
 ) (
-    input  logic clk, rst_n, dl_up,
+    input  logic clk, rst_n, dl_up, np_oversize,
     input  logic [15:0] bdf,
     input  logic memory_enable, bus_master, io_enable, isa_enable,
     input  logic [31:0] io_base, io_limit, mem_window, pref_window, pref_upper_base, pref_upper_limit,
@@ -105,7 +105,8 @@ module pcie_completer #(
     wire [3:0] pf=p[59:56], pl=p[63:60];
     wire bad_p=malformed_packet(p[31:0],rx_len[10:0],saved.mps) ||
         (store && (!legal_be(plen,pa[2],pf,pl) || p_end>4096));
-    wire bad_np=malformed_packet(np[31:0],rx_len[21:11],mps) ||
+    wire bad_np=(MAX_PAYLOAD==128 ? malformed_packet(np[31:0],rx_len[21:11],mps) :
+                 packet_dw(np[31:0])!=rx_len[21:11] || np_oversize) ||
         ((cfg || np[4:0]==5 || ioreq) && (nlen!=1 || nl!=0 || np[14:12]!=0 || np[21:20]!=0)) ||
         (atomic && bad_operand) ||
         (read_request && (!legal_be(nlen,offset[2],nf,nl) || np_end>4096));

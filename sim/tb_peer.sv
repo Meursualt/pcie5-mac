@@ -207,7 +207,7 @@ module tb_peer #(
                 if (tx_start_block && headers[2*i+:2]!==tx_header) $fatal(1,"lane %0d header",J);
                 if (DYNAMIC && !tx_idle && trained_gen>=3 && bus.queries!=11)
                     $fatal(1,"lane %d incomplete PHY table",J);
-                if (dl_active && trained_gen>=3 &&
+                if (in_l0 && dl_active && trained_gen>=3 &&
                     (bus.taps!==expected_taps || bus.evaluations[trained_gen]!=(PHASE1_ONLY ? 0 : LOW_SCORES+1)))
                     $fatal(1,"lane %0d taps=%h evaluations=%0d",J,bus.taps,bus.evaluations[trained_gen]);
             end

@@ -469,12 +469,18 @@ class PipeLink(Link):
         assert ts[7:] == bytes([ts[7]])*9 and (ts[6] == ts[7] or ts[6] & 0x80)
         if self.direct and not self.recovery:
             assert ts[5] >> 6 == 1 and ts[4] & 32, ts.hex()
+        self.record(ts)
         if self.recovery and ts[7] == self.TS2:
-            if self.goal == 3 and self.root:
+            if self.late_gen3 and ts[6] == self.TS2:
+                assert not self.eq_ts2, "standard TS2 after EQ TS2"
+                self.standard_ts2 += 1
+            elif self.goal == 3 and self.root:
                 assert ts[6] == 0xa0, ts.hex()
+                if self.late_gen3:
+                    assert self.offered_at_com >= 8, "EQ TS2 before eight partner TS2s"
+                    self.eq_ts2 = self.consecutive
             if self.goal == 5:
                 assert ts[6] == 0xa0 | self.pre_rx, ts.hex()
-        self.record(ts)
         self.rx.reset(15)
 
     def record(self, ts, other_lanes=b""):
@@ -526,6 +532,8 @@ class PipeLink(Link):
             word |= 1 << 32
         detecting = self.flags & 0x20
         raw = self.exchange(word | packed << 164 | self.hold_req | self.stall)
+        if self.late_gen3 and self.recovery:
+            assert self.flags & 0x11 == 0x11, "Link or DL dropped during speed change"
         if self.quiet is not None and (self.quiet or self.flags & (1 << 26)):
             # From the first Gen1 L0 beat through retraining, keep LinkUp,
             # DL_Active low and the transmitter out of Electrical Idle.
@@ -590,6 +598,8 @@ class PipeLink(Link):
         # A COM starts an ordered set even if it falls in the middle
         # of a four-symbol group on the transmitting peer.
         if not self.os_bytes:
+            if self.late_gen3 and self.recovery and not self.partial_ts:
+                self.offered_at_com = self.offered
             self.os_word = [0]*self.lanes
         for lane, value in enumerate(words):
             self.os_word[lane] |= ((value & 0xffffffff) << (8*self.os_bytes) |
@@ -694,6 +704,8 @@ class PipeLink(Link):
         self.sent += 4
 
     def rates(self, identifier, change):
+        if self.late_gen3 and not self.recovery:
+            return 1 << 1  # Gen1 only through Configuration.Complete
         cap = self.goal if change and not self.root else self.target
         value = ((2 << cap)-2) | (change << 7)
         if self.recovery and self.root == (identifier == self.TS1):
@@ -712,6 +724,8 @@ class PipeLink(Link):
         ctrl = (0 if self.recovery else self.enhanced << 6) | retimers << 4 | control
         block = bytes([0xbc, link, lane, 32, rates, ctrl | disable << 3, preset] + [identifier]*9)
         self.ordered(block, keys, disparity)
+        if self.late_gen3 and identifier == self.TS2 and change:
+            self.offered += 1
 
     def respond(self, outbound, expected, count=2):
         for _ in range(128):
@@ -856,18 +870,19 @@ class PipeLink(Link):
         lock = self.TS1, self.number, 0, 1
         cfg = self.TS2, self.number, 0, 1
         self.expected_cfg = cfg
-        if self.root:
+        initiate = not self.root or self.late_gen3
+        if not initiate:
             self.until(lambda: self.last == lock)
         if self.speed >= 3:
             self.end_stream()
             self.tx_stream = False
             self.exit_sequence()
-        # Only the initiating Downstream Port sets speed_change at first.
+        # Only the initiator sets speed_change at first.
         # Its link partner may respond with either TS1 or TS2.
         for _ in range(128):
             if self.last in (lock, cfg) and self.consecutive >= 8:
                 break
-            self.ts(self.TS1, self.number, 0, int(not self.root))
+            self.ts(self.TS1, self.number, 0, int(initiate))
         else:
             raise TimeoutError(f"speed agreement failed: {self.counts}")
         required = 32 if self.speed < 3 else 128
@@ -2985,7 +3000,12 @@ class BlockLink(PipeLink):
     def high_speed(self, goal):
         self.goal = goal
         self.enter_speed()
-        assert not self.dllps
+        if self.late_gen3:
+            assert self.standard_ts2 and self.eq_ts2 >= 32, (self.standard_ts2, self.eq_ts2)
+            self.legacy = False
+            print(f"PIPE RP: {self.standard_ts2} standard TS2 then {self.eq_ts2} EQ TS2 with P4")
+        else:
+            assert not self.dllps
         self.expected_cfg = cfg = self.TS2, self.number, 0, 0
         self.best_ts2 = 0
         self.exit_sequence()
@@ -3243,7 +3263,7 @@ def endpoint(link):
     link.result(dma.address, int.from_bytes(bytes(range(16)), "little"), 4, 16, 0x40)
 
 
-def root_port(link):
+def root_port(link, config_only=False):
     if isinstance(link, BlockLink) and link.speed == 5:
         link.tick(command(0, 0x1ac))
         assert int(link.csr, 16) == link.status32(), link.csr
@@ -3277,6 +3297,9 @@ def root_port(link):
             link.result(req.address, expected, int(value is not None), 4, c.lower_address, status)
 
     cfg = issue(2, T.CFG_READ_0, 0)
+    if config_only:
+        complete(cfg, 0x00051234)
+        return
     complete(cfg, status=CplStatus.CRS)
     retry = link.receive()
     assert retry.pack() == cfg.pack() and not link.results
@@ -3371,6 +3394,7 @@ if __name__ == "__main__":
     parser.add_argument("--dlf", choices=("scaled", "plain", "skip"), default="scaled",
                         help="Advertise Scaled FC, exchange no features, or start directly with InitFC1")
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--late-gen3", action="store_true", help="EP first advertises Gen3 on entering Recovery")
     modes.add_argument("--retimers", action="store_true", help="Qualify Retimer presence at the Endpoint")
     modes.add_argument("--messages", action="store_true", help="Check Message routing, INTx and slot power limits")
     modes.add_argument("--errors", action="store_true", help="Check local and forwarded error Messages")
@@ -3440,6 +3464,8 @@ if __name__ == "__main__":
         parser.error("The connected group must fit inside the specified PIPE port")
     gen, root, pipe = args.gen or (1 if args.pipe else 5), int(args.root_port), int(args.pipe)
     initial_silence = args.timing == "initial-silence"
+    if args.late_gen3 and not (pipe and root and gen == 3):
+        parser.error("--late-gen3 requires --pipe --root-port --gen 3")
     if initial_silence and (root or gen < 3):
         parser.error("--timing initial-silence requires a Gen3+ PIPE Endpoint")
     if args.eds_order and (not pipe or root or gen < 3):
@@ -3504,6 +3530,7 @@ if __name__ == "__main__":
             partner = Link if not pipe else PipeLink if gen < 3 else BlockLink
             link = partner(proc, gen, payload, args.dlf)
             if pipe:
+                link.late_gen3 = args.late_gen3
                 link.symbols, link.ratios = args.width//8, ratios
                 link.pins, link.first_pin = pins, args.first_pin
                 link.dynamic, link.reverse, link.retimers = args.dynamic, args.reverse, args.retimers
@@ -3516,7 +3543,14 @@ if __name__ == "__main__":
                 link.initial = 15 if args.reserved else 4
                 if initial_silence:
                     link.quiet = 0
+                if args.late_gen3:
+                    link.legacy = True
                 link.train(root, args.invert, args.direct, pre_tx, pre_rx, lanes)
+                if args.late_gen3:
+                    # Base 5.0 §4.2.3. Software enables Gen3 on a quiescent Gen1 link.
+                    link.initialize()
+                    assert link.speed == 1 and link.flags & (1 << 26)
+                    link.offered = link.standard_ts2 = link.eq_ts2 = 0
                 if initial_silence:
                     link.initial_silence()
                 for goal in range(5 if link.direct else 3, gen+1):
@@ -3528,7 +3562,8 @@ if __name__ == "__main__":
                 link.grant[D.UPDATE_FC_NP] = (1, 1, 3, 2) if link.scale_code else (16, 4)
             elif args.wrap:
                 link.grant[D.UPDATE_FC_P] = (8, 8)
-            link.initialize(initiate=pipe and gen >= 3 and not root)
+            if not args.late_gen3:
+                link.initialize(initiate=pipe and gen >= 3 and not root)
             if pipe and gen >= 3:
                 link.cross_skip()
             if pipe and gen == 2:
@@ -3541,7 +3576,12 @@ if __name__ == "__main__":
                     status = link.cfg(0x108)
                 assert status == (0 if args.dlf == "skip" else 1 << 31), hex(status)
                 print(f"DLF {args.dlf}: remote status {status:08x}, unscaled P/NP {list(link.limits.values())}")
-            if args.messages:
+            if args.late_gen3:
+                assert link.flags & (1 << 26) and link.flags & 1
+                assert link.register(0x70) >> 16 & 0x3ff == lanes << 4 | gen
+                root_port(link, config_only=True)
+                link.until(lambda: link.limits == link.expected)
+            elif args.messages:
                 link.messages()
             elif args.errors:
                 link.error_reports()
@@ -3609,7 +3649,8 @@ if __name__ == "__main__":
             watchdog.cancel()
             if proc.poll() is None:
                 proc.kill()
-    summary = ("poison handling and error reporting" if args.poison else
+    summary = ("EP-initiated Gen1 to Gen3, equalization and configuration read" if args.late_gen3 else
+               "poison handling and error reporting" if args.poison else
                "host enumeration, BAR0 and MSI" if args.enumerate else
                "illegal Ordered Set after EDS and same-speed Recovery" if args.eds_order else
                "initial DLLP timeout, Recovery, equalization, InitFC and configuration" if initial_silence else

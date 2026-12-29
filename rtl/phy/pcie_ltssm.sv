@@ -379,7 +379,8 @@ module pcie_ltssm #(
     wire target_preset=preset_valid || |rx_preset_gen;
     wire [LANES-1:0] standard=speed_cfg & ~eq_flag;
     wire got_standard=|(standard & rate_match);
-    wire select_offer=!standard_seen && !(|preset_seen) && |speed_cfg;
+    wire have_offer=standard_seen || |preset_seen;
+    wire select_offer=!have_offer && |speed_cfg;
     // Decode each candidate while selecting the first qualifying TS2.
     // A standard TS2 takes precedence over an EQ TS2 on any lane.
     wire [5:0] ts2_rates[0:LANES-1];
@@ -402,7 +403,11 @@ module pcie_ltssm #(
     end
     wire speed_ok=got_standard || standard_seen || &(presets | ~active) ||
                   (|preset_seen && ticks[21:0]>=preset_deadline);
-    wire speed_sent=|(speed_ready & (LANES'(1)<<source_lane));
+    // A software-directed EP can first advertise a rate in this Recovery
+    // (4.2.3). Once eight TS2s qualify it, send a full EQ TS2 response.
+    wire new_preset=ROOT_PORT && state==RC_CONFIG && speed_change && (have_offer || |speed_cfg) &&
+                    agreed>proposed_gen && agreed>=3 && !eq_done[agreed-3];
+    wire speed_sent=!new_preset && |(speed_ready & (LANES'(1)<<source_lane));
     wire tx_after_rx=received && finished && sent==OS_TS2;
     // The first block to end after the partner's Idle may be partial.
     // Wait through the next full Idle block. An EDS uses its last DW.
@@ -670,7 +675,7 @@ module pcie_ltssm #(
             if (!rst_n || state!=RC_CONFIG) begin started<=0; sent_count<=0; end
             else begin
                 if (change_ts2[i]) started<=1;
-                if (legacy && finished && sent==OS_EIEOS) sent_count<=0;
+                if (new_preset || (legacy && finished && sent==OS_EIEOS)) sent_count<=0;
                 else if (started && ts2_sent && !(&sent_count)) sent_count<=sent_count+1'b1;
             end
         end
@@ -1112,6 +1117,7 @@ module pcie_ltssm #(
                 else if (!speed_change) proposed_gen<=fastest_seen<rate_cap ? fastest_seen : rate_cap;
                 if (!ROOT_PORT && |(redo_peer & active)) pending_redo<=1;
             end
+            if (new_preset && ts2_sent) proposed_gen<=agreed;
             if (next==L0) begin limit_rates<=0; pending_redo<=0; end
             if (next==CFG_WIDTH_START) begin
                 speed_change<=0;

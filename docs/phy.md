@@ -927,6 +927,22 @@ Base 5.0 §4.2.6.4.1、§4.2.6.4.4 允许 RcvrLock 在接收八组 TS2 后完成
 0,1 | ForEach-Object { ./sim/run.ps1 recovery_entry -Parameters @{RESTORE=5; HISTORY=5; RETURN_GEN=5; SOFTWARE=$_} }
 ```
 
+### 对端首次提高速率通告
+
+按 Base 5.0 §4.2.3 第 277 页，EP 的软件可以在确保在途事务安全后，指示 EP 在新一轮 Recovery 中首次通告更高速率。这里 EP 从 RcvrLock 起宣告 Gen3，保持到 RcvrCfg。RP 的均衡判断依 §4.2.6.4.4 使用 Configuration.Complete 和 Recovery.RcvrCfg 中获得的速率支持记录。
+
+当本轮第一次收到连续八组满足条件的 TS2 时，RP 选择双方共同支持的速率。若新档位需要均衡，RP 先发完手上的普通 TS2，再切换到均衡 TS2。第 361 页的计数条件针对带变速位的 TS2。本实现选择从切换格式后重新计数，保证发给对端完整的均衡序列。原来的 RcvrCfg 总超时仍然有效。
+
+[训练模块功能场景](../sim/tb_recovery_entry.sv)在每组的第一个时钟记录发送格式。32 位 PIPE 每组占四拍，分别让接收在四个不同位置完成。第一组输入直接收到八连，第二组在前 32 组中每四组损坏一组，直到第 40 组才满足连续条件。直接在组内切换时，接收相位 1 只能发出 31 组完整的均衡 TS2。按组切换后，八个场景都发出 32 组完整的均衡 TS2，进入 Gen3，报告一次带宽变化。
+
+```powershell
+foreach ($history in 1,2) {
+    foreach ($phase in 0..3) {
+        ./sim/run.ps1 recovery_entry -Parameters @{RESTORE=5; HISTORY=$history; RETURN_GEN=3; RX_BEAT=$phase}
+    }
+}
+```
+
 ### 同时收到不同的速率提议
 
 从 v0.176.0 起，每条通道在检查 TS2 时并行计算双方共同支持的最高速率。多条通道同拍满足条件时，有标准 TS2 则优先采用标准 TS2，同类取物理编号最低的通道。选定后保留速率通告，只有相同目标速率的新提议可以更新预设。这是本实现处理冲突通告的选择。连续接收、发送计数、预设等待和预编码条件分别依据 Base 5.0 §4.2.6.4.4 和 §4.2.2.5。

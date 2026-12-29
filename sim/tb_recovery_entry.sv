@@ -1,8 +1,9 @@
 // RcvrLock can finish on TS2. RcvrCfg must then distinguish a new TS2
 // from an EIOS or silence immediately following the last lock sequence.
 module tb_recovery_entry #(parameter bit ROOT=1, EQ_REQUEST=0, parameter int RESTORE=0,
-                           HISTORY=3, RETURN_GEN=HISTORY==5 ? 4 : HISTORY, parameter bit SOFTWARE=0);
+                           HISTORY=3, RX_BEAT=3, RETURN_GEN=HISTORY==5 ? 4 : HISTORY, parameter bit SOFTWARE=0);
     import pcie_pkg::*;
+    localparam bit FRESH=RESTORE!=0 && HISTORY<3 && RETURN_GEN==3;
     localparam bit REUSE=RESTORE!=0 && HISTORY==4;
     localparam bit CACHE=RESTORE!=0 && HISTORY==5;
     localparam bit SAME=CACHE && RETURN_GEN==5;
@@ -17,6 +18,8 @@ module tb_recovery_entry #(parameter bit ROOT=1, EQ_REQUEST=0, parameter int RES
     wire preset_exchange;
     bit [2:0] gen=1;
     bit [1:0] beat, fault;
+    int ts2_count;
+    bit eq_at_start;
     wire [5:0] state;
     wire [2:0] target_gen, eq_event;
     wire [3:0] request, run;
@@ -35,15 +38,24 @@ module tb_recovery_entry #(parameter bit ROOT=1, EQ_REQUEST=0, parameter int RES
     wire [31:0] fields=gen<3 ? {4{peer_ts2 ? TS2_ID : TS1_ID}} :
                        peer_ts2 ? 32'h45454580 : state==EQ1 ? 32'h000c2821 :
                        state==RC_LOCK ? 32'h00280020 : 32'h80280023;
+    // A corrupt symbol in every fourth set delays the first run of
+    // eight. Earlier requests still advance the ordinary TS2 count.
+    wire broken=FRESH && HISTORY==2 && state==RC_CONFIG && gen==1 &&
+                ts2_count<32 && ts2_count%4==3;
     wire [79:0] ts={fields,direct && state<=CFG_COMPLETE ? 8'h40 : 8'd0,rate,8'd32,16'd0,COM};
     wire finished=tx_enable && (beat==3 || (gen<3 && request==OS_DATA));
     wire cut=state==RC_CONFIG && gen==2 && fault!=0;
     wire eios=state==RC_WAIT || (cut && fault==1);
-    wire [3:0] os_kind=eios ? OS_EIOS : peer_ts2 ? OS_TS2 : OS_TS1;
-    wire os_valid=eios || (!cut && finished && (request==OS_TS1 || request==OS_TS2));
+    wire [3:0] os_kind=eios ? OS_EIOS : broken ? OS_BAD : peer_ts2 ? OS_TS2 : OS_TS1;
+    wire arrival=FRESH && state==RC_CONFIG && gen==1 ? beat==RX_BEAT : finished;
+    wire os_valid=eios || (!cut && arrival && (request==OS_TS1 || request==OS_TS2));
     always #5 clk=!clk;
     always @(posedge clk) begin
         gen<=target_gen;
+        if (state!=RC_CONFIG) ts2_count<=0;
+        else if (os_valid && request==OS_TS2) ts2_count<=ts2_count+1;
+        // As in the PHY, the start of a set fixes its complete contents.
+        if (beat==0) eq_at_start<=preset_exchange;
         beat<=!tx_enable || finished ? 0 : beat+1'b1;
         if (gen==G) upgrade<=0;
     end
@@ -116,7 +128,7 @@ module tb_recovery_entry #(parameter bit ROOT=1, EQ_REQUEST=0, parameter int RES
             if (CACHE && eq_done!=4) $fatal(1,"expected only Gen5 cached");
             // Withdraw a higher offer, then restore it on a peer-initiated
             // upgrade. After bypass the withdrawal first returns us to Gen1.
-            for (int n=CACHE || REUSE ? 1 : 0;n<(CACHE ? 4 : 3);n++) begin
+            for (int n=FRESH ? 2 : CACHE || REUSE ? 1 : 0;n<(CACHE ? 4 : 3);n++) begin
                 offer=n==0 ? HISTORY : n==1 ? 1 : RETURN_GEN;
                 request_at=CACHE || REUSE || n==2 ? gen : 0;
                 sets=0;
@@ -128,11 +140,18 @@ module tb_recovery_entry #(parameter bit ROOT=1, EQ_REQUEST=0, parameter int RES
                     if (state==RC_CONFIG && finished && n>=2 && (gen==request_at || (command && gen==3 && rates[7]))) begin
                         logic [2:0] expected;
                         expected=REUSE && !(command && gen==1) ? 4 : n+1;
-                        if (!rates[7] || rates[5:1]!==rate_mask(expected) ||
-                            preset_exchange!==(!REUSE && HISTORY>=3) ||
-                            proposed_gen!==(HISTORY>=3 ? expected : 2))
-                            $fatal(1,"wrong TS2 rates=%h preset=%b proposed=%d",rates,preset_exchange,proposed_gen);
-                        sets++;
+                        if (!rates[7] || rates[5:1]!==rate_mask(expected))
+                            $fatal(1,"wrong TS2 rates=%h",rates);
+                        if (FRESH && !eq_at_start) begin
+                            if (sets) $fatal(1,"returned to standard TS2");
+                        end else begin
+                            if (FRESH && ts2_count<(HISTORY==2 ? 40 : 8))
+                                $fatal(1,"premature EQ TS2 after %0d sets",ts2_count);
+                            if (eq_at_start!==(!REUSE && (FRESH || HISTORY>=3)) ||
+                                proposed_gen!==(FRESH || HISTORY>=3 ? expected : 2))
+                                $fatal(1,"TS2 %0d preset=%b proposed=%d",ts2_count,eq_at_start,proposed_gen);
+                            sets++;
+                        end
                     end
                     if (state>=EQ0 && state<=EQ3 && (REUSE || rates[5:1]!==rate_mask(gen)))
                         $fatal(1,"EQ advertised %h",rates);
@@ -151,7 +170,8 @@ module tb_recovery_entry #(parameter bit ROOT=1, EQ_REQUEST=0, parameter int RES
             end
             if (events!=(CACHE || command ? 3 : REUSE ? 2 : 1) || eq_done!==(CACHE ? 7 : REUSE ? 3 : G==3 ? 1 : 0))
                 $fatal(1,"BW=%0d EQ=%b",events,eq_done);
-            $display("PASS RP%0d SW=%b peer %0d -> 1 -> %0d, Gen%0d, TS2=%0d BW=%0d EQ=%b",LIMIT,SOFTWARE,HISTORY,RETURN_GEN,gen,sets,events,eq_done);
+            $display("PASS RP%0d SW=%b history=%0d offer=%0d RX beat=%0d Gen%0d TS2=%0d BW=%0d EQ=%b",
+                     LIMIT,SOFTWARE,HISTORY,RETURN_GEN,RX_BEAT,gen,sets,events,eq_done);
             $finish;
         end
         if (EQ_REQUEST) begin

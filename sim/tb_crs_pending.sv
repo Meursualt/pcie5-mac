@@ -15,7 +15,7 @@ module tb_crs_pending;
     wire transactions_pending, req_ready, req_error, rsp_valid;
     always #5 clk=!clk;
     pcie_tl #(.ROOT_PORT(1),.LANES(1),.TAGS(2)) rp(
-        .clk,.rst_n,.tick_us,.dl_up,.dl_active(dl_up),.link_up(dl_up),.outstanding(1'b0),
+        .clk,.rst_n,.tick_us,.cpl_tick_us(tick_us),.dl_up,.dl_active(dl_up),.link_up(dl_up),.outstanding(1'b0),
         .state(pcie_pkg::L0),.gen(3'd5),.transactions_pending,
         .csr_addr,.csr_be(4'h7),.csr_wdata(32'h00020200),.csr_write,.csr_rdata,
         .req_valid,.req_ready,.req_error,.req_addr(64'd0),.req_op(CFG_RD),.req_target(16'h0200),.req_cookie,

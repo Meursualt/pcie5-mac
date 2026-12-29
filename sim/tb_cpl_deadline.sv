@@ -33,7 +33,7 @@ module tb_cpl_deadline #(parameter bit ROOT=0, LATE=0, NEWER=0);
         .clk,.rst_n,.link_up(rst_n),.posted_cfg(1'b1),.accept,.packets,.sizes,
         .valid,.ready({cpl_ready,1'b1,release_post}),.data,.dwords,.rx_cpl_level,.rx_cpl_prior,.overflow);
     pcie_requester #(.ROOT_PORT(ROOT),.TAGS(2),.CPL_DEPTH(N),.RX_DEPTH(2)) dut(
-        .clk,.rst_n,.tick_us,.dl_active(rst_n),.dl_up(rst_n),.bdf(16'h0010),
+        .clk,.rst_n,.tick_us,.cpl_tick_us(tick_us),.dl_active(rst_n),.dl_up(rst_n),.bdf(16'h0010),
         .bus_master(1'b1),.memory_enable(1'b1),.d3hot(1'b0),.timeout_disable(1'b0),
         .rcb_128(1'b0),.mps(3'd0),.mrrs(3'd5),.mem_window(32'h8ff08000),
         .req_valid,.req_ready,.req_error,.req_cookie,.req_op(MRD),.req_addr(64'h80000000),

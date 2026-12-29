@@ -6,7 +6,7 @@ module pcie_requester #(
     parameter int MAX_PAYLOAD=128, TAGS=8, CPL_DEPTH=64, RX_DEPTH=8,
     localparam int W=MAX_PAYLOAD*8, TLP_W=W+160
 ) (
-    input  logic clk, rst_n, tick_us, dl_active, dl_up,
+    input  logic clk, rst_n, tick_us, cpl_tick_us, dl_active, dl_up,
     input  logic [15:0] bdf,
     input  logic bus_master, memory_enable, io_enable, isa_enable, d3hot, timeout_disable, rcb_128,
     input  logic [2:0] mps, mrrs,
@@ -116,9 +116,11 @@ module pcie_requester #(
     // A Completion accepted by the deadline may be behind another
     // Completion. Stop at that FIFO tail, even under continuous arrivals.
     logic [Q:0] consumed, cutoff[0:TAGS-1], wire_cutoff[0:TAGS-1];
-    wire [TAGS-1:0] due, wire_done;
+    wire [TAGS-1:0] due, wire_done, advance;
     for (genvar i=0;i<TAGS;i++) begin
-        assign due[i]=age[i]>=(op[i]==CFG_RD || op[i]==CFG_WR ? CFG_US : 20'd20000);
+        wire config_access=op[i]==CFG_RD || op[i]==CFG_WR;
+        assign advance[i]=config_access ? tick_us : cpl_tick_us;
+        assign due[i]=age[i]>=(config_access ? CFG_US : 20'd20000);
         assign wire_done[i]=!ROOT_PORT || (restart[i]==0 && consumed==wire_cutoff[i]);
         assign expired[i]=cancelled[i] || (busy[i] && !timeout_disable && due[i] &&
             (ROOT_PORT && slots[i]==0 ? wire_done[i] : retry[i] || consumed==cutoff[i]));
@@ -265,7 +267,7 @@ module pcie_requester #(
                 if (timeout_disable || (allocate && free_id==A'(i))) begin
                     age[i]<=0;
                     restart[i]<=0;
-                end else if (tick_us && busy[i]) begin
+                end else if (advance[i] && busy[i]) begin
                     if (!due[i]) begin
                         age[i]<=age[i]+1'b1;
                         cutoff[i]<=tail;

@@ -45,7 +45,7 @@ module tb_aspm_restart;
         .enter_sleep,.enter_l2,.pm_type);
     pcie_tl #(.RX_DEPTH(2),.ROOT_PORT(1),.LANES(8)) rp(
         .posted_cfg,.rx_posted_cfg,.rx_np_master,.old_post,.rx_cpl_prior,.rx_cpl_level,
-        .clk,.rst_n,.aspm_reject,.tick_us(1'b0),.link_up(rst_n),.dl_active,.dl_up,.outstanding,
+        .clk,.rst_n,.aspm_reject,.tick_us(1'b0),.cpl_tick_us(1'b0),.link_up(rst_n),.dl_active,.dl_up,.outstanding,
         .state(in_l0 ? pcie_pkg::L0 : pcie_pkg::RC_LOCK),.gen(3'd5),.link_width(5'd8),.tx_precode(1'b0),.feature_valid(1'b0),
         .eq_status(12'hfff),.retimers(2'b0),.remote_features(23'd0),.lane_error(8'd0),
         .eq_event(3'd0),.enhanced_rx(2'd0),.bw_event(2'd0),.gen2_deemphasis(1'b0),

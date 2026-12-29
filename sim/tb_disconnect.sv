@@ -21,7 +21,7 @@ module loss_scenario #(parameter bit ROOT=0) (input logic clk, output logic done
     wire [pcie_tlp_pkg::POST_CFG_W-1:0] posted_cfg;
     pcie_tl #(.ROOT_PORT(ROOT),.LANES(1)) dut(
         .posted_cfg,.rx_posted_cfg(posted_cfg),.rx_np_master(posted_cfg[0]),.old_post(1'b0),.rx_cpl_prior('0),.rx_cpl_level(7'd0),
-        .clk,.rst_n,.aspm_reject(1'b0),.tick_us(1'b1),.link_up(up),.dl_up(up),.dl_active(up),.outstanding(1'b0),
+        .clk,.rst_n,.aspm_reject(1'b0),.tick_us(1'b1),.cpl_tick_us(1'b1),.link_up(up),.dl_up(up),.dl_active(up),.outstanding(1'b0),
         .state(up ? pcie_pkg::L0 : pcie_pkg::DET_QUIET),.gen(3'd1),.link_width(5'd1),.tx_precode(1'b0),
         .feature_valid(1'b0),.eq_status(12'd0),.retimers(2'd0),.remote_features(23'd0),
         .eq_event(3'd0),.enhanced_rx(2'd0),.bw_event(2'd0),.gen2_deemphasis(1'b0),

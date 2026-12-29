@@ -23,7 +23,7 @@ module tb_bridge_pm;
     wire d3hot, transactions_pending, req_ready, req_error, rsp_valid;
     always #5 clk=!clk;
     pcie_tl #(.ROOT_PORT(1),.LANES(1)) rp(
-        .clk,.rst_n,.tick_us(1'b0),.dl_up(rst_n),.dl_active(rst_n),.link_up(rst_n),
+        .clk,.rst_n,.tick_us(1'b0),.cpl_tick_us(1'b0),.dl_up(rst_n),.dl_active(rst_n),.link_up(rst_n),
         .state(pcie_pkg::L0),.gen(3'd5),.d3hot,.transactions_pending,
         .csr_addr,.csr_be,.csr_wdata,.csr_write,.csr_rdata,
         .req_valid,.req_ready,.req_error,.req_addr,.req_op,.req_target,.req_cookie,

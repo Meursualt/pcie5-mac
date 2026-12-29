@@ -4,7 +4,7 @@ module proof_requester #(
     parameter bit ROOT_PORT=0,
     parameter int TAGS=8
 ) (
-    input logic clk, rst_n, tick_us, dl_active, dl_up, timeout_disable, rcb_128,
+    input logic clk, rst_n, tick_us, cpl_tick_us, dl_active, dl_up, timeout_disable, rcb_128,
     input logic [15:0] bdf, req_target,
     input logic bus_master, memory_enable, io_enable, isa_enable, d3hot,
     input logic [2:0] mps, mrrs, req_op,
@@ -146,6 +146,7 @@ module proof_requester #(
     // Count down from each transmitted request. A Configuration retry
     // gets its own wire budget while the caller keeps its original one.
     wire on_cfg=dut.op[watched]==CFG_RD || dut.op[watched]==CFG_WR;
+    wire age_tick=on_cfg ? tick_us : cpl_tick_us;
     wire [19:0] limit=on_cfg ? 1000000 : 20000;
     logic [19:0] host_left, wire_left;
     wire sent=tx_valid[1] && tx_ready[1] && tx_id==watched;
@@ -155,9 +156,9 @@ module proof_requester #(
             wire_left<=req_op==CFG_RD || req_op==CFG_WR ? 1000000 : 20000;
         end else begin
             if (timeout_disable) host_left<=limit;
-            else if (tick_us && host_left!=0) host_left<=host_left-1'b1;
+            else if (age_tick && host_left!=0) host_left<=host_left-1'b1;
             if (sent || timeout_disable) wire_left<=limit;
-            else if (tick_us && wire_left!=0) wire_left<=wire_left-1'b1;
+            else if (age_tick && wire_left!=0) wire_left<=wire_left-1'b1;
         end
     end
 
@@ -165,9 +166,9 @@ module proof_requester #(
     // offsets. Stop at the recorded tail even if arrivals continue.
     logic [6:0] at_host, at_wire;
     always_ff @(posedge clk) begin
-        if (tick_us && host_left!=0) at_host<=rx_cpl_level;
+        if (age_tick && host_left!=0) at_host<=rx_cpl_level;
         else if (dequeue && at_host!=0) at_host<=at_host-1'b1;
-        if (tick_us && wire_left!=0) at_wire<=rx_cpl_level;
+        if (age_tick && wire_left!=0) at_wire<=rx_cpl_level;
         else if (dequeue && at_wire!=0) at_wire<=at_wire-1'b1;
     end
     always_comb if (started && dut.busy[watched] && !dut.cancel) begin

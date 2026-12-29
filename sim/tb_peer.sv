@@ -294,7 +294,7 @@ module tb_peer #(
             .replay_timeout,.replay_rollover,.framing_error);
         pcie_tl #(.LANES(1),.MAX_PAYLOAD(PAYLOAD),.ROOT_PORT(ROOT_PORT),.ROOT_ID(16'h0008)) dut(
             .posted_cfg,.rx_posted_cfg,.rx_np_master,.old_post,.rx_cpl_prior,.rx_cpl_level,
-            .clk,.rst_n,.tick_us(1'b0),.link_up(rst_n),.dl_up,.dl_active,.outstanding,.aspm_reject(1'b0),
+            .clk,.rst_n,.tick_us(1'b0),.cpl_tick_us(1'b0),.link_up(rst_n),.dl_up,.dl_active,.outstanding,.aspm_reject(1'b0),
             .state(pcie_pkg::L0),.gen,.link_width(5'd1),.tx_precode(1'b0),
             .feature_valid,.remote_features,.eq_status(12'hfff),.eq_event(3'b0),.enhanced_rx(2'b0),
             .bw_event(2'b0),.gen2_deemphasis(1'b0),.retimers(2'b0),.lane_error(1'b0),

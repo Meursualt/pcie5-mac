@@ -151,18 +151,15 @@ module pcie_controller #(
     assign pclk_wake_req=power_down==3 && (wake || !enable || |(~rx_elec_idle & l2_listen));
     wire wake_link=wake_sync || (state==L1_IDLE && (req_valid || tl_pending || irq_valid || turn_off));
 
-    // Quarter-nanoseconds per PCLK are integral at all seven clock rates.
     wire [4:0] timer_pclk;
-    logic [11:0] fraction;
-    wire [11:0] elapsed=fraction+(12'd64>>timer_pclk);
-    wire tick_us=elapsed>=4000;
+    wire tick_us, cpl_tick_us;
+    pcie_tick timer(.clk,.rst_n,.clock_request,.timer_pclk,.pclk_rate,.tick_us,.cpl_tick_us);
     (* async_reg="true" *) logic [LANES-1:0] idle_meta, idle_sync;
     always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin fraction<=0; idle_meta<='1; idle_sync<='1; wake_meta<=0; wake_sync<=0; end
+        if (!rst_n) begin idle_meta<='1; idle_sync<='1; wake_meta<=0; wake_sync<=0; end
         else begin
             wake_meta<=wake;
             wake_sync<=wake_meta;
-            fraction<=tick_us ? elapsed-12'd4000 : elapsed;
             idle_meta<=rx_elec_idle;
             idle_sync<=idle_meta;
         end
@@ -227,4 +224,30 @@ module pcie_controller #(
         .MAX_GEN(MAX_GEN),.MAX_PAYLOAD(MAX_PAYLOAD),.BAR0_BYTES(BAR0_BYTES),
         .TAGS(TAGS),.CPL_DEPTH(CPL_DEPTH),.RX_DEPTH(RX_DEPTH),.VENDOR_ID(VENDOR_ID),.DEVICE_ID(DEVICE_ID),
         .ROOT_ID(ROOT_ID),.CLASS_CODE(CLASS_CODE)) tl(.*);
+endmodule
+
+// PCLK handover can precede its acknowledgement. Configuration timers
+// credit only the shorter possible period. For a non-configuration request
+// count half the longer one, bounding the nominal 20 ms timeout to 40 ms
+// even through repeated handovers (Base 5.0 Table 7-32).
+module pcie_tick(
+    input logic clk, rst_n, clock_request,
+    input logic [4:0] timer_pclk, pclk_rate,
+    output wire tick_us, cpl_tick_us
+);
+    wire switching=clock_request && timer_pclk!=pclk_rate;
+    wire accelerate=timer_pclk<pclk_rate;
+    wire [4:0] slower=accelerate ? timer_pclk : pclk_rate;
+    wire [4:0] faster=accelerate ? pclk_rate : timer_pclk;
+    wire [1:0] pulse;
+    assign {cpl_tick_us,tick_us}=pulse;
+    for (genvar i=0;i<2;i++) begin : us
+        wire [4:0] code=switching ? (i==1 ? slower+1'b1 : faster) : timer_pclk;
+        logic [11:0] fraction;
+        wire [11:0] elapsed=fraction+(12'd64>>code);
+        assign pulse[i]=elapsed>=4000;
+        always_ff @(posedge clk or negedge rst_n)
+            if (!rst_n) fraction<=0;
+            else fraction<=pulse[i] ? elapsed-12'd4000 : elapsed;
+    end
 endmodule

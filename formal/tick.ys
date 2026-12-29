@@ -1,0 +1,8 @@
+read_slang --top proof_tick -f rtl/files.f formal/tick.sv
+prep -top proof_tick -flatten
+async2sync
+chformal -lower
+opt_clean
+check -assert
+dffunmap
+write_smt2 build/tick.smt2

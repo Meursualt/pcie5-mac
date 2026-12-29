@@ -6,7 +6,7 @@ module pcie_tl #(
     parameter logic [23:0] CLASS_CODE=24'hff0000,
     localparam int W=MAX_PAYLOAD*8, TLP_W=W+160
 ) (
-    input  logic clk, rst_n, tick_us,
+    input  logic clk, rst_n, tick_us, cpl_tick_us,
     input  logic link_up, dl_up, dl_active, outstanding, aspm_reject,
     input  logic [5:0] state,
     input  logic [2:0] gen,

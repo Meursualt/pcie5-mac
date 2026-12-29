@@ -22,7 +22,7 @@ module tb_crs_deadline #(parameter int ENDING=0);
     always @(posedge clk) queued<=rx_cpl_level;
     always #5 clk=!clk;
     pcie_requester #(.ROOT_PORT(1),.TAGS(4)) dut (
-        .clk,.rst_n,.tick_us,.dl_active(dl_up),.dl_up,.bdf(16'd0),
+        .clk,.rst_n,.tick_us,.cpl_tick_us(tick_us),.dl_active(dl_up),.dl_up,.bdf(16'd0),
         .bus_master(1'b1),.memory_enable(1'b1),.io_enable(1'b1),.isa_enable(1'b0),
         .d3hot(1'b0),.timeout_disable(1'b0),.rcb_128(1'b1),.mps(3'd0),.mrrs(3'd0),
         .secondary_bus(8'd2),.subordinate_bus(8'd2),.io_base(0),.io_limit(0),

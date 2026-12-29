@@ -24,7 +24,7 @@ module tb_cpl_retire #(parameter bit ROOT=0, PREISSUE=0, parameter int CUTOFF=0)
         .clk,.rst_n,.link_up(up),.posted_cfg(1'b1),.accept,.packets,.sizes,
         .valid,.ready({cpl_ready,1'b1,release_post}),.data,.dwords,.rx_cpl_level,.rx_cpl_prior,.overflow);
     pcie_requester #(.ROOT_PORT(ROOT),.TAGS(4),.RX_DEPTH(2)) dut(
-        .clk,.rst_n,.tick_us,.dl_active(up),.dl_up(up),.bdf(16'h0010),
+        .clk,.rst_n,.tick_us,.cpl_tick_us(tick_us),.dl_active(up),.dl_up(up),.bdf(16'h0010),
         .bus_master(1'b1),.memory_enable(1'b1),.d3hot(1'b0),.timeout_disable(1'b0),
         .rcb_128(1'b0),.mps(3'd0),.mrrs(3'd0),.mem_window(32'h8ff08000),
         .secondary_bus(8'd2),.subordinate_bus(8'd2),.req_target(16'h0200),

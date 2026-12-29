@@ -25,7 +25,7 @@ module tb_windows;
     pcie_tl #(.ROOT_PORT(1),.LANES(1)) rp(
         .posted_cfg,.rx_posted_cfg(posted_cfg),.rx_np_master(posted_cfg[0]),.old_post(1'b0),
         .rx_cpl_prior('0),.rx_cpl_level(7'(rx_tlp_valid[2] && !rx_ready[2])),
-        .clk,.rst_n,.tick_us(1'b0),.link_up(rst_n),.dl_active(rst_n),.dl_up(rst_n),
+        .clk,.rst_n,.tick_us(1'b0),.cpl_tick_us(1'b0),.link_up(rst_n),.dl_active(rst_n),.dl_up(rst_n),
         .outstanding(1'b0),.aspm_reject(1'b0),.state(pcie_pkg::L0),.gen(3'd5),
         .link_width(5'd1),.tx_precode(1'b0),.feature_valid(1'b0),.eq_status(12'hfff),
         .retimers(2'b0),.remote_features(23'd0),.lane_error(1'b0),.eq_event(3'd0),

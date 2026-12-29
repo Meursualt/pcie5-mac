@@ -1,0 +1,7 @@
+read_slang -Wno-unconnected-output-port --top proof_cfg_route rtl/tl/pcie_tlp_pkg.sv rtl/tl/pcie_requester.sv formal/cfg_route.sv
+prep -top proof_cfg_route -flatten
+chformal -lower
+memory_map
+opt_clean -purge
+dffunmap
+write_smt2 build/cfg_route.smt2

@@ -73,6 +73,9 @@ module pcie_requester #(
     wire posted=req_op==MWR;
     wire mem=req_op==MRD || posted;
     wire cfg=req_op==CFG_RD || req_op==CFG_WR;
+    function automatic logic cfg_bus(input logic [7:0] target, secondary, subordinate);
+        return secondary!=0 && target>=secondary && target<=subordinate;
+    endfunction
     wire type1=req_target[15:8]!=secondary_bus;
     // Base 5.0 5.3.1, 7.3.3. The bridge checks its power state before
     // converting a downstream configuration access to Type 0.
@@ -94,8 +97,7 @@ module pcie_requester #(
         if (mem) bad_route=|{cross_page,req_len>limit_dw,
                             ROOT_PORT ? !memory_enable || !routed : !bus_master};
         else if (cfg) bad_route=!ROOT_PORT || req_len!=1 || |req_addr[63:12] ||
-                        secondary_bus==0 || req_target[15:8]<secondary_bus ||
-                        req_target[15:8]>subordinate_bus;
+                        !cfg_bus(req_target[15:8],secondary_bus,subordinate_bus);
         else bad_route=!ROOT_PORT || !io_enable || req_op>IO_WR ||
                        req_len!=1 || !io_downstream(req_addr,io_base,io_limit,isa_enable);
     end
@@ -111,13 +113,18 @@ module pcie_requester #(
         return A'({|bit0[31:16],|(bit0 & 32'hff00ff00),|(bit0 & 32'hf0f0f0f0),
                    |(bit0 & 32'hcccccccc),|(bit0 & 32'haaaaaaaa)});
     endfunction
-    // A CRS retry is a new request. Leave other in-flight Tags intact.
-    wire [TAGS-1:0] cancelled=cancel ? busy : bridge_asleep ? retry : '0;
+    wire [TAGS-1:0] cancelled;
     // A Completion accepted by the deadline may be behind another
     // Completion. Stop at that FIFO tail, even under continuous arrivals.
     logic [Q:0] consumed, cutoff[0:TAGS-1], wire_cutoff[0:TAGS-1];
     wire [TAGS-1:0] due, wire_done, advance;
     for (genvar i=0;i<TAGS;i++) begin
+        // A CRS retry is a new request. Recheck its destination without
+        // disturbing any request still on the wire (2.3.2, 7.3.1, 7.3.3).
+        wire [7:0] bus_num=cfg_packet[i][71:64];
+        wire absent=bus_num==secondary_bus && |cfg_packet[i][79:75];
+        assign cancelled[i]=cancel ? busy[i] : retry[i] && (bridge_asleep || absent ||
+                            !cfg_bus(bus_num,secondary_bus,subordinate_bus));
         wire config_access=op[i]==CFG_RD || op[i]==CFG_WR;
         assign advance[i]=config_access ? tick_us : cpl_tick_us;
         assign due[i]=age[i]>=(config_access ? CFG_US : 20'd20000);
@@ -131,6 +138,9 @@ module pcie_requester #(
     wire [A-1:0] free_id=first(available);
     wire [A-1:0] retry_id=first(retry & ~expired);
     wire [A-1:0] timeout_id=first(expired);
+    // Withdraw a stalled offer for one cycle before changing Type.
+    wire retry_type1=cfg_packet[retry_id][71:64]!=secondary_bus;
+    wire reroute=have_retry && cfg_packet[retry_id][0]!=retry_type1;
 
     wire [127:0] header=request_header(req_op,req_addr,req_target,bdf,type1,
         posted ? 8'b0 : 8'(free_id),req_len,req_first_be,req_last_be);
@@ -139,7 +149,7 @@ module pcie_requester #(
     wire [10:0] length=packet_dw(header[31:0]);
     wire np_room=|available && has_space && !have_retry && !cancel_all && !local_only;
     assign tx_valid[0]=&{req_valid,dl_active,!bridge_asleep,legal,posted};
-    assign tx_valid[1]=dl_active && (have_retry || (req_valid && legal && !posted && np_room));
+    assign tx_valid[1]=dl_active && (have_retry ? !reroute : req_valid && legal && !posted && np_room);
     assign tx_tlp[0+:TLP_W]=outbound;
     assign tx_tlp[TLP_W+:TLP_W]=have_retry ? TLP_W'(cfg_packet[retry_id]) : outbound;
     assign tx_len[10:0]=length;
@@ -277,6 +287,7 @@ module pcie_requester #(
                     if (!due[i] || restart[i]!=0) wire_cutoff[i]<=tail;
                 end
             end
+            if (reroute) cfg_packet[retry_id][0]<=retry_type1;
             if (have_retry && tx_valid[1] && tx_ready[1]) begin
                 retry[retry_id]<=0;
                 restart[retry_id]<=timeout_disable ? '0 : age[retry_id]+20'(tick_us);

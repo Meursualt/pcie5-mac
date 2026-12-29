@@ -233,7 +233,13 @@ module proof_requester #(
         for (genvar i=0;i<TAGS;i++)
             always_comb if (started && dut.busy[i]) begin
                 if (dut.op[i]==CFG_RD || dut.op[i]==CFG_WR) begin
+                    logic [7:0] bus_num;
+                    bus_num=dut.cfg_packet[i][71:64];
                     assert(dut.cfg_packet[i][55:48]==8'(i));
+                    if (pending[i])
+                        assert(dut.cancelled[i]==(dut.cancel || d3hot || secondary_bus==0 ||
+                               bus_num<secondary_bus || bus_num>subordinate_bus ||
+                               (bus_num==secondary_bus && dut.cfg_packet[i][79:75]!=0)));
                     assert(dut.slots[i]==owed[i]);
                     assert(dut.restart[i]<=dut.age[i] && dut.age[i]<=1000000);
                 end else begin
@@ -242,6 +248,32 @@ module proof_requester #(
                 end
                 if (!owed[i]) assert(!pending[i]);
             end
+        // Capture the first wire request, independently of the retry RAM.
+        logic [127:1] saved_cfg;
+        logic [10:0] saved_len;
+        always_ff @(posedge clk)
+            if (issue && tx_id==watched) begin
+                saved_cfg<=dut.tx_tlp[1184+1+:127];
+                saved_len<=dut.tx_len[21:11];
+            end
+        always_comb if (started && dut.busy[watched] && on_cfg) begin
+            assert(dut.cfg_packet[watched][127:1]==saved_cfg);
+            assert(saved_len==(dut.op[watched]==CFG_WR ? 4 : 3));
+            if (pending[watched])
+                assert(dut.expired[watched]==(dut.cancelled[watched] ||
+                       (!timeout_disable && host_left==0)));
+        end
+        wire [TAGS-1:0] eligible=pending & ~dut.expired;
+        wire [A-1:0] pick=lowest(eligible);
+        wire [127:0] header=dut.cfg_packet[pick];
+        wire [7:0] target=header[71:64];
+        logic changing, old_type;
+        logic [A-1:0] changed_id;
+        always_ff @(posedge clk) begin
+            changing<=rst_n && dl_active && |eligible && !tx_valid[1] && wire_pending;
+            changed_id<=pick;
+            old_type<=header[0];
+        end
         always_comb if (started) begin
             assert(dut.retry==pending);
             assert((owed & ~dut.busy)==0);
@@ -259,9 +291,18 @@ module proof_requester #(
                 cover(dl_active && |pending);
             end
             cover(rst_n && dl_active && absent && dut.local_ur && dut.unexpected_cpl);
-            if (|(pending & ~dut.expired)) begin
-                assert(tx_valid[1]==dl_active);
-                if (tx_valid[1]) assert(tx_id==lowest(pending & ~dut.expired));
+            if (|eligible) begin
+                assert(secondary_bus!=0 && secondary_bus<=target && target<=subordinate_bus);
+                if (target==secondary_bus) assert(header[79:75]==0);
+                assert(tx_valid[1]==(dl_active && header[0]==(target!=secondary_bus)));
+                if (tx_valid[1]) begin
+                    assert(tx_id==pick && dut.tx_tlp[1184+:128]==header);
+                    assert(dut.tx_len[21:11]==(dut.op[pick]==CFG_WR ? 4 : 3));
+                end
+                cover(rst_n && changing && pick==changed_id && header[0]!=old_type &&
+                      wire_pending && tx_valid[1] && tx_ready[1]);
+                cover(rst_n && tx_valid[1] && tx_ready[1] && dut.expire && dut.push &&
+                      pending[dut.timeout_id] && dut.cancelled[dut.timeout_id]);
                 cover(!dl_active && tx_ready[1]);
             end
         end

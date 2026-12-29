@@ -64,7 +64,10 @@ module pcie_pm #(
                     enter_l2<=turn_off_seen;
                     phase<=DRAIN;
                 end
-                DRAIN: if (!outstanding) phase<=ROOT_PORT ? RESPOND : REQUEST;
+                // An RP can have acknowledged the TLP on the Link while an
+                // older Posted write still hides PM_PME and PME_TO_Ack (5.3.3.2.1).
+                DRAIN: if (!outstanding && (!ROOT_PORT || !enter_l2 || turn_off_ack))
+                    phase<=ROOT_PORT ? RESPOND : REQUEST;
                 default: ;
             endcase
         end

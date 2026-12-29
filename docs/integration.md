@@ -80,6 +80,16 @@ python sim/host_probe.py
 
 这里的 100 ms 由控制器时钟周期和速率编码确定。当时的仿真器使用固定的抽象时钟，运行这组用例的实际耗时约 7 小时。测试用例关闭了后续电源管理流程。下方的 L1 计时和停钟测试使用独立场景。
 
+### 双端桥电源切换
+
+[控制器用例](../sim/tb_controller.sv)的 `MANAGE=21` 在 Gen1 ×2 上验证[根端口处于 D3hot 时的下游访问](transaction.md#根端口处于-d3hot-时的下游请求)。先枚举、写入并读回 BAR0，依次把 EP 和 RP 置于 D3hot。主机请求读取下级总线配置、写入直连设备配置、读取内存以及读写 I/O。这五笔访问在本地各返回一份 UR。另一笔 Posted 写通过 `req_error` 拒绝。检查 RP 事务层没有提交下游请求，EP 也没有收到这些包。
+
+本地请求会触发一次 L1 唤醒。等链路再次进入 L1 后，先恢复 RP 的 D0，再通过配置写恢复 EP 的 D0。配置内容、BAR0 原有数据和新写读回都正确。按 62.5 MHz PCLK 计，上电的 100 ms 和四次切换各 10 ms 共等待 8,750,000 拍。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{G=1; N=2; W=32; MANAGE=21; HOST_TIMING=1}
+```
+
 ### 两笔读请求同时超时
 
 [双端控制器测试](../sim/tb_controller.sv)的 `MANAGE=20` 通过应用接口注入接收阻塞故障。Base 5.0 §2.3.1（第 166 页）规定正常运行时 EP 接受 Posted 请求的时限为 10 μs。本用例故意延长阻塞以触发超时，检查故障后的数据归属。Gen1 ×1、32 位 PIPE 时，PCLK 为 62.5 MHz，20 ms 对应 1,250,000 拍。测试保留控制器原有计时器、链路训练和流控。
@@ -116,6 +126,17 @@ python sim/host_probe.py
 | --- | --- | ---: | --- |
 | Gen1 ×1、62.5 MHz、管理模式 2 | 首次上电、热复位和断电重启各 100 ms，进出 D3hot 各 10 ms | 20,000,000 | 次级复位仅清除 EP 配置，断电重启后两端恢复默认值，BAR 及 DMA 恢复 |
 | Gen5 ×2 反接、1 GHz | 两次上电各 100 ms，进出 D3hot 各 10 ms | 220,000,000 | 每向写入 32 KiB，进入 L2/L3 Ready 后断电重启，重新枚举并完成双向访问 |
+
+### 关机应答与先到的写请求
+
+按 Base 5.0 §5.3.2.3、§5.3.3.2.1，RP 等事务层按 Posted 顺序处理完 `PME_TO_Ack`，并确认发送重放队列已排空，才回应 `PM_Enter_L23`。数据链路层对这个 TLP 的 Ack 可以先到。在应用暂缓接收更早的一笔写时，PM_PME 和关机应答都可能还在队列中。此时接收队列继续工作。
+
+[电源协商功能测试](../sim/tb_pm_fence.sv)连接 Gen5 ×8 的数据链路层、事务层和电源控制，模拟物理层退出 L0 以及收到 EIOS。对端先用 NAK 触发关机消息重放，再让写入、PM_PME、PME_TO_Ack 同时排队。分别检查中途进入 Recovery 后重新协商、连续 3,016 拍请求后放行写入。首次及后续 PM_Request_Ack 都在写入执行一次、Root Status 与中断更新且关机应答生效之后发出。在 EIOS 命中当拍验证发送端有能力接受应答，却已停止发送。功能台刻意将 L0 延长三拍，期间也没有多发确认。
+
+```powershell
+./sim/run.ps1 pm_fence -Parameters @{RESTART=1}
+./sim/run.ps1 pm_fence -Parameters @{RESTART=0}
+```
 
 ## 停钟与唤醒
 

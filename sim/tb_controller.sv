@@ -696,12 +696,12 @@ module tb_controller #(
         @(negedge clk); csr_write=0;
     endtask
     task automatic issue(input int p, op, input logic [63:0] addr,
-                         input int size, input logic [APP_W-1:0] data);
+                         input int size, input logic [APP_W-1:0] data, input bit reject=0);
         req_op[p]=op; req_addr[p]=addr; req_data[p]=data; req_len[p]=size;
         if (op!=MWR) cookie[p]++;
         req_valid[p]=1;
         do @(posedge clk); while (!req_ready[p]);
-        if (req_error[p]) $fatal(1,"rejected op%0d address %h",op,addr);
+        if (req_error[p]!==reject) $fatal(1,"op%0d address %h error=%b",op,addr,req_error[p]);
         @(negedge clk); req_valid[p]=0; last_progress=cycles;
     endtask
     task automatic write_stream(input int sender);
@@ -959,6 +959,56 @@ module tb_controller #(
             enumerate_ep();
         end
     endtask
+    // Base 5.0 5.3.1. Keep watching through the RP's D0 delay to catch
+    // requests that might otherwise escape when the link wakes.
+    if (MANAGE==21) always @(posedge clk)
+        if (stage==44 && (!(&dl) || |port[0].dut.tx_valid[1:0] || |port[1].dut.dl.accept))
+            $fatal(1,"downstream traffic or link loss during RP power transition");
+    task automatic bridge_ur(input logic [2:0] op, input logic [63:0] addr);
+        issue(0,op,addr,1,0);
+        if (!rsp_valid[0] || rsp_cookie[0]!==cookie[0] || rsp_status[0]!==UR ||
+            rsp_len[0]!==0 || rsp_bytes[0]!==4 || !rsp_last[0] ||
+            rsp_data[0]!==(op==CFG_RD ? 32'hffffffff : 0))
+            $fatal(1,"missing local UR op%0d address %h",op,addr);
+        rsp_ready[0]=1; @(negedge clk); rsp_ready[0]=0;
+    endtask
+    task automatic bridge_pm;
+        csr(12'h018,32'h00020100);
+        csr(12'h01c,32'h1010);
+        csr(4,7);
+        issue(0,MWR,BASE,1,32'h12345678);
+        issue(0,MRD,BASE,1,0); receive_data(0,1,1,32'h12345678);
+        cfg(1,12'h044,3);
+        wait(state[0]==L1_IDLE && state[1]==L1_IDLE);
+        host_delay(10,L1_IDLE);
+        @(negedge clk);
+        csr(12'h044,3);
+        stage=44;
+        host_delay(10,L1_IDLE);
+        if (d3!==3 || csr_rdata[0]!==11) $fatal(1,"bridge D3hot");
+        cfg_target=16'h0200;
+        bridge_ur(CFG_RD,0);
+        cfg_target=16'h0100;
+        bridge_ur(CFG_WR,4);
+        bridge_ur(MRD,BASE);
+        bridge_ur(IO_RD,32'h1000);
+        bridge_ur(IO_WR,32'h1000);
+        issue(0,MWR,BASE,1,32'hdeadbeef,1);
+        wait(state[0]==L1_IDLE && state[1]==L1_IDLE);
+        @(negedge clk);
+        csr(12'h044,0);
+        host_delay(10,L1_IDLE);
+        if (d3!==2 || csr_rdata[0]!==8 || rsp_valid[0]) $fatal(1,"bridge D0 or extra response");
+        stage=1;
+        cfg(1,12'h044,0);
+        host_delay(10,L0);
+        cfg(0,12'h044,8);
+        cfg(0,4,32'h00100006);
+        issue(0,MRD,BASE,1,0); receive_data(0,1,1,32'h12345678);
+        issue(0,MWR,BASE,1,32'h87654321);
+        issue(0,MRD,BASE,1,0); receive_data(0,1,1,32'h87654321);
+        $display("PASS Gen%0d x%0d RP D3hot: local UR, posted reject, no downstream TLP, D0 configuration and BAR",COMMON,CONNECTED);
+    endtask
     // Two independent reads expire while their replies sit behind a
     // Posted write. Use application backpressure and the real PCLK.
     task automatic timeout_reuse;
@@ -1018,6 +1068,7 @@ module tb_controller #(
         for (int i=0;i<32;i++) pattern[32*i+:32]=32'h01020304+32'h01010101*i;
         start_ports();
         if (MANAGE==20) begin timeout_reuse(); $finish; end
+        if (MANAGE==21) begin bridge_pm(); $finish; end
         if (CHECK_HINTS) lane_hints();
         if (COMMON==2) cfg(0,12'h090,32'h00010000 | EP_MAX);
         if (EQ_CHANGE) begin

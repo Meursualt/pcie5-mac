@@ -585,6 +585,24 @@ vvp build/tb_training_response.vvp +mode=2
 vvp build/tb_training_response.vvp +mode=3
 ```
 
+### 重新配置时的首个 TS2 与 EIEOS
+
+按 Base 5.0 §4.2.4.3，Gen3 至 Gen5 在 Configuration.Complete 内第一次收到有效 TS2 时，重新计算 EIEOS 的发送间隔。EP 从 Lanenum.Accept 带来的接收记录仍用于判断训练进度。接收译码器在采样后一个 PCLK 才上报结果，所以还需记住采样时所处的状态，排除恰好在前一状态末拍收到的 TS2。
+
+[双通道 EP 场景](../sim/tb_eieos_phase.sv)先进入目标速率的 L0，再触发重新编号。通道 0 先收到四组受损序列，通道 1 更晚才合格。测试台在发送第 5 组时记录本状态中首个有效 TS2，按实际发送的块头核对 EIEOS 间隔。原先再发 27 组就插入 EIEOS，修订后为 32 组。期间插入的一个 SKP 和各个空拍均不算作 TS2。
+
+| 速率与每通道位宽 | 观察窗口内的空拍 | EIEOS 数量 | 结果 |
+| --- | ---: | ---: | --- |
+| Gen3、8 位 | 874 | 1 | 回到 Gen3 L0 |
+| Gen4、32 位 | 3 | 1 | 回到 Gen4 L0 |
+| Gen5、32 位 | 4 | 2 | 两组连续，回到 Gen5 L0 |
+
+```powershell
+./sim/run.ps1 eieos_phase -Parameters @{G=3; W=8; CROSS_SKIP=1}
+./sim/run.ps1 eieos_phase -Parameters @{G=4; W=32; CROSS_SKIP=1}
+./sim/run.ps1 eieos_phase -Parameters @{G=5; W=32; CROSS_SKIP=1}
+```
+
 ### 有序集识别与训练
 
 v0.179.0 把逐字节扫描和块编码的选择放到整拍扫描之后。两种解码都从同一份寄存状态开始，Gen3 以上只保留块解码结果。没有增加流水拍。对 8、16 和 32 位版本分别使用 Yosys 比较整模块的时序逻辑，374、519、521 个比较点均通过。单通道 32 位识别器的通用单元由 680 降至 650，最长组合路径由 38 级缩至 34 级。

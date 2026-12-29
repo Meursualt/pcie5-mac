@@ -101,6 +101,7 @@
 | §4.2.6.7.2 | 按 PHY 直流阻抗和实际速率选择 L1.Idle 的 100 ms 退出 | [ltssm](../rtl/phy/pcie_ltssm.sv)、[phy](../rtl/phy/pcie_phy.sv)、[controller](../rtl/pcie_controller.sv) | [参数与时限](integration.md#l1-中的-100-ms-计时)、[形式证明](../formal/l1.sv)、[recovery](../sim/tb_recovery.sv) |
 | §5.3.2.2、§2.6.1.2 | L1 退出时两类有限额度的更新优先级、最大写包等待和 PIPE 首符号计时 | [dl](../rtl/dl/pcie_dl.sv)、[flow](../rtl/dl/pcie_flow.sv) | [最大包](data-link.md#返回-l0-后的额度更新)、[独立计时](peer.md#从-l1-返回后的额度更新时间) |
 | §6.2.3.2 | 各已启用错误类别的合并及发送顺序 | [messages](../rtl/tl/pcie_messages.sv) | [消息调度](transaction.md#连续错误的消息调度)、[时序归纳](../formal/messages.sv) |
+| §5.9、表 7-13、表 7-14 | D3hot 和 D0 的等待时间、配置保持、返回 D0 后立即访问本功能 | [config](../rtl/tl/pcie_config.sv)、[tl](../rtl/tl/pcie_tl.sv) | [首拍访问](integration.md#返回-d0-后的首次访问)、[双端计时](integration.md#主机完整等待的双端场景)、[tl](../sim/tb_tl.sv) |
 | §5.3.1.4.1、§6.2.3.2 | D3hot 下区分接收 TLP 与其他错误来源，延后并合并通知 | [controller](../rtl/pcie_controller.sv)、[tl](../rtl/tl/pcie_tl.sv)、[messages](../rtl/tl/pcie_messages.sv) | [通知时机](transaction.md#d3hot-期间的错误上报)、[独立对端](peer.md#d3hot-中立即上报和延后通知)、[tl](../sim/tb_tl.sv)、[超时](../sim/tb_disconnect.sv) |
 | §5.3.1、§5.3.2.3、§5.3.3.2.1、表 5-13 | 桥电源切换、关机应答与前序写入保序、协商中断后重试 | [pm](../rtl/dl/pcie_pm.sv)、[messages](../rtl/tl/pcie_messages.sv) | [双端桥电源切换](integration.md#双端桥电源切换)、[关机应答](integration.md#关机应答与先到的写请求)、[pm_fence](../sim/tb_pm_fence.sv) |
 | §5.2、§5.3.1.4.1、§5.3.2.1–2 | 写完成包提交、暂停新包、重放与确认、D3hot 轮询期间再次进入 L1 | [pm](../rtl/dl/pcie_pm.sv)、[controller](../rtl/pcie_controller.sv) | [持续读取 PMCSR](integration.md#在-d3hot-连续读电源状态)、[双端控制器](../sim/tb_controller.sv) |

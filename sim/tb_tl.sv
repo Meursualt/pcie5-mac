@@ -1,4 +1,4 @@
-module tl_events #(parameter bit ROOT=0, VDM=0, CPL_PARITY=0, REQ_PARITY=0)(input logic clk,output logic done);
+module tl_events #(parameter bit ROOT=0, VDM=0, CPL_PARITY=0, REQ_PARITY=0, D0_READY=0)(input logic clk,output logic done);
     import pcie_tlp_pkg::*;
     localparam int T=1184;
     bit rst_n, csr_write, req_valid, irq_valid, turn_off, outstanding;
@@ -68,7 +68,7 @@ module tl_events #(parameter bit ROOT=0, VDM=0, CPL_PARITY=0, REQ_PARITY=0)(inpu
             rx_dwords[21:11]=wr ? 4 : 3;
             rx_tlp_valid=2;
             @(negedge clk); rx_tlp_valid=0;
-            if (!tx_valid[2] || tx_tlp[2*T+53+:3]!=0 ||
+            if (tx_valid[2]!==1'b1 || tx_tlp[2*T+53+:3]!==3'b000 ||
                 (!wr && tx_tlp[2*T+96+:32]!==value)) $fatal(1,"EP %h got %h",off,tx_tlp[2*T+96+:32]);
             @(negedge clk);
         end
@@ -326,6 +326,42 @@ module tl_events #(parameter bit ROOT=0, VDM=0, CPL_PARITY=0, REQ_PARITY=0)(inpu
         end
         config_access(12'h068,1,32'h000f0000);
         $display("PASS D3hot: immediate UR, deferred link events and same-class merging");
+    endtask
+    // Tables 7-13/14. HOST_TIMING covers the software delay entering D3hot.
+    // Here the first beat after the D0 write Completion carries a BAR write.
+    task automatic immediate_d0;
+        localparam logic [63:0] BASE=64'h1_23456000;
+        config_access(12'h040,0,ROOT ? 32'h48135001 : 32'h00135001);
+        if (!ROOT) begin
+            config_access(12'h010,1,BASE[31:0]);
+            config_access(12'h014,1,BASE[63:32]);
+            config_access(12'h054,1,32'hfee01000);
+            config_access(12'h05c,1,32'h1234);
+            config_access(12'h050,1,32'h10000);
+        end
+        config_access(4,1,6);
+        config_access(12'h044,1,3,1);
+        config_access(12'h044,0,11);
+        if (dut.d3hot!==1'b1) $fatal(1,"%m failed to enter D3hot");
+        if (!ROOT) begin
+            irq_valid=1; #1;
+            if ({irq_ready,tx_valid[0]}!==2'b00) $fatal(1,"MSI in D3hot");
+            @(negedge clk);
+            tx_ready[0]=0; // Hold the pending IRQ until the PMCSR Completion is accepted.
+        end
+        config_access(12'h044,1,0,1);
+        if (dut.d3hot!==1'b0) $fatal(1,"%m late D0");
+        if (!ROOT) begin
+            rx_tlp[159:0]={32'habcdef01,request_header(MWR,BASE+4,0,0,0,0,1,15,0)};
+            rx_dwords[10:0]=5; rx_tlp_valid=1; tx_ready[0]=1; #1;
+            if ({rx_ready[0],dut.mem_p_valid}!==2'b11 || dut.mem_p_addr!==BASE+4 ||
+                dut.mem_p_data[31:0]!==32'habcdef01 || errors!==0) $fatal(1,"first BAR write after D0");
+            if ({irq_ready,tx_valid[0]}!==2'b11 || address_of(tx_tlp[127:0])!==64'hfee01000 ||
+                tx_tlp[127:96]!==32'h1234) $fatal(1,"first MSI after D0");
+            @(negedge clk); rx_tlp_valid=0; irq_valid=0;
+        end
+        config_access(4,0,32'h00100006);
+        config_access(12'h044,0,8);
     endtask
     task automatic dma_and_msi;
         bit expect_msi;
@@ -645,22 +681,24 @@ module tl_events #(parameter bit ROOT=0, VDM=0, CPL_PARITY=0, REQ_PARITY=0)(inpu
     endtask
     initial begin
         done=0; repeat(2) @(negedge clk); rst_n=1;
-        if (REQ_PARITY) request_parity();
+        if (D0_READY) immediate_d0();
+        else if (REQ_PARITY) request_parity();
         else if (CPL_PARITY) cpl_parity();
         else if (VDM) vdm_routes();
         else events();
         done=1;
     end
 endmodule
-module tb_tl #(parameter bit VDM=0, CPL_PARITY=0, REQ_PARITY=0);
+module tb_tl #(parameter bit VDM=0, CPL_PARITY=0, REQ_PARITY=0, D0_READY=0);
     bit clk;
     always #5 clk=!clk;
     wire [1:0] done;
-    tl_events #(0,VDM,CPL_PARITY,REQ_PARITY) ep(clk,done[0]);
-    tl_events #(1,VDM,CPL_PARITY,REQ_PARITY) rp(clk,done[1]);
+    tl_events #(0,VDM,CPL_PARITY,REQ_PARITY,D0_READY) ep(clk,done[0]);
+    tl_events #(1,VDM,CPL_PARITY,REQ_PARITY,D0_READY) rp(clk,done[1]);
     initial begin
         wait(&done);
-        if (REQ_PARITY) $display("PASS EP and RP: 18 write cases, PCI parity and independent error reporting");
+        if (D0_READY) $display("PASS first beat after D0: EP BAR write and MSI, RP Command read");
+        else if (REQ_PARITY) $display("PASS EP and RP: 18 write cases, PCI parity and independent error reporting");
         else if (CPL_PARITY) $display("PASS EP and RP: 24 Completion faults, poison parity, fatal reports and live reads");
         else if (VDM) $display("PASS EP and RP: 288 VDM cases, parity and Device Status cleared independently");
         else $display("PASS TL events: PCI parity on discarded Completions, advisory errors, simultaneous faults, poison, MSI, INTx, PME, SERR, ISA and TurnOff");

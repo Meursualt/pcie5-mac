@@ -39,13 +39,13 @@ module pcie_deskew #(
     for (genvar lane=0;lane<LANES;lane++) begin : fifo
         logic [10:0] mem [0:DEPTH-1];
         logic [A-1:0] wp, rp;
-        logic [A:0] level;
+        logic [A:0] space;
         wire [B-1:0] mask=keep[B*lane+:B];
         wire [A:0] n= $countones(mask);
-        wire [A:0] retained=level-(pop ? (A+1)'(B) : 0);
-        wire [A:0] used=retained+n;
-        assign overflow[lane]=!clear && active[lane] && used>(A+1)'(DEPTH);
-        assign available[lane]=level>=(A+1)'(B);
+        // Account for retiring words before the arriving symbols are counted.
+        wire [A:0] room=space+(pop ? (A+1)'(B) : 0);
+        assign overflow[lane]=!clear && active[lane] && n>room;
+        assign available[lane]=space<=(A+1)'(DEPTH-B);
         assign head[lane]=mem[rp][9];
         assign marker[lane]=mem[rp][10];
         for (genvar i=0;i<B;i++) begin : queue
@@ -60,12 +60,12 @@ module pcie_deskew #(
                                 data_k[J],data_in[8*J+:8]};
         end
         always_ff @(posedge clk or negedge rst_n) begin
-            if (!rst_n) begin wp<=0; rp<=0; level<=0; end
-            else if (!active[lane] || clear || error) begin wp<=0; rp<=0; level<=0; end
+            if (!rst_n) begin wp<=0; rp<=0; space<=(A+1)'(DEPTH); end
+            else if (!active[lane] || clear || error) begin wp<=0; rp<=0; space<=(A+1)'(DEPTH); end
             else begin
                 wp<=wp+n[A-1:0];
                 if (pop) rp<=rp+A'(B);
-                level<=used;
+                space<=room-n;
             end
         end
     end

@@ -518,9 +518,10 @@ module pcie_ltssm #(
     wire disable_sent=count>=DISABLE_SETS+(gen==2 ? 11'd2 : 11'd1);
     wire ts2_sent=finished && sent==OS_TS2;
     wire config_complete=all_trained && tx_after_rx && post_count>=15;
+    wire [5:0] eq_complete=loop_eq ? LB_ENTRY : RC_LOCK;
+    wire [5:0] eq_timeout=loop_eq ? LB_ENTRY : RC_EIOS;
     wire can_try_idle=!legacy && idle_retries!=8'hff;
-    wire loop_from_config=state==CFG_WIDTH_START &&
-        (next==LB_EIOS || next==LB_ENTRY || next==EQ0 || next==EQ1);
+    logic loop_from_config;
     // A bad Phase 2 result is reported once on the following RC_CONFIG.
     // The downstream port records the requested rate for software.
     always_ff @(posedge clk) begin
@@ -671,7 +672,7 @@ module pcie_ltssm #(
     // A state change that replaces a training set takes effect at its
     // boundary. Electrical idle and PHY handshakes have their own exits.
     always @* begin
-        next=state; restart_eq=0;
+        next=state; restart_eq=0; loop_from_config=0;
         case (state)
             DET_QUIET: if (enable && pipe_ready && &rx_termination && (!wait_gen1 || ticks>=62500) &&
                          (ticks>=750000 || !(&rx_elec_idle))) next=DET_ACTIVE;
@@ -699,7 +700,9 @@ module pcie_ltssm #(
                 else if (ticks>=3000000) next=DET_QUIET;
             end
             CFG_WIDTH_START: begin
-                if (sent_ts && loop_detected) begin
+                if (ROOT_PORT ? link_disable : peer_disable) next=DISABLED;
+                else if (sent_ts && loop_detected) begin
+                    loop_from_config=enable;
                     if (common_loop!=gen) next=LB_EIOS;
                     else if (|loop_enhanced) next=ROOT_PORT ? EQ1 : EQ0;
                     else next=LB_ENTRY;
@@ -802,23 +805,23 @@ module pcie_ltssm #(
             end
             EQ0: begin
                 if (sent_ts && &(ec1 | ~active)) next=EQ1;
-                else if (ticks>=750000) next=RC_EIOS;
+                else if (ticks>=750000) next=eq_timeout;
             end
             EQ1: begin
                 if (ROOT_PORT && sent_ts && &(ec1 | ~active)) next=EQ2;
                 else if (!ROOT_PORT && sent_ts && &(ec2 | ~active)) next=EQ2;
-                else if (!ROOT_PORT && sent_ts && &(ec0 | ~active)) next=RC_LOCK;
-                else if (ticks>=(ROOT_PORT ? 1500000 : 750000)) next=RC_EIOS;
+                else if (!ROOT_PORT && sent_ts && &(ec0 | ~active)) next=eq_complete;
+                else if (ticks>=(ROOT_PORT ? 1500000 : 750000)) next=eq_timeout;
             end
             EQ2: begin
                 if (sent_ts && (ROOT_PORT ? &(ec3 | ~active) : eq_ready && &(ec2 | ~active)))
                     next=EQ3;
-                else if (ticks>=(ROOT_PORT ? 2000000 : 1500000)) next=RC_EIOS;
+                else if (ticks>=(ROOT_PORT ? 2000000 : 1500000)) next=eq_timeout;
             end
             EQ3: begin
                 if (sent_ts && (ROOT_PORT ? eq_ready && &(ec3 | ~active) : &(ec0 | ~active)))
-                    next=RC_LOCK;
-                else if (ticks>=(ROOT_PORT ? 1500000 : 2000000)) next=RC_EIOS;
+                    next=eq_complete;
+                else if (ticks>=(ROOT_PORT ? 1500000 : 2000000)) next=eq_timeout;
             end
             HOT_RESET: begin
                 if (ROOT_PORT && (hot_confirmed || reset_pair)) begin
@@ -848,9 +851,6 @@ module pcie_ltssm #(
             LB_EXIT: if (ticks>=125000) next=DET_QUIET;
             default: next=DET_QUIET;
         endcase
-        if (loop_eq && in_eq && (next==RC_LOCK || next==RC_EIOS)) next=LB_ENTRY;
-        if (state==CFG_WIDTH_START && (ROOT_PORT ? link_disable : peer_disable))
-            next=DISABLED;
         if (!enable) begin next=DET_QUIET; restart_eq=0; end
     end
 

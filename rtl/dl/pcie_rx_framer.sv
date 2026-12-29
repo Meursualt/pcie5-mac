@@ -103,7 +103,10 @@ module pcie_rx_framer #(
         invalid=(STEPS+1)'(malformed);
         // Predecode which positions are free after each possible token.
         // Each step selects bits instead of comparing the previous limit.
-        for (int k=0;k<STEPS;k++) available[k]=boundary<=13'((k>=NARROW || wide) ? 4*k : k);
+        for (int k=0;k<STEPS;k++) begin
+            available[k]=boundary<=13'((k>=NARROW || wide) ? 4*k : k);
+            if (k<3 && !wide && header_due[k]) available[k]=1;
+        end
         for (int j=0;j<STEPS;j++) begin
             // Slots beyond the last possible x2 symbol are DW-only.
             by_dw=j>=NARROW || wide;
@@ -121,13 +124,13 @@ module pcie_rx_framer #(
             // Qualify the result once at the register boundary. A gap
             // must not run through every token decision in this beat.
             slot=pos<beat_bytes;
-            in_body=!available[j];
             is_stp=ch[3:0]==4'hf;
             is_sdp=ch==SDP_TOKEN[7:0];
             // The last byte of an x1/x2 STP is three slots after its first.
             end_header=j<NARROW && &{!legacy,!wide,j<beat_bytes,header_due[0]};
-            header_due={is_stp && !in_body,header_due[2:1]};
-            advance=end_header || &{slot,!legacy,ch!=0,available[j]};
+            in_body=!available[j] || end_header;
+            header_due={&{is_stp,available[j],!end_header},header_due[2:1]};
+            advance=&{slot,!legacy,available[j],end_header || ch!=0};
             if (end_header || (wide && is_stp)) begin
                 next_item=token==EDS_TOKEN ? TOKEN : TLP_BODY;
                 // An STP spans four bytes. In narrow mode the parser
@@ -139,15 +142,17 @@ module pcie_rx_framer #(
             end
             // Idle only changes availability inside the next three byte
             // slots. DW steps already reach the four-byte token boundary.
-            if (available[j] || end_header)
+            // In byte mode also reserve the final STP byte for its length.
+            if (available[j])
                 for (int k=j+1;k<STEPS;k++)
-                    available[k]=(k<NARROW && k<j+4 && !end_header && ch==0) ||
+                    available[k]=(k<NARROW && k<j+4 && !end_header &&
+                                  (ch==0 || (k==j+3 && !wide && is_stp))) ||
                                  next_limit<=13'((k>=NARROW || wide) ? 4*k : k);
             update_number=0; new_number={token[19:16],token[31:24]};
             finished_length=legacy ? 11'((body_bytes-6)>>2) : d.length;
             // STP and EDB have different first bytes. Header detection
             // does not depend on whether a previous TLP is ending here.
-            header=&{slot,!legacy,in_body ? end_header : wide && is_stp};
+            header=&{slot,!legacy,available[j],end_header || (wide && is_stp)};
             launch=0; complete=0; nullify=0; finish_dl=0; bad=0; broken_tlp=0;
             last=pos; bad_pos=pos; bad_bytes=0;
             if (slot) begin

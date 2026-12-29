@@ -116,7 +116,7 @@ yosys-smtbmc -s bitwuzla -c -t 36 build/ts_fault.smt2
 yosys -s formal/loop_exit.ys
 yosys-smtbmc -s bitwuzla -t 3 build/loop_exit.smt2
 yosys-smtbmc -s bitwuzla -i -t 3 build/loop_exit.smt2
-yosys-smtbmc -s bitwuzla -c -t 20 build/loop_exit.smt2
+yosys-smtbmc -s bitwuzla -c -t 55 build/loop_exit.smt2
 yosys -s formal/polling.ys
 yosys-smtbmc -s bitwuzla -t 4 build/polling.smt2
 yosys-smtbmc -s bitwuzla -i -t 4 build/polling.smt2

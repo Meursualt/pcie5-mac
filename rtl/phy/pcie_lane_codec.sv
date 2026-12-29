@@ -129,11 +129,9 @@ module pcie_lane_codec #(
                         prev_d=symbols[8*i+7];
                     end
             end else begin
-                // Bypassed bytes already equal their unscrambled value.
-                // Do not advance the prefix XOR through them.
-                prefix=scrambled & apply_mask;
-                for (int j=1;j<PIPE_WIDTH;j*=2) prefix=prefix ^ (prefix<<j);
-                prefix=prefix ^ {PIPE_WIDTH{prev_d}};
+                // A bypassed symbol contributes no bits to the prefix.
+                for (int j=0;j<PIPE_WIDTH;j++)
+                    prefix[j]=^{prev_d,scrambled & apply_mask & ({PIPE_WIDTH{1'b1}}>>(PIPE_WIDTH-1-j))};
                 for (int i=0;i<B;i++) if (gen==5 && precode && apply_mask[8*i])
                     data_out[8*i+:8]=prefix[8*i+:8];
                 if (gen==5 && precode) prev_d=prefix[PIPE_WIDTH-1];

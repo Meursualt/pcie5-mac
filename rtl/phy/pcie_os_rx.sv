@@ -51,6 +51,7 @@ module pcie_os_rx #(
         keep=0; event_d=0; kind_d=OS_BAD; ts_d=0;
         inverted_d=0; pad_link_d=0; pad_lane_d=0;
         margin_d=0; margin_ok=0; tail_d=OS_DATA;
+        skp_check={1'b0,last_dw[15:13]};
         id=0; first=0; second=0; complement=0; idl1=0; idl2=0; idl3=0;
         sym=0; recent=0; keys=0; short_kind=OS_DATA; k=0; full=0;
         // A 16-symbol set ending here began in an earlier word.
@@ -156,6 +157,8 @@ module pcie_os_rx #(
                 SKIP_END: if (count_d==4) begin
                     event_d=1; mode_d=WAIT_HDR;
                     kind_d=last_dw[7:0]==SKP_CTL ? OS_CTL : OS_SKP;
+                    // Only a complete accepted tail compares and resets parity.
+                    skp_check[3]=step && !idle && (gen==3 || kind_d==OS_CTL);
                     margin_d={last_dw[31:24],last_dw[22:16]};
                     margin_ok=kind_d==OS_CTL && !(^{last_dw[31:16],last_dw[12:8]})
                         && margin_crc(margin_d)==last_dw[12:8];
@@ -199,11 +202,6 @@ module pcie_os_rx #(
         end
     end
 
-    // Use the complete tail even on narrow PIPE. A new header or
-    // bad SKP run before this word cancels the entire comparison.
-    assign skp_check={step && !idle && (kind_d==OS_CTL || (gen==3 && kind_d==OS_SKP)),
-                      last_dw[15:13]};
-
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             mode<=WAIT_HDR; count<=0; idl_needed<=0; damaged<=0; history<=0; history_k<=0;
@@ -222,7 +220,10 @@ module pcie_os_rx #(
                 // bytes. Carry the fault only while collecting the same set.
                 damaged<=mode_d==COLLECT && (symbol_error || (damaged && count_d>5'(B)));
                 mode<=mode_d; count<=count_d; idl_needed<=idl_needed_d;
-                history<=latest; history_k<=window_k[B+:16];
+                history<=latest;
+                // Qualify only the saved K bits. In the current beat the
+                // entire byte scan is already bypassed for block encoding.
+                history_k<={legacy ? data_k : B'(0),history_k[15:B]};
                 if (event_d) begin
                     os_valid<=1; os_kind<=kind_d; os_tail<=tail_d; ts<=ts_d;
                     pad_link<=pad_link_d; pad_lane<=pad_lane_d; inverted<=inverted_d;

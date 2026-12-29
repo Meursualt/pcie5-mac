@@ -20,17 +20,28 @@ module pcie_lane_map #(
         assign symbols[9*i+:9]={k_in[i],data_in[8*i+:8]};
         assign {k_out[i],data_out[8*i+:8]}=dst[9*i+:9];
     end
+    // Select two distance bits together for a 4:1 mux per stage.
     localparam int S=$clog2(LANES);
-    wire [9*LANES*B-1:0] sh[0:S];
+    wire [9*LANES*B-1:0] sh[0:(S+1)/2];
     assign sh[0]=RX ? symbols : mapped;
-    for (genvar s=0;s<S;s++) begin
+    for (genvar s=0;s<S;s+=2) begin
         localparam int OFFSET=(9*B)<<s;
-        assign sh[s+1]=!lane_base[s] ? sh[s] :
-                       RX ? sh[s]>>OFFSET : sh[s]<<OFFSET;
+        wire [9*LANES*B-1:0] v=sh[s/2];
+        if (s+1==S) begin
+            assign sh[s/2+1]=!lane_base[s] ? v : RX ? v>>OFFSET : v<<OFFSET;
+        end else begin
+            logic [9*LANES*B-1:0] shifted;
+            always_comb case (lane_base[s+:2])
+                1: shifted=RX ? v>>OFFSET : v<<OFFSET;
+                2: shifted=RX ? v>>(2*OFFSET) : v<<(2*OFFSET);
+                3: shifted=RX ? v>>(3*OFFSET) : v<<(3*OFFSET);
+                default: shifted=v;
+            endcase
+            assign sh[s/2+1]=shifted;
+        end
     end
-    assign src=RX ? sh[S] : symbols;
-    assign dst=RX ? mapped : sh[S];
-
+    assign src=RX ? sh[(S+1)/2] : symbols;
+    assign dst=RX ? mapped : sh[(S+1)/2];
     // The negotiated widths select mutually exclusive permutations.
     function automatic logic [9*LANES*B-1:0] permute(input int w);
         int a, mirror, d;

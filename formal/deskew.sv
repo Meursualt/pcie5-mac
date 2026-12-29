@@ -1,4 +1,4 @@
-// Per-lane free space, FIFO order and alignment at the PIPE receive boundary.
+// Per-lane occupancy, FIFO order and alignment at the PIPE receive boundary.
 // Watch an arbitrary physical slot in every lane without copying the RAM.
 module proof_deskew #(
     parameter int W=32, N=2, DEPTH=64,
@@ -59,11 +59,10 @@ module proof_deskew #(
     end
 
     for (genvar i=0;i<N;i++) begin : model
-        logic [A:0] free_slots;
+        logic [A:0] count;
         logic [A-1:0] head;
-        wire [A:0] count=(A+1)'(DEPTH)-free_slots;
         wire [A-1:0] distance=watched-head;
-        wire [A:0] room=free_slots+(retire ? (A+1)'(B) : 0);
+        wire [A:0] retained=count-(retire ? (A+1)'(B) : 0);
         wire [10:0] front=dut.fifo[i].mem[head];
         assign flag[i]=front[9];
         assign marker[i]=front[10];
@@ -83,14 +82,14 @@ module proof_deskew #(
                 arriving=arriving+1'b1;
             end
         end
-        assign over[i]=active[i] && !clear && arriving>room;
+        assign over[i]=active[i] && !clear && arriving+retained>DEPTH;
         always_ff @(posedge clk) begin
             if (!rst_n || clear || !active[i] || fail) begin
-                free_slots<=DEPTH;
+                count<=0;
                 head<=0;
             end else begin
                 saved<=replacement;
-                free_slots<=room-arriving;
+                count<=retained+arriving;
                 if (retire) head<=head+A'(B);
             end
         end
@@ -98,8 +97,8 @@ module proof_deskew #(
         wire [4:0] lane=reversed ? link_width-1'b1-(5'(i)-lane_base) : 5'(i)-lane_base;
         wire [6:0] pos=distance*link_width+lane;
         always_comb if (started && rst_n) begin
-            assert(free_slots<=DEPTH);
-            assert(dut.fifo[i].level==count);
+            assert(count<=DEPTH);
+            assert(dut.fifo[i].space==DEPTH-count);
             assert(dut.fifo[i].rp==head);
             assert(dut.fifo[i].wp==head+count[A-1:0]);
             if (distance<count) begin
@@ -108,7 +107,7 @@ module proof_deskew #(
                     assert({k_out[pos],data_out[8*pos+:8]}==saved[8:0]);
             end
             if (i==0) begin
-                cover(valid && active[i] && !free_slots && arriving==B);
+                cover(valid && active[i] && count==DEPTH && arriving==B);
                 cover(valid && active[i] && head==DEPTH-B && arriving!=0);
             end
         end

@@ -155,6 +155,7 @@ module pcie_ltssm #(
     logic [2:0] peer_eq_request, seen_request;
     logic local_mismatch;
     logic [LANES-1:0] loop_request, loop_enhanced, loop_ts, seen_ts1, previous_enhanced;
+    logic [LANES-1:0] previous_auto, width_auto;
     logic [2:0] loop_rate;
     logic loop_eq, loop_fast, loop_pattern;
     logic [4:0] shared_rates;
@@ -169,8 +170,10 @@ module pcie_ltssm #(
     // saved field with a qualified pair on this lane (4.2.6.3.1, 4.2.6.10.1).
     always_ff @(posedge clk)
         for (int i=0;i<LANES;i++)
-            if (os_valid[i] && training[i])
+            if (os_valid[i] && training[i]) begin
                 previous_enhanced[i]<=last_ts[80*i+46+:2]==1 && last_ts[80*i+37];
+                previous_auto[i]<=last_ts[80*i+38];
+            end
 
     // 4.2.6.3.6. Both 01 and 10 allow bypass. Keep the last complete
     // eight-set result on each Lane, including a TS2 at the Idle edge.
@@ -209,6 +212,7 @@ module pcie_ltssm #(
                      (!ROOT_PORT || addr) && present[i];
             numbered[i]=n>=2 && ts1 && addr && !lane_pad[i] && t[23:21]==0 && present[i];
             confirmed[i]=agree && n>=2 && (ROOT_PORT ? ts1 : ts2[i]);
+            width_auto[i]=active[i] && (previous_auto[i] || t[38]);
             complete[i]=agree && all_eight && ts2[i];
             speed_peer[i]=all_eight && ts1 && change;
             change_ts2[i]=active[i] && agree && change && any_ts2[i];
@@ -491,7 +495,9 @@ module pcie_ltssm #(
         if (idle_cfg[sample_lane]) saved_rates<=ts2_rates[sample_lane][4:0];
     wire [4:0] idle_rates=idle_cfg[sample_lane] ? ts2_rates[sample_lane][4:0] : saved_rates;
     wire [2:0] advert=max_rate((negotiated_speed ? speed_offer[4:0] : idle_rates) & rate_mask(MAX_GEN[2:0]));
-    wire peer_auto=last_ts[80*lane_base+38];
+    // At lane agreement (4.2.6.3.3.1) all selected lanes have a TS1
+    // pair. Only two clear samples on each lane indicate management.
+    wire peer_auto=|width_auto;
     logic local_auto, width_repair;
     logic [1:0] speed_event;
     logic [4:0] old_width;

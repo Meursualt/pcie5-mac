@@ -115,27 +115,40 @@ module proof_requester #(
     if (ROOT_PORT) begin : crs
         // A CRS leaves the original request pending until the actual
         // NP header is accepted, or its local timeout/abort is delivered.
-        logic [TAGS-1:0] pending;
+        logic [TAGS-1:0] pending, owed;
         always_ff @(posedge clk) begin
-            if (!rst_n) pending<=0;
+            if (!rst_n) begin pending<=0; owed<=0; end
             else begin
                 if (tx_valid[1] && tx_ready[1]) pending[tx_id]<=0;
                 if (dut.expire) pending[dut.timeout_id]<=0;
                 if (dut.retry_cfg) pending[id]<=1;
+                if (issue) owed[tx_id]<=1;
+                if (dut.push && (dut.expire || dut.final_part)) owed[dut.finish_id]<=0;
             end
         end
         for (genvar i=0;i<TAGS;i++)
             always_comb if (started && dut.busy[i]) begin
-                if (dut.op[i]==CFG_RD || dut.op[i]==CFG_WR)
+                if (dut.op[i]==CFG_RD || dut.op[i]==CFG_WR) begin
                     assert(dut.cfg_packet[i][55:48]==8'(i));
-                else assert(!pending[i]);
+                    assert(dut.slots[i]==owed[i]);
+                    assert(dut.restart[i]<=dut.age[i] && dut.age[i]<=1000000);
+                end else assert(!pending[i] && owed[i] && dut.restart[i]==0);
+                if (!owed[i]) assert(!pending[i] && dut.restart[i]==0);
             end
         always_comb if (started) begin
             assert(dut.retry==pending);
+            assert((owed & ~dut.busy)==0);
+            if (dut.push) assert(owed[dut.finish_id]);
+            if (dut.expire) begin
+                assert(dut.push==owed[dut.timeout_id]);
+                if (pending[dut.timeout_id]) assert(!dut.cpl_timeout && dut.retire);
+                if (dut.extend_wire) assert(dut.push && !dut.retire && !dut.cpl_timeout);
+            end
+            if (dut.good && !owed[id])
+                assert(dut.retire && !dut.push && !dut.retry_cfg);
             if (d3hot) begin
                 assert(tx_valid==0);
                 assert((pending & ~dut.expired)==0);
-                if (dut.expire && pending[dut.timeout_id]) assert(!dut.cpl_timeout);
                 cover(dl_active && |pending);
             end
             cover(rst_n && dl_active && absent && dut.local_ur && dut.unexpected_cpl);
@@ -171,7 +184,8 @@ module proof_requester #(
             assert({1'b0,prefix[i+1]}=={1'b0,prefix[i]}+cost);
             if (dut.busy[i]) begin
                 if (!ROOT_PORT) assert(dut.op[i]==MRD && !dut.retry[i]);
-                assert(cost!=0 && dut.bytes_left[i]>=1 && dut.bytes_left[i]<=4096);
+                if (!ROOT_PORT || (dut.op[i]!=CFG_RD && dut.op[i]!=CFG_WR)) assert(cost!=0);
+                assert(dut.bytes_left[i]>=1 && dut.bytes_left[i]<=4096);
                 assert(dut.words[i]<=1024 && span[13:2]==dut.words[i]);
             end
         end
@@ -214,7 +228,7 @@ module proof_requester #(
             end
             if (dut.push) begin
                 assert(dut.busy[dut.finish_id]);
-                if (!dut.retire) assert(dut.slots[dut.finish_id]>1);
+                if (!dut.retire && !dut.expire) assert(dut.slots[dut.finish_id]>1);
             end
         end
     end

@@ -28,7 +28,7 @@ module tb_ep_mps_queue #(parameter bit POISON=0);
         .state(pcie_pkg::L0),.gen(3'd5),.link_width(5'd4),.outstanding(1'b0),.aspm_reject(1'b0),
         .posted_cfg,.rx_posted_cfg,.rx_np_upstream,.old_post,.rx_cpl_level,.rx_cpl_prior,.rx_oversize,
         .rx_tlp_valid,.rx_ready,.rx_tlp,.rx_dwords,.tx_valid,.tx_tlp,.tx_ready(3'b111),
-        .req_valid(1'b0),.irq_valid(1'b0),.turn_off(1'b0),.correctable(2'd0),.fatal_error(2'd0),
+        .req_valid(1'b0),.irq_valid(1'b0),.turn_off(1'b0),.correctable(2'd0),.rejected_poison(2'b0),.fatal_error(2'd0),
         .mem_p_valid,.mem_p_ready,.mem_p_len,.mem_p_addr,.mem_p_data,.mps,.errors,
         .mem_np_ready(1'b1),.mem_rsp_valid,.mem_rsp_ready,.mem_abort(1'b0),.mem_rdata(2048'b0));
 

@@ -26,7 +26,7 @@ module tb_read_buffered #(parameter int CHANGE=0);
         .clk,.rst_n,.link_up(rst_n),.dl_up(rst_n),.dl_active(rst_n),.tick_us(1'b0),.cpl_tick_us(1'b0),
         .state(pcie_pkg::L0),.gen(3'd5),.link_width(5'd4),.outstanding(1'b0),.aspm_reject(1'b0),
         .csr_write,.csr_addr(12'h068),.csr_be,.csr_wdata,.csr_rdata,
-        .req_valid(1'b0),.irq_valid(1'b0),.turn_off(1'b0),.correctable(2'd0),.fatal_error(2'd0),
+        .req_valid(1'b0),.irq_valid(1'b0),.turn_off(1'b0),.correctable(2'd0),.rejected_poison(2'b0),.fatal_error(2'd0),
         .rx_tlp_valid({1'b0,request,1'b0}),.rx_tlp({T'(0),T'(header),T'(0)}),.rx_ready,
         .rx_dwords({11'd0,11'd4,11'd0}),.rx_np_upstream(1'b1),.rx_oversize(2'b0),.old_post(1'b0),
         .tx_valid,.tx_ready({cpl_ready,2'b11}),.tx_tlp,.tx_dwords,.errors,

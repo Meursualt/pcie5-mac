@@ -27,7 +27,7 @@ module tb_cpl_format;
         .rx_tlp({{(T-128){1'b0}},32'hfeed1234,h,{(2*T){1'b0}}}),
         .rx_dwords({h[6] ? 11'd4 : 11'd3,22'b0}),.rx_cpl_level(7'd0),.rx_cpl_prior(4'd0),
         .turn_off(1'b0),.aspm_reject(1'b0),.irq_valid(1'b0),.correctable(2'd0),
-        .fatal_error(2'd0),.old_post(1'b0),.errors);
+        .rejected_poison(2'b0),.fatal_error(2'd0),.old_post(1'b0),.errors);
 
     task automatic reply(input logic [7:0] kind, input logic [2:0] status,
                          input logic [9:0] tag, input bit other_id, fatal, unexpected=0);

@@ -31,7 +31,7 @@ module tb_np_mps_queue;
         .posted_cfg,.io_cfg,.rx_posted_cfg,.rx_oversize,.rx_np_upstream,.old_post,.rx_cpl_level,.rx_cpl_prior,
         .rx_tlp_valid,.rx_ready,.rx_tlp,.rx_dwords,.tx_valid,.tx_ready(3'b111),
         .csr_write,.csr_addr,.csr_wdata,.csr_rdata,.csr_be(4'hf),.req_valid(1'b0),.irq_valid(1'b0),
-        .turn_off(1'b0),.correctable(2'd0),.fatal_error(2'd0),.mps,.errors,
+        .turn_off(1'b0),.correctable(2'd0),.rejected_poison(2'b0),.fatal_error(2'd0),.mps,.errors,
         .mem_np_ready(1'b1),.mem_rsp_valid,.mem_rsp_ready,.mem_abort(1'b0),.mem_rdata(2048'b0));
     int replies, faults;
     always @(posedge clk) if (rst_n) begin

@@ -1411,6 +1411,99 @@ class PipeLink(Link):
         assert not self.bad and not any(d.type == D.NAK for d in self.dllps)
         print(f"PIPE poison: {4*len(cases)} isolated non-fatal events, status, reporting and original data verified")
 
+    def poison_length(self):
+        # Base 5.0 2.2.2, 6.2.7.1 and Tables 7-4/7-11. The 128 B
+        # receiver has a 37 DW slot. Check PCI status beyond that slot.
+        address = self.memory_window()+0x400
+        source, dest = (EP, ROOT) if self.root else (ROOT, EP)
+        pci = 0x1c if self.root else 4
+        access = self.register
+
+        def reject(body, parity, pending=False, corrupt=False):
+            assert len(body) > 37*4
+            wire = frame(body, self.seq, self.legacy)
+            start = len(self.dllps)
+            replies = []
+            if corrupt:
+                # Flip EP in transit. Retry the original clean header.
+                damaged = bytearray(wire)
+                damaged[5 if self.legacy else 6] ^= 0x40
+                self.send(damaged)
+                self.until(lambda: any(d.type == D.NAK for d in self.dllps[start:]))
+                replies.append((D.NAK, (self.seq-1) % 4096))
+            # The frame is ACKed but discarded before queue admission.
+            self.expected_fault = 4
+            self.send(wire)
+            self.until(lambda: not self.expected_fault and self.ack_seq == self.seq)
+            replies.append((D.ACK, self.seq))
+            assert [(d.type, d.seq) for d in self.dllps[start:] if d.type in (D.ACK, D.NAK)] == replies
+            self.seq = (self.seq+1) % 4096
+            clean = 0x2810 | int(pending) << 21
+            status = clean | 0x40000 | int(corrupt) << 16
+            assert access(0x68) == status
+            access(0x68, status)
+            assert access(0x68) == clean
+            value = access(pci)
+            assert value & 0x81000000 == parity, hex(value)
+            access(pci, value)
+            assert not access(pci) & 0x81000000
+            assert self.pending == pending and self.writes == 1 and not self.results and not self.tlps
+            return wire
+
+        write, read = Tlp(), Tlp()
+        write.fmt_type, read.fmt_type = (T.MEM_WRITE, T.MEM_READ) if self.root else (T.MEM_WRITE_64, T.MEM_READ_64)
+        write.requester_id = read.requester_id = source
+        write.set_addr_be_data(address, b"keep")
+        self.request(write)
+        self.until(lambda: self.writes == 1)
+        write.set_addr_be_data(address, b"lost"*35)
+        reject(write.pack(), 0, corrupt=True)
+        write.ep = True
+        duplicate = reject(write.pack(), 0x80000000)
+        # Replaying the same sequence after RW1C must leave both registers clear.
+        start = len(self.dllps)
+        self.send(duplicate)
+        self.until(lambda: any(d.type == D.ACK for d in self.dllps[start:]))
+        assert [(d.type, d.seq) for d in self.dllps[start:] if d.type in (D.ACK, D.NAK)] == [(D.ACK, (self.seq-1) % 4096)]
+        assert not access(pci) & 0x81000000 and access(0x68) == 0x2810
+
+        body = bytearray(write.pack())
+        body[0] |= 3  # Reserved Type, otherwise complete data and EP.
+        reject(body, 0)
+        body[0] &= 0xe0
+        body[2] |= 0x80
+        reject(body, 0)  # Missing advertised digest, still longer than the slot.
+        invariant = body.copy()
+        invariant[0] |= 1
+        body.extend(zlib.crc32(invariant).to_bytes(4, "little"))
+        reject(body, 0x80000000)
+        read.tag = 0x251
+        read.set_addr_be(address, 4)
+        self.request(read)
+        c = self.receive()
+        assert c.fmt_type == T.CPL_DATA and c.status == CplStatus.SC and c.tag == read.tag
+        assert c.requester_id == source and c.completer_id == dest and c.data == b"keep"
+
+        remote = 0x80000000 if self.root else 0x42000000
+        req = self.trigger(2, command(0, remote, words=35))
+        assert req.fmt_type == T.MEM_READ and req.address == remote and req.requester_id == dest and req.length == 35
+        self.release(req)
+        answer = Tlp.create_completion_data_for_tlp(req, source)
+        answer.set_data(b"lost"*35)
+        answer.byte_count, answer.lower_address, answer.ep = 140, 0, True
+        reject(answer.pack(), 0x80000000, pending=True)
+        access(0x3c, 1 << 16) if self.root else access(4, 0x46)
+        reject(answer.pack(), 0x81000000, pending=True)
+        answer.ep = False
+        for data, count in ((bytes(range(128)), 140), (bytes(range(128, 140)), 12)):
+            answer.set_data(data)
+            answer.byte_count = count
+            self.request(answer)
+            self.result(remote, int.from_bytes(data, "little"), len(data)//4, count, last=count == 12)
+        assert not self.pending and access(0x68) == 0x2810 and not access(pci) & 0x81000000
+        assert self.bad == 1 and self.writes == 1 and sum(d.type == D.NAK for d in self.dllps) == 1
+        self.until(lambda: self.limits == self.expected)
+
     def prefix(self):
         # Base 5.0 2.2.10, 2.3 and 3.6.3.1. Both roles support 3-bit
         # Fmt but no prefixes. The DL still ACKs each intact frame.
@@ -4004,6 +4097,7 @@ if __name__ == "__main__":
     modes.add_argument("--messages", action="store_true", help="Check Message routing, INTx and slot power limits")
     modes.add_argument("--errors", action="store_true", help="Check local and forwarded error Messages")
     modes.add_argument("--poison", action="store_true", help="Check poisoned writes and error reporting")
+    modes.add_argument("--poison-length", action="store_true", help="Check PCI parity for poisoned TLPs beyond the RX slot")
     modes.add_argument("--enumerate", action="store_true", help="Enumerate the PIPE Endpoint and deliver its MSI")
     modes.add_argument("--reads", action="store_true", help="32 outstanding reads with stalled response delivery")
     modes.add_argument("--posted-order", action="store_true", help="Hold an EP write across a DMA Completion")
@@ -4045,7 +4139,7 @@ if __name__ == "__main__":
                        help="Send FTS, a damaged SKP or an EIEOS with an invalid SyncHeader after two writes and EDS")
     args = parser.parse_args()
     if not args.pipe and (args.traffic or args.credit_window or args.wrap or args.page or args.timing or args.power or args.queued_wake or
-                          args.reads or args.poison or args.errors or args.messages or args.sequence or args.ack_window or args.elastic or args.digest or args.prefix):
+                          args.reads or args.poison or args.poison_length or args.errors or args.messages or args.sequence or args.ack_window or args.elastic or args.digest or args.prefix):
         parser.error("The selected traffic scenario requires --pipe")
     if args.rx_disparity and (not args.pipe or (args.gen or 1) > 2):
         parser.error("--rx-disparity needs Gen1/2 PIPE")
@@ -4064,7 +4158,7 @@ if __name__ == "__main__":
     tags = 32 if args.reads else 8
     if args.elastic == "pair" and ((args.gen or 1) > 2 or args.lanes > 2):
         parser.error("--elastic pair needs Gen1/2 x1 or x2 to defer two SKPs behind one TLP")
-    payload = 4096 if args.timing == "overlap" or args.elastic == "pair" else 128 if args.wrap or args.credit_window else args.digest or 512
+    payload = 4096 if args.timing == "overlap" or args.elastic == "pair" else 128 if args.wrap or args.credit_window or args.poison_length else args.digest or 512
     if (args.invert or args.poll_variation or args.delay_idle or args.lanes > 1 or args.width != 32) and not args.pipe:
         parser.error("--invert, --poll-variation, --delay-idle, narrow words and multiple lanes require --pipe")
     if (any(args.pclk_khz) or args.all_rates) and not args.pipe:
@@ -4226,6 +4320,8 @@ if __name__ == "__main__":
                 link.error_reports()
             elif args.poison:
                 link.poisoned_writes()
+            elif args.poison_length:
+                link.poison_length()
             elif args.enumerate:
                 asyncio.run(PipeHost(link).run())
             elif args.eds_order:
@@ -4305,6 +4401,7 @@ if __name__ == "__main__":
                 proc.kill()
     summary = ("EP-initiated Gen1 to Gen3, equalization and configuration read" if args.late_gen3 else
                "poison handling and error reporting" if args.poison else
+               "oversized poison, PCI parity, ACK/NAK and retained read Tag" if args.poison_length else
                "host enumeration, BAR0 and MSI" if args.enumerate else
                "invalid block after EDS and same-speed Recovery" if args.eds_order else
                "initial DLLP timeout, Recovery, equalization, InitFC and configuration" if initial_silence else

@@ -36,7 +36,7 @@ module tb_np_window_queue #(parameter bit DISABLE=0);
         .posted_cfg,.rx_posted_cfg,.rx_oversize,.rx_np_upstream,.old_post,.rx_cpl_level,.rx_cpl_prior,.io_cfg,
         .rx_tlp_valid,.rx_ready,.rx_tlp,.rx_dwords,.tx_valid,.tx_tlp,.tx_ready({cpl_ready,2'b11}),
         .csr_write,.csr_addr,.csr_wdata,.csr_be(4'hf),.req_valid(1'b0),.irq_valid(1'b0),
-        .turn_off(1'b0),.correctable(2'd0),.fatal_error(2'd0),.errors,.mem_p_valid,.mem_p_ready,
+        .turn_off(1'b0),.correctable(2'd0),.rejected_poison(2'b0),.fatal_error(2'd0),.errors,.mem_p_valid,.mem_p_ready,
         .mem_np_valid,.mem_np_addr,.mem_np_io,.mem_np_write,.mem_np_wdata,.mem_np_ready(1'b1),
         .mem_rsp_valid(1'b1),.mem_abort(1'b0),.mem_rdata(1024'h12345678));
     task automatic csr(input int addr, value);

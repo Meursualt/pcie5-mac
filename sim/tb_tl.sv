@@ -45,7 +45,7 @@ module tl_events #(parameter bit ROOT=0, VDM=0, CPL_PARITY=0, REQ_PARITY=0, D0_R
         .eq_event,.enhanced_rx(2'd0),.bw_event,.gen2_deemphasis(1'b0),
         .parity_error(1'b0),.first_parity_error(1'b0),.second_parity_error(1'b0),
         .trained_presets(15'h0444),.margin_status(16'h9c38),
-        .correctable,.fatal_error,.tx_valid,.tx_ready,.tx_tlp,.rx_tlp_valid,.rx_ready,
+        .correctable,.rejected_poison(2'b0),.fatal_error,.tx_valid,.tx_ready,.tx_tlp,.rx_tlp_valid,.rx_ready,
         .rx_tlp,.rx_dwords,.csr_write,.csr_addr,.csr_be,.csr_wdata,.csr_rdata,
         .req_valid,.req_op(operation),.req_addr(address),.req_target(16'h0100),
         .req_cookie(16'd0),.req_len(words),.req_first_be(first_be),.req_last_be(last_be),

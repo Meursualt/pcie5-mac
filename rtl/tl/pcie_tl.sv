@@ -37,6 +37,7 @@ module pcie_tl #(
     output logic [41:0] io_cfg,
     input  logic [pcie_tlp_pkg::POST_CFG_W-1:0] rx_posted_cfg,
     input  logic [2:1] rx_oversize,
+    input  logic [1:0] rejected_poison,
     input  logic rx_np_upstream, old_post,
     input  logic [$clog2(CPL_DEPTH):0] rx_cpl_level,
     input  logic [$clog2(RX_DEPTH):0] rx_cpl_prior,
@@ -139,11 +140,11 @@ module pcie_tl #(
     wire [2:0] poisoned_rx;
     for (genvar q=0;q<3;q++) begin : parity
         wire [31:0] dw0=rx_tlp[q*TLP_W+:32];
-        assign poisoned_rx[q]=rx_tlp_valid[q] && rx_ready[q] && dw0[6] && dw0[22] &&
-                              packet_dw(dw0)==rx_dwords[q*11+:11];
+        assign poisoned_rx[q]=rx_tlp_valid[q] && rx_ready[q] &&
+                              complete_poison(dw0,rx_dwords[q*11+:11]);
     end
-    wire rx_poison_cpl=poisoned_rx[2];
-    wire rx_poison=|poisoned_rx;
+    wire rx_poison_cpl=poisoned_rx[2] || rejected_poison[1];
+    wire rx_poison=|poisoned_rx || rejected_poison[0];
     // Base 5.0 Fig. 6-2. Without AER, advisory errors end before
     // Device Status and message generation. Keep independent packets
     // separate until after applying the precedence rules for each.

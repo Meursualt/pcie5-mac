@@ -26,6 +26,7 @@ module pcie_dl #(
     input  logic [41:0] io_cfg,
     output logic [POST_CFG_W-1:0] rx_posted_cfg,
     output logic [2:1] rx_oversize,
+    output logic [1:0] rejected_poison,
     output logic rx_np_upstream, old_post, posted_full,
     output logic [$clog2(CPL_DEPTH):0] rx_cpl_level,
     output logic [$clog2(RX_DEPTH):0] rx_cpl_prior,
@@ -155,6 +156,12 @@ module pcie_dl #(
     pcie_sequence_rx #(.NT(NT)) seq_check(
         .clk,.rst_n,.link_up(dl_up),.receiver_error((rx_error && receiving) || interrupted_tlp),.ack_grant,
         .valid(tv),.corrupt(bad),.seq(numbers),.accept,.ack_valid,.bad_tlp,.duplicate,.duplicate_due,.ack_dllp);
+    // An oversized frame bypasses all queues. Its DW0 is retained for
+    // PCI parity status only after LCRC, sequence and length checks.
+    wire [1:0] kind0=credit_class(packets[7:0]);
+    wire poison0=accept[0] && sizes[10:0]>11'(TLP_W/32) &&
+                 pcie_tlp_pkg::complete_poison(packets[31:0],sizes[10:0]);
+    assign rejected_poison={poison0 && kind0==COMPLETION,poison0 && kind0!=INVALID};
     wire [NT-1:0] np_route;
     for (genvar i=0;i<NT;i++)
         if (ROOT_PORT && POST_CFG_W==pcie_tlp_pkg::POST_CFG_W)

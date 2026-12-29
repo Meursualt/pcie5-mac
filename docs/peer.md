@@ -1145,6 +1145,28 @@ python sim/peer.py --pipe --gen 5 --lanes 1 --direct full --precode both --poiso
 
 Gen1 ×2、Gen3 ×8、Gen5 ×1 在主机端运行，Gen2 ×2、Gen4 ×4、Gen5 ×1、Gen5 ×16 在设备端运行。共核对 80 个毒化请求，覆盖 8、16 和 32 位接口。
 
+### 超过接收槽的毒化包
+
+`--poison-length` 使用 128 B 硬件载荷上限，单槽可容纳 37 DW。独立对端先写入 4 B，再向同地址发送 140 B 的写包。RP 收到的 3 DW 头写包共 38 DW，恰好比槽多一个 DW。EP 使用 4 DW 头。两端都从线路读回最初的 4 B，应用写计数仍为 1。
+
+| 实际收到的内容 | 数据链路动作 | PCIe 与传统 PCI 状态 |
+| --- | --- | --- |
+| 在途修改 EP 位，使 LCRC 出错 | NAK，随后接受同序号重发的无毒超长包 | 记录 Bad TLP，重发包触发 Fatal，奇偶错误位保持清零 |
+| 带毒超长写，含完整摘要或未声明摘要 | ACK | Fatal 和 Detected Parity Error |
+| 清状态后再发上一包，序号重复 | 累计 ACK | 状态仍为零 |
+| 保留的 Type 或缺少声明的摘要 | ACK | 只报告 Fatal |
+| 读请求的带毒超长 CplD | ACK | Fatal 和 Detected Parity Error，打开奇偶响应时另置 Master Data Parity Error |
+
+两次坏完成包都沿用实际读请求的请求者 ID 和 Tag。清除状态后，对端给同一个请求返回 128 B 和 12 B 两个合法完成包，逐段核对应用的 Cookie、数据、剩余字节和最后一段标记。末段交付后挂单清零。
+
+六组 PIPE 配置包括 Gen1 ×1 和 Gen4 ×1 的 8 位 RP、Gen2 ×16 的 32 位 RP、Gen3 ×2 的 16 位 EP、Gen3 ×8 的 32 位 EP 和 Gen5 ×16 的 32 位 EP。其中 Gen3 ×8 在 ×16 端口的物理通道 8 至 15 上反接，Gen5 ×16 打开双向预编码。
+
+```sh
+python sim/peer.py --pipe --poison-length --gen 1 --lanes 1 --width 8 --root-port
+python sim/peer.py --pipe --poison-length --gen 3 --lanes 8 --width 32 --port-lanes 16 --first-pin 8 --reverse
+python sim/peer.py --pipe --poison-length --gen 5 --lanes 16 --width 32 --reverse --precode both --invert --direct full
+```
+
 ### 确认窗口与重放范围
 
 `--ack-window` 用四笔 32 B 读取保留四份连续的未确认完成包，记为 A、B、C、D。序号按 4096 回绕。独立对端从 PIPE 上收取每个包，保存原序号和完整包内容。依据为 Base 5.0 §3.5、§3.6.2.2、§4.2.1.2 和 §4.2.2.3.2。

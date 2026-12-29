@@ -32,7 +32,7 @@ module proof_ep_status (
         .state,.gen(3'd1),.link_width(5'd1),.tx_precode('0),.feature_valid('0),
         .eq_status('0),.eq_event('0),.enhanced_rx('0),.bw_event('0),.gen2_deemphasis('0),
         .retimers('0),.remote_features('0),.lane_error(fault),.parity_error('0),.first_parity_error('0),
-        .second_parity_error('0),.trained_presets('0),.margin_status('0),.correctable({1'b0,fault}),.fatal_error('0),
+        .second_parity_error('0),.trained_presets('0),.margin_status('0),.correctable({1'b0,fault}),.rejected_poison(2'b0),.fatal_error('0),
         .tx_valid,.tx_ready,.tx_tlp,.tx_dwords,.rx_ready,.bdf,.rx_posted_cfg('0),.old_post('0),
         .rx_tlp_valid({1'b0,offer,1'b0}),.rx_tlp({1184'd0,1056'd0,wdata,header[95:0],1184'd0}),
         .rx_oversize('0),.rx_dwords({11'd0,wr ? 11'd4 : 11'd3,11'd0}),.csr_write('0),.csr_addr('0),.csr_be('0),

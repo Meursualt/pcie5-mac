@@ -33,7 +33,7 @@ module tb_req_window;
         .tx_precode(1'b0),.feature_valid(1'b0),.remote_features(23'd0),.eq_status(12'd0),.eq_event(3'd0),
         .enhanced_rx(2'd0),.bw_event(2'd0),.gen2_deemphasis(1'b0),.retimers(2'd0),.lane_error(1'b0),
         .parity_error(1'b0),.first_parity_error(1'b0),.second_parity_error(1'b0),
-        .trained_presets(15'h444),.margin_status(16'h9c38),.correctable(2'd0),.fatal_error(2'd0),
+        .trained_presets(15'h444),.margin_status(16'h9c38),.correctable(2'd0),.rejected_poison(2'b0),.fatal_error(2'd0),
         .posted_cfg,.rx_posted_cfg(posted_cfg),.rx_np_upstream(1'b0),.old_post(1'b0),
         .rx_cpl_prior(4'd0),.rx_cpl_level(7'd0),.rx_oversize(2'b0),
         .tx_valid,.tx_ready,.tx_tlp,.tx_dwords,.rx_tlp_valid,.rx_ready,.rx_tlp,.rx_dwords,

@@ -33,7 +33,7 @@ module tb_bridge_pm #(parameter bit ROUTE=0, PAIR=0);
         .rsp_byte_count,.rsp_lower,.rsp_last,.rsp_poisoned,
         .tx_valid,.tx_tlp,.tx_ready,.rx_tlp_valid,.rx_ready,.rx_tlp,.rx_dwords,
         .rx_cpl_prior('0),.rx_cpl_level(7'd0),.turn_off(1'b0),.aspm_reject(1'b0),.irq_valid(1'b0),
-        .correctable(2'd0),.fatal_error(2'd0),.old_post(1'b0));
+        .correctable(2'd0),.rejected_poison(2'b0),.fatal_error(2'd0),.old_post(1'b0));
     task automatic wr(input logic [11:0] a,input logic [31:0] data,input logic [3:0] be);
         csr_addr=a; csr_wdata=data; csr_be=be; csr_write=1;
         @(negedge clk); csr_write=0;

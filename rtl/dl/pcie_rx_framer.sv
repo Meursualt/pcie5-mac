@@ -335,6 +335,20 @@ module pcie_rx_framer #(
 
     always_ff @(posedge clk)
         if (valid) history<=joined[8*beat_bytes+:8*HIST];
+    // A frame longer than a queue slot loses its head from history.
+    // Save DW0 on the first beat after all four header bytes arrived.
+    // Only slot zero can span more than a beat.
+    wire [31:0] long_dw0;
+    if (MAX_PAYLOAD<4096) begin : keep_header
+        wire [12:0] after_dw0=legacy ? q.count-13'd6 : {q.length,2'b00}-q.count;
+        wire [P-1:0] index=P'(BYTES-1)-P'(after_dw0);
+        wire [8*(BYTES+3)-1:0] window=history[8*HIST-1-:8*(BYTES+3)];
+        logic [31:0] saved;
+        always_ff @(posedge clk)
+            if (valid && receiving_tlp && after_dw0<13'(beat_bytes))
+                saved<=window[8*index+:32];
+        assign long_dw0=saved;
+    end else assign long_dw0=0;
     for (genvar i=0;i<NT;i++) begin : extract
         // A short packet starts near the end of joined. A logical shift
         // pads the high bits even when a maximum-size slice would overrun.
@@ -342,7 +356,7 @@ module pcie_rx_framer #(
         wire [TLP_W-1:0] payload=TLP_W'(joined >> {origin,3'b0});
         always_ff @(posedge clk)
             if (emit[i] && valid)
-                tlp[TLP_W*i+:TLP_W]<=sizes[11*i+:11]>11'(TLP_W/32) ? '0 :
+                tlp[TLP_W*i+:TLP_W]<=sizes[11*i+:11]>11'(TLP_W/32) ? (i==0 ? TLP_W'(long_dw0) : '0) :
                     payload & ({TLP_W{1'b1}}>>(TLP_W-32*sizes[11*i+:11]));
     end
     always_ff @(posedge clk or negedge rst_n) begin

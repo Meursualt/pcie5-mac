@@ -36,7 +36,7 @@ module tb_mps_parity #(parameter bit ROOT_PORT=0, parameter int PAYLOAD=256);
         .tx_precode(1'b0),.feature_valid(1'b0),.remote_features(23'd0),.eq_status(12'd0),.eq_event(3'd0),
         .enhanced_rx(2'd0),.bw_event(2'd0),.gen2_deemphasis(1'b0),.retimers(2'd0),.lane_error(8'b0),
         .parity_error(8'b0),.first_parity_error(8'b0),.second_parity_error(8'b0),
-        .trained_presets({8{15'h444}}),.margin_status({8{16'h9c38}}),.correctable(2'd0),.fatal_error(2'd0),
+        .trained_presets({8{15'h444}}),.margin_status({8{16'h9c38}}),.correctable(2'd0),.rejected_poison(2'b0),.fatal_error(2'd0),
         .posted_cfg,.rx_posted_cfg,.rx_np_upstream(1'b0),.old_post(1'b0),.rx_oversize,
         .rx_cpl_level,.rx_cpl_prior,.rx_tlp_valid,.rx_ready,.rx_tlp,.rx_dwords,
         .tx_ready(3'b111),.tx_valid,.tx_tlp,.csr_write,.csr_addr,.csr_be,.csr_wdata,.csr_rdata,

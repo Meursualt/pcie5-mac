@@ -26,6 +26,9 @@ package pcie_tlp_pkg;
     function automatic logic [10:0] packet_dw(input logic [31:0] dw0);
         return (dw0[5] ? 11'd4 : 11'd3)+(dw0[6] ? length_dw(dw0) : 0)+11'(dw0[23]);
     endfunction
+    function automatic logic complete_poison(input logic [31:0] dw0, input logic [10:0] actual_dw);
+        return dw0[6] && dw0[22] && packet_dw(dw0)==actual_dw;
+    endfunction
     function automatic logic malformed_packet(input logic [31:0] dw0,
         input logic [10:0] actual_dw, input logic [2:0] mps);
         return packet_dw(dw0)!=actual_dw ||

@@ -38,7 +38,7 @@ module tb_read_resize #(parameter bit SAME_EDGE=0, RCB_128=1);
         .clk,.rst_n,.link_up(rst_n),.dl_up(rst_n),.dl_active(rst_n),.tick_us(1'b0),.cpl_tick_us(1'b0),
         .state(pcie_pkg::L0),.gen(3'd5),.link_width(5'd4),.outstanding(1'b0),.aspm_reject(1'b0),
         .csr_write,.csr_addr(12'h068),.csr_be(4'b0001),.csr_wdata,.csr_rdata,
-        .req_valid(1'b0),.irq_valid(1'b0),.turn_off(1'b0),.correctable(2'd0),.fatal_error(2'd0),
+        .req_valid(1'b0),.irq_valid(1'b0),.turn_off(1'b0),.correctable(2'd0),.rejected_poison(2'b0),.fatal_error(2'd0),
         .rx_tlp_valid({1'b0,issued}),.rx_tlp({T'(0),requests}),.rx_dwords({11'd0,sizes}),.rx_ready,
         .rx_np_upstream(1'b1),.rx_oversize(2'b0),.old_post(1'b0),.errors,
         .tx_valid,.tx_ready({release_cpl && cpl_ready,2'b11}),.tx_tlp,.tx_dwords,

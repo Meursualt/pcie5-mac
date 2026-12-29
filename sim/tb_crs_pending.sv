@@ -23,7 +23,7 @@ module tb_crs_pending;
         .rsp_valid,.rsp_ready(1'b1),.rsp_cookie,.rsp_status,
         .tx_valid,.tx_tlp,.tx_ready,.rx_tlp_valid,.rx_ready,.rx_tlp,.rx_dwords,
         .rx_cpl_level(7'd0),.rx_cpl_prior(4'd0),.turn_off,.aspm_reject(1'b0),.irq_valid(1'b0),
-        .correctable(2'd0),.fatal_error(2'd0),.old_post(1'b0));
+        .correctable(2'd0),.rejected_poison(2'b0),.fatal_error(2'd0),.old_post(1'b0));
 
     task automatic pending(input bit issued, busy);
         #1;

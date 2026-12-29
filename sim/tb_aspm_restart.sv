@@ -12,6 +12,7 @@ module tb_aspm_restart;
     bit [255:0] incoming;
     wire [255:0] tx_data;
     wire [2:0] rx_tlp_valid, rx_ready, tx_valid, tx_ready;
+    wire [1:0] rejected_poison;
     wire [3*T-1:0] rx_tlp, tx_tlp;
     wire [32:0] rx_dwords, tx_dwords;
     wire [POST_CFG_W-1:0] posted_cfg, rx_posted_cfg;
@@ -34,7 +35,7 @@ module tb_aspm_restart;
         .block_start(offset==0),.os_boundary(1'b0),.rx_error(1'b0),
         .rx_data(dl_active ? incoming : tx_data),.rx_k(32'd0),.link_disable(1'b0),
         .feature_enable(1'b0),.extended_sync(1'b0),.dl_up,.dl_active,
-        .tx_valid,.tx_tlp,.tx_dwords,.tx_ready,.rx_ready,.rx_tlp,.rx_tlp_valid,.rx_dwords,
+        .tx_valid,.tx_tlp,.tx_dwords,.tx_ready,.rx_ready,.rx_tlp,.rejected_poison,.rx_tlp_valid,.rx_dwords,
         .posted_cfg,.io_cfg,.rx_posted_cfg,.rx_np_upstream,.old_post,.rx_cpl_prior,.rx_cpl_level,
         .pm_valid,.pm_type,.block_tlp,.ack_only,.aspm_reject,.rx_pm_l1,.rx_pm_l23,
         .rx_pm_ack,.rx_pm_aspm,.outstanding,.have_fc);
@@ -52,7 +53,7 @@ module tb_aspm_restart;
         .eq_event(3'd0),.enhanced_rx(2'd0),.bw_event(2'd0),.gen2_deemphasis(1'b0),
         .parity_error(8'd0),.first_parity_error(8'd0),.second_parity_error(8'd0),
         .trained_presets(120'd0),.margin_status(128'd0),.correctable(2'b0),.fatal_error(2'b0),
-        .tx_valid,.tx_ready,.tx_tlp,.tx_dwords,.rx_tlp_valid,.rx_ready,.rx_tlp,.rx_dwords,
+        .tx_valid,.tx_ready,.tx_tlp,.tx_dwords,.rejected_poison,.rx_tlp_valid,.rx_ready,.rx_tlp,.rx_dwords,
         .csr_write,.csr_addr,.csr_be(4'hf),.csr_wdata,.req_valid,.req_ready,.req_error,.req_op(pcie_tlp_pkg::MWR),
         .req_addr(64'h40000000),.req_target(16'd0),.req_cookie(16'd0),.req_len(11'd1),
         .req_first_be(4'hf),.req_last_be(4'h0),.req_data({992'b0,writes}),.rsp_ready(1'b1),

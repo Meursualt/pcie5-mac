@@ -14,6 +14,7 @@ module tb_rx_limits;
     wire [31:0] rx_data, tx_data, csr_rdata;
     wire [3:0] rx_k, tx_k, errors;
     wire [2:0] rx_tlp_valid, rx_ready, tx_valid;
+    wire [1:0] rejected_poison;
     wire [3*T-1:0] rx_tlp, tx_tlp;
     wire [32:0] rx_dwords;
     wire dl_up, dl_active, ready, sent_tlp, bad_tlp, recovery_req, mem_p_valid, mem_np_valid, malformed_tlp;
@@ -45,7 +46,7 @@ module tb_rx_limits;
         .rx_data(external_tx ? rx_data : tx_data),.rx_k(external_tx ? rx_k : tx_k),
         .link_disable(1'b0),.feature_enable(1'b0),.extended_sync(1'b0),.dl_up,.dl_active,
         .tx_valid(3'b0),.tx_tlp({3*T{1'b0}}),.tx_dwords(33'd0),
-        .rx_tlp_valid,.rx_tlp,.rx_dwords,.rx_ready,.aspm_reject(1'b0),.pm_valid(1'b0),.pm_type(8'd0),
+        .rejected_poison,.rx_tlp_valid,.rx_tlp,.rx_dwords,.rx_ready,.aspm_reject(1'b0),.pm_valid(1'b0),.pm_type(8'd0),
         .block_tlp(1'b0),.ack_only(1'b0),.recovery_req,.bad_tlp,.malformed_tlp);
     pcie_tl #(.ROOT_PORT(1),.LANES(1)) tl(
         .posted_cfg,.io_cfg,.rx_posted_cfg,.rx_np_upstream,.old_post,.rx_cpl_prior,.rx_cpl_level({1'b0,rx_cpl_level}),
@@ -55,7 +56,7 @@ module tb_rx_limits;
         .remote_features(23'd0),.lane_error(1'b0),.eq_event(3'd0),.enhanced_rx(2'd0),.bw_event(2'd0),
         .gen2_deemphasis(1'b0),.parity_error(1'b0),.first_parity_error(1'b0),
         .second_parity_error(1'b0),.trained_presets(15'h0444),.margin_status(16'h9c38),
-        .correctable({bad_tlp,1'b0}),.fatal_error({malformed_tlp,1'b0}),.tx_ready(3'b111),.tx_valid,.tx_tlp,.rx_tlp_valid,.rx_ready,
+        .correctable({bad_tlp,1'b0}),.fatal_error({malformed_tlp,1'b0}),.tx_ready(3'b111),.tx_valid,.tx_tlp,.rejected_poison,.rx_tlp_valid,.rx_ready,
         .rx_tlp,.rx_dwords,.csr_write,.csr_addr,.csr_be(4'hf),.csr_wdata(32'd6),.csr_rdata,
         .req_valid(1'b0),.req_op(3'b0),.req_addr(64'd0),.req_target(16'd0),.req_cookie(16'd0),
         .req_len(11'd1),.req_first_be(4'hf),.req_last_be(4'h0),.req_data(1024'd0),

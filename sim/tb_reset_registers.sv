@@ -30,7 +30,7 @@ module tb_reset_registers #(parameter bit RP_G3_FIRST=0);
             .eq_status(12'd0),.enhanced_rx(2'd0),.bw_event(2'd0),.gen2_deemphasis(1'b0),
             .retimers(2'd0),.lane_error,.parity_error(1'b0),.first_parity_error(1'b0),
             .second_parity_error(1'b0),.trained_presets(15'h444),.margin_status(16'h9c38),
-            .correctable(2'd0),.fatal_error(2'd0),.bridge_reset(bridge_reset[p]),.root_irq(root_irq[p]),
+            .correctable(2'd0),.rejected_poison(2'b0),.fatal_error(2'd0),.bridge_reset(bridge_reset[p]),.root_irq(root_irq[p]),
             .tx_valid(tx_valid[p]),.tx_ready(rx_ready[1-p]),.tx_tlp(tx_tlp[p]),.tx_dwords(tx_dwords[p]),
             .rx_tlp_valid(tx_valid[1-p]),.rx_ready(rx_ready[p]),.rx_tlp(tx_tlp[1-p]),
             .rx_dwords(tx_dwords[1-p]),.posted_cfg,.rx_posted_cfg(posted_cfg),

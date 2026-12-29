@@ -20,7 +20,7 @@ module proof_posted (
         .state(pcie_pkg::L0),.gen(3'd5),.link_width(5'd1),.tx_precode('0),.feature_valid('0),
         .eq_status('0),.eq_event('0),.enhanced_rx('0),.bw_event('0),.gen2_deemphasis('0),
         .retimers('0),.remote_features('0),.lane_error('0),.parity_error('0),.first_parity_error('0),
-        .second_parity_error('0),.trained_presets('0),.margin_status('0),.correctable,.fatal_error,
+        .second_parity_error('0),.trained_presets('0),.margin_status('0),.correctable,.rejected_poison(2'b0),.fatal_error,
         .tx_valid,.tx_ready,.tx_tlp,.tx_dwords,.rx_posted_cfg('0),.old_post('0),
         .rx_oversize('0),.rx_tlp_valid('0),.rx_tlp('0),.rx_dwords('0),.csr_write('0),.csr_addr('0),.csr_be('0),
         .csr_wdata('0),.req_valid,.req_ready,.req_error,.req_op,.req_addr,.req_len,.req_data,

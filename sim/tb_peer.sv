@@ -25,6 +25,7 @@ module tb_peer #(
     wire [B*PINS-1:0] tx_k;
     wire repeat_detect, config_fault, rx_fault;
     wire [2:0] mps, tx_valid, tx_ready, rx_tlp_valid, rx_ready;
+    wire [1:0] rejected_poison;
     wire [3*T-1:0] tx_tlp, rx_tlp;
     wire [32:0] tx_dwords, rx_dwords;
     wire [22:0] remote_features;
@@ -297,7 +298,7 @@ module tb_peer #(
             .rx_valid(rst_n),.block_start(offset==0),.os_boundary(1'b0),.rx_error(1'b0),
             .rx_data(stimulus[31:0]),.rx_k(stimulus[37:34]),.link_disable(1'b0),.feature_enable(1'b1),.extended_sync,
             .dl_up,.dl_active,.feature_valid,.remote_features,.tx_valid,.tx_ready,.tx_tlp,.tx_dwords,
-            .rx_tlp_valid,.rx_ready,.rx_tlp,.rx_dwords,.pm_valid(1'b0),.pm_type(8'd0),
+            .rejected_poison,.rx_tlp_valid,.rx_ready,.rx_tlp,.rx_dwords,.pm_valid(1'b0),.pm_type(8'd0),
             .block_tlp(1'b0),.ack_only(1'b0),.aspm_reject(1'b0),.outstanding,.recovery_req,
             .bad_tlp,.bad_dllp,.protocol_error,.fc_error,.overflow,.malformed_tlp,
             .replay_timeout,.replay_rollover,.framing_error);
@@ -311,7 +312,7 @@ module tb_peer #(
             .trained_presets(15'h444),.margin_status(16'h9c38),.mps,.extended_sync,
             .correctable({bad_tlp,bad_dllp || replay_timeout || replay_rollover || framing_error}),
             .fatal_error({overflow || malformed_tlp,protocol_error || fc_error}),.errors,
-            .tx_valid,.tx_ready,.tx_tlp,.tx_dwords,.rx_tlp_valid,.rx_ready,.rx_tlp,.rx_dwords,
+            .tx_valid,.tx_ready,.tx_tlp,.tx_dwords,.rejected_poison,.rx_tlp_valid,.rx_ready,.rx_tlp,.rx_dwords,
             `APP_PORTS);
     end
 `undef APP_PORTS

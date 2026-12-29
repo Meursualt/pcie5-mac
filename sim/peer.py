@@ -389,13 +389,13 @@ class Gen1Codec:
 
 class ElasticChannel:
     """Receive-side SKP adjustment and lane delay in L0 (PIPE 5.1 section 8.14)."""
-    def __init__(self, link):
+    def __init__(self, link, *, spacing=1):
         self.lanes, self.width = link.lanes, link.symbols
         self.legacy = link.speed < 3
         self.skp = 0x11c if self.legacy else link.encoder.skp
         # Start with a different number of inactive PCLK slots on each
         # lane. Keep the SKP size identical on all lanes (Base 4.2.7.4).
-        self.delay = [i % (2 if self.legacy else 4) for i in range(self.lanes)]
+        self.delay = [spacing*(i % (2 if self.legacy else 4)) for i in range(self.lanes)]
         self.queue = [deque([(0, 1)]*(d*self.width)) for d in self.delay]
         self.count = self.skip_left = 0
 
@@ -2492,12 +2492,13 @@ class PipeLink(Link):
         self.until(lambda: self.limits == self.expected)
         print(f"PIPE DLLP silence: Recovery after {delay}/{limit} symbol times, P/NP gaps {gaps}, 128 B preserved")
 
-    def resume(self, sleeping=True, autonomous=False):
+    def resume(self, sleeping=True, autonomous=False, early_exits=0):
         self.recovery = self.waking = True
         self.sds_seen = False
         self.wake_start, self.wake_updates = None, {}
         self.sending_cfg = False
-        self.best_ts2 = self.after_first = self.exits = 0
+        self.best_ts2 = self.after_first = 0
+        self.exits = early_exits
         lock = self.TS1, self.number, 0, 0
         self.expected_cfg = cfg = self.TS2, self.number, 0, 0
         if self.quiet is not None:
@@ -3086,9 +3087,13 @@ class BlockLink(PipeLink):
 
     def eds_order(self, order):
         address = self.memory_window()+0x500
+        if order == "skp":
+            assert self.register(0x128) == 0
         self.power_check = True
+        source, dest = (EP, ROOT) if self.root else (ROOT, EP)
         write = Tlp()
-        write.requester_id, write.fmt_type = ROOT, T.MEM_WRITE_64
+        write.requester_id = source
+        write.fmt_type = T.MEM_WRITE if self.root else T.MEM_WRITE_64
         data = bytearray()
         for start, end in ((0, 16), (16, 28)):
             write.set_addr_be_data(address+start, bytes(range(start, end)))
@@ -3102,29 +3107,61 @@ class BlockLink(PipeLink):
         if not (self.sent+(pad+len(data))//self.size) % (16*self.symbols):
             pad += 4*self.size
         data = bytes(pad)+data
+        if order == "skp":
+            # At x2 the last DW and EDS span four bytes per lane.
+            self.elastic = ElasticChannel(self, spacing=4//self.symbols if self.lanes == 2 else 1)
         for i in range(0, len(data), self.size):
             self.data_word(data[i:i+self.size])
         self.tx_stream = False
         self.expected_fault = 256
+        # Count only EIEOS from this Recovery. The first one can arrive
+        # while the last delayed lane is still finishing its SKP.
+        self.exits = 0
         if order == "fts":
             self.block([bytes.fromhex("55474ec7ccc6c9256eec887f808d8b8e")]*self.lanes)
+        elif order == "skp":
+            # Keep the first symbol intact. Logical lane 0 sees the
+            # damaged second symbol first when the other lanes lag.
+            channel, self.elastic = self.elastic, None
+            rows = [bytearray(codec.skip()) for codec in self.encoders]
+            rows[0][1] ^= 1
+            beats = 16 // self.symbols
+            for tick in range(beats+max(channel.delay)):
+                start = tick*self.symbols
+                packed = sum(int.from_bytes(row[start:start+self.symbols], "little") << (36*i)
+                             for i, row in enumerate(rows))
+                # Stop each lane after its final SKP byte. All lanes
+                # restart together at the first Recovery ordered set.
+                hold = sum(1 << (168+36*self.lanes+5*i) for i, delay in enumerate(channel.delay)
+                           if tick >= beats+delay)
+                for _ in range(self.divider-1):
+                    self.clock(1 << 161, 0)
+                self.clock(*channel.transfer(hold | (int(tick == 0) << 162), packed, adjust=False))
+            self.sent += 4
         else:
             self.block([self.encoder.idle_exit]*self.lanes, int(order, 2))
         assert not self.expected_fault and not self.flags & (1 << 26)
-        self.resume(sleeping=False)
+        self.resume(sleeping=False, early_exits=self.exits)
         assert self.writes == 2, self.writes
         assert self.flags & (1 << 26) and not any(d.type == D.NAK for d in self.dllps)
+        if order == "skp":
+            pin = self.first_pin + (self.lanes-1 if self.reverse else 0)
+            status = self.register(0x128)
+            assert status == 1 << pin, (status, pin)
         write.set_addr_be_data(address+28, bytes(range(28, 32)))
         self.request(write)
         read = Tlp()
-        read.requester_id, read.fmt_type = ROOT, T.MEM_READ_64
+        read.requester_id, read.tag = source, 0x16
+        read.fmt_type = T.MEM_READ if self.root else T.MEM_READ_64
         read.set_addr_be(address, 32)
         self.request(read)
         cpl = self.receive()
-        assert cpl.status == CplStatus.SC and cpl.data == bytes(range(32))
+        assert cpl.fmt_type == T.CPL_DATA and cpl.status == CplStatus.SC
+        assert cpl.requester_id == source and cpl.completer_id == dest and cpl.tag == read.tag
+        assert cpl.data == bytes(range(32))
         assert self.writes == 3 and not self.bad
         self.until(lambda: self.limits == self.expected)
-        fault = "FTS" if order == "fts" else f"EIEOS with SyncHeader {order}"
+        fault = {"fts": "FTS", "skp": "damaged SKP"}.get(order, f"EIEOS with SyncHeader {order}")
         print(f"PIPE EDS + {fault}: two writes delivered once, Recovery to L0, new write and 32 B readback")
 
     def end_stream(self):
@@ -3763,8 +3800,8 @@ if __name__ == "__main__":
     parser.add_argument("--reject", action="store_true", help="Reject the P7 request on logical lane zero")
     parser.add_argument("--reserved", action="store_true",
                         help="Send a reserved initial preset and a rejected adjustment to the Endpoint")
-    modes.add_argument("--eds-order", nargs="?", const="fts", choices=("fts", "00", "11"),
-                       help="Send FTS or an EIEOS with an invalid SyncHeader after two writes and EDS")
+    modes.add_argument("--eds-order", nargs="?", const="fts", choices=("fts", "00", "11", "skp"),
+                       help="Send FTS, a damaged SKP or an EIEOS with an invalid SyncHeader after two writes and EDS")
     args = parser.parse_args()
     if not args.pipe and (args.traffic or args.credit_window or args.wrap or args.page or args.timing or args.power or args.queued_wake or
                           args.reads or args.poison or args.errors or args.messages or args.sequence or args.ack_window or args.elastic or args.digest):
@@ -3813,8 +3850,8 @@ if __name__ == "__main__":
         parser.error("--late-gen3 requires --pipe --root-port --gen 3")
     if initial_silence and (root or gen < 3):
         parser.error("--timing initial-silence requires a Gen3+ PIPE Endpoint")
-    if args.eds_order and (not pipe or root or gen < 3):
-        parser.error("--eds-order requires a Gen3 or higher PIPE Endpoint")
+    if args.eds_order and (not pipe or gen < 3):
+        parser.error("--eds-order requires Gen3 or higher with PIPE")
     if args.skp_tail and (not pipe or root or gen < 3 or lanes != 2 or args.width != 32):
         parser.error("--skp-tail requires a Gen3+ x2 PIPE Endpoint at 32 bits")
     if args.idle_guard and (not pipe or (gen < 3 and lanes == 1)):

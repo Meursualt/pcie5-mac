@@ -1238,6 +1238,33 @@ python sim/peer.py --pipe --lanes 16 --gen 5 --width 32 --all-rates --eds-order 
 python sim/peer.py --pipe --lanes 16 --gen 5 --width 32 --all-rates --eds-order --reverse --precode rx --direct no-eq --renumber
 ```
 
+### SKP 中途损坏后的同速恢复
+
+[独立对端](../sim/peer.py)用 `--eds-order skp` 在两笔写入和 EDS 后发送标准 SKP。保留逻辑通道 0 的首符号，翻转第二个符号的一位。多通道接收时，先到的错误可能与慢通道上尚未交付的包尾重叠。×2 让另一条通道晚四个符号，×4 及以上按通道号循环延迟 0、1、2、3 个有效拍。×1 用来单独检查损坏与恢复。
+
+对端在发送前确认 Lane Error Status 为零。各通道在自己的 SKP 末尾暂停，等所有通道齐备后再一起发送训练序列。此时控制器可能已经发出本次 Recovery 的首个 EIEOS。参考端从注入前重新计数，保留这次已收到的 EIEOS，检查 Gen5 的两个 EIEOS 连续到达。
+
+用同一 Gen5 ×4 反接场景对照，v0.320.0 恢复后写入次数为 0，v0.323.0 两次写入都已交付。链路按原速率返回 L0，保持 LinkUp 和 DL_Active，未发 NAK。读回 Lane Error Status 时只允许实际出错的物理通道置位。在 8 通道 EP 只接 4 至 7 号引脚且反接时，置位的是第 7 位。
+
+用 Gen3 至 Gen5 的 EP 和 RP 分别核对损坏的 SKP。EP 使用 64 位 BAR 地址，RP 通过本地窗口配置接收 32 位请求。恢复后再写 4 B、读回 32 B，并检查总写入次数和流控额度。最后四项还核对完成包类型、成功状态、请求方和完成方 ID，以及原读请求的 Tag `0x16`。其中 RP 另用 FTS、00 和 11 同步头检查同速恢复。
+
+```powershell
+python sim/peer.py --pipe --gen 3 --lanes 2 --width 8 --invert --reverse --dynamic --eds-order skp
+python sim/peer.py --pipe --gen 3 --lanes 4 --width 8 --invert --all-rates --eds-order skp
+python sim/peer.py --pipe --gen 4 --lanes 2 --width 16 --pclk-khz 500000 500000 1000000 1000000 --all-rates --eds-order skp
+python sim/peer.py --pipe --gen 4 --lanes 8 --width 16 --reverse --all-rates --eds-order skp
+python sim/peer.py --pipe --gen 5 --lanes 1 --width 32 --eds-order skp --precode rx --direct full
+python sim/peer.py --pipe --gen 5 --lanes 4 --port-lanes 8 --first-pin 4 --width 32 --reverse --invert --precode both --direct full --eds-order skp
+python sim/peer.py --pipe --gen 5 --lanes 16 --width 32 --reverse --invert --all-rates --direct full --precode both --eds-order skp
+python sim/peer.py --pipe --gen 3 --lanes 2 --width 8 --root-port --invert --eds-order skp --pclk-khz 500000 1000000 2000000 2000000
+python sim/peer.py --pipe --gen 4 --lanes 4 --width 32 --root-port --all-rates --dynamic --eds-order skp
+python sim/peer.py --pipe --gen 5 --lanes 8 --width 16 --root-port --invert --precode both --all-rates --eds-order skp
+python sim/peer.py --pipe --gen 3 --lanes 2 --width 8 --root-port --invert --eds-order fts --pclk-khz 500000 1000000 2000000 2000000
+python sim/peer.py --pipe --gen 5 --lanes 4 --width 32 --reverse --invert --precode rx --direct full --eds-order skp
+python sim/peer.py --pipe --gen 4 --lanes 4 --width 32 --root-port --all-rates --dynamic --eds-order 00
+python sim/peer.py --pipe --gen 5 --lanes 8 --width 16 --root-port --invert --precode both --all-rates --eds-order 11
+```
+
 ### 未定义同步头与同速恢复
 
 `--eds-order` 缺省仍发送 FTS。指定 `00` 或 `11` 时，独立对端在两笔写入和 EDS 后，保留该代际正确的 EIEOS 字节，仅把各通道的同步头改为所选值。00 本身全为零，台架为它独立传递块起始标志。通过 `--model` 复用程序时，需用 v0.253.0 或更新的 `tb_peer` 重新编译才能识别这个标志。

@@ -80,6 +80,22 @@ python sim/host_probe.py
 
 这里的 100 ms 由控制器时钟周期和速率编码确定。当时的仿真器使用固定的抽象时钟，运行这组用例的实际耗时约 7 小时。测试用例关闭了后续电源管理流程。下方的 L1 计时和停钟测试使用独立场景。
 
+[v0.208.0](https://github.com/Meursualt/pcie5-mac/tree/v0.208.0) 的反接 Gen5 ×16 双端模型还使用实际 PCLK 周期，从进入 DL_Active 到首次配置同时核对 100,000,000 拍与 100,000,000,000 ps。主机执行 71 次 RP 本地访问和 77 次下游 Type 0 访问，分配 4 KiB BAR0，基址为 `0x190000000`。
+
+| 阶段 | 观测结果 |
+| --- | --- |
+| 双向连续写入 | 每向 2,049 笔，每笔 128 B。RP 到 EP 用 5,763 拍，EP 到 RP 在写入之间交替发送 MSI，共用 9,267 拍。主机含枚举共收到 2,050 次 EP 中断 |
+| 两笔并发的 4 KiB 读 | 以 128 B 为边界，共核对 64 份完成数据 |
+| 两段 1 ms 的 UpdateFC 计数 | 普通模式，RP 和 EP 的 Posted 与 Non-Posted 各 34 次。启用 Extended Synch 后各 8 次 |
+| 软件电源管理 | 在 L1 和返回 L0 后各等待 10,000,000 拍，即 10 ms。三次退出 L1 时两类额度更新都在 1 ns 内启动。最终核对 RP 的 Lane 0 和 EP 的 16 条通道执行 L2 唤醒 |
+
+本次等待共计 122 ms。以下参数配合该标签的双端模型和 `python sim/host_probe.py` 使用。
+
+```powershell
+./sim/run.ps1 controller -CompileOnly -Parameters @{N=16; G=5; W=32; REVERSE=1; F1=62500; F2=250000; F3=250000; F4=500000; ALL_RATES=1; POWER=1; HOST_TIMING=1; HOST_ENUM=1; SEQUENTIAL=1; RP_INVERT=42330; EP_INVERT=23205; RETRY_EQ=1; CHECK_HINTS=1; STRESS=1; POSTED_BYPASS=1; STREAM_MSI=1; WRITE_COUNT=2049; MANAGE=17; PM_RESTART=1; TRACE=1}
+python sim/host_probe.py
+```
+
 ### 双端桥电源切换
 
 [控制器用例](../sim/tb_controller.sv)的 `MANAGE=21` 在 Gen1 ×2 上验证[根端口处于 D3hot 时的下游访问](transaction.md#根端口处于-d3hot-时的下游请求)。先枚举、写入并读回 BAR0，依次把 EP 和 RP 置于 D3hot。主机请求读取下级总线配置、写入直连设备配置、读取内存以及读写 I/O。这五笔访问在本地各返回一份 UR。另一笔 Posted 写通过 `req_error` 拒绝。检查 RP 事务层没有提交下游请求，EP 也没有收到这些包。
@@ -391,9 +407,10 @@ Gen5 ×16 使用每通道 16 位 PIPE、2 GHz 时钟参数和 512 B 载荷，两
 2. 再次禁用链路。RP 保留两份已校验的配置响应和九笔写入。两边重新交换链路特性。RP 在实际位置全部占用时保持 InitFC1-P 待发。主机只取走第一笔旧写，释放的空间允许 RP 启动流控，双方进入 DL_Active。
 3. 主机按地址和数据逐笔接收余下八笔写入。第八笔写入握手后，主机暂停第九笔，先取走配置写的成功响应。配置读的结果此时仍在等待。第九笔交付后，主机读到 `00051234h`。两份结果分别核对原编号和成功状态，并检查没有重复。对端收到的包头额度恢复到八份，数据额度恢复到对应上限。重新枚举 EP，使用 DMA 读回九个 DW，写入反码并再次核对。
 
-反接 Gen4 ×4 的双端场景使用 16 位 PIPE 和压缩的主机等待。接入要求见[主机的写入通道](transaction.md#链路断开)和[流控初始化](data-link.md#带着待交付写入重连)。
+[v0.255.0](https://github.com/Meursualt/pcie5-mac/tree/v0.255.0) 的反接 Gen1 ×2 场景使用 32 位 PIPE，RP 采用 32 个完成包槽。首次训练和两次重连后分别等待 6,250,000 拍，每段同时测得 100 ms，共 300 ms。第八笔和第九笔写之后均读到各自的成功响应，DMA 恢复。反接 Gen4 ×4 使用 16 位 PIPE 和压缩的主机等待。接入要求见[主机的写入通道](transaction.md#链路断开)和[流控初始化](data-link.md#带着待交付写入重连)。
 
 ```powershell
+./sim/run.ps1 controller -Parameters @{G=1; N=2; W=32; POWER=0; MANAGE=13; REVERSE=1; RP_INVERT=1; EP_INVERT=2; HOST_TIMING=1; RP_CPL=32; POSTED_BYPASS=1; TRACE=1}
 ./sim/run.ps1 controller -Parameters @{G=4; N=4; W=16; POWER=0; MANAGE=13; REVERSE=1; RP_INVERT=9; EP_INVERT=6; ALL_RATES=1; TRACE=1}
 ```
 

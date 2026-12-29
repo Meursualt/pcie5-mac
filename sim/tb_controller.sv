@@ -3,7 +3,7 @@ module tb_controller #(
     parameter int CONNECTED=RP_LANES<EP_LANES ? RP_LANES : EP_LANES,
     parameter int W=32, G=5, FLOOR=62500, MANAGE=0, PAYLOAD=128, POWER_CYCLE=0,
     parameter int RP_INVERT=0, EP_INVERT=0, WRITE_COUNT=0, LOSS_OVERFLOW=0,
-    parameter bit LATE_INVERT=0, CHECK_HINTS=0, REMOTE_WAKE=0, PM_RESTART=0, WINDOW_GUARD=0,
+    parameter bit LATE_INVERT=0, CHECK_HINTS=0, EARLY_WAKE=0, REMOTE_WAKE=EARLY_WAKE, PM_RESTART=0, WINDOW_GUARD=0,
     parameter int RP_MAX=G, EP_MAX=G, BOOT_SPEED=0, RP_CPL=64,
     parameter int F1=0, F2=0, F3=0, F4=0, EQ_RTT=500,
     parameter bit ALL_RATES=0, EQ_REPAIR=0, SEQUENTIAL=0, FAULT=0, WIRE_ERRORS=0,
@@ -1888,6 +1888,16 @@ module tb_controller #(
                 if (|ack || |stop_ok || !port[1].mem_p_valid || port[0].dut.outstanding ||
                     !received_off || port[1].dut.dl.store.posted_level!=2)
                     $fatal(1,"expected a delivered, unacknowledged Turn_Off");
+            end else if (EARLY_WAKE) begin
+                wait(state[1]==L2_IDLE);
+                @(negedge clk); restore_link=1;
+                @(negedge clk); restore_link=0;
+                if (power[1]==3 || stop_ok[1]) $fatal(1,"wake missed the P2 entry window");
+                wait(state[1]==L2_WAKE || stop_ok[1]);
+                @(negedge clk);
+                if (state[1]!=L2_WAKE || stop_ok[1] || power[1]!=3 ||
+                    ~tx_idle[1] !== (PINS'(1)<<EP_ZERO)) $fatal(1,"lost early EP wake");
+                $display("PASS one-clock EP wake before P2, Beacon on pin %0d",EP_ZERO);
             end else begin
                 wait(&ack);
                 wait(state[0]==L2_IDLE && state[1]==L2_IDLE);
@@ -1918,7 +1928,7 @@ module tb_controller #(
                 $display("PASS power cycle: timeout=%b, reset, re-enumeration, BAR and DMA",POWER_CYCLE==2);
             end
         end
-        if (POWER && POWER_CYCLE==0) begin
+        if (POWER && POWER_CYCLE==0 && !EARLY_WAKE) begin
             for (int pin=0;pin<EP_LANES;pin++) begin
                 ep_activity=EP_LANES'(1)<<pin;
                 #2;
@@ -1943,6 +1953,8 @@ module tb_controller #(
                 #1;
                 if (!wake_req[0] || !stop_ok[0] || stop_ok[1]) $fatal(1,"Beacon did not wake RP");
             end
+        end
+        if (POWER && POWER_CYCLE==0) begin
             wait(state[0]==DET_QUIET); @(negedge clk);
             // Restore the failed wires after the RP recognizes Beacon
             // on the surviving Lane 0, before the new receiver detection.

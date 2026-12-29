@@ -137,6 +137,28 @@ python sim/host_probe.py
 
 [独立对端的主动唤醒检查](peer.md#有待发请求时主动退出-l1)分别让主机端在没有 NPH 时挂起配置读、设备端在协商中暂存 UR 完成包。检查进入 P1 后，即使对端持续电气空闲，本端仍会主动恢复链路。
 
+### 进入 P1 或 P2 时的唤醒
+
+一条通道已经确认电源切换，另一条还在等待时，本地请求或对端活动可能只出现一次。控制器从 L1.Idle 或 L2.Idle 的第一拍起保存已同步的本地请求，单独记住侦听窗口内的远端活动。等全部通道确认后再执行相应动作。离开当前状态或复位时清除记录。依据为 Base 5.0 §4.2.6.7.2、§4.2.6.8.1–2、表 8-7 和 PIPE 5.1 §8.3、§8.10、§8.12。
+
+| 状态 | 远端活动的采样范围 | 全部通道确认后的动作 |
+| --- | --- | --- |
+| L1.Idle | 任意已配置通道 | 本地或远端唤醒都进入 Recovery.RcvrLock。高于 Gen1 时先满足最短停留时间，设计取 48 ns |
+| L2.Idle，RP | 进入状态满 64 ns 后的逻辑通道 0 | 本地或远端唤醒都进入 Detect |
+| L2.Idle，EP | 进入状态满 64 ns 后，所有可能成为逻辑通道 0 的引脚 | 远端活动优先进入 Detect。仅有本地请求时进入 L2.TransmitWake，在 P2 发送 Beacon |
+
+这里的 64 ns 是本实现选择的侦听起点。PCLK 运行时，外部 `wake` 经过两级同步，脉冲要能被采到。PCLK 停止期间，外部常开逻辑仍须捕获并保持请求，直到控制器撤销停钟许可。
+
+[双通道功能测试](../sim/tb_pipe_pm_wake.sv)用 Gen1 ×2、32 位 PIPE、62.5 MHz PCLK，错开两条通道的 PhyStatus。远端场景检查 128 ns 的活动和 RP 的通道选择。本地场景检查单拍请求、两种来源同时到达及侦听起点前后相邻的两个采样边沿。[双端控制器](../sim/tb_controller.sv)另用 Gen5 ×4 反向接线，在 EP 进入 P2 前给一拍唤醒。检查 EP 从物理引脚 3 发出 Beacon、RP 退出低功耗、双方重新训练、重新枚举及 BAR 和 DMA 读写。
+
+```powershell
+./sim/run.ps1 pipe_pm_wake -Parameters @{ROOT=0}
+./sim/run.ps1 pipe_pm_wake -Parameters @{ROOT=1}
+./sim/run.ps1 pipe_pm_wake -Parameters @{ROOT=0; LOCAL=1}
+./sim/run.ps1 pipe_pm_wake -Parameters @{ROOT=1; LOCAL=1}
+./sim/run.ps1 controller -Parameters @{N=4; G=5; W=32; EARLY_WAKE=1; POWER=1; REVERSE=1; RP_INVERT=5; EP_INVERT=10; STRESS=1; SEQUENTIAL=1; F1=250000; F2=250000; F3=500000; F4=500000; ALL_RATES=1}
+```
+
 ### L1 中的 100 ms 计时
 
 先查实际 PHY 在 L1 时的接收端直流阻抗。按 Base 5.0 §4.2.6.7.2，若满足 2.5 GT/s 的 ZRX-DC 要求，推荐保持 `L1_100MS_TIMEOUT=0`，可以一直等到有业务或对端唤醒。若达不到这个要求，设为 1。此时只在实际运行于 Gen3、Gen4 或 Gen5 的链路上启动定时恢复。各端按自己的 PHY 单独设置。
@@ -182,7 +204,7 @@ Gen5 ×1 的双端仿真使用 v0.192.0 和 1 GHz PCLK。初次建链后，外�
 
 本次以 `L1_TIMER_PORT=1`、`HOST_TIMING=1`、`HOST_ENUM=1`、`PM_RESTART=1` 和 `REMOTE_WAKE=1` 运行。L2 唤醒保留主电源。断电后由主机再次枚举的独立用例见[两轮主机访问](peer.md#断电后由主机重新枚举)。
 
-[局部时序证明](../formal/l1.sv)以 0.25 ns 为单位，在任意初始状态和计数位置上同时检查启用和关闭两种设置。覆盖七档 PCLK 的计数推进、进入时清零、到期时等待 PHY、主动唤醒以及过期后保持。由形式求解器从局部状态检查相邻两拍的关系，完整的 100 ms 或 150 ms 停留由上述训练功能仿真验证。
+[局部时序证明](../formal/l1.sv)以 0.25 ns 为单位，从任意初始状态和计数位置检查两种角色，每种角色分别启用和关闭计时。两条通道可独立退出电气空闲。证明同时检查两种唤醒请求在等待中的保留、离开状态时的清除、EP 的优先级及停钟许可。3 步基础检查和时序归纳均通过，5 步内命中全部 26 个局部覆盖点。覆盖七档 PCLK 的计数推进、进入时清零、到期时等待 PHY、主动唤醒以及过期后保持。由形式求解器从局部状态检查相邻两拍的关系，完整的 100 ms 或 150 ms 停留由上述训练功能仿真验证。
 
 ```sh
 yosys -s formal/l1.ys

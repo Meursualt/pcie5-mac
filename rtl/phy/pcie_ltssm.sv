@@ -472,6 +472,17 @@ module pcie_ltssm #(
     assign capture_data=driving || at_idle || state==CFG_COMPLETE || state==RC_CONFIG ||
                         (state==RC_LOCK && link_up && !(&(ts_any | ~active)));
     wire wake_received=|(~rx_elec_idle & l2_listen);
+    // Retain both sources until every lane acknowledges P1/P2. Local
+    // requests can precede L2 receiver arming (Base 5.0 4.2.6.7-8).
+    wire l1_exit=|(~rx_elec_idle & active);
+    logic exit_pending, local_pending;
+    wire local_wake=wake_link || local_pending;
+    wire stay_idle=rst_n && state==next && (state==L1_IDLE || state==L2_IDLE);
+    always_ff @(posedge clk) begin
+        local_pending<=stay_idle && local_wake;
+        exit_pending<=stay_idle && (state==L1_IDLE ? exit_pending || l1_exit :
+                                    ticks>=4 && (exit_pending || wake_received));
+    end
     assign target_power=(state==L2_IDLE && ticks>=4) || state==L2_WAKE ? 4'd3 :
                         in_detect || state==L1_IDLE ? 4'd2 : 4'd0;
     // Downstream assigns Lane 0 to the lowest configured pin. Upstream
@@ -745,11 +756,11 @@ module pcie_ltssm #(
             end
             L1_ENTRY: if (ticks>=4) next=L1_IDLE;
             L1_IDLE: if (pipe_ready && (gen==1 || ticks>=3) &&
-                        (l1_expired || wake_link || retrain || hot_reset || link_disable || |(~rx_elec_idle & active)))
+                        (l1_expired || local_wake || retrain || hot_reset || link_disable || l1_exit || exit_pending))
                 next=RC_LOCK;
             L2_IDLE: if (pipe_ready && ticks>=4) begin
-                if (wake_received || (ROOT_PORT && wake_link)) next=DET_QUIET;
-                else if (!ROOT_PORT && wake_link) next=L2_WAKE;
+                if (wake_received || exit_pending || (ROOT_PORT && local_wake)) next=DET_QUIET;
+                else if (!ROOT_PORT && local_wake) next=L2_WAKE;
             end
             // The Endpoint keeps sending Beacon until the partner drives
             // the Link (Base 5.0 4.2.6.8.2). Leave P2 only after it stops.

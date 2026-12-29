@@ -1,0 +1,109 @@
+// Split P1/P2 acknowledgements, with synchronized local or remote wake
+// while the second lane still owes PhyStatus. RxValid stays low.
+module tb_pipe_pm_wake #(parameter bit ROOT=1, LOCAL=0);
+    timeunit 1ns;
+    timeprecision 1ns;
+    import pcie_pkg::*;
+    bit clk, rst_n, enter_sleep, enter_l2, manual, pulse;
+    bit [1:0] idle, reply, beat;
+    bit [3:0] previous=2;
+    wire [5:0] state;
+    wire [3:0] request, target_power, power_down;
+    wire [2:0] target_gen;
+    wire [1:0] tx_enable, tx_detect_rx, tx_elec_idle, detected;
+    wire [15:0] lane_id;
+    wire detect, detect_done, pipe_ready, in_l0, stop_stream, link_up, tx_step, pclk_stop_ok;
+    wire finished=tx_step && (beat==3 || request==OS_DATA || request==OS_EIOS);
+    wire [1:0] phy_status=manual ? reply : tx_detect_rx | {2{previous!=power_down}};
+    always #8 clk=!clk;
+    always @(posedge clk) begin
+        previous<=power_down;
+        beat<=!tx_step || finished ? 0 : beat+1'b1;
+    end
+    pcie_pipe #(.LANES(2)) pipe_ctl(
+        .clk,.rst_n,.target_gen,.target_power,.detect,.tx_enable,.phy_status,
+        .rx_status({2{3'b011}}),.pclk_change_ok(2'b0),.clock_switched(1'b0),
+        .ready(pipe_ready),.detect_done,.detected,.power_down,.tx_elec_idle,.tx_detect_rx,.tx_step);
+
+    wire polling=state==POLL_ACTIVE || state==POLL_CONFIG;
+    wire pad=polling || state==CFG_WIDTH_START || (ROOT && state==CFG_WIDTH_ACCEPT);
+    wire ts2=state==POLL_CONFIG || state==CFG_COMPLETE || state==RC_CONFIG ||
+             (!ROOT && (state==CFG_LANE_WAIT || state==CFG_LANE_ACCEPT));
+    wire eios=state==PM_EIOS;
+    wire train=tx_step && (request==OS_TS1 || request==OS_TS2);
+    wire [159:0] last_ts;
+    for (genvar i=0;i<2;i++)
+        assign last_ts[80*i+:80]={40'd0,8'd2,8'd32,lane_id[8*i+:8],8'd0,COM};
+    pcie_ltssm #(.LANES(2),.ROOT_PORT(ROOT),.MAX_GEN(1)) training(
+        .clk,.rst_n,.enable(1'b1),.target_speed(3'd1),.retrain(1'b0),
+        .link_disable(1'b0),.hot_reset(1'b0),.dl_active(link_up),
+        .recovery_req(1'b0),.received_dllp(1'b0),.disable_bypass(1'b0),
+        .auto_speed_disable(1'b0),.extended_sync(1'b0),.force_eq(1'b0),.select_deemphasis(1'b0),
+        .enter_compliance(1'b0),.modified_compliance(1'b0),.compliance_sos(1'b0),
+        .compliance_preset(4'd0),.tx_margin(3'd0),.loop_end(2'b0),
+        .enter_sleep,.enter_l2,.wake_link(LOCAL ? pulse : !ROOT && enter_l2 && manual),
+        .pclk_stop_ok,.pclk_rate(5'd0),.gen(3'd1),
+        .pipe_ready,.detect_done,.detected,.rx_elec_idle(idle),.rx_valid({2{!manual}}),
+        .os_valid({2{train || eios}}),.inverted(2'd0),.ts2({2{ts2}}),.link_pad({2{polling}}),
+        .lane_pad({2{pad}}),.disable_pair(2'd0),.os_tail(8'd0),
+        .os_kind({2{eios ? pcie_pkg::OS_EIOS : ts2 ? pcie_pkg::OS_TS2 : pcie_pkg::OS_TS1}}),
+        .run(train ? 8'h88 : 8'h00),.idles(4'd8),.last_ts,.finished,.stop_stream,
+        .stream_paused(stop_stream && tx_step),.packet_start(1'b0),.sent(request),
+        .eq_accepted(2'd3),.setting_error(2'd0),.state,.target_gen,.target_power,
+        .detect,.tx_enable,.lane_id,.link_up,.in_l0,.request);
+
+    typedef enum {REMOTE, PULSE, BOTH, EARLY, UNARMED, ARMED} wake_t;
+    task automatic sleep(input bit deep, input logic [1:0] first,
+                         input wake_t kind, input logic [5:0] expected);
+        rst_n=0; manual=0; idle=0; enter_l2=deep;
+        repeat(3) @(negedge clk); rst_n=1;
+        wait(in_l0); @(negedge clk); enter_sleep=1;
+        @(negedge clk); enter_sleep=0;
+        wait(eios); @(negedge clk); idle=3; manual=1;
+        if (kind==EARLY || kind==UNARMED || kind==ARMED) begin
+            // A single local beat on entry, then an electrical idle exit
+            // on the last unarmed beat or the first armed beat.
+            wait(state==L2_IDLE); @(negedge clk);
+            pulse=kind==EARLY; @(negedge clk); pulse=0;
+            repeat(kind==ARMED ? 3 : 2) @(negedge clk);
+            idle=~first; @(negedge clk); idle=3;
+        end
+        wait(power_down==(deep ? 3 : 2)); @(negedge clk);
+        reply=first; @(negedge clk); reply=0;
+        pulse=kind==PULSE || kind==BOTH;
+        if (kind==REMOTE || kind==BOTH) idle=~first;
+        @(negedge clk); pulse=0;
+        repeat(7) @(negedge clk);
+        idle=3; repeat(8) @(negedge clk);
+        if (pipe_ready || pclk_stop_ok || tx_elec_idle!==3 || state!==(deep ? L2_IDLE : L1_IDLE))
+            $fatal(1,"advanced before both lanes acknowledged");
+        reply=~first; @(negedge clk); reply=0;
+        @(negedge clk);
+        if (state!==expected || pclk_stop_ok!==(expected==L2_IDLE))
+            $fatal(1,"P%0d kind %0d state %0d expected %0d stop %b",
+                deep ? 2 : 1,kind,state,expected,pclk_stop_ok);
+        if (expected==L2_WAKE) begin
+            repeat(4) @(negedge clk);
+            if (state!==L2_WAKE || power_down!==3 || pclk_stop_ok) $fatal(1,"Beacon cut short");
+            idle=~first; @(negedge clk);
+            if (state!==DET_QUIET || pclk_stop_ok) $fatal(1,"Beacon did not stop");
+        end
+    endtask
+    initial begin
+        if (LOCAL) begin
+            sleep(0,2'b10,PULSE,RC_LOCK);
+            sleep(1,2'b01,PULSE,ROOT ? DET_QUIET : L2_WAKE);
+            sleep(1,2'b10,EARLY,ROOT ? DET_QUIET : L2_WAKE);
+            if (!ROOT) sleep(1,2'b10,BOTH,DET_QUIET);
+            sleep(1,2'b01,UNARMED,L2_IDLE);
+            sleep(1,2'b01,ARMED,DET_QUIET);
+        end else begin
+            sleep(0,2'b10,REMOTE,RC_LOCK);
+            sleep(1,2'b01,REMOTE,DET_QUIET);
+            sleep(1,2'b10,REMOTE,ROOT ? L2_IDLE : DET_QUIET);
+        end
+        $display("PASS PIPE wake during P1/P2 entry, delayed lane Ack, ROOT=%0b LOCAL=%0b",ROOT,LOCAL);
+        $finish;
+    end
+    initial #500000 $fatal(1,"timeout state %0d power %0d",state,power_down);
+endmodule

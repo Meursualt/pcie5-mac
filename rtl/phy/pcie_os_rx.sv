@@ -47,6 +47,8 @@ module pcie_os_rx #(
         logic [15:0] collected_k;
         logic k, first, second, complement, idl1, idl2, idl3, full;
         logic [1:0] pending;
+        // As in an if condition, only a definite match selects the symbol.
+        bit finish_idle, comma;
         mode_d=mode; count_d=count; idl_needed_d=idl_needed; pending=0;
         keep=0; event_d=0; kind_d=OS_BAD; ts_d=0;
         inverted_d=0; pad_link_d=0; pad_lane_d=0;
@@ -78,20 +80,26 @@ module pcie_os_rx #(
                 if (event_d) tail_d=OS_BAD;
                 else begin event_d=1; kind_d=OS_BAD; end
             end
-            if (pending==1 && idl3) begin
-                short_kind=OS_EIOS;
-                // COM COM IDL IDL may also end in a third IDL.
-                mode_d=mode_d==COLLECT && count_d==2 ? EXTRA_IDL : STREAM;
-            end else if (k && sym==COM && mode_d!=IDL_TAIL) begin
-                if (mode_d==COLLECT) begin
-                    if (count_d==1) idl_needed_d=2;
-                    else if (count_d==2 && idl2) idl_needed_d=1;
-                    else short_kind=OS_BAD;
+            // IDL and COM are mutually exclusive. Decode both alongside
+            // the current mode so each byte makes one state selection.
+            finish_idle=pending==1 && idl3;
+            comma=k && sym==COM && mode_d!=IDL_TAIL;
+            casez ({finish_idle,comma,mode_d})
+                5'b10???: begin
+                    short_kind=OS_EIOS;
+                    // COM COM IDL IDL may also end in a third IDL.
+                    mode_d=mode_d==COLLECT && count_d==2 ? EXTRA_IDL : STREAM;
                 end
-                mode_d=COLLECT; count_d=1;
-            end else case (mode_d)
-                STREAM: keep[i]=step && !idle;
-                SKIP_RUN: if (k && sym==SKP) begin
+                5'b01???: begin
+                    if (mode_d==COLLECT) begin
+                        if (count_d==1) idl_needed_d=2;
+                        else if (count_d==2 && idl2) idl_needed_d=1;
+                        else short_kind=OS_BAD;
+                    end
+                    mode_d=COLLECT; count_d=1;
+                end
+                {2'b00,STREAM}: keep[i]=step && !idle;
+                {2'b00,SKIP_RUN}: if (k && sym==SKP) begin
                     if (count_d>=6) short_kind=OS_BAD;
                     else count_d=count_d+1'b1;
                 end else begin
@@ -99,12 +107,12 @@ module pcie_os_rx #(
                     if (count_d==2 && idl3) idl_needed_d=1;
                     else keep[i]=step && !idle;
                 end
-                IDL_TAIL: mode_d=STREAM;
-                EXTRA_IDL: begin
+                {2'b00,IDL_TAIL}: mode_d=STREAM;
+                {2'b00,EXTRA_IDL}: begin
                     mode_d=STREAM;
                     keep[i]=step && !idle && !idl3;
                 end
-                COLLECT: begin
+                {2'b00,COLLECT}: begin
                     if (pending==2 && idl3) idl_needed_d=1;
                     case (count_d)
                         1: if (k && sym==SKP) begin mode_d=SKIP_RUN; short_kind=OS_SKP; end

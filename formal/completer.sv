@@ -40,7 +40,7 @@ module proof_completer(
     wire cpl_valid, mem_np_valid, mem_np_io, mem_np_write, mem_rsp_ready, malformed;
     pcie_completer #(.MAX_PAYLOAD(4096)) dut(
         .clk,.rst_n,.dl_up,.np_oversize(1'b0),.bdf(16'h3400),.bar0(bar),.mps,.memory_enable(1'b1),
-        .rx_np_upstream(1'b0),
+        .rx_np_upstream(1'b0),.rx_posted_cfg('0),
         .rx_valid({valid,1'b0}),.rx_ready,.rx_tlp({T'(packet),{T{1'b0}}}),
         .rx_len({high ? 11'd4 : 11'd3,11'd0}),.cfg_rdata('0),.mem_p_ready(1'b0),
         .mem_np_valid,.mem_np_ready,.mem_np_io,.mem_np_write,.mem_np_len,.mem_np_addr,

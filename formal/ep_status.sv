@@ -6,6 +6,8 @@ module proof_ep_status (
     input logic [5:0] state,
     input logic offer, wr, lane, req_valid, irq_valid,
     input logic [3:0] be,
+    input logic [9:0] tag,
+    input logic [15:0] requester,
     input logic [31:0] wdata,
     input logic [2:0] tx_ready
 );
@@ -13,11 +15,16 @@ module proof_ep_status (
     import pcie_tlp_pkg::*;
     wire dl_up=link_up && initialized;
     wire dl_active=dl_up && active;
-    wire [127:0] header=request_header(wr ? CFG_WR : CFG_RD,lane ? 64'h128 : 64'h68,
-                                      16'h2100,16'h0008,0,0,1,be,0);
+    logic [127:0] header;
+    always_comb begin
+        header=request_header(wr ? CFG_WR : CFG_RD,lane ? 64'h128 : 64'h68,
+                              16'h2100,requester,0,tag[7:0],1,be,0);
+        {header[15],header[11]}=tag[9:8];
+    end
     wire [2:0] tx_valid, rx_ready;
     localparam int C_BASE=2*1184;
     wire [3551:0] tx_tlp;
+    wire [32:0] tx_dwords;
     wire [15:0] bdf;
     wire req_ready, irq_ready;
     pcie_tl #(.ROOT_PORT(0),.LANES(1),.TAGS(2)) dut(
@@ -26,9 +33,9 @@ module proof_ep_status (
         .eq_status('0),.eq_event('0),.enhanced_rx('0),.bw_event('0),.gen2_deemphasis('0),
         .retimers('0),.remote_features('0),.lane_error(fault),.parity_error('0),.first_parity_error('0),
         .second_parity_error('0),.trained_presets('0),.margin_status('0),.correctable({1'b0,fault}),.fatal_error('0),
-        .tx_valid,.tx_ready,.tx_tlp,.rx_ready,.bdf,.rx_posted_cfg('0),.old_post('0),
+        .tx_valid,.tx_ready,.tx_tlp,.tx_dwords,.rx_ready,.bdf,.rx_posted_cfg('0),.old_post('0),
         .rx_tlp_valid({1'b0,offer,1'b0}),.rx_tlp({1184'd0,1056'd0,wdata,header[95:0],1184'd0}),
-        .rx_dwords({11'd0,wr ? 11'd4 : 11'd3,11'd0}),.csr_write('0),.csr_addr('0),.csr_be('0),
+        .rx_oversize('0),.rx_dwords({11'd0,wr ? 11'd4 : 11'd3,11'd0}),.csr_write('0),.csr_addr('0),.csr_be('0),
         .csr_wdata('0),.req_valid,.req_ready,.req_op(MWR),.req_addr('0),.req_len(11'd1),.req_data('0),
         .req_first_be(4'hf),.req_last_be('0),.req_cookie('0),.req_target('0),.rsp_ready('1),.mem_p_ready('1),
         .mem_np_ready('1),.mem_rsp_valid('0),.mem_rdata('0),.mem_abort('0),.irq_valid,.irq_ready,.turn_off('0));
@@ -36,7 +43,10 @@ module proof_ep_status (
     wire access=offer && rx_ready[1];
     wire clear_device=access && wr && !lane && be[2] && wdata[16];
     wire clear_lane=access && wr && lane && be[0] && wdata[0];
-    logic started=0, receiver, sticky, captured, readback, read_lane, expected;
+    wire [127:0] cpl=tx_tlp[C_BASE+:128];
+    logic started=0, receiver, sticky, captured, pending, wrote, read_lane, expected;
+    logic [9:0] saved_tag;
+    logic [15:0] source;
     logic boot_error, passed_phy;
     logic training;
     always_comb case (state)
@@ -58,12 +68,12 @@ module proof_ep_status (
         end
         if (!rst_n) sticky<=0;
         else sticky<=fault || (sticky && !clear_lane);
-        if (!rst_n || !dl_up) readback<=0;
+        if (!rst_n || !dl_up) pending<=0;
         else if (access) begin
-            readback<=!wr;
+            pending<=1; wrote<=wr; saved_tag<=tag; source<=requester;
             read_lane<=lane;
             expected<=lane ? sticky : receiver;
-        end else if (tx_ready[2]) readback<=0;
+        end else if (tx_ready[2]) pending<=0;
     end
     always_comb begin
         if (!started) assume(!rst_n);
@@ -74,12 +84,22 @@ module proof_ep_status (
             assert(dut.registers.dev_status[0]==receiver && dut.registers.lane_status==sticky);
             assert(bdf==(captured ? 16'h2100 : 0));
             if (!dl_up) assert(!(req_ready || irq_ready || |tx_valid || |rx_ready));
-            if (readback && dl_up) begin
-                assert(tx_valid[2] && !rx_ready[1]);
-                assert(tx_tlp[C_BASE+:8]==CPLD);
-                assert((read_lane ? tx_tlp[C_BASE+96] : tx_tlp[C_BASE+112])==expected);
-                cover(passed_phy && !read_lane && expected && !fault);
-                cover(read_lane && expected && !receiver);
+            assert(tx_valid[2]==(pending && dl_up));
+            if (pending && dl_up) begin
+                assert(!rx_ready[1] && cpl[7:0]==(wrote ? CPL : CPLD));
+                assert({cpl[15],cpl[11],cpl[87:80]}==saved_tag);
+                assert({cpl[71:64],cpl[79:72]}==source);
+                assert({cpl[39:32],cpl[47:40]}==bdf);
+                assert(tx_dwords[32:22]==(wrote ? 3 : 4));
+                assert({cpl[17:16],cpl[31:24]}==(wrote ? 0 : 1));
+                assert(cpl[63:48]==16'h0400 && cpl[95:88]==0);
+                cover(wrote && !tx_ready[2] && offer && saved_tag==10'h3ff &&
+                      tag!=saved_tag && requester!=source);
+                if (!wrote) begin
+                    assert((read_lane ? cpl[96] : cpl[112])==expected);
+                    cover(passed_phy && !read_lane && expected && !fault);
+                    cover(read_lane && expected && !receiver);
+                end
             end
             cover(clear_device && receiver && fault);
             cover(clear_lane && sticky && !fault);

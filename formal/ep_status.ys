@@ -1,6 +1,8 @@
 read_slang -Wno-unconnected-output-port --top proof_ep_status -f rtl/files.f formal/ep_status.sv
 prep -top proof_ep_status -flatten
 chformal -lower
+memory_map
+opt
 opt_clean -purge
 check -assert
 dffunmap

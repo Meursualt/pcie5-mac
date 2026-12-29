@@ -22,7 +22,7 @@ module proof_posted (
         .retimers('0),.remote_features('0),.lane_error('0),.parity_error('0),.first_parity_error('0),
         .second_parity_error('0),.trained_presets('0),.margin_status('0),.correctable,.fatal_error,
         .tx_valid,.tx_ready,.tx_tlp,.tx_dwords,.rx_posted_cfg('0),.old_post('0),
-        .rx_tlp_valid('0),.rx_tlp('0),.rx_dwords('0),.csr_write('0),.csr_addr('0),.csr_be('0),
+        .rx_oversize('0),.rx_tlp_valid('0),.rx_tlp('0),.rx_dwords('0),.csr_write('0),.csr_addr('0),.csr_be('0),
         .csr_wdata('0),.req_valid,.req_ready,.req_error,.req_op,.req_addr,.req_len,.req_data,
         .req_first_be,.req_last_be,.req_cookie('0),.req_target('0),.rsp_ready('1),.mem_p_ready('1),
         .mem_np_ready('1),.mem_rsp_valid('0),.mem_rdata('0),.mem_abort('0),.irq_valid,.irq_ready,.turn_off('0));

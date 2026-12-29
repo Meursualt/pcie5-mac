@@ -389,21 +389,24 @@ class Gen1Codec:
 
 class ElasticChannel:
     """Receive-side SKP adjustment and lane delay in L0 (PIPE 5.1 section 8.14)."""
-    def __init__(self, link, *, spacing=1):
+    def __init__(self, link, *, spacing=1, limits=False):
         self.lanes, self.width = link.lanes, link.symbols
         self.legacy = link.speed < 3
         self.skp = 0x11c if self.legacy else link.encoder.skp
         # Each tuple is the common on-wire length in SKP units and
         # the local PHY adjustment. Two Retimers can leave 1 or 5.
         self.edits = ((4, 1), (2, -1), (3, 1), (3, -1), (3, 0))
-        if self.legacy:
+        if self.legacy or limits:
             self.edits += ((5, 1), (1, -1))
-        elif link.speed >= 4:
+        if link.speed >= 4:
+            # Seven sets swap Standard and Control on the second pass.
             self.edits *= 2
         self.delay = [spacing*(i % (2 if self.legacy else 4)) for i in range(self.lanes)]
         self.queue = [deque([(0, 1)]*(d*self.width)) for d in self.delay]
         self.count = self.skip_left = 0
         self.paired = False
+        self.tail_mark = self.prefix = 0
+        self.extremes = set()
 
     def transfer(self, word, packed, *, adjust=True):
         header = word >> 162 & 3
@@ -414,13 +417,18 @@ class ElasticChannel:
             self.count += 1
             self.skip_left = 4 if self.legacy else 12
             for lane, fifo in enumerate(self.queue):
-                # At the two Gen1/2 extremes, adjust only the last
-                # logical lane. Its status stays with the COM in FIFO.
+                # At the two extremes, adjust only the last logical lane.
                 delta = edit if groups not in (1, 5) or lane == self.lanes-1 else 0
                 status = 1 if delta > 0 else 2 if delta < 0 else 0
                 length = 1+groups+delta if self.legacy else 4*(groups+delta)
-                fifo.append((first, status << 3 | header << 1))
-                fifo.extend([(self.skp, 0)]*(length-1))
+                if not self.legacy and length in (0, 24):
+                    # PIPE 5.1 8.14. Report the edit on SKP_END(_CTL).
+                    # When all SKPs disappear, the block starts there too.
+                    self.tail_mark = status << 3 | (0 if length else header << 1)
+                    status = 0
+                if length:
+                    fifo.append((first, status << 3 | header << 1))
+                    fifo.extend([(self.skp, 0)]*(length-1))
 
         # Replace only the nominal SKP prefix. The final four symbols
         # of a 128b/130b set carry lane-specific parity and margin data.
@@ -432,6 +440,9 @@ class ElasticChannel:
                 sym = src >> (8*j) & 255 | (src >> (32+j) & 1) << 8
                 if self.skip_left:
                     assert sym == (first if start and not j else self.skp)
+                elif self.tail_mark and lane == self.lanes-1:
+                    fifo.append((sym, self.tail_mark))
+                    self.tail_mark = 0
                 else:
                     fifo.append((sym, header << 1 if not j else 0))
             flags = 0
@@ -444,6 +455,15 @@ class ElasticChannel:
                 symbols = data >> (36*lane)
                 self.paired |= (symbols == 0xf_fbbc_1cbc if self.lanes == 1 else
                                 symbols & 0xf_00ff_ffff == 0x7_00bc_1cbc)
+            if not self.legacy and lane == self.lanes-1:
+                # Count delivered SKP bytes from this lane's block start.
+                if flags & 6:
+                    self.prefix = 0
+                payload = data >> (36*lane)
+                if payload & 255 == self.skp:
+                    self.prefix += self.width
+                elif flags >> 3:
+                    self.extremes.add((payload & 255, flags, self.prefix))
             word |= flags << (168+36*self.lanes+5*lane)
         if self.skip_left:
             self.skip_left -= self.width
@@ -1577,7 +1597,7 @@ class PipeLink(Link):
             address += 0x500
             size = 128
         source, dest = (EP, ROOT) if self.root else (ROOT, EP)
-        self.elastic = ElasticChannel(self)
+        self.elastic = ElasticChannel(self, limits=True)
         if pair:
             self.elastic.edits = ((5, 1), (5, 1), (5, 0), (1, 0), (1, -1), (1, -1))
         sets = len(self.elastic.edits)
@@ -1617,6 +1637,10 @@ class PipeLink(Link):
         assert self.writes == writes and not self.tlps and not self.bad
         if pair and self.symbols == 4:
             assert self.elastic.paired
+        if not self.legacy:
+            ends = (0xe1,) if self.speed == 3 else (0xe1, 0x78)
+            assert self.elastic.extremes == {(head, flags, length) for head in ends
+                                             for flags, length in ((8, 24), (18, 0))}
         assert pair or self.elastic.count == sets
         assert all(len(q) == d*self.symbols for q, d in zip(self.elastic.queue, self.elastic.delay))
         print(f"PIPE elastic: {sets} variable SKP sets, {writes*size} bytes verified, delays {self.elastic.delay}")

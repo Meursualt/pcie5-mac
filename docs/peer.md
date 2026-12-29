@@ -847,7 +847,7 @@ python sim/peer.py --pipe --gen 2 --lanes 4 --width 32 --reverse --invert --rx-d
 
 `--elastic` 在 L0 开始时给每条通道安排不同的到达时间。Gen1、Gen2 的通道轮流延迟 0、1 个有效数据拍。Gen3 至 Gen5 依次延迟 0、1、2、3 个有效数据拍。PCLK 高于最低频率时，每个数据拍之间仍保留原有的空拍。接收的同步头和 RxStatus 随各自的数据移动。
 
-按 Base 5.0 §4.2.7、§4.3.6.7 和 PIPE 5.1 §8.14，参考端先选定各条通道共同的线上长度，再模拟本地 PHY 的补偿。开始 5 组在 PIPE 依次呈现 5、1、4、2、3 个 SKP 单位。每个单位在 Gen1、Gen2 为一个符号，在更高速率为 4 个符号。接收状态只表示本地 PHY 的动作。Gen1/2 再让两级 Retimer 留下 5 个和 1 个 SKP，仅在最后一条逻辑通道上增加、减少一个，得到 6 个 SKP 或只剩 COM。Gen4 和 Gen5 交替发送标准和控制 SKP，两种格式分别覆盖前五种长度。
+按 Base 5.0 §4.2.7、§4.3.6.7 和 PIPE 5.1 §8.14，参考端先选定各条通道共同的线上长度，再模拟本地 PHY 的补偿。开始 5 组在 PIPE 依次呈现 5、1、4、2、3 个 SKP 单位。每个单位在 Gen1、Gen2 为一个符号，在更高速率为 4 个符号。接收状态只表示本地 PHY 的动作。Gen1/2 再让两级 Retimer 留下 5 个和 1 个 SKP，仅在最后一条逻辑通道上增加、减少一个，得到 6 个 SKP 或只剩 COM。Gen4 和 Gen5 交替发送标准和控制 SKP，两种格式分别覆盖全部七种长度。
 
 每组之后写入再读回 128 B，核对完整数据、请求与完成方 ID、Tag、写入次数、奇偶校验、NAK 和额度。全程保持 L0 和数据链路激活，最后逐通道核对队列长度回到起始值。
 
@@ -858,6 +858,29 @@ python sim/peer.py --pipe --elastic --gen 5 --lanes 16 --width 32 --reverse --in
 ```
 
 最初的五种长度在设备端覆盖 Gen1 ×4、Gen2 ×4、Gen3 ×4、Gen4 ×8 和 Gen5 ×16，主机端覆盖 Gen1 ×1、Gen2 ×2 和 Gen5 ×4，合计 55 组补偿序列、7,040 B。扩展到七种长度后，Gen1 ×4 16 位主机端与 Gen2 ×16 反接 32 位设备端各写入并读回 896 B。
+
+#### 高速接口上的最后一组 SKP
+
+在 Gen3 至 Gen5，参考端让两级 Retimer 先把每条通道的 SKP 前缀调整到 5 组或 1 组。本地 PHY 只在最后一条逻辑通道再加、减 1 组。参考端从该通道实际送往 PIPE 的数据拍重新计数，核对以下两种情况。
+
+* 增加后，24 个 SKP 字节之后才出现尾标记，标记所在拍报告 `RxStatus=001`。
+* 删除后，前缀长度为零。尾标记与 `RxStartBlock`、`RxStatus=010` 同拍到达。
+
+Gen3 核对标准 SKP 的 `E1h` 尾标记。Gen4 和 Gen5 轮流发标准、控制 SKP，第二轮交换顺序，使 `E1h` 和 `78h` 都经过七种长度。
+
+| 速率 | 每通道 8 位 | 每通道 16 位 | 每通道 32 位 | 组数 | 写入并读回 |
+| --- | --- | --- | --- | ---: | ---: |
+| Gen3 | ×4 EP | ×1 RP | ×2 EP | 21 | 2,688 B |
+| Gen4 | ×2 RP | ×8 EP | ×4 RP | 42 | 5,376 B |
+| Gen5 | ×1 RP | ×4 EP | ×16 EP | 42 | 5,376 B |
+
+九组配置共完成 105 次补偿后的读写。Gen5 ×16 同时启用通道反接、极性翻转和双向预编码。
+
+```sh
+python sim/peer.py --pipe --elastic --gen 3 --lanes 1 --width 16 --root-port --pclk-khz 0 0 1000000 0
+python sim/peer.py --pipe --elastic --gen 4 --lanes 4 --width 32 --root-port --all-rates
+python sim/peer.py --pipe --elastic --gen 5 --lanes 4 --width 16 --reverse --dynamic --precode rx
+```
 
 #### 长写包之后的连续 SKP
 

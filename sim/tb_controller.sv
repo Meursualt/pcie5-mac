@@ -3,7 +3,7 @@ module tb_controller #(
     parameter int CONNECTED=RP_LANES<EP_LANES ? RP_LANES : EP_LANES,
     parameter int W=32, G=5, FLOOR=62500, MANAGE=0, PAYLOAD=128, POWER_CYCLE=0,
     parameter int RP_INVERT=0, EP_INVERT=0, WRITE_COUNT=0, LOSS_OVERFLOW=0,
-    parameter bit LATE_INVERT=0, CHECK_HINTS=0, EARLY_WAKE=0, REMOTE_WAKE=EARLY_WAKE, PM_RESTART=0, WINDOW_GUARD=0,
+    parameter bit LATE_INVERT=0, CHECK_HINTS=0, EARLY_WAKE=0, REMOTE_WAKE=EARLY_WAKE, PM_RESTART=0, PM_POLL=0, WINDOW_GUARD=0,
     parameter int RP_MAX=G, EP_MAX=G, BOOT_SPEED=0, RP_CPL=64,
     parameter int F1=0, F2=0, F3=0, F4=0, EQ_RTT=500,
     parameter bit ALL_RATES=0, EQ_REPAIR=0, SEQUENTIAL=0, FAULT=0, WIRE_ERRORS=0,
@@ -1948,7 +1948,25 @@ module tb_controller #(
                 csr(12'h090,32'h1a1);
                 if (state[0]!=L1_IDLE || port[0].dut.drive_margin!=2) $fatal(1,"early L1 update");
             end
-            cfg(0,12'h044,11);
+            if (PM_POLL) begin
+                bit reentered;
+                int polls;
+                fork
+                    begin
+                        wait(l0[1]);
+                        wait(state[1]==L1_IDLE);
+                        reentered=1;
+                    end
+                    begin
+                        while (!reentered && polls<256) begin
+                            cfg(0,12'h044,11);
+                            polls++;
+                        end
+                        if (!reentered) $fatal(1,"D3hot reads starved L1");
+                    end
+                join
+                $display("PASS D3hot: EP returned to L1 during %0d PMCSR reads",polls);
+            end else cfg(0,12'h044,11);
             wait(state[0]==L1_IDLE && state[1]==L1_IDLE);
             repeat(75) @(negedge clk);
             cfg(1,12'h044,0);

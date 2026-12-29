@@ -221,6 +221,7 @@ module pcie_controller #(
         .tx_data(data_in),.tx_k(k_in),
         .rx_valid(data_valid),.rx_data(data_out),.rx_k(k_out),.scaled(),.pm_ready());
     pcie_pm #(.ROOT_PORT(ROOT_PORT)) pm(.*,.pclk_rate(timer_pclk),
+        .tl_pending(turn_off_seen ? tl_pending : tx_valid[2]),
         .reply_ready(tx_ready[0]),.idle_reached(state==L1_ENTRY || state==L2_IDLE));
     pcie_tl #(.ROOT_PORT(ROOT_PORT),.REQUEST_PRECODE(REQUEST_PRECODE),.LANES(LANES),
         .MAX_GEN(MAX_GEN),.MAX_PAYLOAD(MAX_PAYLOAD),.BAR0_BYTES(BAR0_BYTES),

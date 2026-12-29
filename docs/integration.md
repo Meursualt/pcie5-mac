@@ -160,6 +160,18 @@ python sim/host_probe.py
 ./sim/run.ps1 pm_fence -Parameters @{RESTART=0}
 ```
 
+## 在 D3hot 连续读电源状态
+
+单功能 EP 收到让设备进入 D3hot 的 PMCSR 写请求时，电源状态和写完成包在同一拍生效。完成端一次保存一份响应。EP 先把写完成包交给数据链路层，核对扣除该包后的可用额度和在途请求，再暂停调度新 TLP。之前发出的包仍可重放。最后一个确认到达后，EP 开始发送 PM_Enter_L1。
+
+唤醒回到 L0 且仍处于 D3hot 时，控制器给对端留出两个微秒计时脉冲的请求窗口。读 PMCSR 会得到响应，也会保留已累计的时间。因此连续读取仍允许 EP 在两笔响应之间发起 L1。协商期间积压的包保留在发送端，进入 L1 后可立即触发唤醒。L2/L3 Ready 仍等所有待发 TLP 和关机应答。
+
+`PM_POLL=1` 让 RP 在唤醒后连续发起配置读，逐笔核对响应状态、标识和 PMCSR 值 `0000000Bh`。EP 要在持续轮询时回到 L1。随后主机恢复 D0。反接的 Gen5 ×2 使用每通道 16 位 PIPE，先用重训练打断一次休眠协商。在连续 133 次读取期间 EP 再次进入 L1，后续断电复位、重新枚举、BAR 和 DMA 均通过。这里缩短了软件等待，读取次数取决于仿真时序。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{N=2; G=5; W=16; POWER=1; REVERSE=1; RP_INVERT=1; EP_INVERT=2; PM_POLL=1; PM_RESTART=1; POWER_CYCLE=1; ALL_RATES=1; TRACE=1}
+```
+
 ## 停钟与唤醒
 
 按 Base 5.0 §5.2 和 §5.3.2.1，RP 收到进入请求的当拍停止调度新 TLP。EP 收到 PM_Request_Ack、RP 收到对端 EIOS 的当拍，各自停止发起新 DLLP，发完已经开始的包。协商被 Recovery 打断时，RP 重新等待请求，EP 优先恢复原先的 L1 或 L2/L3 Ready 协商。只有实际完成双向空闲序列交换，才会在后续唤醒时恢复普通业务。

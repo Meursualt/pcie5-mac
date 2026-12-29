@@ -15,11 +15,16 @@ module pcie_pm #(
     import pcie_dl_pkg::*;
     localparam logic [2:0] RUN=0, DRAIN=1, REQUEST=2, RESPOND=3, SLEEP=4, RESUME=5;
     logic [2:0] phase;
-    logic [1:0] idle_us;
+    logic [1:0] awake_us;
     wire request_in=rx_pm_l1 || rx_pm_l23;
     wire done=(!ROOT_PORT && phase==REQUEST && rx_pm_ack) ||
               (ROOT_PORT && phase==RESPOND && got_eios);
-    assign block_tlp=in_l0 && (phase!=RUN || (ROOT_PORT && request_in));
+    // PMCSR changes state as its Completion enters the single return slot.
+    // Stop new scheduling once that slot drains and credits are sufficient.
+    wire start_entry=ROOT_PORT ? request_in :
+        (turn_off_seen ? turn_off_ack : d3hot && awake_us==2) &&
+        !tl_pending && !transactions_pending && have_fc;
+    assign block_tlp=in_l0 && (phase!=RUN || start_entry);
     assign pm_valid=phase==REQUEST || phase==RESPOND;
     assign ack_only=phase==RESPOND;
     assign pm_type=ack_only ? PM_ACK : enter_l2 ? PM_L23 : PM_L1;
@@ -45,26 +50,21 @@ module pcie_pm #(
 
     always_ff @(posedge clk) begin
         if (!rst_n || !dl_active) begin
-            phase<=RUN; idle_us<=0; enter_l2<=0;
+            phase<=RUN; awake_us<=0; enter_l2<=0;
         end else begin
             // Give the waking port time to send its request before another
-            // PCI-PM entry. A D3hot configuration read can leave D3hot set.
-            if (!in_l0 || !d3hot || tl_pending) idle_us<=0;
-            else if (tick_us && idle_us<2) idle_us<=idle_us+1'b1;
+            // PCI-PM entry. Repeated D3hot reads must not restart this window.
+            if (!in_l0) awake_us<=0;
+            else if (!d3hot) awake_us<=2;
+            else if (tick_us && awake_us<2) awake_us<=awake_us+1'b1;
             // Base 5.0 section 5.2. An interrupted initiator restarts the
             // handshake ahead of TLPs that were queued while it was blocked.
             if (!in_l0) phase<=!ROOT_PORT && phase!=RUN && !idle_reached ? RESUME : RUN;
             else if (phase==RESUME) phase<=outstanding ? DRAIN : REQUEST;
             else if (done) phase<=SLEEP;
             else case (phase)
-                RUN: if (ROOT_PORT) begin
-                    if (request_in) begin
-                        enter_l2<=rx_pm_l23;
-                        phase<=DRAIN;
-                    end
-                end else if ((turn_off_seen ? turn_off_ack : d3hot && idle_us==2)
-                              && !tl_pending && !transactions_pending && have_fc) begin
-                    enter_l2<=turn_off_seen;
+                RUN: if (start_entry) begin
+                    enter_l2<=ROOT_PORT ? rx_pm_l23 : turn_off_seen;
                     phase<=DRAIN;
                 end
                 // An RP can have acknowledged the TLP on the Link while an

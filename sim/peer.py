@@ -507,15 +507,16 @@ class PipeLink(Link):
             value = word & 0xffffffff | (word >> 34 & 15) << 32
             payload = [value]*self.lanes
         b = self.symbols
+        header_mask = 3 << 162 | self.zero_header
         for offset in range(0, 4, b):
             packed = 0
             for lane, value in enumerate(payload):
                 data = value >> (8*offset) & ((1 << (8*b))-1)
                 keys = value >> (32+offset) & ((1 << b)-1)
                 packed |= (data | keys << 32) << (36*lane)
-            inputs = word & (3 << 162) if not offset else 0
+            inputs = word & header_mask if not offset else 0
             if offset+b == 4:
-                inputs |= word & ~(3 << 162)
+                inputs |= word & ~header_mask
             for _ in range(self.divider-1):
                 self.clock(1 << 161, 0)
             if self.elastic:
@@ -736,6 +737,7 @@ class PipeLink(Link):
 
     def train(self, root, invert, direct, pre_tx, pre_rx, lanes):
         self.lanes, self.size = lanes, 4*lanes
+        self.zero_header = 1 << (168+41*lanes)
         self.divider = self.ratios[0]
         # 372 blocks include 6045 symbol times with their sync headers.
         low = 6045 // self.symbols * self.symbols
@@ -2793,16 +2795,16 @@ class BlockLink(PipeLink):
         if self.sent and self.sent % (16*self.symbols) == 0:
             self.wire(1 << 161)
         if self.sent % 4 == 0:
-            command |= header << 162
+            command |= header << 162 if header else self.zero_header
         self.wire(command, payload)
         self.sent += 1
 
-    def block(self, blocks):
+    def block(self, blocks, header=1):
         assert self.sent % 4 == 0
         for i in range(0, 16, 4):
-            self.transmit([int.from_bytes(data[i:i+4], "little") for data in blocks], 1)
+            self.transmit([int.from_bytes(data[i:i+4], "little") for data in blocks], header)
 
-    def eds_order(self):
+    def eds_order(self, order):
         address = self.memory_window()+0x500
         self.power_check = True
         write = Tlp()
@@ -2815,7 +2817,7 @@ class BlockLink(PipeLink):
             self.seq = (self.seq+1) % 4096
         data.extend(self.EDS.to_bytes(4, "little"))
         # Align EDS to the final DW. Pick a boundary without a PIPE pause
-        # so the illegal FTS reaches the DUT before the last beat retires.
+        # so the invalid block reaches the DUT before the last beat retires.
         pad = -(self.sent*self.size+len(data)) % (4*self.size)
         if not (self.sent+(pad+len(data))//self.size) % (16*self.symbols):
             pad += 4*self.size
@@ -2824,7 +2826,10 @@ class BlockLink(PipeLink):
             self.data_word(data[i:i+self.size])
         self.tx_stream = False
         self.expected_fault = 256
-        self.block([bytes.fromhex("55474ec7ccc6c9256eec887f808d8b8e")]*self.lanes)
+        if order == "fts":
+            self.block([bytes.fromhex("55474ec7ccc6c9256eec887f808d8b8e")]*self.lanes)
+        else:
+            self.block([self.encoder.idle_exit]*self.lanes, int(order, 2))
         assert not self.expected_fault and not self.flags & (1 << 26)
         self.resume(sleeping=False)
         assert self.writes == 2, self.writes
@@ -2839,7 +2844,8 @@ class BlockLink(PipeLink):
         assert cpl.status == CplStatus.SC and cpl.data == bytes(range(32))
         assert self.writes == 3 and not self.bad
         self.until(lambda: self.limits == self.expected)
-        print("PIPE EDS + FTS: two writes delivered once, Recovery to L0, new write and 32 B readback")
+        fault = "FTS" if order == "fts" else f"EIEOS with SyncHeader {order}"
+        print(f"PIPE EDS + {fault}: two writes delivered once, Recovery to L0, new write and 32 B readback")
 
     def end_stream(self):
         while self.sent % 4 != 3:
@@ -3427,7 +3433,8 @@ if __name__ == "__main__":
     parser.add_argument("--reject", action="store_true", help="Reject the P7 request on logical lane zero")
     parser.add_argument("--reserved", action="store_true",
                         help="Send a reserved initial preset and a rejected adjustment to the Endpoint")
-    modes.add_argument("--eds-order", action="store_true", help="Illegal Ordered Set after two writes and EDS")
+    modes.add_argument("--eds-order", nargs="?", const="fts", choices=("fts", "00", "11"),
+                       help="Send FTS or an EIEOS with an invalid SyncHeader after two writes and EDS")
     args = parser.parse_args()
     if not args.pipe and (args.traffic or args.credit_window or args.wrap or args.page or args.timing or args.power or args.queued_wake or
                           args.reads or args.poison or args.errors or args.messages or args.sequence or args.ack_window or args.elastic or args.digest):
@@ -3590,7 +3597,7 @@ if __name__ == "__main__":
             elif args.enumerate:
                 asyncio.run(PipeHost(link).run())
             elif args.eds_order:
-                link.eds_order()
+                link.eds_order(args.eds_order)
             elif initial_silence:
                 assert link.cfg(0) == 0x00051234
                 assert link.cfg(0x70) >> 16 & 0x3ff == (lanes << 4) + gen
@@ -3652,7 +3659,7 @@ if __name__ == "__main__":
     summary = ("EP-initiated Gen1 to Gen3, equalization and configuration read" if args.late_gen3 else
                "poison handling and error reporting" if args.poison else
                "host enumeration, BAR0 and MSI" if args.enumerate else
-               "illegal Ordered Set after EDS and same-speed Recovery" if args.eds_order else
+               "invalid block after EDS and same-speed Recovery" if args.eds_order else
                "initial DLLP timeout, Recovery, equalization, InitFC and configuration" if initial_silence else
                "DLLP inactivity and same-speed Recovery" if args.timing == "silence" else
                "4 KiB Completion overlap and replay" if args.timing == "overlap" else

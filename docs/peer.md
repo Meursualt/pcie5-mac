@@ -1096,6 +1096,19 @@ python sim/peer.py --pipe --lanes 16 --gen 5 --width 32 --all-rates --eds-order 
 python sim/peer.py --pipe --lanes 16 --gen 5 --width 32 --all-rates --eds-order --reverse --precode rx --direct no-eq --renumber
 ```
 
+### 未定义同步头与同速恢复
+
+`--eds-order` 缺省仍发送 FTS。指定 `00` 或 `11` 时，独立对端在两笔写入和 EDS 后，保留该代际正确的 EIEOS 字节，仅把各通道的同步头改为所选值。00 本身全为零，台架为它独立传递块起始标志。通过 `--model` 复用程序时，需用 v0.253.0 或更新的 `tb_peer` 重新编译才能识别这个标志。
+
+四个功能场景都观察到一次接收错误。前两笔写各交付一次，链路进入 Recovery，在原速率回到 L0，期间未发 NAK。对端继续写入 4 B 并读回 32 B，逐字节核对 00h 至 1Fh。模块级的通道偏斜和中断包另见[接收顺序](phy.md#通道错开时收到未定义同步头)。
+
+```powershell
+python sim/peer.py --pipe --gen 3 --lanes 1 --width 8 --invert --eds-order 11
+python sim/peer.py --pipe --gen 4 --lanes 2 --width 16 --reverse --eds-order 00
+python sim/peer.py --pipe --gen 5 --lanes 8 --reverse --precode both --eds-order 00
+python sim/peer.py --pipe --gen 5 --lanes 8 --reverse --precode both --eds-order 11
+```
+
 ### 首次进入 L0 后的静默
 
 按 Base 5.0 §4.2.3、§2.6.1.2，在首次 Gen1 L0 让 EP 等待下游首个 DLLP。独立对端保持逻辑 Idle 和 SKP，暂缓启动流控和升速。逐拍检查 LinkUp 保持、DL_Active 仍低、发送端保持电气活动。只有 EP 超时并先发出 TS1 后，对端才开始响应。检查双方交换 TS2 后回到 Gen1 L0，再继续升速、两轮流控初始化和配置读回。

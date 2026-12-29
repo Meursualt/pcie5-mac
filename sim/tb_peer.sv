@@ -16,7 +16,8 @@ module tb_peer #(
     // request. This keeps the packet clock entirely controlled by the peer.
     // Five optional bits per logical lane carry the post-buffer
     // RxStatus, SyncHeader and a lane-specific RxDataValid gap.
-    bit [167+41*LANES:0] stimulus;
+    // The top bit marks a block start with a 00 SyncHeader.
+    bit [168+41*LANES:0] stimulus;
     wire [36*LANES-1:0] output_lanes;
     bit [2:0] gen;
     wire [31:0] csr_rdata;
@@ -174,7 +175,7 @@ module tb_peer #(
                 // 01/10 insert/remove SKP, 11 injects a disparity error.
                 assign status[3*i+:3]=rx_status | {&adjust[4:3],adjust[4:3]};
                 assign rx_header[2*i+:2]=stimulus[163:162] | adjust[2:1];
-                assign rx_start_block[i]=|rx_header[2*i+:2];
+                assign rx_start_block[i]=stimulus[168+41*LANES] || |rx_header[2*i+:2];
                 assign rx_data_valid[i]=!stimulus[161] && !adjust[0];
                 assign rx_data[PIPE_WIDTH*i+:PIPE_WIDTH]=stimulus[164+36*J+:PIPE_WIDTH];
                 assign rx_k[B*i+:B]=stimulus[196+36*J+:B];

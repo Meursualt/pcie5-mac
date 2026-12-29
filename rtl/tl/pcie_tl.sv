@@ -129,22 +129,18 @@ module pcie_tl #(
     wire [31:0] cfg_wdata, cfg_rdata;
     wire [15:0] cfg_target;
     wire cfg_write;
-    // PCI parity follows the received payload even when a request
-    // check fails (7.5.1.1.4, 7.5.1.3.7).
     wire received_cpl=rx_tlp_valid[2] && rx_ready[2];
     wire got_cpl=received_cpl && !unexpected_cpl && !malformed_cpl;
     wire [2:0] cpl_status=rx_tlp[2*TLP_W+53+:3];
     wire received_ca=got_cpl && cpl_status==CA;
     wire received_ur=got_cpl && cpl_status!=SC && cpl_status!=CA && cpl_status!=CRS;
-    wire posted_cfg_t saved=rx_posted_cfg;
-    wire [2:0] oversize={rx_oversize,1'b0};
+    // A complete poisoned payload still sets PCI parity status when
+    // MPS makes the TLP malformed (6.2.7.1, 7.5.1.1.4, 7.5.1.3.7).
     wire [2:0] poisoned_rx;
     for (genvar q=0;q<3;q++) begin : parity
         wire [31:0] dw0=rx_tlp[q*TLP_W+:32];
-        wire bad=q==0 || MAX_PAYLOAD==128 ?
-            malformed_packet(dw0,rx_dwords[q*11+:11],q==0 ? saved.mps : mps) :
-            packet_dw(dw0)!=rx_dwords[q*11+:11] || oversize[q];
-        assign poisoned_rx[q]=rx_tlp_valid[q] && rx_ready[q] && dw0[6] && dw0[22] && !bad;
+        assign poisoned_rx[q]=rx_tlp_valid[q] && rx_ready[q] && dw0[6] && dw0[22] &&
+                              packet_dw(dw0)==rx_dwords[q*11+:11];
     end
     wire rx_poison_cpl=poisoned_rx[2];
     wire rx_poison=|poisoned_rx;

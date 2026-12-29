@@ -373,11 +373,11 @@ Base 5.0 §7.5.1 定义 Type 1 的内存窗口和 Command 控制位。普通窗�
 
 ### 设备端排队期间变更 MPS
 
-Base 5.0 §2.2.2 和 §2.3 要求检查接收载荷上限及格式。EP 把到达时的 Max Payload Size（MPS）一起放进 Posted 队列。取包时，长度检查和带毒标志的处理共用这份设置。软件在此期间改写 Device Control 时，应用侧已看到的合法写请求保持有效，后到的包使用新上限。
+Base 5.0 §2.2.2 和 §2.3 要求检查接收载荷上限及格式。EP 把到达时的 Max Payload Size（MPS）一起放进 Posted 队列。取包时，按这份设置判定载荷是否超限。软件在此期间改写 Device Control 时，应用侧已看到的合法写请求保持有效，后到的包使用新上限。
 
 [设备端功能场景](../sim/tb_ep_mps_queue.sv)先让一笔内存读等待应用返回，再接收将 MPS 从 256 B 调至 128 B 的配置写。在该配置写生效前，接收一笔 4DW 头、256 B 载荷的内存写，并暂停应用接收。旧实现会在配置生效后撤回请求。修订后地址、长度和数据保持，恢复接收时只交付一次。
 
-开启 `POISON` 后，还在降档前排入一笔带毒的同长度写入。取包时读到 Device Status 的 Non-Fatal Error 和 PCI Status 的 Detected Parity Error。用配置写清除后，按新上限再接收完全相同的带毒包。此时按超长包丢弃，记录 Fatal Error，奇偶错误保持清零。两次检查均从配置空间读回。
+开启 `POISON` 后，还在降档前排入一笔带毒的同长度写入。取包时读到 Device Status 的 Non-Fatal Error 和 PCI Status 的 Detected Parity Error。用配置写清除后，按新上限再接收完全相同的带毒包。此时按超长包丢弃，记录 Fatal Error。由于仍收到了完整的带毒载荷，Detected Parity Error 再次置位。两次检查均从配置空间读回。
 
 ```powershell
 ./sim/run.ps1 ep_mps_queue
@@ -571,11 +571,24 @@ TD 置位却缺少摘要，或 TD 清零却多出一个 DW，均记录 Malformed
 
 ### 毒化写请求和格式错误
 
-Base 5.0 表 7-4、表 7-11 要求接收端记录 Detected Parity Error。§6.2.3.2.3 还给出了同一包触发多种错误时的报告顺序建议。从 v0.284.0 起，[事务层](../rtl/tl/pcie_tl.sv)分别在 Posted、Non-Posted、Completion 三个接收口握手时检查带数据标志、EP 位、实际长度和 MPS。RP 的 Posted 口使用入队时的 MPS。PCI 状态记录与 PCIe 错误消息的选择分开处理。
+Base 5.0 表 7-4、表 7-11 要求接收端记录 Detected Parity Error。§6.2.3.2.3 还给出了同一包触发多种错误时的报告顺序建议。从 v0.312.0 起，[事务层](../rtl/tl/pcie_tl.sv)在 Posted、Non-Posted、Completion 三个接收口握手时，根据带数据标志、EP 位以及含摘要的实际长度判断传统 PCI 奇偶错误。MPS 参与判定格式错误。PCI 状态记录与 PCIe 错误消息的选择分开处理。
 
 以载荷完整且跨过 4 KiB 边界的带毒化标记内存写为例，EP 的 Status 或 RP 的 Secondary Status 置位 15。控制器按格式错误报告 Fatal，目标数据保持原值。只有请求带毒时，保持位 8 原值。若另一笔独立的带毒配置写或 I/O 写在同一拍到达，仍按 §2.7.2.2 对那笔写返回 UR，并保留其 Non-Fatal 报告。
 
 运行 `./sim/run.ps1 tl -Parameters @{REQ_PARITY=1}`。[模块功能场景](../sim/tb_tl.sv)在每个角色各检查九种输入。跨页内存写、错误 TC 的非 Posted 写分别覆盖无毒、带毒但缺失声明的摘要、带毒且未声明摘要、带毒且摘要长度正确，再加双口同时出错。检查写 1 清除、Device Status、EP 发出的两级错误消息和 RP 仅允许 Non-Fatal 时的 `system_error`。这里只检查摘要长度，ECRC 校验能力保持关闭。
+
+### 超出 MPS 的带毒数据
+
+依据 Base 5.0 §2.7.2.2、§6.2.3.2.3、§6.2.7.1、§7.5.1.1.4 和 §7.5.1.3.7，PCIe 错误报告与传统 PCI 状态分别处理。超出接收上限的包按 Malformed TLP 丢弃，报告 Fatal。若接收队列已交付带数据、EP 位置一且实际 DW 数与包头相符的完整包，仍置位传统状态中的 Detected Parity Error。对完成包，Master Data Parity Error 还受奇偶响应开关控制。少一个数据 DW 或漏掉声明的摘要都无法满足完整性检查。
+
+[接收队列与事务层场景](../sim/tb_mps_parity.sv)采用 ×8 的双包入口，硬件载荷参数分别为 128 B 和 256 B，运行时 MPS 均为 128 B。D3hot 下送入 132 B 载荷，检查三种接收队列中的 Posted 写、非 Posted 写和回到 D0 后收到的读完成包。4 DW 地址写和带摘要的畸形 I/O 写各占 37 DW，刚好能放入小配置的队列槽。两种角色都核对无毒、截断、完整带毒的判定。
+
+EP 将清状态的配置写与坏的 CplD 同拍交付给事务层。RP 在接收 CplD 时由本地 CSR 清状态。两端只写高字节，新事件优先保留，Command 和 I/O 窗口保持不变。原请求仍用原 Tag 等到 128 B 和 4 B 的合法完成包，随后释放。
+
+```powershell
+./sim/run.ps1 mps_parity -Parameters @{ROOT_PORT=0; PAYLOAD=128}
+./sim/run.ps1 mps_parity -Parameters @{ROOT_PORT=1; PAYLOAD=256}
+```
 
 ### 带毒配置写或 AtomicOp 同时触发 UR
 

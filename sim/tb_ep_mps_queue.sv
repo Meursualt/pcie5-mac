@@ -88,7 +88,7 @@ module tb_ep_mps_queue #(parameter bit POISON=0);
         if (writes!=1 || faults!=1) $fatal(1,"writes=%0d faults=%0d",writes,faults);
         if (POISON) begin
             check_status('h068,'h00040000);
-            check_status('h004,'h00100002);
+            check_status('h004,'h80100002);
         end
         $display("PASS EP MPS 256 to 128: stalled 4DW write, queued poison=%b, oversized write discarded",POISON);
         $finish;

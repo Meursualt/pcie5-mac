@@ -68,7 +68,7 @@ module pcie_config #(
     logic [1:0] bandwidth;
     logic [LANES-1:0] lane_status, local_parity, first_parity, second_parity;
     logic [2:0] eq_requests;
-    logic eq_irq_enable, eq_phase_q;
+    logic eq_irq_enable, eq_phase_q, poll_config_q;
     wire first_phase=state==(ROOT_PORT ? EQ1 : EQ0);
     wire [2:0] clear_eq=first_phase && !eq_phase_q ? 3'd1<<(gen-3) : 0;
     logic was_l0, retrain_busy;
@@ -117,7 +117,9 @@ module pcie_config #(
     assign auto_speed_disable=link_ctl2[5];
     assign enter_compliance=link_ctl2[4];
     assign select_deemphasis=MAX_GEN>1;
-    assign tx_margin=link_ctl2[9:7];
+    // 4.2.6.2.3: Clear on entry only. Later RP writes select the next Recovery margin.
+    wire clear_tx_margin=state==POLL_CONFIG && !poll_config_q;
+    assign tx_margin=clear_tx_margin ? 0 : link_ctl2[9:7];
     assign modified_compliance=link_ctl2[10];
     assign compliance_sos=link_ctl2[11];
     assign compliance_preset=link_ctl2[15:12];
@@ -195,7 +197,7 @@ module pcie_config #(
             12'h084: rdata=ROOT_PORT ? 32'h00110000 : 32'h00110010;
             12'h088: rdata={27'b0,timeout_disable,4'b0};
             12'h08c: rdata={7'b0,{2{MAX_GEN>=4}},17'b0,rate_mask(MAX_GEN[2:0]),1'b0};
-            12'h090: rdata={link_status2,link_ctl2};
+            12'h090: rdata={link_status2,link_ctl2[15:10],tx_margin,link_ctl2[6:0]};
             // The extended capability chain terminates at the last supported generation.
             12'h100: rdata={MAX_GEN>=3 ? 12'h120 : 12'h000,4'h1,16'h0025};
             12'h104: rdata=32'h80000001;
@@ -251,17 +253,19 @@ module pcie_config #(
     // Sticky Link Control 2 selections survive an in-band Hot Reset.
     always_ff @(posedge clk) begin
         if (!rst_n) begin
+            poll_config_q<=0;
             link_ctl2<=16'(MAX_GEN) | (ROOT_PORT && MAX_GEN>1 ? 16'h40 : 16'h0);
             disable_bypass<=0;
         end
         else begin
+            poll_config_q<=state==POLL_CONFIG;
+            if (clear_tx_margin) link_ctl2[9:7]<=0;
             if (write && offset==12'h1a8 && MAX_GEN==5) disable_bypass<=merged[0];
             if (write && offset==12'h090) begin
                 link_ctl2[15:7]<=merged[15:7];
                 link_ctl2[5:4]<=merged[5:4];
                 if (merged[3:0]>=1 && merged[3:0]<=4'(MAX_GEN)) link_ctl2[3:0]<=merged[3:0];
             end
-            if (state==POLL_CONFIG) link_ctl2[9:7]<=0;
             if (!ROOT_PORT && state==POLL_DRAIN) link_ctl2[4]<=0;
         end
     end

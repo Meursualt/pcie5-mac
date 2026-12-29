@@ -3,6 +3,7 @@
 module proof_config(
     input logic clk, rst_n, hot_reset, dl_active, write,
     input logic [2:0] gen,
+    input logic [5:0] next_state,
     input logic [11:0] addr,
     input logic [3:0] be,
     input logic [31:0] wdata,
@@ -13,6 +14,28 @@ module proof_config(
     logic started=0;
     always_ff @(posedge clk) started<=1;
     always_comb if (!started) assume(!rst_n);
+
+    // Base 5.0 4.2.6.2.3 and 7.5.3.19. Predict the entry edge from
+    // the next LTSSM state, independently of the DUT's delayed state.
+    logic [5:0] state;
+    logic [2:0] voltage;
+    wire entering=state!=pcie_pkg::POLL_CONFIG && next_state==pcie_pkg::POLL_CONFIG;
+    wire set_margin=write && word_addr==12'h090;
+    logic entry_write=0, first_write=0;
+    always_ff @(posedge clk) begin
+        state<=rst_n ? next_state : pcie_pkg::DET_QUIET;
+        if (!rst_n || entering) voltage<=0;
+        else if (set_margin) begin
+            if (be[0]) voltage[0]<=wdata[7];
+            if (be[1]) voltage[2:1]<=wdata[9:8];
+        end
+        entry_write<=started && rst_n && entering && set_margin && &be[1:0] && &wdata[9:7];
+        first_write<=entry_write && rst_n && set_margin && be==1 && wdata[7];
+    end
+    always_comb begin
+        cover(entry_write && voltage==0);
+        cover(first_write && state==pcie_pkg::POLL_CONFIG && voltage==1);
+    end
 
     // One scoreboard per physical lane, irrespective of port role.
     logic [15:0] saved[0:15];
@@ -41,12 +64,13 @@ module proof_config(
         for (genvar g=1;g<=5;g++) begin : speed
             for (genvar r=0;r<2;r++) begin : role
                 wire [31:0] data;
+                wire [2:0] tx_margin;
                 wire [16*N-1:0] control;
                 pcie_config #(.ROOT_PORT(r),.LANES(N),.MAX_GEN(g)) dut(
                     .clk,.rst_n,.hot_reset,.dl_active,.gen,.write,.addr,.be,.wdata,
                     .trained_presets(presets[15*N-1:0]),.margin_status(status[16*N-1:0]),
                     .margin_control(control),.rdata(data),
-                    .target_id('0),.state('0),.link_width('0),.link_up('0),.dl_up('0),
+                    .target_id('0),.state,.link_width('0),.link_up('0),.dl_up('0),
                     .tx_precode('0),.eq_status('0),.eq_event('0),.enhanced_rx('0),
                     .bw_event('0),.gen2_deemphasis('0),.retimers('0),.lane_error('0),
                     .parity_error('0),.first_parity_error('0),.second_parity_error('0),
@@ -56,14 +80,18 @@ module proof_config(
                     .pme_id('0),.remote_errors('0),.report('0),.slot_power('0),
                     .system_error(),.legacy_irq(),.root_msi_write(),.bdf(),.bar0(),
                     .secondary_bus(),.subordinate_bus(),.io_base(),.io_limit(),.mem_window(),
-                    .pref_window(),.pref_upper_base(),.pref_upper_limit(),.memory_enable(),
+                    .pref_window(),.pref_upper_base(),.pref_upper_limit(),.memory_enable(),.window_enable(),
                     .bus_master(),.io_enable(),.serr_enable(),.isa_enable(),.timeout_disable(),
                     .rcb_128(),.report_enable(),.mps(),.mrrs(),.target_speed(),.retrain(),
                     .link_disable(),.bridge_reset(),.extended_sync(),.d3hot(),.force_eq(),
                     .disable_bypass(),.enter_compliance(),.modified_compliance(),.compliance_sos(),
-                    .compliance_preset(),.tx_margin(),.select_deemphasis(),.auto_speed_disable(),
+                    .compliance_preset(),.tx_margin,.select_deemphasis(),.auto_speed_disable(),
                     .msi_enable(),.msi_address(),.msi_data());
 
+                always_comb if (started) begin
+                    assert(tx_margin==voltage);
+                    if (word_addr==12'h090) assert(data[9:7]==voltage);
+                end
                 wire ready=dl_active && gen>=4 && g>=4;
                 always_comb if (word_addr==12'h1e4) assert(data=={15'd0,ready,16'd0});
                 for (genvar i=0;i<16;i++) begin : lane

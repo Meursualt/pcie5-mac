@@ -8,7 +8,7 @@ module tb_controller #(
     parameter int F1=0, F2=0, F3=0, F4=0, EQ_RTT=500,
     parameter bit ALL_RATES=0, EQ_REPAIR=0, SEQUENTIAL=0, FAULT=0, WIRE_ERRORS=0,
     parameter bit REVERSE=0, TRACE=0, POWER=1, HOST_TIMING=0, HOST_ENUM=0, STRESS=0, EQ_CHANGE=0,
-    parameter bit STREAM_MSI=0, POSTED_BYPASS=0, RP_PRECODE=!EQ_CHANGE, EP_PRECODE=!EQ_CHANGE, RETRY_EQ=0, LANE_LOSS=0,
+    parameter bit STREAM_MSI=0, POSTED_BYPASS=0, RP_PRECODE=!EQ_CHANGE, EP_PRECODE=!EQ_CHANGE, RETRY_EQ=0, REJOIN=0, LANE_LOSS=REJOIN,
     parameter bit MARGIN_DWELL=0,
     parameter int L1_TIMER_PORT=-1,
     parameter bit EARLY_EB=0
@@ -54,11 +54,11 @@ module tb_controller #(
     endfunction
     localparam int SAMPLED=MARGIN_DWELL && COMMON>=4 ?
         (COMMON==5 ? 32000000 : 16000000)/expected_khz(COMMON) : 0;
-    // Hot Reset and Disable each repeat a partial Detect. On Beacon
-    // wake the two ports can probe in sequence, one 12 ms wait each.
+    // A cold partial Detect can precede the two full lock timeouts of
+    // width repair. Budget it separately from reset and Beacon probes.
     localparam int WAKE_WAITS=REMOTE_WAKE && POWER && !POWER_CYCLE ?
         int'(CONNECTED<RP_LANES)+int'(CONNECTED<EP_LANES) : 0;
-    localparam int REDETECT=((RESET_TEST && CONNECTED<PINS ? 2 : 0)+WAKE_WAITS)*762000*SCALE;
+    localparam int DETECT_WAITS=(CONNECTED<PINS ? (RESET_TEST ? 3 : 1) : 0)+WAKE_WAITS;
     localparam int INITIAL_VISITS=COMMON<3 ? 0 : COMMON==5 && !SEQUENTIAL ? 1 : COMMON-2;
     localparam logic [63:0] BASE=64'h1_90000000;
     // The external host assigns a 32-bit target. Exercise 4-DW MSI
@@ -147,7 +147,7 @@ module tb_controller #(
         localparam logic [L-1:0] LOCAL_PRESENT=PRESENT[S+:L];
         localparam logic [PINS-1:0] HIGH_HALF=ATTACHED & ~(ATTACHED>>(CONNECTED/2));
         localparam logic [PINS-1:0] SURVIVE=p==1 && REVERSE ? PRESENT & (PRESENT>>(CONNECTED/2)) : HIGH_HALF;
-        wire [L-1:0] expected_lanes=one_way_loss && width[p]==CONNECTED/2 ?
+        wire [L-1:0] expected_lanes=LANE_LOSS && width[p]==CONNECTED/2 ?
                                     SURVIVE[S+:L] : LOCAL_PRESENT;
         wire [L-1:0] det, idle, send, start, clock_ack, term;
         wire [L-1:0] activity=p==0 ? L'(rp_activity) : L'(ep_activity);
@@ -494,6 +494,8 @@ module tb_controller #(
             if ((l0[p] || state[p]==L1_IDLE || state[p]==RC_LOCK) &&
                 term!==(p==0 ? {L{1'b1}} : expected_lanes))
                 $fatal(1,"p%0d termination %b active %b",p,term,expected_lanes);
+            if (REJOIN && state[p]==CFG_COMPLETE && dut.phy.sent==OS_TS2 && dut.phy.rates[6]!==0)
+                $fatal(1,"p%0d advertised width upconfiguration",p);
             if (state[p]==DET_WAIT) detect_wait++;
             else if (detect_wait!=0) begin
                 if (state[p]!=DET_REPEAT || (1<<pclk_rate)!=SCALE || detect_wait!=762000*SCALE+1)
@@ -1485,6 +1487,24 @@ module tb_controller #(
                     $fatal(1,"width or status lost when restoring speed");
                 csr(12'h070,32'h40000000);
             end
+            if (REJOIN) begin
+                // Neither side advertised width upconfiguration. Reconnect
+                // the wires before a software Retrain, with LinkUp retained.
+                one_way_loss=0;
+                repeat(32) @(negedge clk);
+                csr_addr=12'h070; #1;
+                if (csr_rdata[0][31:30]!==0 || root_irq[0] || root_vectors!=expected_vectors)
+                    $fatal(1,"stale bandwidth status");
+                csr(12'h070,32'h420);
+                wait(!l0[0]); wait(&l0); repeat(4) @(negedge clk);
+                check_root_irq(HOST_ENUM);
+                if (gen[0]!=COMMON || gen[1]!=COMMON || width[0]!=CONNECTED/2 || width[1]!=CONNECTED/2 ||
+                    csr_rdata[0][31:30]!==1 || csr_rdata[0][25:20]!=CONNECTED/2)
+                    $fatal(1,"unadvertised width change after Retrain %h",csr_rdata[0]);
+                csr(12'h070,32'h40000400);
+                if (csr_rdata[0][31:30]!==0 || root_irq[0]) $fatal(1,"Retrain IRQ clear");
+                $display("PASS wires restored before Retrain: held Gen%0d x%0d with DL active",COMMON,width[0]);
+            end
             cfg(0,12'h010,BASE[31:0] | 12);
             issue(0,MRD,BASE+64,4,0); receive_data(0,4,1,{~pattern[127:0]});
             issue(1,MWR,64'h42001000,32,pattern);
@@ -2124,8 +2144,7 @@ module tb_controller #(
         end
         if (POWER && POWER_CYCLE==0) begin
             wait(state[0]==DET_QUIET); @(negedge clk);
-            // Restore the failed wires after the RP recognizes Beacon
-            // on the surviving Lane 0, before the new receiver detection.
+            // Restore any remaining failed wires before receiver detection.
             restore_link=0; one_way_loss=0;
             if (link[0] || dl[0] || stop_ok[0]) $fatal(1,"restoration failed to drop LinkUp");
             wait(power[0]!=3);
@@ -2167,7 +2186,7 @@ module tb_controller #(
         if (EQ_RTT>500 && (state[0]==EQ3 || state[1]==EQ2) &&
             cycles-last_progress>(63<<port[0].pclk_rate))
             eq_wait_cycles<=eq_wait_cycles+1;
-        if (cycles>1800000*SCALE+REDETECT+eq_wait_cycles+host_cycles+rate_recovery_cycles || cycles-last_progress>
+        if (cycles>(1800000+762000*DETECT_WAITS)*SCALE+eq_wait_cycles+host_cycles+rate_recovery_cycles || cycles-last_progress>
             (stage==19 ? (1550000<<port[0].pclk_rate) :
              // Allow the initial preset, two retries and their feedback
              // even with a 99 us round trip at the fastest PCLK.

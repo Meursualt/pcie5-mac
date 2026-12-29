@@ -736,6 +736,34 @@ yosys-smtbmc -s bitwuzla -c -t 16 build/pm_retrain.smt2
 ./sim/run.ps1 controller -Parameters @{N=4; G=5; W=16; BOOT_SPEED=1; MANAGE=12; REVERSE=1; ALL_RATES=1; RP_INVERT=5; EP_INVERT=10; EP_PRECODE=0; F1=250000; F2=500000; POWER=0}
 ```
 
+### 重新接线后的通道宽度
+
+[双端控制器](../sim/tb_controller.sv)的 `REJOIN=1` 先触发运行中通道丢失。链路恢复到原速率、半数通道后，接回失效方向的全部连线，再由 RP 发起一次软件重训练。
+
+按 Base 5.0 §4.2.6.3.5 和 §4.2.6.4，双方首次进入 L0 前的宽度扩展通告决定了维持 LinkUp 时的扩宽资格。这里双方在 Configuration.Complete 发出的 TS2 都未声明动态扩宽。台架检查重训练前带宽状态已清除，再检查双方保持原速率与半宽，LinkUp 和 DL_Active 连续，LBMS 置位且 LABS 保持清零。主机保留中断使能，写 1 清除后核对状态和中断。故障前的数据仍可读回。
+
+配合 `POWER=1`、`REMOTE_WAKE=1` 和默认电源流程，由 EP 发 Beacon，双方重新进入 Detect 后再协商完整宽度。端口宽于实际接线时，仿真总时限单独计入上电时的部分接线 Detect。各个状态原有的等待时间检查保持。
+
+| 实际接线 | 在线重训练后 | 重新检测后 | 观测结果 |
+| --- | --- | --- | --- |
+| Gen1 ×2，反接 | ×1 | ×2 | 两端按幸存的逻辑通道 0 发送和识别 Beacon |
+| Gen2 ×2，正接 | ×1 | ×2 | [外部主机](peer.md#外部主机枚举双端控制器)按来源核对 34 次 EP MSI 和 3 次 RP MSI |
+| Gen3 ×4，反接 | ×2 | ×4 | 第 7,763,925 拍两端数据链路就绪，重新枚举及 BAR、DMA 验证通过 |
+| Gen4 ×4，RP ×4 接 EP ×8，反接 | ×2 | ×4 | 16 位 PIPE，Gen1/2 为 500 MHz，Gen3/4 为 1 GHz |
+| Gen5 ×8，RP ×16 接 EP ×8，反接 | ×4 | ×8 | EP 在信道模型的引脚 11 发送 Beacon，RP 在引脚 4（逻辑通道 0）收到。重新枚举及 BAR、DMA 通过，EP 与 RP 分别发出 194 和 3 次 MSI |
+
+Gen1 至 Gen4 使用 v0.314.0 的 RTL。Gen5 使用 v0.317.0 的 RTL，双端外部主机仿真在第 27,605,929 拍两端数据链路都重新就绪，仿真时间为 75.4100595 ms。以下参数可用于复现。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{N=2; G=1; W=32; REVERSE=1; REJOIN=1; REMOTE_WAKE=1; RP_INVERT=1; EP_INVERT=2; POWER=1; TRACE=1; WRITE_COUNT=41; POSTED_BYPASS=1}
+./sim/run.ps1 controller -CompileOnly -Parameters @{N=2; G=2; W=32; REJOIN=1; REMOTE_WAKE=1; POWER=1; HOST_ENUM=1; TRACE=1; WRITE_COUNT=33; STREAM_MSI=1; RP_INVERT=2; EP_INVERT=1; POSTED_BYPASS=1}
+python sim/host_probe.py
+./sim/run.ps1 controller -Parameters @{N=4; G=3; W=32; REJOIN=1; REMOTE_WAKE=1; REVERSE=1; RP_INVERT=10; EP_INVERT=9; POWER=1; TRACE=1; WRITE_COUNT=65; POSTED_BYPASS=1; STREAM_MSI=1; RETRY_EQ=1}
+./sim/run.ps1 controller -Parameters @{N=4; G=4; W=16; F1=500000; F2=500000; F3=1000000; F4=1000000; ALL_RATES=1; RP_LANES=4; EP_LANES=8; REVERSE=1; RP_INVERT=6; EP_INVERT=144; RETRY_EQ=1; POSTED_BYPASS=1; SEQUENTIAL=1; WRITE_COUNT=79; STREAM_MSI=1; POWER=1; REMOTE_WAKE=1; TRACE=1; REJOIN=1}
+./sim/run.ps1 controller -CompileOnly -Parameters @{N=8; RP_LANES=16; EP_LANES=8; G=5; W=32; REVERSE=1; REJOIN=1; REMOTE_WAKE=1; POWER=1; TRACE=1; ALL_RATES=1; RP_INVERT=153; EP_INVERT=166; POSTED_BYPASS=1; WRITE_COUNT=193; STREAM_MSI=1; RETRY_EQ=1; SEQUENTIAL=1; HOST_ENUM=1; PAYLOAD=256}
+python sim/host_probe.py
+```
+
 ### 运行中通道丢失
 
 双端控制器的 `LANE_LOSS=1` 在链路运行时断开 EP 到 RP 方向低半数通道，反方向仍然接通。下面这组 Gen1 ×2 场景保留真实的 Recovery 超时计数。两端通过重新编号恢复为 ×1，整个协商过程保持 LinkUp 和 DL_Active。用例检查带宽中断及清除、故障前写入值、恢复后的双向数据访问，以及 L1 和 L2/L3 Ready 的进入和唤醒。

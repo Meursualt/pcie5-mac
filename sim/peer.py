@@ -30,6 +30,18 @@ def stp(length, seq):
                   crc << 4 | seq >> 8, seq & 255])
 
 
+def digest_body(packet, td=True, tail=True, flip=False):
+    body = bytearray(packet.pack())
+    if td:
+        body[2] |= 0x80
+    if tail:
+        invariant = body.copy()
+        invariant[0] |= 1
+        invariant[2] |= 0x40
+        body.extend((zlib.crc32(invariant) ^ flip).to_bytes(4, "little"))
+    return body
+
+
 def frame(packet, seq, legacy, nullify=False):
     number = seq.to_bytes(2, "big")
     crc = zlib.crc32(number + packet) ^ (0xffffffff if nullify else 0)
@@ -533,6 +545,7 @@ class PipeLink(Link):
         self.adjacent = 0
         self.offering = self.irq_left = 0
         self.hold_req = self.stall = 0
+        self.result_limit = None
         self.resize_ctl = deque()
         self.ack_times = None
         self.idle_marks = None
@@ -610,6 +623,8 @@ class PipeLink(Link):
         detecting = self.flags & 0x20
         if self.resize_ctl:
             word |= self.resize_ctl.popleft()
+        if self.result_limit == len(self.results):
+            word |= 1 << (166+36*self.lanes)
         raw = self.exchange(word | packed << 164 | self.hold_req | self.stall)
         if self.late_gen3 and self.recovery:
             assert self.flags & 0x11 == 0x11, "Link or DL dropped during speed change"
@@ -1644,14 +1659,7 @@ class PipeLink(Link):
             return self.register(0x68, value)
 
         def deliver(packet, td=True, tail=True, flip=False):
-            body = bytearray(packet.pack())
-            if td:
-                body[2] |= 0x80
-            if tail:
-                invariant = body.copy()
-                invariant[0] |= 1
-                invariant[2] |= 0x40
-                body.extend((zlib.crc32(invariant) ^ flip).to_bytes(4, "little"))
+            body = digest_body(packet, td, tail, flip)
             if td != tail:
                 self.expected_fault = 4
             self.request(packet, body=body)
@@ -2773,6 +2781,66 @@ class PipeLink(Link):
         for _ in range(64 + (self.payload+32)//self.size):
             self.tick()
         assert self.np_accesses == accesses and self.writes == 1 and not self.bad and not self.tlps
+
+    def refill_reads(self, host_128):
+        # Fill all 64 slots, then wait for enough real departures for
+        # the second page. Its first poisoned fragment reuses slot zero.
+        self.memory_window()
+        self.register(0x68, 0x58b0)
+        if host_128:
+            self.register(0x70, 8)
+        rcb = 128 if self.root or host_128 else 64
+        base = 0x80000000 if self.root else 0x42000000
+        issuer, responder = (ROOT, EP) if self.root else (EP, ROOT)
+        expected = []
+
+        def issue(page, size):
+            address = base + 4096*page
+            req = self.trigger(2, command(0, address, 1 << 31 | size//4 << 8 | 0xff))
+            assert req.fmt_type == T.MEM_READ and req.address == address and req.requester_id == issuer
+            assert req.length*4 == size and req.get_be_byte_count() == size
+            self.release(req)
+            return req
+
+        def deliver(req, start, size, poison=False):
+            data = bytes((req.address//4096 + start//4 + 37*i + (i >> 8)) & 255 for i in range(size))
+            c = Tlp.create_completion_data_for_tlp(req, responder)
+            c.set_data(data)
+            remaining = 4*req.length-start
+            c.ep, c.bcm = poison, self.root and poison
+            c.lower_address = start & 127
+            c.byte_count = size if c.bcm else remaining
+            body = digest_body(c)
+            if size == 4096:
+                assert not (body[2] & 3 or body[3] or body[6] & 15 or body[7])
+            self.request(c, body=body)
+            expected.append((req.address, int.from_bytes(data, "little"), size//4, remaining,
+                             c.lower_address, CplStatus.SC, size == remaining, poison))
+
+        self.result_limit = 0
+        deliver(issue(0, 4096), 0, 4096)
+        page = 1
+        while len(expected) < 64:
+            size = min(4096, (64-len(expected))*rcb)
+            req = issue(page, size)
+            for start in range(0, size, rcb):
+                deliver(req, start, rcb)
+            page += 1
+        assert not self.results
+        # Stop after exactly one slot per RCB, even if the next PIPE
+        # transfer is several PCLKs away. A further pop must be unnecessary.
+        self.result_limit = 4096//rcb
+        req = issue(page, 4096)
+        assert self.freed == len(self.results) == self.result_limit
+        self.result_limit = None
+        deliver(req, 0, rcb, poison=True)
+        deliver(req, rcb, 4096-rcb)
+        for response in expected:
+            self.result(*response)
+        self.until(lambda: self.limits == self.expected)
+        assert not self.results and not self.bad and not any(d.type == D.NAK for d in self.dllps)
+        print(f"PIPE refill: zero-coded 4 KiB CplD with TD, {self.freed} slots freed, "
+              f"66 responses including a poisoned {rcb}-byte fragment, BCM={int(self.root)}")
 
     def split_reads(self, host_128):
         # Fill the 64 reserved response slots, then retire a page without
@@ -4814,8 +4882,8 @@ if __name__ == "__main__":
     modes.add_argument("--poison", action="store_true", help="Check poisoned writes and error reporting")
     modes.add_argument("--poison-length", action="store_true", help="Check PCI parity for poisoned TLPs beyond the RX slot")
     modes.add_argument("--enumerate", action="store_true", help="Enumerate the PIPE Endpoint and deliver its MSI")
-    modes.add_argument("--reads", nargs="?", const="tags", choices=("tags", "split"),
-                       help="Hold application results across 32 live Tags or variable-length split reads")
+    modes.add_argument("--reads", nargs="?", const="tags", choices=("tags", "split", "refill"),
+                       help="Hold results across 32 Tags, uneven fragments or a 4 KiB FIFO refill")
     modes.add_argument("--posted-order", action="store_true", help="Hold an EP write across a DMA Completion")
     modes.add_argument("--np-windows", action="store_true", help="Change RP bridge windows while NP requests wait for a write")
     modes.add_argument("--read-resize", nargs="?", const="short", choices=("short", "page"),
@@ -4881,7 +4949,7 @@ if __name__ == "__main__":
         parser.error("--elastic pair needs Gen1/2 x1 or x2 to defer two SKPs behind one TLP")
     if args.elastic == "alias" and ((args.gen or 1) > 2 or args.lanes != 2 or args.width != 32 or args.disable):
         parser.error("--elastic alias needs a scrambled Gen1/2 x2 link with 32-bit PIPE")
-    maximum = (args.timing == "overlap" or args.elastic in ("pair", "alias") or
+    maximum = (args.timing == "overlap" or args.elastic in ("pair", "alias") or args.reads == "refill" or
                args.ack_window in ("maximum", "duplex") or args.read_resize == "page")
     minimum = args.wrap or args.credit_window or args.poison_length or args.timing == "retrain"
     payload = 4096 if maximum else 128 if minimum else args.digest or 512
@@ -5088,6 +5156,8 @@ if __name__ == "__main__":
                 link.np_windows()
             elif args.read_resize:
                 link.read_resize(args.read_resize == "page")
+            elif args.reads == "refill":
+                link.refill_reads(args.rcb_128)
             elif args.reads == "split":
                 link.split_reads(args.rcb_128)
             elif args.reads:
@@ -5167,6 +5237,7 @@ if __name__ == "__main__":
                "RP queued memory, prefetchable and I/O: three CplD, one successful Cpl and four UR" if args.np_windows else
                "RP MPS restored during TC3 RO and TC7 NS reads, one RAM access each" if args.read_resize == "page" else
                "RP MPS 512 to 128, one RAM read, CplD sizes 124/128/128/128 B" if args.read_resize else
+               "4 KiB refill and digest removal on wrap" if args.reads == "refill" else
                "full-page reservations, variable CplD lengths and unaligned byte enables" if args.reads == "split" else
                "32 Tags, response backpressure, split Completions and Tag reuse" if args.reads else
                "page read replay, byte enables and split Completions" if args.page else

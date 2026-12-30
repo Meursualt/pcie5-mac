@@ -1231,6 +1231,43 @@ python sim/peer.py --pipe --gen 4 --lanes 8 --width 16 --reverse --invert --dlf 
 python sim/peer.py --pipe --gen 5 --lanes 16 --width 32 --reverse --precode both --posted-order
 ```
 
+### 返回槽满后重新接收整页读
+
+`--reads refill` 把最大载荷和最大读请求设成 4096 B，使用 8 个 Tag 和 64 个返回槽。独立 PIPE 对端先用一份带摘要的完成包返回整页。发送前检查 Length 和 Byte Count 的线上编码都为零，应用端应分别读到 1024 DW 和 4096 B。
+
+1. 应用暂停取数。对端再按读完成边界（RCB）发回 63 份数据，至此占满 64 个返回槽。
+2. 应用提出新的整页读并开始取数。台架逐个 PCLK 统计实际交付，达到下表所列数量立即暂停。请求获准时再核对累计数。这样即使相邻两个 PIPE 有效拍之间隔了多个时钟，也能验证所需槽数。
+3. 对端用两份带摘要的完成包返回新页。首段设置毒化标志，复用原来存放整页的槽。对 RP 还模拟 PCI-X 桥的首段 BCM，将线上字节计数设为 128 B。应用仍应得到 4096 B 的剩余总数。
+4. 逐份核对 66 份结果的应用编号、完整数据、有效长度、剩余字节、低地址、状态、末段与毒化标志。检查高位没有残留旧数据或摘要，并检查流控额度和确认。
+
+| RCB | 新读获准时已取走 | 首段 | 末段 |
+| --- | ---: | ---: | ---: |
+| 64 B | 64 份 | 64 B | 4032 B |
+| 128 B | 32 份 | 128 B | 3968 B |
+
+以下十组均使用 v0.379.0 的 RTL，共检查 660 份结果。Gen2 RP 启用四条物理通道，只连接其中两条。Gen5 两个端口均使用 ×16，EP 反接并启用双向预编码，RP 接收端启用预编码，对端只在最后 8 组训练序列通告旁路。
+
+| 速率 | EP 通道、每通道位宽、RCB | RP 通道、每通道位宽、RCB |
+| --- | --- | --- |
+| Gen1 | ×1、32 位、64 B | ×8、16 位、128 B |
+| Gen2 | ×4、32 位、128 B | ×2、32 位、128 B |
+| Gen3 | ×4、32 位、64 B | ×8、16 位、128 B |
+| Gen4 | ×2、8 位、64 B | ×8、8 位、128 B |
+| Gen5 | ×16、32 位、128 B | ×16、32 位、128 B |
+
+```powershell
+python sim/peer.py --pipe --reads refill --gen 1 --lanes 1 --width 32 --pclk-khz 250000 0 0 0 --invert
+python sim/peer.py --pipe --reads refill --gen 1 --lanes 8 --width 16 --root-port --pclk-khz 250000 500000 0 0 --poll-variation --dlf plain
+python sim/peer.py --pipe --reads refill --gen 2 --lanes 4 --width 32 --reverse --rcb-128 --delay-idle --invert
+python sim/peer.py --pipe --reads refill --gen 2 --lanes 2 --width 32 --root-port --port-lanes 4 --invert --delay-idle
+python sim/peer.py --pipe --reads refill --gen 3 --lanes 4 --width 32 --poll-variation --delay-idle --invert --dlf plain
+python sim/peer.py --pipe --reads refill --gen 3 --lanes 8 --width 16 --root-port --all-rates --invert --idle-guard
+python sim/peer.py --pipe --reads refill --gen 4 --lanes 2 --width 8 --reverse --dynamic --eq-extend --invert
+python sim/peer.py --pipe --reads refill --gen 4 --lanes 8 --width 8 --root-port --eq-extend --dlf skip
+python sim/peer.py --pipe --reads refill --gen 5 --lanes 16 --width 32 --precode both --reverse --dynamic --direct --rcb-128 --invert
+python sim/peer.py --pipe --reads refill --gen 5 --lanes 16 --width 32 --root-port --dynamic --all-rates --direct edge --precode rx --dlf skip
+```
+
 ### 整页读的预留空间与分段交付
 
 `--reads split` 使用 8 个 Tag 和 64 个返回槽。独立对端把 MRRS 设为 4096 B，MPS 设为 512 B。控制器发出页对齐的 1024 DW 读，首、尾字节使能分别为 8h、1h，有效字节共 4090 个。按 64 B 的读完成边界（RCB）预留一整页，或按 128 B 的边界预留两整页，都会用完 64 个槽。此时还有空闲 Tag。再申请 1 DW，应连续 8 拍保持等待。

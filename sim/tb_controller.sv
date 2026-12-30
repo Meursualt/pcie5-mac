@@ -1138,6 +1138,63 @@ module tb_controller #(
         $display("PASS Gen%0d x%0d W%0d: four Completions checked by %0d ps, Tags 0/1 reused, writes retired by %0d ps",
                  COMMON,CONNECTED,W,checked,released);
     endtask
+    // A Posted write separates two parts of the same read (Table 2-40 D2a).
+    // Keep the RP's second RAM result while a later DMA write changes that address.
+    task automatic ordered_fragments(input bit wide);
+        localparam logic [63:0] A=64'h42001000;
+        logic [APP_W-1:0] data[3];
+        time began, checked, released;
+        cfg(1,12'h070,wide ? 8 : 0);
+        if (port[0].dut.mps!==0 || port[1].dut.mps!==0 || port[1].dut.tl.mrrs==0 ||
+            !port[0].dut.tl.rcb_128 || port[1].dut.tl.rcb_128!==wide)
+            $fatal(1,"expected MPS 128, MRRS >=256 and EP RCB %0d",wide ? 128 : 64);
+        for (int i=0;i<3;i++) data[i]=write_data(1,3*wide+i);
+        for (int i=0;i<2;i++) issue(1,MWR,A+128*i,32,data[i]);
+        do @(negedge clk); while (port[0].ram[32]!==data[1][31:0]);
+        stage=42;
+        for (int i=0;i<3;i++) begin
+            issue(0,MWR,BASE+640+4*i,1,32'hfeed0000+4*wide+i);
+            wait(port[1].dut.dl.store.posted_level==i+1);
+            if (!i) began=$time;
+            @(negedge clk);
+            if (i==1) begin
+                issue(1,MWR,A+128,32,data[2]);
+                do @(negedge clk); while (port[0].ram[32]!==data[2][31:0]);
+                if (!port[0].mem_rsp_valid || port[0].mem_rdata[1023:0]!==data[1][1023:0])
+                    $fatal(1,"held host data changed during overwrite");
+                delay_host_response=0;
+            end else begin
+                issue(1,MRD,i ? A+128 : A,i ? 32 : 64,0);
+                if (port[1].dut.tl.requester.busy!==1 ||
+                    port[1].dut.tl.requester.reserved!==((i ? 2 : 4)>>wide))
+                    $fatal(1,"Tag 0 or RCB reservation at read %0d",i);
+            end
+            if (!i) begin
+                // Gate only the second reply, before its RAM command handshakes.
+                do @(negedge clk); while (!port[0].mem_np_valid || port[0].mem_np_addr!=A+128);
+                delay_host_response=1;
+                do @(negedge clk); while (!port[0].mem_rsp_valid || !port[1].dut.tl.requester.queued);
+            end else while (port[1].dut.transactions_pending) @(negedge clk);
+            if (rsp_valid[1] || port[1].dut.tl.requester.queued!==i+1 ||
+                port[1].dut.transactions_pending!==(i==0))
+                $fatal(1,"wrong read retirement behind write %0d",i);
+        end
+        checked=$time-began;
+        for (int i=0;i<3;i++) begin
+            stage=43;
+            do @(posedge clk); while (!port[1].mem_p_ready);
+            if (!port[1].mem_p_valid || port[1].mem_p_addr!==BASE+640+4*i ||
+                rsp_valid[1] || !(&dl) || !(&l0)) $fatal(1,"response passed write %0d",i);
+            released=$time-began;
+            @(negedge clk); stage=42;
+            if (released>4us || port[1].ram[160+i]!==32'hfeed0000+4*wide+i || !rsp_valid[1])
+                $fatal(1,"write %0d or fragment release at %0d ps",i,released);
+            receive_data(1,32,i!=0,data[i],i ? 128 : 256,i<2);
+            if (rsp_valid[1]) $fatal(1,"extra fragment after write %0d",i);
+        end
+        $display("PASS Gen%0d x%0d W%0d EP RCB %0d: split read, Tag 0 reuse, old/new data, three replies by %0d ps, writes by %0d ps",
+                 COMMON,CONNECTED,W,wide ? 128 : 64,checked,released);
+    endtask
     // The application accepted a read on the old link. Its untagged reply
     // is still due after Secondary Bus Reset (Base 5.0 2.9.1, 7.5.1.3.13).
     time reset_pair_ps;
@@ -1204,7 +1261,11 @@ module tb_controller #(
         logic [1023:0] pattern;
         for (int i=0;i<32;i++) pattern[32*i+:32]=32'h01020304+32'h01010101*i;
         start_ports();
-        if (MANAGE==20) begin ordered_replies(); $finish; end
+        if (MANAGE==20) begin
+            if (STRESS) begin ordered_fragments(0); ordered_fragments(1); end
+            else ordered_replies();
+            $finish;
+        end
         if (MANAGE==21) begin bridge_pm(); $finish; end
         if (MANAGE==23) begin late_host_reply(); $finish; end
         if (CHECK_HINTS) lane_hints();

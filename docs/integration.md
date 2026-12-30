@@ -153,6 +153,30 @@ python sim/host_probe.py
 ./sim/run.ps1 controller -Parameters @{G=5; N=8; W=32; MANAGE=20; REVERSE=1; RP_INVERT=51; EP_INVERT=170; ALL_RATES=1}
 ```
 
+#### 同一笔读的两段分别等待写入
+
+`MANAGE=20 STRESS=1` 让 EP 读取主机地址 42001000h 起的 256 B。RP 的最大载荷为 128 B。第一段到达后，RP 应用已经读出第二段，暂时保留这份应答。EP 把后 128 B 改写，再让 RP 交出已采样的数据。EP 在两份结果仍留在队列里时复用 Tag 0，重读后 128 B。
+
+RP 在第一段之前、两段之间、新读之前分别向 EP 写入一笔通知。台架逐笔放行通知，每次只应交付一份结果。三份数据依次为首段、保存的旧尾段、改写后的新尾段。前两份应用编号相同，与第三份相差 1。旧尾段的值由主机 RAM 的采样时刻决定。
+
+每组先用 64 B 再用 128 B 的 RCB。EP 对第一笔读分别预留 4 和 2 个槽，对新读分别预留 2 和 1 个槽。两轮线上均按 128 B 分段。下表从第一笔通知在 EP 入队算起，每格依次为三份结果入队、第三笔通知交付的时间，单位 ns。
+
+| 链路 | 每通道位宽 | 64 B 边界 | 128 B 边界 |
+| --- | ---: | ---: | ---: |
+| Gen1 ×1 | 32 | 2918 / 2960 | 2918 / 2952 |
+| Gen2 ×2 | 16 | 870 / 908 | 870 / 908 |
+| Gen3 ×8 | 8 | 135.5 / 146 | 137.5 / 148 |
+| Gen4 ×16 | 32 | 133 / 154 | 129 / 146 |
+| Gen5 ×4 | 32 | 92.5 / 102 | 93.5 / 104 |
+
+```powershell
+./sim/run.ps1 controller -Parameters @{G=1; N=1; W=32; MANAGE=20; STRESS=1; PAYLOAD=128; POWER=0; RP_INVERT=1; EP_INVERT=1; F1=250000}
+./sim/run.ps1 controller -Parameters @{G=2; N=2; W=16; MANAGE=20; STRESS=1; POWER=0; REVERSE=1; RP_INVERT=2; EP_INVERT=1; ALL_RATES=1}
+./sim/run.ps1 controller -Parameters @{G=3; N=8; W=8; MANAGE=20; STRESS=1; POWER=0; REVERSE=1; RP_INVERT=165; EP_INVERT=90; ALL_RATES=1}
+./sim/run.ps1 controller -Parameters @{G=4; N=16; W=32; MANAGE=20; STRESS=1; POWER=0; RP_INVERT=21930; EP_INVERT=49980; RP_DELAY=1; ALL_RATES=1}
+./sim/run.ps1 controller -Parameters @{N=4; G=5; W=32; MANAGE=20; STRESS=1; POWER=0; PAYLOAD=128}
+```
+
 ### 两笔读请求同时超时
 
 [v0.221.0 的原场景](https://github.com/Meursualt/pcie5-mac/blob/v0.221.0/docs/integration.md#两笔读请求同时超时)故意让 EP 应用阻塞超过 20 ms。当时连已到达的回复也会等待前一笔写。现在 `MANAGE=20` 按上节检查已到达的回复。两笔请求真正缺少回复时的超时仲裁、迟到包丢弃和 Tag 再分配见[同时超时后的 Tag 复用](transaction.md#同时超时后的-tag-复用)。
@@ -510,15 +534,21 @@ Gen5 ×16 使用每通道 16 位 PIPE、2 GHz 时钟参数和 512 B 载荷，两
 | 链路 | 每通道位宽 | 时钟与接线 | 主机等待 |
 | --- | ---: | --- | --- |
 | Gen1 ×2 | 32 | RP ×4 接 EP ×2，反接并翻转极性，62.5 MHz | 每段 6,250,000 拍，三次部分接线确认各隔 12.192 ms |
+| Gen3 ×1 | 32 | RP ×1 接 EP ×2，反接，250 → 125 → 250 MHz | 每段 25,000,000 拍，三次部分接线确认各隔 12.192 ms |
 | Gen3 ×2 | 16 | 500 MHz 到达 Gen3，逐次握手 | 压缩 |
 | Gen4 ×4 | 32 | 250 → 125 → 500 → 500 MHz，反接，RP 发往 EP 的数据延迟两拍 | 压缩 |
 | Gen5 ×8 | 32 | 反接、极性翻转，到达 1 GHz | 压缩 |
+| Gen5 ×16 | 32 | 反接，依次采用 62.5、250、500、500、1000 MHz | 压缩 |
+
+Gen3 ×1 和 Gen5 ×16 两组使用 v0.373.0 的双端台架。Gen5 ×16 采用正在优化 SKP 识别和接收队列的开发版。Gen3 ×1 的每次部分接线检测从开始到重新检测均计 3,048,001 拍，三次主机等待共计 75,000,000 拍。
 
 ```powershell
 ./sim/run.ps1 controller -Parameters @{G=1; N=2; RP_LANES=4; EP_LANES=2; W=32; MANAGE=23; POWER=0; REVERSE=1; HOST_TIMING=1; RP_INVERT=2; EP_INVERT=1}
 ./sim/run.ps1 controller -Parameters @{G=3; N=2; W=16; POWER=0; MANAGE=23; RP_INVERT=1; EP_INVERT=2; ALL_RATES=1}
 ./sim/run.ps1 controller -Parameters @{G=4; N=4; W=32; POWER=0; MANAGE=23; REVERSE=1; RP_INVERT=10; EP_INVERT=5; F1=250000; F2=125000; F3=500000; RP_DELAY=2; REMOTE_WAKE=1; ALL_RATES=1}
 ./sim/run.ps1 controller -Parameters @{G=5; N=8; W=32; POWER=0; MANAGE=23; REVERSE=1; RP_INVERT=51; EP_INVERT=204; RP_DELAY=1; ALL_RATES=1; REMOTE_WAKE=1}
+./sim/run.ps1 controller -Parameters @{G=3; N=1; RP_LANES=1; EP_LANES=2; W=32; MANAGE=23; POWER=0; HOST_TIMING=1; REVERSE=1; F1=250000; F2=125000; F3=250000; RP_INVERT=1; EP_INVERT=2; RP_DELAY=2; TRACE=1}
+./sim/run.ps1 controller -Parameters @{G=5; N=16; W=32; POWER=0; MANAGE=23; TRACE=1; REVERSE=1; RP_INVERT=21930; EP_INVERT=49980; RP_DELAY=1; F1=62500; F2=250000; F3=500000; F4=500000; ALL_RATES=1; SEQUENTIAL=1}
 ```
 
 ### 双向持续写入

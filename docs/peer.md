@@ -276,7 +276,7 @@ Gen4 ×4 在 L1 计满 50,000,000 拍后保持 Gen4 和 D3hot，唤醒后两类 
 | 把 004h 的 Command 设为 0006h，向功能 7 读 F04h、读 004h、向 004h 写零 | 三笔均返回 UR，随后用设备号 31 读 004h 仍得 00100006h |
 | 改用总线 3 的 Type 1 请求，重复两读一写 | 三笔均返回 UR，004h 和 Completer ID 保持不变 |
 
-六笔失败请求各用不同的 10 位 Tag。对每份完成包检查请求者、完成者、Tag、字节计数和低地址，并等候 P、NP 额度全部归还。Gen1、Gen2 采用 ×4 反接和 16 位 PIPE，两个速率都使用 500 MHz。Gen3 至 Gen5 采用 ×1、32 位 PIPE。五组均通过。
+六笔失败请求各用不同的 10 位 Tag。对每份完成包检查请求者、完成者、Tag、字节计数和低地址，并等候 P、NP 额度全部归还。Gen1、Gen2 采用 ×4 反接和 16 位 PIPE，两个速率都使用 500 MHz。Gen3 至 Gen5 先用 ×1、32 位 PIPE。Gen5 再用 ×16 反接、极性翻转和双向预编码，直达 32 GT/s 后读写。六组均通过。
 
 ```powershell
 python sim/peer.py --pipe --cfg-aborts --gen 1 --lanes 4 --width 16 --reverse --pclk-khz 500000 500000 0 0 --dlf skip --idle-guard
@@ -284,6 +284,7 @@ python sim/peer.py --pipe --cfg-aborts --gen 2 --lanes 4 --width 16 --reverse --
 python sim/peer.py --pipe --cfg-aborts --gen 3 --lanes 1 --width 32 --delay-idle --invert
 python sim/peer.py --pipe --cfg-aborts --gen 4 --lanes 1 --width 32 --poll-variation --dlf plain --invert
 python sim/peer.py --pipe --cfg-aborts --gen 5 --lanes 1 --width 32 --precode off --direct --dlf skip --invert
+python sim/peer.py --pipe --gen 5 --lanes 16 --width 32 --reverse --dynamic --precode both --invert --direct --dlf plain --cfg-aborts
 ```
 
 ### 配置读失败后的桥状态与 Tag 复用
@@ -1402,7 +1403,7 @@ python sim/peer.py --pipe --poison-length --gen 5 --lanes 16 --width 32 --revers
 
 完成初始化后，EP 返回配置读完成包，RP 发起一笔单 DW 写。检查本端首个 TLP 的序号为 0，并核对 LCRC、内容、接收额度及 Device Control / Status 合并读值 00052810h。整个过程中没有额外的 NAK。链路层内部的接收许可和跨状态收尾另见[初始化期间的确认窗口](data-link.md#初始化期间的确认窗口)。
 
-EP 在 ×4 反接、16 位 PIPE 上验证 Gen1、Gen3 和 Gen5。RP 在 ×8、32 位 PIPE 上验证 Gen2、Gen4 和 Gen5。Gen2 的两轮流控初始化发生在首次 Gen1 建链时，随后再进入 Gen2。六组均通过。
+EP 在 ×4 反接、16 位 PIPE 上验证 Gen1、Gen3 和 Gen5。RP 在 ×8、32 位 PIPE 上验证 Gen2、Gen4 和 Gen5。Gen2 的两轮流控初始化发生在首次 Gen1 建链时，随后再进入 Gen2。EP 还在 Gen5 ×16 反接、双向预编码、动态预设和延长均衡响应的条件下检查三个阶段，双向首包序号均为零。七组均通过。
 
 ```powershell
 python sim/peer.py --pipe --gen 1 --lanes 4 --reverse --width 16 --pclk-khz 500000 500000 0 0 --ack-window init --poll-variation --dlf plain
@@ -1411,6 +1412,7 @@ python sim/peer.py --pipe --gen 5 --lanes 4 --reverse --width 16 --pclk-khz 5000
 python sim/peer.py --pipe --gen 2 --lanes 8 --width 32 --root-port --ack-window init --idle-guard --delay-idle
 python sim/peer.py --pipe --gen 4 --lanes 8 --width 32 --root-port --ack-window init --dlf skip --invert --delay-idle
 python sim/peer.py --pipe --gen 5 --lanes 8 --width 32 --root-port --ack-window init --precode off --direct --dlf plain
+python sim/peer.py --pipe --gen 5 --lanes 16 --width 32 --reverse --dynamic --precode both --invert --eq-extend --ack-window init
 ```
 
 ### 确认窗口与重放范围

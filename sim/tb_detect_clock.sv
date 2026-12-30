@@ -1,7 +1,7 @@
 // Base 5.0 4.2.6.1.1 and 4.2.6.2.2. Separate the physical clock
 // transition from both the clock manager and the PHY responses.
 module tb_detect_clock #(parameter int G=2, F1=62500, WAIT_UP=106250, ACK_UP=0,
-    STATUS_UP=14000, WAIT_BACK=0, ACK_BACK=56000, TO_DETECT=0, parameter bit ROOT_PORT=1);
+    STATUS_UP=14000, WAIT_BACK=0, ACK_BACK=56000, TO_DETECT=0, parameter bit ROOT_PORT=1, ASYNC_DETECT=0);
     timeunit 1ps;
     timeprecision 1ps;
     import pcie_pkg::*;
@@ -36,7 +36,7 @@ module tb_detect_clock #(parameter int G=2, F1=62500, WAIT_UP=106250, ACK_UP=0,
         else if (rate_ack) pclk_change_ok<=0;
     end
     pcie_phy #(.LANES(1),.PIPE_WIDTH(32),.MAX_GEN(G),.ROOT_PORT(ROOT_PORT),
-        .PCLK_GEN1_KHZ(F1)) dut(
+        .PCLK_GEN1_KHZ(F1),.ASYNC_DETECT(ASYNC_DETECT)) dut(
         .clk,.rst_n,.enable,.presets_ready(1'b1),.target_speed(3'(G)),.retrain(1'b0),.link_disable(1'b0),
         .hot_reset(1'b0),.dl_active(1'b0),.received_dllp(1'b0),.recovery_req(1'b0),.disable_bypass(1'b0),
         .auto_speed_disable(1'b0),.extended_sync(1'b0),.force_eq(1'b0),.select_deemphasis(1'b0),
@@ -88,12 +88,28 @@ module tb_detect_clock #(parameter int G=2, F1=62500, WAIT_UP=106250, ACK_UP=0,
             wait(state==DET_QUIET);
             start=$time;
             @(negedge clk); enable=1;
-            // Resume peer activity after the P1 command, before PhyStatus.
-            wait(power_down==2 && gen==1);
-            @(negedge clk); peer_idle=0;
+            if (ASYNC_DETECT) begin
+                // Start a new carrier while the 1 ms Gen1 dwell still applies.
+                enter=0;
+                wait(gen==1 && dut.rate_ready);
+                repeat(8) @(negedge clk);
+                if ($time-start>=1ms || power_down!=0 || state!=DET_QUIET)
+                    $fatal(1,"missed the Gen1 settling window");
+            end else begin
+                // Resume peer activity after the P1 command, before PhyStatus.
+                wait(power_down==2 && gen==1);
+                @(negedge clk);
+            end
+            peer_idle=0;
             wait(state==DET_ACTIVE);
             $display("Detect.Quiet %0d ps",$time-start);
             if (gen!==1 || $time-start<1ms) $fatal(1,"early Detect");
+            if (ASYNC_DETECT) begin
+                wait(tx_detect_rx);
+                if (power_down!=3 || !tx_elec_idle || peer_idle) $fatal(1,"missing P2 probe");
+                wait(state==POLL_ACTIVE && !tx_elec_idle && tx_data_valid);
+                if (gen!=1 || power_down!=0) $fatal(1,"bad Polling restart");
+            end
         end
         $display("PASS Gen1 PCLK %0d kHz, Gen%0d PCLK %0d kHz, Detect %0d",F1,G,FAST,TO_DETECT);
         $finish;

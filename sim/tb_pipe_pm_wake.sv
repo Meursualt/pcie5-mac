@@ -1,6 +1,6 @@
 // Split P1/P2 acknowledgements, with synchronized local or remote wake
 // while the second lane still owes PhyStatus.
-module tb_pipe_pm_wake #(parameter bit ROOT=1, LOCAL=0, BACKOFF=0, AGAIN=0);
+module tb_pipe_pm_wake #(parameter bit ROOT=1, LOCAL=0, BACKOFF=0, AGAIN=0, ASYNC_DETECT=AGAIN);
     timeunit 1ns;
     timeprecision 1ns;
     import pcie_pkg::*;
@@ -37,7 +37,7 @@ module tb_pipe_pm_wake #(parameter bit ROOT=1, LOCAL=0, BACKOFF=0, AGAIN=0);
     wire [159:0] last_ts;
     for (genvar i=0;i<2;i++)
         assign last_ts[80*i+:80]={40'd0,8'd2,8'd32,lane_id[8*i+:8],8'd0,COM};
-    pcie_ltssm #(.LANES(2),.ROOT_PORT(ROOT),.MAX_GEN(1),.ASYNC_DETECT(AGAIN)) training(
+    pcie_ltssm #(.LANES(2),.ROOT_PORT(ROOT),.MAX_GEN(1),.ASYNC_DETECT(ASYNC_DETECT)) training(
         .clk,.rst_n,.enable(1'b1),.target_speed(3'd1),.retrain(1'b0),
         .link_disable(1'b0),.hot_reset(1'b0),.dl_active(link_up),
         .recovery_req(1'b0),.received_dllp(1'b0),.disable_bypass(1'b0),
@@ -93,6 +93,15 @@ module tb_pipe_pm_wake #(parameter bit ROOT=1, LOCAL=0, BACKOFF=0, AGAIN=0);
             if (state!==DET_QUIET || pclk_stop_ok) $fatal(1,"Beacon did not stop");
         end
     endtask
+    task automatic width_timeout;
+        time start;
+        repeat(4) @(negedge clk); rst_n=1;
+        wait(state==CFG_WIDTH_ACCEPT); start=$time;
+        wait(state==DET_QUIET);
+        if ($time-start<2ms) $fatal(1,"short width timeout");
+        $display("Width timeout after %0d ns",$time-start);
+        @(negedge clk); idle=ROOT ? 2'b01 : 2'b10;
+    endtask
     if (AGAIN) begin : retry_p2
         // PIPE 5.1 8.9. Stagger both the assertion and the release.
         task automatic probe(input bit [1:0] result, input logic [5:0] expected);
@@ -117,7 +126,8 @@ module tb_pipe_pm_wake #(parameter bit ROOT=1, LOCAL=0, BACKOFF=0, AGAIN=0);
             time start;
             start=$time;
             while (state==from_state) begin
-                if (|tx_detect_rx) $fatal(1,"retriggered by old carrier");
+                if (|tx_detect_rx || (!manual && (power_down!=0 || target_power!=0 || tx_elec_idle!==3)))
+                    $fatal(1,"retriggered by old carrier");
                 @(negedge clk);
             end
             // At 62.5 MHz the transition follows the last timer tick.
@@ -128,9 +138,24 @@ module tb_pipe_pm_wake #(parameter bit ROOT=1, LOCAL=0, BACKOFF=0, AGAIN=0);
             if (manual && state<=DET_REPEAT && (power_down!=3 || tx_elec_idle!==3 || link_up))
                 $fatal(1,"left P2 during detection");
         initial begin
-            sleep(1,2'b01,REMOTE,DET_QUIET);
-            idle=2; manual=0;
-            wait(power_down==0);
+            if (BACKOFF) begin
+                // Width negotiation failed. One lane keeps transmitting
+                // so there is no two-way idle interval for P1.
+                width_timeout();
+                stalled=0;
+                if (ROOT) begin
+                    // The second lane becomes active before Quiet expires.
+                    repeat(4) @(negedge clk);
+                    idle=0; @(negedge clk);
+                end else dwell(DET_QUIET,DET_ACTIVE);
+                if (state!=DET_ACTIVE || target_power!=3 || |tx_detect_rx)
+                    $fatal(1,"no P2 detection after width timeout, state %0d",state);
+                idle=2;
+            end else begin
+                sleep(1,2'b01,REMOTE,DET_QUIET);
+                idle=2; manual=0;
+                wait(power_down==0);
+            end
             wait(power_down==3 && pipe_ready); @(negedge clk); manual=1;
             probe(0,DET_QUIET);
             repeat(8) @(negedge clk);
@@ -151,13 +176,7 @@ module tb_pipe_pm_wake #(parameter bit ROOT=1, LOCAL=0, BACKOFF=0, AGAIN=0);
     // Width negotiation times out. Sample one slot with both lanes idle,
     // then let the peer restart while the second P1 confirmation is pending.
     if (BACKOFF) initial begin
-        time start;
-        repeat(4) @(negedge clk); rst_n=1;
-        wait(state==CFG_WIDTH_ACCEPT); start=$time;
-        wait(state==DET_QUIET);
-        if ($time-start<2ms) $fatal(1,"short width timeout");
-        $display("Width timeout after %0d ns",$time-start);
-        @(negedge clk); idle=ROOT ? 2'b01 : 2'b10;
+        width_timeout();
         repeat(20) begin
             @(negedge clk);
             if (state!=DET_QUIET || power_down!=0 || |tx_detect_rx || !(&tx_elec_idle))
@@ -196,5 +215,5 @@ module tb_pipe_pm_wake #(parameter bit ROOT=1, LOCAL=0, BACKOFF=0, AGAIN=0);
         $display("PASS PIPE wake during P1/P2 entry, delayed lane Ack, ROOT=%0b LOCAL=%0b",ROOT,LOCAL);
         $finish;
     end
-    initial #(AGAIN ? 26ms : BACKOFF ? 3ms : 500us) $fatal(1,"timeout state %0d power %0d",state,power_down);
+    initial #(AGAIN ? (BACKOFF ? 40ms : 26ms) : BACKOFF ? 3ms : 500us) $fatal(1,"timeout state %0d power %0d",state,power_down);
 endmodule

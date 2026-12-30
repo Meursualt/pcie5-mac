@@ -579,14 +579,20 @@ module pcie_ltssm #(
     // A Beacon or incoming Polling TS1 can stay active until we transmit.
     // P1 requires idle both ways. A PHY offering asynchronous detection
     // can probe in P2 after returning through P0 at Gen1 (PIPE 5.1 8.9).
-    logic wake_detect, p2_probe;
+    logic [LANES-1:0] idle_q, wake_detect;
+    // During Gen1 settling, retain a new carrier only on its own lane.
+    wire [LANES-1:0] carrier=(wake_detect | (gen1_samples[2] ? idle_q : '0)) & ~rx_elec_idle;
+    wire async_wake=ASYNC_DETECT && gen1_samples[1] && |carrier;
+    logic p2_probe;
     always_ff @(posedge clk) begin
-        wake_detect<=rst_n && enable && ASYNC_DETECT &&
-                     (state==L2_IDLE || state==L2_WAKE || (wake_detect && state==DET_QUIET));
-        // A failed probe stays in P2. Only a fresh idle exit may bypass
-        // the next Quiet timeout when the same Beacon remains present.
+        if (!rst_n || !enable || !ASYNC_DETECT) wake_detect<='0;
+        else if (state==L2_IDLE || state==L2_WAKE) wake_detect<='1;
+        else if (state!=DET_QUIET) wake_detect<='0;
+        else if (gen1_samples[1]) wake_detect<=carrier;
+        // Keep P2 through retries. A persistent carrier alone cannot
+        // trigger another probe before the next Quiet timeout.
         p2_probe<=rst_n && ASYNC_DETECT && enable && in_detect && (p2_probe ||
-                  (wake_detect && state==DET_QUIET && !at_p1 && next==DET_ACTIVE));
+                  (gen1_samples[1] && !at_p1 && !(&rx_elec_idle) && next==DET_ACTIVE));
     end
     wire gen1_settled=!wait_gen1 || ticks>=MS || state!=DET_QUIET;
     wire enter_p1=gen1_samples[1] && gen1_settled && &rx_elec_idle;
@@ -673,7 +679,7 @@ module pcie_ltssm #(
     end
     wire forced, passive, from_peer;
     logic force_on_entry;
-    logic [LANES-1:0] idle_q, qualified;
+    logic [LANES-1:0] qualified;
     // The first valid Gen1 sample after a rate change has no trusted
     // predecessor. Only a Lane that sent EIOS proves an early restart.
     wire [LANES-1:0] prior_idle=gen1_samples[2] ? idle_q : disabled_seen;
@@ -795,8 +801,7 @@ module pcie_ltssm #(
         test_entry=0; width_changed=0; leaving_speed=0;
         case (state)
             DET_QUIET: if (enable && pipe_ready && &rx_termination && gen1_settled &&
-                         (ticks>=12*MS || ((at_p1 || (wake_detect && gen1_samples[1])) &&
-                          !(&rx_elec_idle)) || (p2_probe && |(idle_q & ~rx_elec_idle)))) next=DET_ACTIVE;
+                         (ticks>=12*MS || (at_p1 && !(&rx_elec_idle)) || async_wake)) next=DET_ACTIVE;
             DET_ACTIVE: if (detect_done) begin
                 if (&detected) next=POLL_ACTIVE;
                 else if (|detected) next=DET_WAIT;

@@ -339,7 +339,7 @@ yosys-smtbmc -s bitwuzla -c -t 5 build/l1.smt2
 
 采用支持 Beacon 发送的 PIPE PHY 时，EP 在 P2 收到本地 `wake` 会进入 L2.TransmitWake。在本次协商的逻辑通道 0 拉低 TxElecIdle，数字发送器保持空闲，由 PHY 产生线上 Beacon。即便撤销 `wake`，EP 也会继续发送，直到接收器检测到对端退出电气空闲。EP 先恢复 TxElecIdle，下一拍才发起 P2 → P0。依据为 Base 5.0 §4.2.6.8.2 与 PIPE 5.1 §8.10、§8.12。
 
-Beacon 发送与 P2 异步接收检测是两项独立的 PHY 能力。若系统依赖持续 Beacon 和随后的 Polling 唤醒对端，两个 PHY 均需声明异步接收检测支持，并在对应控制器设置 `ASYNC_DETECT=1`。默认配置下，若回到 Gen1 后接收侧始终有信号，P1 检测将等待空闲。若 PHY 缺少 Beacon 发送能力，EP 在 P2 应保持 `wake` 为低，由平台唤醒主机。外部电源与时钟管理器要锁存短暂的唤醒指示并恢复时钟。EP 的本地请求仅用于指示发送 Beacon。主电源被移除后，重新上电按前文的基本复位流程处理。
+Beacon 发送与 P2 异步接收检测是两项独立的 PHY 能力。若系统依赖持续 Beacon 和随后的 Polling 唤醒对端，两个 PHY 均需声明异步接收检测支持，并在对应控制器设置 `ASYNC_DETECT=1`。启用异步检测后，[宽度协商失败返回 Detect](phy.md#宽度协商失败后的接收检测) 也可以在接收侧仍有信号时使用 P2。默认配置下，P1 检测仍需等候收发两侧都空闲。若 PHY 缺少 Beacon 发送能力，EP 在 P2 应保持 `wake` 为低，由平台唤醒主机。外部电源与时钟管理器要锁存短暂的唤醒指示并恢复时钟。EP 的本地请求仅用于指示发送 Beacon。主电源被移除后，重新上电按前文的基本复位流程处理。
 
 `tb_recovery POWER=1` 覆盖对端 EIOS 早到、迟到和丢失。持续静默达到 128 μs 后进入 Recovery。`tb_pipe` 逐通道错开 PhyStatus 验证电源切换。`tb_controller` 在两端都允许停钟后暂停仿真时钟，并检查状态、地址和唤醒。默认由主机发起。`REMOTE_WAKE=1` 只向 EP 给出本地请求，经过数字通道将 EP 的 Beacon 传到 RP，核对引脚、重新枚举、BAR 和 DMA 读回。反接 Gen5 ×4 经物理引脚 3 唤醒 RP，随后重新协商到 Gen5 ×4。
 

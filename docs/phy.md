@@ -141,7 +141,7 @@ P0 下同一组引脚还用来指定环回通道。增强环回可在其他通�
 
 Base 5.0 §4.2.6.1、§8.4.5.7 规定接收检测使用 Gen1。PIPE 5.1 §8.3 要求进入 P1 时收发方向均空闲。退出 L2 后，对端可能一直发送 Beacon 或 Polling TS1，单靠等候两端同时空闲会让双方互相等待。按 PIPE 5.1 §8.9、§8.21、§8.22，支持 `AsynchReceiverDetectSupport` 的 PHY 可在 P2 完成检测。板级参数 `ASYNC_DETECT` 默认关闭，应按 PHY 手册选择。
 
-- 从 L2 进入 Detect.Quiet 后先经 P0 回到 Gen1。若从更高速率返回，等满标称 1.016 ms，再使用已同步的接收空闲状态。线上已空闲时申请 P1。启用异步检测且此时对端仍在发送，才重新申请 P2。两条路径均只在 Gen1 发出检测命令。
+- 从 L2 进入 Detect.Quiet 后先经 P0 回到 Gen1。若从更高速率返回，接收空闲指示同步后逐通道跟踪，等满标称 1.016 ms 再启动检测。线上已空闲时申请 P1。启用异步检测且此时对端仍在发送，才重新申请 P2。两条路径均只在 Gen1 发出检测命令。
 - P2 检测时保持 TxElecIdle 和 MAC 时钟。PHY 在每条通道上保持 PhyStatus 与 RxStatus，直到 MAC 释放 TxDetectRx。控制器为每条通道同步两拍 PhyStatus，首次应答时采样该路保持稳定的 RxStatus。收齐后统一撤销请求，等所有通道的 PhyStatus 经同步回到低电平才报告结果。布线与时序约束需保证状态总线在采样沿满足建立时间。
 - 若仅部分通道有接收器，保持 P2 等 12 ms 再检测。两次结果不同或首次完全未检出时返回 Detect.Quiet。持续的旧载波只触发一次。再次退出空闲的通道或新的 12 ms 超时可以触发下一轮。离开 Detect 后按正常顺序回到 P0。停钟许可仅用于 L2.Idle。
 
@@ -161,6 +161,38 @@ yosys -s build/pipe_p2.ys
 yosys-smtbmc -s bitwuzla --presat -t 4 build/pipe_p2.smt2
 yosys-smtbmc -s bitwuzla -i -t 4 build/pipe_p2.smt2
 yosys-smtbmc -s bitwuzla -c -t 32 build/pipe_p2.smt2
+```
+
+### 宽度协商失败后的接收检测
+
+普通训练也可能卡在对端持续发送、双方无法同时进入电气空闲的状态。宽度协商超时退回 Detect.Quiet 后，按以下顺序选择检测方式。
+
+- 已发出的 P1 命令保持到最后一条通道确认。等待期间再次收到信号时，沿用 P1。
+- 若 PHY 支持异步检测且设置 `ASYNC_DETECT=1`，已有一条通道持续活动时，另一条通道退出空闲就可以触发 P2 检测。仅有旧信号时，等待 Detect.Quiet 的 12 ms 超时。到期同拍若所有通道都空闲，优先申请 P1。
+- 从高速返回 Gen1 时，换速后的首个有效采样用作基准。此后每条通道独立记录新活动。如果该通道在 1 ms 等待期结束前又回到空闲，清除它的记录。另一条通道上一直存在的旧信号不会因此提前触发探测。
+
+[双通道用例](../sim/tb_pipe_pm_wake.sv)令宽度协商在 2.032016 ms 后超时。RP 在第二条通道开始发送后申请 P2，EP 在原信号持续 12.192016 ms 后申请 P2。两者都经历全未命中、新通道退出空闲、仅一路命中、复查结果不同，再次等待后两路成功，随后回到 L0。另一组用例给出一拍全空闲，两路分开确认 P1。
+
+[换钟用例](../sim/tb_detect_clock.sv)在等待期间让对端退出空闲。EP 从 Gen3 的 250 MHz 回到 Gen1 的 62.5 MHz 时在 Detect.Quiet 停留 1.124034 ms。从 Gen5 的 1 GHz 返回 Gen1 的 250 MHz，在 Rate 已经请求 Gen1、换钟尚未确认时进入 Detect.Quiet，停留 1.0970085 ms。两组都在 P2 发出检测，随后回到 P0，以 Gen1 进入 Polling。
+
+```powershell
+foreach ($r in 0,1) {
+    ./sim/run.ps1 pipe_pm_wake -Parameters @{ROOT=$r; BACKOFF=1; AGAIN=1}
+    ./sim/run.ps1 pipe_pm_wake -Parameters @{ROOT=$r; BACKOFF=1; ASYNC_DETECT=1}
+}
+./sim/run.ps1 detect_clock -Parameters @{G=3; F1=62500; WAIT_UP=0; ACK_UP=0; STATUS_UP=0; WAIT_BACK=96; ACK_BACK=9000; ROOT_PORT=0; TO_DETECT=1; ASYNC_DETECT=1}
+./sim/run.ps1 detect_clock -Parameters @{G=5; F1=250000; WAIT_UP=2974; ACK_UP=1604; STATUS_UP=940; WAIT_BACK=13799; ACK_BACK=27000; ROOT_PORT=0; TO_DETECT=2; ASYNC_DETECT=1}
+```
+
+[双通道决策模型](../formal/p2.sv)分别从 1 ms 或 12 ms 门限前四拍开始。此时 Gen1 采样已有效，P0 就绪，至少有一路正在活动，还没有锁存的新活动。每拍独立改变两路空闲状态和电源应答，用各通道曾经空闲的历史推导期望结果。检测固定返回全未命中，便于检查重试。EP 和 RP 均通过 8 拍基础检查、6 拍归纳。每个角色的六个覆盖点最迟在第 12 步到达。完整换钟过程由上面的物理层用例检查。
+
+```powershell
+yosys -s formal/p2.ys
+foreach ($port in 'ep','rp') {
+    yosys-smtbmc -s bitwuzla --presat -t 8 "build/p2_$port.smt2"
+    yosys-smtbmc -s bitwuzla -i -t 6 "build/p2_$port.smt2"
+    yosys-smtbmc -s bitwuzla -c -t 20 "build/p2_$port.smt2"
+}
 ```
 
 ### 时钟与有效数据拍

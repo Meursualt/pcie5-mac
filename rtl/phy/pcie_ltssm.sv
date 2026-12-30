@@ -486,7 +486,9 @@ module pcie_ltssm #(
                      (got_eios || inferred_idle);
     wire fallback=state!=RC_CONFIG || speed_abort;
     wire [2:0] negotiated_rate=fallback ? (changed_rate ? stable_gen : 3'd1) : agreed;
-    wire negotiated_speed=state==RC_CONFIG && next==RC_EIOS && !fallback;
+    wire enter_speed=state!=RC_EIOS && next==RC_EIOS;
+    wire enter_idle=state!=next && (next==CFG_IDLE || next==RC_IDLE);
+    wire negotiated_speed=next==RC_EIOS && !fallback;
     // Base 5.0 4.2.6.3.5 and 4.2.6.4.4. Any configured Lane suffices.
     // all_trained guarantees the lowest active pin has a qualifying
     // window on this visit, including one completed on the exit edge.
@@ -495,7 +497,9 @@ module pcie_ltssm #(
     always_ff @(posedge clk)
         if (idle_cfg[sample_lane]) saved_rates<=ts2_rates[sample_lane][4:0];
     wire [4:0] idle_rates=idle_cfg[sample_lane] ? ts2_rates[sample_lane][4:0] : saved_rates;
-    wire [2:0] advert=max_rate((negotiated_speed ? speed_offer[4:0] : idle_rates) & rate_mask(MAX_GEN[2:0]));
+    // Resolve both peer rate vectors before the state transition.
+    localparam logic [4:0] CAPS=rate_mask(MAX_GEN[2:0]);
+    wire [2:0] advert=negotiated_speed ? max_rate(speed_offer[4:0] & CAPS) : max_rate(idle_rates & CAPS);
     // At lane agreement (4.2.6.3.3.1) all selected lanes have a TS1
     // pair. Only two clear samples on each lane indicate management.
     wire peer_auto=|width_auto;
@@ -509,7 +513,7 @@ module pcie_ltssm #(
             rate_cap<=state==RC_SPEED && use_initial ? change_to :
                       speed_change || limit_rates ? proposed_gen : peer_limit;
         if (state==L0) local_auto<=role_speed && !retrain && !directed_steps;
-        if (state!=RC_EIOS && next==RC_EIOS)
+        if (enter_speed)
             speed_event<=negotiated_rate==gen ? 0 : !fallback && (local_auto || speed_offer[5]) ? 2 : 1;
         if (state!=CFG_WIDTH_START && next==CFG_WIDTH_START) begin
             old_width<=link_width;
@@ -676,6 +680,7 @@ module pcie_ltssm #(
     wire test_exit=forced ? (!enter_compliance || (!ROOT_PORT && got_eios)) :
                    passive && |(present & idle_q & ~rx_elec_idle);
     logic leave_test;
+    wire restore_pattern=enter_compliance && !from_peer && test_entry;
     logic [LANES*3-1:0] previous_seed;
     logic [LANES-1:0] previous_polarity;
     wire recovery_entry=next==RC_LOCK && (state==RC_EXIT || state==L1_IDLE || state==PM_WAIT);
@@ -1118,7 +1123,7 @@ module pcie_ltssm #(
             else if (state==L0 && next==RC_EXIT)
                 attempted<=(role_speed || directed_change) && goal>gen && !for_eq ? goal : 0;
             // A lower negotiated rate can itself fail before reaching L0.
-            else if (state!=RC_EIOS && next==RC_EIOS && fallback && gen>stable_gen && gen<attempted)
+            else if (enter_speed && fallback && gen>stable_gen && gen<attempted)
                 attempted<=gen;
             if (next==L0 && gen<attempted) begin
                 retry_time<=30'(200*MS*64);
@@ -1168,18 +1173,13 @@ module pcie_ltssm #(
             // A lane may first show its complemented identifier in TS2.
             if (state==POLL_ACTIVE || state==POLL_CONFIG)
                 rx_polarity<=rx_polarity | (os_valid & inverted & present);
-            if (test_entry) begin
-                for (int i=0;i<LANES;i++)
-                    seed_index[i*3+:3]<=enter_compliance && !from_peer ? previous_seed[i*3+:3] : 3'(i);
-                if (enter_compliance && !from_peer) rx_polarity<=previous_polarity;
-            end
+            if (restore_pattern) rx_polarity<=previous_polarity;
             if (next==POLL_ACTIVE && state!=POLL_ACTIVE) begin exits<=0; rx_polarity<=0; end
             if (state==CFG_WIDTH_START && next==CFG_WIDTH_ACCEPT && !ROOT_PORT)
                 link_id<=selected_link;
             if (loop_from_config) begin
                 active<=|loop_enhanced ? (LANES'(1)<<test_lane) : loop_request;
                 link_id<=LINK_NUMBER;
-                for (int i=0;i<LANES;i++) seed_index[i*3+:3]<=3'(i);
             end
             if (state!=CFG_LANE_WAIT && next==CFG_LANE_WAIT) begin
                 active<=group;
@@ -1189,9 +1189,12 @@ module pcie_ltssm #(
                 link_up<=1;
                 // A qualifying pair can precede the last TS2 by many sets.
                 disable_scramble<=legacy && &(disable_seen | disable_scr | ~active);
-                if (!link_up)
-                    for (int i=0;i<LANES;i++) seed_index[3*i+:3]<=lane_id[8*i+:3];
             end
+            if (test_entry || loop_from_config)
+                for (int i=0;i<LANES;i++)
+                    seed_index[3*i+:3]<=restore_pattern ? previous_seed[3*i+:3] : 3'(i);
+            else if (state==CFG_COMPLETE && next==CFG_IDLE && !link_up)
+                for (int i=0;i<LANES;i++) seed_index[3*i+:3]<=lane_id[8*i+:3];
             if (negotiated_speed || (config_complete && (next==CFG_IDLE || next==RC_IDLE))) begin
                 best_gen<=advert;
                 if (advert>fastest_seen) fastest_seen<=advert;
@@ -1223,23 +1226,18 @@ module pcie_ltssm #(
             end
             if (new_preset && ts2_sent) proposed_gen<=agreed;
             if (next==L0) begin limit_rates<=0; pending_redo<=0; end
-            if (next==CFG_WIDTH_START) begin
-                speed_change<=0;
-                // Width upconfiguration is not advertised. Only the lanes
-                // of the last configured link can participate on re-entry.
-                if (link_up && state!=CFG_WIDTH_START) present<=active;
-            end
-            if (next==RC_EIOS) begin
-                if (state!=RC_EIOS) begin
-                    failed<=fallback;
-                    change_to<=negotiated_rate;
-                    speed_change<=0;
-                    if (fallback) retry_blocked<=1;
-                    use_initial<=!fallback && agreed>=3 &&
-                        (ROOT_PORT ? need_preset[agreed-3] : target_preset);
-                    if (!fallback && agreed==5 && target_preset)
-                        tx_precode<=&pre_next;
-                end
+            if (next==CFG_WIDTH_START || enter_speed || enter_idle) speed_change<=0;
+            // Width upconfiguration is not advertised. Only the lanes
+            // of the last configured link can participate on re-entry.
+            if (link_up && state!=CFG_WIDTH_START && next==CFG_WIDTH_START) present<=active;
+            if (enter_speed) begin
+                failed<=fallback;
+                change_to<=negotiated_rate;
+                if (fallback) retry_blocked<=1;
+                use_initial<=!fallback && agreed>=3 &&
+                    (ROOT_PORT ? need_preset[agreed-3] : target_preset);
+                if (!fallback && agreed==5 && target_preset)
+                    tx_precode<=&pre_next;
             end
             // Sample Perform Equalization on entry to Recovery, including L1 exit (4.2.6.4.1).
             if (recovery_entry) begin
@@ -1261,10 +1259,8 @@ module pcie_ltssm #(
                                state==DIRECT_EXIT))
                 force_exit<=gen>1;
             else if (finished && sent==OS_EIEOS) force_exit<=0;
-            if (state!=next && (next==CFG_IDLE || next==RC_IDLE)) begin
-                preamble<=legacy ? 0 : gen==3 ? 1 : 2;
-                speed_change<=0;
-            end else if (at_idle && preamble!=0 && finished && (sent==OS_CTL || sent==OS_SDS))
+            if (enter_idle) preamble<=legacy ? 0 : gen==3 ? 1 : 2;
+            else if (at_idle && preamble!=0 && finished && (sent==OS_CTL || sent==OS_SDS))
                 preamble<=preamble-1'b1;
         end
     end

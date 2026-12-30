@@ -264,7 +264,7 @@ module pcie_ltssm #(
             training[i]=os==OS_TS1 || os==OS_TS2;
             received_ts2[i]=os==OS_TS2 && !inverted[i];
             eieos[i]=os==OS_EIEOS;
-            skip[i]=os==OS_SKP || os==OS_CTL || tail==OS_SKP;
+            skip[i]=os==OS_SKP || os==OS_CTL || tail==OS_SKP || tail==OS_CTL;
             for (int j=0;j<5;j++) supported[j][i]=t[33+j];
         end
         // Reduce independent lane events together. A lane that did not

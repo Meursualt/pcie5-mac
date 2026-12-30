@@ -1,7 +1,7 @@
 // A training partner that can withdraw a speed, withhold idle, or
 // acknowledge a directed Hot Reset. Uses the real LTSSM timeout counters.
 module tb_recovery #(parameter bit TIMING=0, TAIL=0, POWER=0, HISTORY=0, IDLE_EXIT=0, parameter int RETRY=0,
-    parameter int L1_GEN=0, parameter bit L1_TIMER=0);
+    parameter int L1_GEN=0, parameter bit L1_TIMER=0, CTL_TAIL=0);
     import pcie_pkg::*;
     bit clk, rst_n, retrain, dl_active, hot_reset, idle_ok=1, pause_grant, acknowledge;
     bit disable_bypass=1, force_eq;
@@ -9,7 +9,7 @@ module tb_recovery #(parameter bit TIMING=0, TAIL=0, POWER=0, HISTORY=0, IDLE_EX
     bit [4:0] offered=7;
     bit peer_change, peer_auto, abort_cfg, recovery_req;
     bit mute_cfg, inject_exit, inject_ts, first_pair;
-    bit enter_sleep, enter_l2, wake_link, peer_idle;
+    bit enter_sleep, enter_l2, wake_link, peer_idle, control_tail;
     wire [3:0] target_power;
     wire pclk_stop_ok;
     wire [1:0] bw_event;
@@ -61,10 +61,11 @@ module tb_recovery #(parameter bit TIMING=0, TAIL=0, POWER=0, HISTORY=0, IDLE_EX
         .pclk_rate,.gen,.at_p1(state<=pcie_pkg::DET_REPEAT),.pipe_ready(1'b1),.detect_done(detect),.detected(1'b1),
         .rx_elec_idle((state==pcie_pkg::RC_WAIT && gen==1) || state==pcie_pkg::L1_IDLE ||
                       state==pcie_pkg::L2_IDLE),.rx_valid(1'b1),
-        .os_valid(train || drop || skip || inject_exit || inject_ts || peer_idle),.disable_pair(1'b0),.inverted(1'b0),.ts2,
+        .os_valid(train || drop || skip || inject_exit || inject_ts || peer_idle || control_tail),.disable_pair(1'b0),.inverted(1'b0),.ts2,
         .link_pad(both),.lane_pad,
-        .os_tail(first_pair || (peer_idle && enter_l2) ? pcie_pkg::OS_EIOS : pcie_pkg::OS_DATA),
-        .os_kind(skip ? pcie_pkg::OS_SKP : inject_exit ? pcie_pkg::OS_EIEOS :
+        .os_tail(control_tail ? pcie_pkg::OS_CTL :
+            first_pair || (peer_idle && enter_l2) ? pcie_pkg::OS_EIOS : pcie_pkg::OS_DATA),
+        .os_kind(control_tail ? pcie_pkg::OS_BAD : skip ? pcie_pkg::OS_SKP : inject_exit ? pcie_pkg::OS_EIEOS :
             peer_idle && enter_l2 ? pcie_pkg::OS_SKP : drop || peer_idle ? pcie_pkg::OS_EIOS :
             ts2 ? pcie_pkg::OS_TS2 : pcie_pkg::OS_TS1),
         .run(train && !first_pair ? 4'd8 : 4'd0),.idles(idle_ok ? 4'd8 : 4'd0),.last_ts(ts),
@@ -119,7 +120,14 @@ module tb_recovery #(parameter bit TIMING=0, TAIL=0, POWER=0, HISTORY=0, IDLE_EX
         @(negedge clk); enter_sleep=0; peer_idle=0;
         if (!early) begin
             wait(state==PM_WAIT); @(negedge clk);
-            repeat(lost ? 8128 : 57) begin
+            if (CTL_TAIL) begin
+                // At the last PCLK an incomplete block and a complete
+                // four-symbol Control SKP share one receiver event.
+                repeat((8128<<(L1_GEN-1))-1) @(negedge clk);
+                if (state!=PM_WAIT) $fatal(1,"short PM wait");
+                control_tail=1; @(negedge clk); control_tail=0;
+            end
+            repeat(lost ? 8128<<(gen-1) : 57) begin
                 if (state!=PM_WAIT || tx_enable || target_power!=0 || !link_up)
                     $fatal(1,"did not wait in P0 for peer EIOS");
                 @(negedge clk);
@@ -267,7 +275,11 @@ module tb_recovery #(parameter bit TIMING=0, TAIL=0, POWER=0, HISTORY=0, IDLE_EX
         $display("PASS speed retry %0d after %0d Gen1 clocks, final Gen%0d",RETRY,clocks,gen);
     endtask
     initial begin
-        if (L1_GEN!=0) begin sleep_exchange(0,1,0); $finish; end
+        if (L1_GEN!=0) begin
+            sleep_exchange(0,!CTL_TAIL,CTL_TAIL);
+            if (CTL_TAIL) $display("PASS Gen%0d PM wait renewed by trailing Control SKP, then Recovery",L1_GEN);
+            $finish;
+        end
         if (IDLE_EXIT) begin
             restart();
             target_speed=3; dl_active=1; pause_grant=1;

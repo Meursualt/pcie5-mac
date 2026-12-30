@@ -1164,6 +1164,26 @@ Base 5.0 §4.2.7.2、§4.3.6.7 定义线路上的 SKP。两级 Retimer 后可有
 ./sim/run.ps1 skp_blocks -Parameters @{G=5; W=32}
 ```
 
+### 同拍第二个 Control SKP 事件
+
+Gen4、Gen5 的接收端有时要在同一拍报告两件事。前一个块尚未收齐，新块头已经到达，解析器首先报告截断。若 PHY 又把下一份 Control SKP 缩短至最后 4 字节，32 位接口在这一拍就能完整接收它。接收器分别处理前一个块和这份 Control SKP。
+
+按 Base 5.0 §4.2.13.2、§7.7.3.3，RP 必须检查裕量字段的 CRC 和奇偶位。本设计也在 EP 检查。任何一项不匹配都丢弃裕量信息，在 Lane Error Status 的对应物理通道置位。在 Recovery.Idle 的 SDS 到来前，控制器已能独立记录这个错误。
+
+[接收与配置空间场景](../sim/tb_ctl_tail.sv)在 ×2 链路上让逻辑通道 0 的前一个 SKP 标识损坏，紧接着送入只剩 4 字节的 Control SKP。正常值、同时翻转两位 CRC 保持奇偶不变、仅翻转 Margin Parity 三种输入分别检查。每次都核对两路事件、裕量有效位和 128h 的结果，再依次写 1 清除另一条通道和目标通道。正接与反接、两种角色、两档速率和三种位宽共 72 种组合通过。16 位和 8 位接口分别用两拍和四拍接收这四个字节。
+
+[等待对端电气空闲的场景](../sim/tb_recovery.sv)把截断和完整 Control SKP 同时送到 LTSSM，时间选在静默窗口的最后一拍。按 §4.2.4.4 和表 4-16 记录第二个事件后，端口继续在 P0 等待完整的新窗口。Gen4 为 65,024 拍，Gen5 为 130,048 拍。下一窗口没有活动时进入 Recovery，链路重新回到 L0。
+
+```powershell
+foreach ($width in 8,16,32) {
+    foreach ($root in 0,1) {
+        ./sim/run.ps1 ctl_tail -Parameters @{W=$width; ROOT=$root}
+    }
+}
+./sim/run.ps1 recovery -Parameters @{L1_GEN=4; CTL_TAIL=1}
+./sim/run.ps1 recovery -Parameters @{L1_GEN=5; CTL_TAIL=1}
+```
+
 ### 截断 SKP 后的奇偶检查
 
 按 Base 5.0 §4.2.7.2，线路上的 SKP 由 1 至 5 组 SKP 符号和 4 字节尾部组成，每组 4 个符号。8 位 PIPE 收到 SKP_END 或 SKP_END_CTL 后，下一拍才带有奇偶位，还要等两个字节才收齐尾部。16 位 PIPE 的标志和奇偶位在同一拍，完整尾部占两拍。32 位 PIPE 用一拍收完尾部。

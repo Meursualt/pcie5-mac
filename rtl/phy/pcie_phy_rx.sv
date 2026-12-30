@@ -248,9 +248,10 @@ module pcie_phy_rx #(
                 in_set<=ordered[i] && active[i] && capture_data && !drain && !discard && !deskew_error;
             else if (raw_valid) in_set<=0;
         assign bad[i]=immediate || (legacy ? malformed : drain && (!available[i] || stranded) && !framing_error);
+        // A four-symbol Control SKP may follow a truncated block on this beat.
         assign lane_error[i]=active[i] && (immediate || (bad_set && (checking || in_set)) ||
             late_buffer || code_fault || invalid_order || header_report ||
-            (os_valid[i] && os_kind[4*i+:4]==OS_CTL && !margin_valid[i]));
+            (os_valid[i] && (kind==OS_CTL || tail==OS_CTL) && !margin_valid[i]));
         // Match PIPE errors to the parser's registered event. A fault
         // on the next word must not hide a preceding good TS. A trailing
         // EIOS also breaks the run after that TS has become visible.

@@ -40,7 +40,11 @@ module tb_peer #(
     wire mem_np_io, mem_np_write;
     wire [31:0] mem_np_wdata;
     wire [10:0] mem_p_len, mem_np_len, rsp_len;
-    wire [10:0] req_len=11'(stimulus[47:42])+1'b1;
+    // A read has no write data. Use that field for full-sized MRds
+    // and byte enables without changing the lane stimulus format.
+    wire long_read=stimulus[40:38]==pcie_tlp_pkg::MRD && stimulus[143];
+    wire [10:0] req_len=long_read ? stimulus[130:120] : 11'(stimulus[47:42])+1'b1;
+    wire [7:0] req_be=long_read ? stimulus[119:112] : req_len==1 ? 8'h0f : 8'hff;
     wire [12:0] rsp_byte_count;
     wire [6:0] rsp_lower;
     wire [15:0] rsp_cookie;
@@ -88,7 +92,7 @@ module tb_peer #(
         .intx,.root_irq,.system_error,.csr_rdata,.csr_write(stimulus[41]),.csr_addr(stimulus[59:48]),.csr_be(4'hf),.csr_wdata(stimulus[143:112]), \
         .req_valid(stimulus[33]),.req_ready,.req_error,.req_op(stimulus[40:38]), \
         .req_addr(stimulus[111:48]),.req_target(stimulus[159:144]),.req_cookie(stimulus[63:48]),.req_len, \
-        .req_first_be(4'hf),.req_last_be(req_len==1 ? 4'h0 : 4'hf),.req_data(W'(stimulus[143:112])), \
+        .req_first_be(req_be[3:0]),.req_last_be(req_be[7:4]),.req_data(W'(stimulus[143:112])), \
         .rsp_cookie,.rsp_byte_count,.rsp_lower, \
         .rsp_ready,.rsp_valid,.rsp_status,.rsp_last,.rsp_poisoned,.rsp_len,.rsp_data, \
         .transactions_pending,.mem_p_valid,.mem_p_ready,.mem_p_addr,.mem_p_len,.mem_p_data,.mem_p_first_be,.mem_p_last_be, \

@@ -2722,6 +2722,82 @@ class PipeLink(Link):
             self.tick()
         assert self.np_accesses == accesses and self.writes == 1 and not self.bad and not self.tlps
 
+    def split_reads(self, host_128):
+        # Fill the 64 reserved response slots, then retire a page without
+        # draining the application. Vary fragment lengths at legal RCBs.
+        self.memory_window()
+        self.register(0x68, 0x5850)  # MRRS 4 KiB, MPS 512 B
+        if host_128:
+            self.register(0x70, 8)
+        boundary = 128 if self.root or host_128 else 64
+        base = 0x80000000 if self.root else 0x42000000
+        issuer, responder = (ROOT, PcieId(2, 0, 1)) if self.root else (EP, ROOT)
+        expected = []
+
+        def fields(address, words):
+            # Carry the DW length, Last BE=1 and First BE=8 in the unused data field.
+            return command(0, address, 1 << 31 | words << 8 | 0x18)
+
+        def check(req, address, words):
+            assert req.fmt_type == T.MEM_READ and req.address == address and req.length == words
+            assert req.requester_id == issuer and req.tc == 0
+            assert (req.first_be, req.last_be, req.get_be_byte_count()) == (8, 1, 4*words-6)
+            self.release(req)
+
+        def fragment(req, start, size):
+            skip = 3 if not start else 0
+            count = req.length*4-start-skip-3
+            data = bytes((req.tag*19+start//4+j*31+9) & 255 for j in range(size))
+            c = Tlp.create_completion_data_for_tlp(req, responder)
+            c.set_data(data)
+            c.lower_address, c.byte_count = (req.address+start+skip) & 127, count
+            self.request(c)
+            expected.append((req.address, int.from_bytes(data, "little"), size//4,
+                             count, c.lower_address, CplStatus.SC, start+size == 4*req.length))
+
+        pages = []
+        for n in range(boundary//64):
+            address = base+4096*n
+            req = self.trigger(2, fields(address, 1024))
+            check(req, address, 1024)
+            pages.append(req)
+        assert len({r.tag for r in pages}) == len(pages)
+        self.stall = 1 << (166+36*self.lanes)
+        # A one-DW probe would need slot 65. The Tag pool is still open.
+        self.hold_req = 1 << 33 | command(0, base+0x3000)
+        for _ in range(8):
+            self.tick()
+        assert self.hold_req and not self.tlps
+        extra = base+0x207c
+        self.hold_req = 1 << 33 | fields(extra, 131)
+        start = 0
+        sizes = (1, 2, 4, 1)*(4096//(8*boundary))
+        for multiple in sizes[:-1]:
+            for req in pages:
+                fragment(req, start, multiple*boundary)
+                assert self.hold_req and not self.tlps
+            start += multiple*boundary
+        # With a 128-byte RCB the second page still owns its Tag.
+        fragment(pages[0], start, boundary)
+        self.until(lambda: not self.hold_req)
+        assert not self.results and not self.freed
+        req = self.receive()
+        check(req, extra, 131)
+        assert req.tag == pages[0].tag
+        for other in pages[1:]:
+            fragment(other, start, boundary)
+        start = 0
+        for size in (4+boundary, boundary, 512-2*boundary, 8):
+            fragment(req, start, size)
+            start += size
+        assert not self.results
+        self.stall = 0
+        for response in expected:
+            self.result(*response)
+        self.until(lambda: self.limits == self.expected)
+        print(f"PIPE split: RCB {boundary}, full pages {len(pages)}, {len(expected)} held fragments, "
+              f"reused Tag {req.tag} before any delivery")
+
     def reads(self, host_128):
         # Reserve two Completion slots per request, using the maximum
         # 32 ordinary Tags. Hold the application while both halves arrive.
@@ -4686,7 +4762,8 @@ if __name__ == "__main__":
     modes.add_argument("--poison", action="store_true", help="Check poisoned writes and error reporting")
     modes.add_argument("--poison-length", action="store_true", help="Check PCI parity for poisoned TLPs beyond the RX slot")
     modes.add_argument("--enumerate", action="store_true", help="Enumerate the PIPE Endpoint and deliver its MSI")
-    modes.add_argument("--reads", action="store_true", help="32 outstanding reads with stalled response delivery")
+    modes.add_argument("--reads", nargs="?", const="tags", choices=("tags", "split"),
+                       help="Hold application results across 32 live Tags or variable-length split reads")
     modes.add_argument("--posted-order", action="store_true", help="Hold an EP write across a DMA Completion")
     modes.add_argument("--np-windows", action="store_true", help="Change RP bridge windows while NP requests wait for a write")
     modes.add_argument("--read-resize", nargs="?", const="short", choices=("short", "page"),
@@ -4747,7 +4824,7 @@ if __name__ == "__main__":
         parser.error("--enumerate requires a PIPE Endpoint")
     if args.rcb_128 and (not args.reads or args.root_port):
         parser.error("--rcb-128 requires --reads on an Endpoint")
-    tags = 32 if args.reads else 8
+    tags = 32 if args.reads == "tags" else 8
     if args.elastic == "pair" and ((args.gen or 1) > 2 or args.lanes > 2):
         parser.error("--elastic pair needs Gen1/2 x1 or x2 to defer two SKPs behind one TLP")
     maximum = (args.timing == "overlap" or args.elastic == "pair" or
@@ -4957,6 +5034,8 @@ if __name__ == "__main__":
                 link.np_windows()
             elif args.read_resize:
                 link.read_resize(args.read_resize == "page")
+            elif args.reads == "split":
+                link.split_reads(args.rcb_128)
             elif args.reads:
                 link.reads(args.rcb_128)
             elif args.page:
@@ -5034,6 +5113,7 @@ if __name__ == "__main__":
                "RP queued memory, prefetchable and I/O: three CplD, one successful Cpl and four UR" if args.np_windows else
                "RP MPS restored during TC3 RO and TC7 NS reads, one RAM access each" if args.read_resize == "page" else
                "RP MPS 512 to 128, one RAM read, CplD sizes 124/128/128/128 B" if args.read_resize else
+               "full-page reservations, variable CplD lengths and unaligned byte enables" if args.reads == "split" else
                "32 Tags, response backpressure, split Completions and Tag reuse" if args.reads else
                "page read replay, byte enables and split Completions" if args.page else
                "Message routing, INTx and slot power" if args.messages else

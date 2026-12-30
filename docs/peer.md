@@ -35,7 +35,7 @@ python sim/peer.py --model "$model" --pipe --root-port --lanes 8 --all-rates --g
 
 本机验证使用 Verilator 5.055 定时模型。五组依次检查了 33 个消息包、序号空洞和作废、两份完成包的重发、10 组变长 SKP 与 1,280 B 数据，以及两向各 96 笔连续写入。最后一组的最长确认延迟是 49 个符号时间，测试上限为 163。
 
-训练前，程序通过 `+params` 单独读回 18 项编译参数，再与本轮设置逐项比较。若用 8 个 Tag 的程序执行需要 32 个 Tag 的 `--reads`，会报告 `tb_peer TAGS=8, expected 32`。时钟设置也参与比较，包括表示自动选频的 0。旧版程序缺少参数回报时会提示重新编译。这里只核对编译选项，换版时请同时更新程序和脚本。
+训练前，程序通过 `+params` 单独读回 18 项编译参数，再与本轮设置逐项比较。若用 8 个 Tag 的程序执行需要 32 个 Tag 的 `--reads tags`，会报告 `tb_peer TAGS=8, expected 32`。时钟设置也参与比较，包括表示自动选频的 0。旧版程序缺少参数回报时会提示重新编译。这里只核对编译选项，换版时请同时更新程序和脚本。
 
 一个 ×16 端口也可以只接 8 至 15 号物理通道。以下两组复用同一 EP 模型，经过两次接收端检测和完整 12 ms 间隔，均协商为 Gen5 ×8。在 128 B 和 64 B 读完成边界下各核对 66 个分片、2 份迟到结果和 Tag 复用。
 
@@ -1204,6 +1204,42 @@ python sim/peer.py --pipe --gen 2 --lanes 1 --width 32 --invert --posted-order
 python sim/peer.py --pipe --gen 3 --lanes 2 --width 8 --reverse --invert --posted-order
 python sim/peer.py --pipe --gen 4 --lanes 8 --width 16 --reverse --invert --dlf plain --posted-order
 python sim/peer.py --pipe --gen 5 --lanes 16 --width 32 --reverse --precode both --posted-order
+```
+
+### 整页读的预留空间与分段交付
+
+`--reads split` 使用 8 个 Tag 和 64 个返回槽。独立对端把 MRRS 设为 4096 B，MPS 设为 512 B。控制器发出页对齐的 1024 DW 读，首、尾字节使能分别为 8h、1h，有效字节共 4090 个。按 64 B 的读完成边界（RCB）预留一整页，或按 128 B 的边界预留两整页，都会用完 64 个槽。此时还有空闲 Tag。再申请 1 DW，应连续 8 拍保持等待。
+
+随后应用暂停接收结果，申请偏移 207Ch 的 131 DW 读。对端按 1、2、4、1 倍 RCB 循环分片。双页时轮流发送两页的片段，保留第二页的最后一片，直到看到控制器复用第一页的 Tag 0 发出新请求。新请求有 518 个有效字节，其四个完成包的载荷如下。
+
+| RCB | 第一片 | 第二片 | 第三片 | 第四片 |
+| --- | ---: | ---: | ---: | ---: |
+| 64 B | 68 B | 64 B | 384 B | 8 B |
+| 128 B | 132 B | 128 B | 256 B | 8 B |
+
+各组均在 36 个完成包送入后才让应用取数。逐份检查请求标识、原始 DW 数据、长度、Byte Count、Lower Address、完成状态和末片标记，再核对两类流控额度。首尾未使能字节也随原始 DW 到达接口，应用依据原请求的字节使能取用数据。
+
+| 速率 | EP 通道、每通道位宽、RCB | RP 通道、每通道位宽、RCB |
+| --- | --- | --- |
+| Gen1 | ×1、8 位、64 B | ×4、16 位、128 B |
+| Gen2 | ×1、8 位、64 B | ×2、32 位、128 B |
+| Gen3 | ×2、32 位、128 B | ×4、16 位、128 B |
+| Gen4 | ×8、16 位、128 B | ×8、8 位、128 B |
+| Gen5 | ×16、32 位、64 B | ×16、32 位、128 B |
+
+本轮十组均通过。Gen2 EP、Gen4 EP 和 Gen5 RP 使用调整过 SKP 识别和队列写入的接收器开发版，其余七组使用 v0.374.0 的 RTL。如使用 `--model`，请用当前 [tb_peer](../sim/tb_peer.sv) 重新编译。单独指定 `--reads` 仍运行下节的 32 Tag 场景。
+
+```powershell
+python sim/peer.py --pipe --reads split --gen 1 --lanes 1 --width 8 --pclk-khz 500000 500000 0 0 --invert --dlf plain
+python sim/peer.py --pipe --reads split --root-port --gen 1 --lanes 4 --width 16 --pclk-khz 500000 500000 0 0 --invert --dlf skip
+python sim/peer.py --pipe --reads split --gen 2 --lanes 1 --width 8 --pclk-khz 500000 500000 0 0 --invert --poll-variation
+python sim/peer.py --pipe --reads split --root-port --gen 2 --lanes 2 --width 32 --idle-guard --delay-idle
+python sim/peer.py --pipe --reads split --gen 3 --lanes 2 --width 32 --rcb-128 --idle-guard
+python sim/peer.py --pipe --reads split --root-port --gen 3 --lanes 4 --width 16 --dynamic --reject --invert
+python sim/peer.py --pipe --reads split --gen 4 --lanes 8 --width 16 --reverse --dynamic --invert --eq-extend --rcb-128
+python sim/peer.py --pipe --reads split --root-port --gen 4 --lanes 8 --width 8 --eq-extend --all-rates --invert
+python sim/peer.py --pipe --reads split --gen 5 --lanes 16 --width 32 --reverse --dynamic --precode both --direct --invert
+python sim/peer.py --pipe --reads split --gen 5 --lanes 16 --width 32 --root-port --dynamic --eq-extend --invert --all-rates
 ```
 
 ### 32 笔在途读和返回背压

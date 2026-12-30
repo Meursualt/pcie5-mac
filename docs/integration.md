@@ -541,18 +541,24 @@ Gen5 ×16 使用每通道 16 位 PIPE、2 GHz 时钟参数和 512 B 载荷，两
 | 链路 | 每通道位宽 | 时钟与接线 | 主机等待 |
 | --- | ---: | --- | --- |
 | Gen1 ×2 | 32 | RP ×4 接 EP ×2，反接并翻转极性，62.5 MHz | 每段 6,250,000 拍，三次部分接线确认各隔 12.192 ms |
+| Gen2 ×16 | 32 | 62.5 → 125 MHz，反接并翻转极性，RP 发送延迟两拍 | 每段 12,500,000 拍 |
 | Gen3 ×1 | 32 | RP ×1 接 EP ×2，反接，250 → 125 → 250 MHz | 每段 25,000,000 拍，三次部分接线确认各隔 12.192 ms |
 | Gen3 ×2 | 16 | 500 MHz 到达 Gen3，逐次握手 | 压缩 |
 | Gen4 ×4 | 32 | 250 → 125 → 500 → 500 MHz，反接，RP 发往 EP 的数据延迟两拍 | 压缩 |
+| Gen4 ×4 | 32 | RP 最高 Gen5，EP 最高 Gen4，250 → 500 MHz，反接并翻转极性，RP 发送延迟一拍 | 每段 50,000,000 拍 |
 | Gen5 ×8 | 32 | 反接、极性翻转，到达 1 GHz | 压缩 |
 | Gen5 ×16 | 32 | 反接，依次采用 62.5、250、500、500、1000 MHz | 压缩 |
+
+Gen2 ×16 和完整等待的 Gen4 ×4 都用 v0.373.0 双端台架，各自从初次训练和两次热复位后的 DL_Active 开始计时。Gen2 使用 v0.378.0 的 RTL，三次等待合计 37,500,000 拍。Gen4 使用同一版 RTL 加上开发中的 SKP 接收优化，合计 150,000,000 拍。六段均为 100,000,000,000 ps。每组结束时，RP 都只发出两份新读请求的完成包。
 
 Gen3 ×1 和 Gen5 ×16 两组使用 v0.373.0 的双端台架。Gen5 ×16 采用正在优化 SKP 识别和接收队列的开发版。Gen3 ×1 的每次部分接线检测从开始到重新检测均计 3,048,001 拍，三次主机等待共计 75,000,000 拍。
 
 ```powershell
 ./sim/run.ps1 controller -Parameters @{G=1; N=2; RP_LANES=4; EP_LANES=2; W=32; MANAGE=23; POWER=0; REVERSE=1; HOST_TIMING=1; RP_INVERT=2; EP_INVERT=1}
+./sim/run.ps1 controller -Parameters @{G=2; N=16; W=32; POWER=0; MANAGE=23; TRACE=1; REVERSE=1; RP_INVERT=38505; EP_INVERT=15555; ALL_RATES=1; HOST_TIMING=1; RP_DELAY=2}
 ./sim/run.ps1 controller -Parameters @{G=3; N=2; W=16; POWER=0; MANAGE=23; RP_INVERT=1; EP_INVERT=2; ALL_RATES=1}
 ./sim/run.ps1 controller -Parameters @{G=4; N=4; W=32; POWER=0; MANAGE=23; REVERSE=1; RP_INVERT=10; EP_INVERT=5; F1=250000; F2=125000; F3=500000; RP_DELAY=2; REMOTE_WAKE=1; ALL_RATES=1}
+./sim/run.ps1 controller -Parameters @{G=4; RP_MAX=5; N=4; W=32; MANAGE=23; POWER=0; HOST_TIMING=1; REVERSE=1; F1=250000; F2=250000; F3=250000; F4=500000; ALL_RATES=1; RP_INVERT=9; EP_INVERT=6; RP_DELAY=1; TRACE=1}
 ./sim/run.ps1 controller -Parameters @{G=5; N=8; W=32; POWER=0; MANAGE=23; REVERSE=1; RP_INVERT=51; EP_INVERT=204; RP_DELAY=1; ALL_RATES=1; REMOTE_WAKE=1}
 ./sim/run.ps1 controller -Parameters @{G=3; N=1; RP_LANES=1; EP_LANES=2; W=32; MANAGE=23; POWER=0; HOST_TIMING=1; REVERSE=1; F1=250000; F2=125000; F3=250000; RP_INVERT=1; EP_INVERT=2; RP_DELAY=2; TRACE=1}
 ./sim/run.ps1 controller -Parameters @{G=5; N=16; W=32; POWER=0; MANAGE=23; TRACE=1; REVERSE=1; RP_INVERT=21930; EP_INVERT=49980; RP_DELAY=1; F1=62500; F2=250000; F3=500000; F4=500000; ALL_RATES=1; SEQUENTIAL=1}

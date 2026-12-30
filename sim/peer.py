@@ -1988,6 +1988,99 @@ class PipeLink(Link):
         assert self.writes == len(samples) and not self.bad and not any(d.type == D.NAK for d in self.dllps)
         assert all(0 <= delay <= limit for delay, limit in samples), samples
 
+    def ack_duplex(self):
+        # Lose Acks in both directions, but deliver each UpdateFC. The RP
+        # must start its own replay while receiving duplicate writes.
+        base = self.memory_window()
+        self.register(0x68, 0x58b0)
+        assert self.register(0x68) & 0xe0 == 0xa0
+        self.hold_req = 1 << 33 | command(1, 0x80000000, 0xd7000000)
+        self.until(lambda: self.tlps)
+        seq, first = self.tlps.popleft()
+        end = self.tlp_end
+        assert seq == self.dut_seq and first.fmt_type == T.MEM_WRITE and first.requester_id == ROOT
+        assert first.address == 0x80000000 and first.data == bytes.fromhex("000000d7")
+        self.release(first)
+        self.advertise(D.UPDATE_FC_NP, self.grant[D.UPDATE_FC_NP])
+
+        # A 24-byte frame fills twelve x2 symbol times. Align STP
+        # and let send() insert the normal SKP ordered sets.
+        writes = []
+        image = b"".join((0x9a000000+i).to_bytes(4, "little") for i in range(512))
+        write = Tlp()
+        write.fmt_type, write.requester_id = T.MEM_WRITE, EP
+        for i in range(512):
+            self.until(lambda: i < min(self.limits[D.UPDATE_FC_P]))
+            write.set_addr_be_data(base+4*i, image[4*i:4*i+4])
+            self.charge(write)
+            writes.append(frame(write.pack(), self.seq, True))
+            self.offset = 0
+            self.send(writes[-1])
+            if not i:
+                peer_end = self.peer_end
+            self.seq += 1
+        self.until(lambda: self.writes == len(writes) and self.limits == self.expected and
+                   self.ack_seq == self.seq-1)
+
+        # Both timers use the 24,000..31,000 ST window (3.6.2.1).
+        assert self.time-end < 24000
+        self.ack_times = []
+        self.waiting_timeout = True
+        for at in (6400, 12800, 19200, 26000):
+            while self.time-end < at:
+                self.tick()
+            for kind, pair in self.grant.items():
+                self.advertise(kind, pair)
+        assert not self.ack_times
+        ends = deque()
+        for packet in writes:
+            self.offset = 0
+            self.send(packet)
+            ends.append(self.peer_end)
+        start = ends[0]+1-len(writes[0])//self.lanes
+        self.until(lambda: self.tlps)
+        self.waiting_timeout = False
+        replay = self.tlp_start-end
+        assert self.timeouts == 1 and 24000 <= start-peer_end <= 31000
+        assert start <= self.tlp_start <= ends[-1] and 24000 <= replay <= self.delay_limit(end, 31000), replay
+        assert self.receive().pack() == first.pack()
+        for kind, pair in self.grant.items():
+            self.advertise(kind, pair)
+        # Cumulative Acks share one sequence number. Measure each END
+        # against the next such Ack, allowing the final replies to drain.
+        limit = self.ack_limit(self.payload)
+        for _ in range(limit//4+2):
+            self.tick()
+        # Both 8 B DLLPs and 24 B writes fill whole x2 PIPE words.
+        # The receive END is on the sampling edge. The transmit SDP
+        # starts a word timestamped at its last symbol. Compare the
+        # sampling edges even when RxValid and TxValid are out of phase.
+        ends = deque(end-(self.symbols-1) for end in ends)
+        assert self.ack_times and self.ack_times[0][1] > ends[0]
+        worst = 0
+        for number, at in self.ack_times:
+            assert number == self.seq-1
+            while ends and ends[0] < at:
+                origin = ends.popleft()
+                delay = at-origin
+                assert delay <= self.delay_limit(origin, limit), (origin, at)
+                worst = max(worst, delay)
+        assert not ends
+        print(f"PIPE duplex: replay STP after {replay:g} ST, {len(self.ack_times)} duplicate ACKs, "
+              f"longest END to ACK sample {worst:g} ST")
+        self.ack_times = None
+        read = Tlp()
+        read.fmt_type, read.requester_id = T.MEM_READ, EP
+        read.set_addr_be(base, len(image))
+        self.request(read)
+        c = self.receive()
+        assert c.fmt_type == T.CPL_DATA and c.status == CplStatus.SC and c.data == image
+        assert (c.requester_id, c.completer_id, c.tag) == (EP, ROOT, read.tag)
+        assert (c.byte_count, c.lower_address, c.bcm) == (len(image), 0, 0)
+        self.until(lambda: self.limits == self.expected)
+        assert self.writes == len(writes) and not self.bad and not self.tlps
+        assert not any(d.type == D.NAK for d in self.dllps)
+
     def ack_window(self):
         # Base 5.0 sections 3.5 and 3.6.2.2. Retain four unacknowledged
         # Completions, then request only the suffix not covered by ACKs.
@@ -4419,8 +4512,8 @@ if __name__ == "__main__":
     modes.add_argument("--elastic", nargs="?", const="normal", choices=("normal", "pair"),
                        help="Vary SKP lengths and lane delays, or accumulate two SKPs behind a long Gen1/2 write")
     modes.add_argument("--credit-window", action="store_true", help="Exhaust scaled header and data credits independently")
-    modes.add_argument("--ack-window", nargs="?", const="replay", choices=("replay", "recovery", "busy", "maximum"),
-                       help="Check ACK replay, Recovery timing or a short write during a 4 KiB Completion")
+    modes.add_argument("--ack-window", nargs="?", const="replay", choices=("replay", "recovery", "busy", "maximum", "duplex"),
+                       help="Check ACK replay, Recovery timing, a 4 KiB Completion or simultaneous replays")
     modes.add_argument("--rx-disparity", action="store_true", help="Inject Gen1/2 disparity at STP and after END")
     modes.add_argument("--sequence", action="store_true", help="Probe sequence gaps, duplicates and nullified TLPs")
     modes.add_argument("--wrap", action="store_true", help="Wrap both sequence and flow-credit spaces on PIPE")
@@ -4470,7 +4563,7 @@ if __name__ == "__main__":
     if args.elastic == "pair" and ((args.gen or 1) > 2 or args.lanes > 2):
         parser.error("--elastic pair needs Gen1/2 x1 or x2 to defer two SKPs behind one TLP")
     maximum = (args.timing == "overlap" or args.elastic == "pair" or
-               args.ack_window == "maximum" or args.read_resize == "page")
+               args.ack_window in ("maximum", "duplex") or args.read_resize == "page")
     payload = 4096 if maximum else 128 if args.wrap or args.credit_window or args.poison_length else args.digest or 512
     if (args.invert or args.poll_variation or args.delay_idle or args.lanes > 1 or args.width != 32) and not args.pipe:
         parser.error("--invert, --poll-variation, --delay-idle, narrow words and multiple lanes require --pipe")
@@ -4497,6 +4590,8 @@ if __name__ == "__main__":
     gen, root, pipe = args.gen or (1 if args.pipe else 5), int(args.root_port), int(args.pipe)
     if args.ack_window in ("recovery", "busy") and (gen > 2 or lanes < 8 or args.width != 32 or ratios[gen-1] != 1):
         parser.error(f"--ack-window {args.ack_window} needs native Gen1/2 x8/x16 W32 PIPE")
+    if args.ack_window == "duplex" and not (root and gen == 1 and lanes == 2):
+        parser.error("--ack-window duplex needs a Gen1 x2 PIPE Root Port")
     initial_silence = args.timing == "initial-silence"
     if args.late_gen3 and not (pipe and root and gen == 3):
         parser.error("--late-gen3 requires --pipe --root-port --gen 3")
@@ -4680,6 +4775,8 @@ if __name__ == "__main__":
                 link.credit_window()
             elif args.ack_window == "maximum":
                 link.maximum_ack()
+            elif args.ack_window == "duplex":
+                link.ack_duplex()
             elif args.ack_window in ("recovery", "busy"):
                 link.ack_recovery(args.ack_window == "busy")
             elif args.ack_window:
@@ -4748,6 +4845,7 @@ if __name__ == "__main__":
                "lane delays and elastic buffer adjustment" if args.elastic else
                "P and NP credit windows, rejected updates and replay" if args.credit_window else
                "ACK timing for a short write during a 4 KiB Completion" if args.ack_window == "maximum" else
+               "simultaneous replay, duplicate ACK timing and 512 writes delivered once" if args.ack_window == "duplex" else
                "ACK timing under reverse writes after three Recoveries" if args.ack_window == "busy" else
                "ACK timing around same-speed Recovery" if args.ack_window == "recovery" else
                "ACK validity, Bad DLLP and suffix replay" if args.ack_window else

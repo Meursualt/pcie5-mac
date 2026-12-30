@@ -1002,6 +1002,30 @@ python sim/peer.py --pipe --gen 5 --lanes 16 --root-port --invert --precode both
 | RP Gen5 ×16 逐代均衡，动态预设和双向预编码 | 扩展 | 17 / 182 | 91407 | 80000 至 100000 |
 | EP Gen5 ×16 逐代均衡，反接、反相、保留预设与双向预编码 | 普通 | 9 / 182 | 27427 | 24000 至 31000 |
 
+### 双向重放期间的确认时限
+
+`--ack-window duplex` 在 Gen1 ×2 下检查 RP。独立物理层对端先训练并完成流控初始化，读回 4096 B 的 MPS 设置。RP 发出一笔单 DW 写，对端向相反方向发出 512 笔各 4 字节的写。模拟双向丢失确认，期间继续更新流控额度。对端随后用原来的序号和数据逐包重发。RP 应在这批重复写结束前重发自己的写包，且只出现一次重放超时。
+
+同向计时从原包 END 到重发 STP，按帧内的符号位置计算。按 Base 5.0 §3.6.2.1、§3.6.3.1 表 3-7，正常重放窗口为 24,000 至 31,000 个符号时间，确认上限为 2,081 个符号时间。若截止时刻已有包在发送，检查其结束后的第一个发送机会。
+
+跨方向确认按 PIPE 有效采样沿核对。这个突发里的 8 B DLLP 和 24 B 写包都占整数个 ×2 PIPE 字，收到 END 的字和发出 SDP 的字可能在不同的 PCLK 相位有效。台架给每个重复包找采样时刻更晚的首个累计 ACK，允许一份 ACK 同时覆盖多个包。下表两项时间均以符号时间为单位。
+
+| 每通道位宽 | Gen1 PCLK | 接线 | RP 重放间隔 | 最长 END 至 ACK 采样间隔 |
+| --- | ---: | --- | ---: | ---: |
+| 8 位 | 500 MHz | 0、1 | 27,002 | 5.5 |
+| 16 位 | 500 MHz | 0、1 | 27,005 | 5.5 |
+| 32 位 | 62.5 MHz | 0、1 | 27,009 | 12 |
+| 32 位 | 250 MHz | ×4 端口的 2、3 | 27,001 | 7 |
+
+四组均收到 512 份序号为 511 的重复确认。应用端每组只接收 512 次写入，对端读回整段 2 KiB，核对每个字节、完成包字段和两类流控额度。×4 端口在两次检测之间还经历了 12 ms 等待。[数据链路层场景](data-link.md#gen1-双向重放时给本地写包留出发送机会)另行检查了重发期间降低 MPS 的情况。
+
+```powershell
+python sim/peer.py --pipe --gen 1 --lanes 2 --width 32 --root-port --ack-window duplex --poll-variation --invert --dlf plain
+python sim/peer.py --pipe --gen 1 --lanes 2 --width 8 --root-port --ack-window duplex --pclk-khz 500000 0 0 0 --idle-guard --dlf skip
+python sim/peer.py --pipe --gen 1 --lanes 2 --width 16 --root-port --ack-window duplex --pclk-khz 500000 0 0 0 --poll-variation --all-rates --dlf plain --invert
+python sim/peer.py --pipe --gen 1 --lanes 2 --width 32 --root-port --ack-window duplex --dlf skip --invert --idle-guard --poll-variation --pclk-khz 250000 0 0 0 --port-lanes 4 --first-pin 2
+```
+
 ### 同速重训后的累计确认
 
 依据 Base 5.0 §3.6.3.1 表 3-7 和表 3-8，从接收写包的 END 到发出对应累计 ACK 的 SDP，按各自在 PIPE 拍内的位置计时。两种模式都将 MPS 设为 128 B 并读回检查，每条通道 32 位，使用原生 PCLK，保持接收数据连续有效。

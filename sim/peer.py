@@ -626,6 +626,10 @@ class PipeLink(Link):
         if self.result_limit == len(self.results):
             word |= 1 << (166+36*self.lanes)
         raw = self.exchange(word | packed << 164 | self.hold_req | self.stall)
+        if self.power_check and self.speed >= 3 and self.flags & (1 << 40):
+            # Sample before decoding this PCLK's transmitted word.
+            self.fault_time = self.time
+            self.eios_started = bool(self.eios or self.rx_blocks[0][:1] == b"\x66")
         if self.late_gen3 and self.recovery:
             assert self.flags & 0x11 == 0x11, "Link or DL dropped during speed change"
         if self.quiet is not None and (self.quiet or self.flags & (1 << 26)):
@@ -673,6 +677,8 @@ class PipeLink(Link):
             assert not (self.tx_wait or self.partial_ts or self.os_bytes or self.partial_dw)
             if self.speed >= 3:
                 assert self.in_count % 16 == 0 and not any(self.rx_blocks), "idle inside a block"
+                # Tx framing restarts after idle, including an interrupted PM entry.
+                self.in_count = self.tx_wait = 0
             assert self.speed != 5 or not self.exits % 2, "idle inside Gen5 EIEOSQ"
             self.last = None
             return
@@ -3128,7 +3134,7 @@ class PipeLink(Link):
         self.result(0x44, 0, 0)
         return req
 
-    def sleep(self, l2, pending=None):
+    def sleep(self, l2, pending=None, *, lock=False, aligned=False):
         # Monitor the gap in logical idles only. Other DLLPs and SKP
         # ordered sets do not use the idle allowance in section 5.3.2.1.
         self.eios = self.pm_count = self.pm_gap = self.max_gap = 0
@@ -3159,23 +3165,37 @@ class PipeLink(Link):
             assert self.pm_count > before and not self.eios
         self.idle_limit = 0
         if not self.root:
-            for _ in range(64):
-                self.control(outbound)
-                if self.eios:
-                    break
+            if aligned:
+                self.ack_at_eds(outbound)
+                # Do not let an ordinary second Ack hide a missed first one.
+                self.until(lambda: self.eios)
+            else:
+                for _ in range(64):
+                    self.control(outbound)
+                    if self.eios:
+                        break
             assert self.eios, "Endpoint failed to enter electrical idle after PM_Request_Ack"
         if self.speed >= 3:
             self.end_stream()
             self.tx_stream = False
+            if lock and l2:
+                # Drop the last marker on every lane except logical lane zero.
+                self.stall = sum(1 << (168+36*self.lanes+5*i) for i in range(1, self.lanes))
             self.block([b"\x66"*16]*self.lanes)
+            if lock and l2:
+                self.stall = 0
         else:
             # A Gen1 Root Port only receives one EIOS. Replace one IDL
             # with a different K symbol, retaining the other two.
             value = self.EIOS
-            if self.root and self.speed == 1:
+            if self.root and self.speed == 1 and not lock:
                 value = 0x7c7c1cbc if l2 else 0x7cbc7cbc
             for _ in range(2 if self.speed == 2 else 1):
                 self.wire(15 << 34 | value)
+        if lock:
+            # Drop RxValid one PCLK before RxElecIdle.
+            self.clock(1 << (171+41*self.lanes) | 1 << 161, 0)
+            assert int(self.csr, 16) >> 32, "expected EIOS with RxValid and RxElecIdle both low"
         power = 3 if l2 else 2
         for _ in range(512):
             self.wire(self.IDLE)
@@ -3465,7 +3485,7 @@ class PipeLink(Link):
         print("PIPE autonomous L1 exit:", "Configuration with NPH=0" if self.root else
               "UR retained in L1, D3hot error reported, BAR data preserved")
 
-    def power_exchange(self):
+    def power_exchange(self, lock=False):
         self.power_check = True
         if self.root:
             for offset, value in ((0x18, 0x30200), (4, 7)):
@@ -3474,7 +3494,7 @@ class PipeLink(Link):
             self.cfg(0x10, BASE & 0xffffffff)
             self.cfg(0x14, BASE >> 32)
         self.pm_config(3)
-        self.sleep(False)
+        self.sleep(False, lock=lock)
         self.resume()
         self.pm_config(0)
         if not self.root:
@@ -3492,7 +3512,7 @@ class PipeLink(Link):
             msg = self.receive()
             assert msg.fmt_type == T.MSG_GATHER
             self.release(msg)
-        self.sleep(True)
+        self.sleep(True, lock=lock)
 
         # Sample the PIPE pins directly. A Beacon is a P2 command, not
         # part of the 8b/10b or 128b/130b stream. Delay the RP response.
@@ -4026,6 +4046,133 @@ class BlockLink(PipeLink):
         assert self.sent % 4 == 0
         for i in range(0, 16, 4):
             self.transmit([int.from_bytes(data[i:i+4], "little") for data in blocks], header)
+
+    def ack_at_eds(self, ack, lead=None):
+        # Lead counts groups of four Symbol Times from Ack to the end of the block.
+        # Separate the two PIPE phases before the Ack, preserving the DLLP CRC.
+        gap = lead or 0
+        while self.sent % 4 != 3-gap or (gap == 3 and not self.sent % (16*self.symbols)):
+            self.data_word(bytes(self.size))
+        if gap == 3:
+            # Align the Ack so the local EDS can finish three PCLKs later.
+            for _ in range(16//self.symbols+1):
+                if self.in_count % 16 == 12-3*self.symbols and self.in_count < 64*self.symbols:
+                    break
+                self.wire(1 << 161)
+        frame = self.dllp_frame(ack.pack_crc())
+        if gap:
+            self.data_word(bytes(self.size-8) + frame)
+            for _ in range(gap-1):
+                self.data_word(bytes(self.size))
+            frame = bytes(8)
+        damaged = lead is not None
+        eds = self.EDS ^ (int(damaged) << 20)
+        self.expected_fault = 256 if damaged else 0
+        self.data_word(bytes(self.size-16) + frame + bytes(4) + eds.to_bytes(4, "little"))
+        control = self.speed >= 4 and self.sent_skips % 2 == 1
+        blocks = [codec.skip(control, value) for codec, value in zip(self.encoders, self.in_margin)]
+        self.sent_skips += 1
+        self.block(blocks)
+        if damaged:
+            # Require Receiver Error before the trailing SKP finishes.
+            assert not self.expected_fault and self.fault_time < self.time
+            return self.eios_started
+
+    def pm_tail(self, ack, missing):
+        # Finish the DUT's EIOSQ before disturbing the opposite direction.
+        self.exits = self.eios = 0
+        for _ in range(64):
+            self.control(ack)
+            if self.eios and self.flags & 0x80:
+                break
+        assert self.eios == 1 and self.flags & 0x80
+        if missing:
+            # One lane sees EIOS, another sees a damaged SKP, and the
+            # last one loses its marker before the receiver loses lock.
+            self.end_stream()
+            self.tx_stream = False
+            self.expected_fault = 256
+            rows = [b"\x66"*16]*self.lanes
+            rows[1] = bytearray(self.encoders[1].skip())
+            rows[1][1] ^= 1
+            self.stall = 1 << (168+36*self.lanes+5*(self.lanes-1))
+            self.block(rows)
+            assert not self.flags & (15 << 17)
+            self.stall = 0
+        else:
+            # Delay the last lane by 5 Gen5 W32 clocks (5 ns).
+            while self.sent % 4 != 3 or self.sent % 64 == 63:
+                self.data_word(bytes(self.size))
+            data = bytes(self.size-4) + (self.EDS ^ 1 << 20).to_bytes(4, "little")
+            tail = [codec.word(int.from_bytes(data[i::self.lanes], "little"))
+                    for i, codec in enumerate(self.encoders)]
+            self.expected_fault = 256
+            self.tx_stream = False
+            for tick in range(10):
+                word = packed = 0
+                for lane in range(self.lanes):
+                    pos = tick - (5 if lane == self.lanes-1 else 0)
+                    shift = 168+36*self.lanes+5*lane
+                    if 0 <= pos <= 4:
+                        packed |= (tail[lane] if pos == 0 else 0x66666666) << (36*lane)
+                        word |= int(pos == 1) << (shift+1)
+                    else:
+                        word |= 1 << shift
+                self.clock(word, packed)
+                assert not self.flags & (15 << 17)
+        self.sent = 0
+        for _ in range(256):
+            if self.exits:
+                break
+            self.wire(self.IDLE)
+            assert not self.flags & (15 << 17)
+        assert self.exits and self.eios == 1 and not self.expected_fault
+        print("PIPE Gen5: Recovery in P0 after", "bad SKP with one absent marker" if missing
+              else "corrupt EDS with 5 ns lane skew")
+        first = len(self.dllps)
+        self.resume(sleeping=False, early_exits=self.exits)
+        return first
+
+    def pm_eds(self):
+        self.power_check = True
+        self.pm_config(3)
+        ack = Dllp()
+        ack.type = D.PM_REQ_ACK
+        first = 0
+        for l2 in (False, True):
+            if l2:
+                self.request(Message(0x33))
+                msg = self.receive()
+                assert msg.fmt_type == T.MSG_GATHER
+                self.release(msg)
+            enter = D.PM_ENTER_L23 if l2 else D.PM_ENTER_L1
+            for lead in ((0,) if l2 else range(4)):
+                self.until(lambda: any(d.type == enter for d in self.dllps[first:]))
+                self.exits = self.eios = 0
+                started = self.ack_at_eds(ack, lead)
+                # Keep acknowledging until the DUT initiates Recovery.
+                for _ in range(256):
+                    if self.exits:
+                        break
+                    assert not self.flags & (15 << 17)
+                    self.control(ack)
+                assert self.exits and self.eios == started, (lead, started, self.exits, self.eios)
+                if lead == 0 or (lead == 3 and self.divider == 1):
+                    assert started == (lead == 3), (lead, started)
+                print(f"PIPE {enter.name}: Ack lead {4*lead} ST, completed {self.eios} EIOS before Recovery")
+                first = len(self.dllps)
+                self.resume(sleeping=False, early_exits=self.exits)
+            if not l2 and self.speed == 5 and self.symbols == 4:
+                for missing in (False, True):
+                    self.until(lambda: any(d.type == enter for d in self.dllps[first:]))
+                    first = self.pm_tail(ack, missing)
+            self.sleep(l2, aligned=True)
+            if not l2:
+                self.resume()
+                self.pm_config(0)
+                assert self.cfg(0x44) & 3 == 0
+                self.until(lambda: self.limits == self.expected)
+        assert not self.bad and not any(d.type == D.NAK for d in self.dllps)
 
     def eds_order(self, order):
         address = self.memory_window()+0x500
@@ -4909,7 +5056,8 @@ if __name__ == "__main__":
     modes.add_argument("--margin", action="store_true", help="Lane margining commands, status and Control SKP")
     modes.add_argument("--d3-reports", action="store_true", help="Check EP error notification timing across D3hot")
     modes.add_argument("--queued-wake", action="store_true", help="Wake L1 for a TLP blocked during PCI-PM entry")
-    modes.add_argument("--power", action="store_true", help="PCI-PM D3hot, L1 wake and L2/L3 Ready")
+    modes.add_argument("--power", nargs="?", const="normal", choices=("normal", "lock"),
+                       help="PCI-PM D3hot, L1 wake and L2/L3 Ready; lock drops RxValid before RxElecIdle")
     parser.add_argument("--rcb-128", action="store_true",
                         help="Set the Endpoint's Link Control RCB to 128 bytes for --reads")
     parser.add_argument("--dynamic", action="store_true", help="Exercise per-lane PHY preset discovery")
@@ -4922,9 +5070,11 @@ if __name__ == "__main__":
     parser.add_argument("--eq-extend", action="store_true", help="Hold Gen4/5 equalization using a Retimer")
     parser.add_argument("--reserved", action="store_true",
                         help="Send a reserved initial preset and a rejected adjustment to the Endpoint")
-    modes.add_argument("--eds-order", nargs="?", const="fts", choices=("fts", "00", "11", "skp"),
-                       help="Send FTS, a damaged SKP or an EIEOS with an invalid SyncHeader after two writes and EDS")
+    modes.add_argument("--eds-order", nargs="?", const="fts", choices=("fts", "00", "11", "skp", "pm"),
+                       help="Check ordering at EDS after writes or a PM_Request_Ack DLLP")
     args = parser.parse_args()
+    if args.power == "lock" and not args.root_port:
+        parser.error("--power lock requires --root-port")
     if not args.pipe and (args.traffic or args.credit_window or args.wrap or args.page or args.timing or args.power or args.queued_wake or
                           args.reads or args.poison or args.poison_length or args.errors or args.messages or args.sequence or args.ack_window or args.elastic or args.digest or args.prefix):
         parser.error("The selected traffic scenario requires --pipe")
@@ -4990,6 +5140,8 @@ if __name__ == "__main__":
         parser.error("--timing initial-silence requires a Gen3+ PIPE Endpoint")
     if args.eds_order and (not pipe or gen < 3):
         parser.error("--eds-order requires Gen3 or higher with PIPE")
+    if args.eds_order == "pm" and (root or lanes*args.width < 128):
+        parser.error("--eds-order pm requires an Endpoint with at least 16 bytes per PIPE transfer")
     if args.skp_tail and (not pipe or root or gen < 3 or lanes != 2 or args.width != 32):
         parser.error("--skp-tail requires a Gen3+ x2 PIPE Endpoint at 32 bits")
     if args.idle_guard and (not pipe or (gen < 3 and lanes == 1)):
@@ -5133,7 +5285,8 @@ if __name__ == "__main__":
             elif args.enumerate:
                 asyncio.run(PipeHost(link).run())
             elif args.eds_order:
-                link.eds_order(args.eds_order)
+                if args.eds_order != "pm":
+                    link.eds_order(args.eds_order)
             elif initial_silence:
                 assert link.cfg(0) == 0x00051234
                 assert link.cfg(0x70) >> 16 & 0x3ff == (lanes << 4) + gen
@@ -5210,9 +5363,11 @@ if __name__ == "__main__":
                 link.until(lambda: link.limits == link.expected)
                 print(f"PIPE x{pins} on pins {link.first_pin}..{link.first_pin+lanes-1}: "
                       f"two detections, 12 ms wait, Link Status x{lanes}")
-            # Beacon wake ends in Detect. Read Link Status before entry.
-            if args.power:
-                link.power_exchange()
+            # Read Link Status before leaving the link in P2 or Detect.
+            if args.eds_order == "pm":
+                link.pm_eds()
+            elif args.power:
+                link.power_exchange(args.power == "lock")
             assert not link.tlps and not link.results
             proc.stdin.close()
             if proc.wait(timeout=5):
@@ -5225,6 +5380,7 @@ if __name__ == "__main__":
                "poison handling and error reporting" if args.poison else
                "oversized poison, PCI parity, ACK/NAK and retained read Tag" if args.poison_length else
                "host enumeration, BAR0 and MSI" if args.enumerate else
+               "PM_Request_Ack with corrupt EDS, Recovery and retries to L1 and L2/L3 Ready" if args.eds_order == "pm" else
                "invalid block after EDS and same-speed Recovery" if args.eds_order else
                "initial DLLP timeout, Recovery, equalization, InitFC and configuration" if initial_silence else
                "DLLP inactivity and same-speed Recovery" if args.timing == "silence" else
@@ -5262,6 +5418,7 @@ if __name__ == "__main__":
                "DMA writes across shared LCRC/EDS and the next SKP" if args.skp_tail else
                "D3hot error notification and D0 delivery" if args.d3_reports else
                "L1 entry with queued traffic and autonomous exit" if args.queued_wake else
+               "RP L1 and L2/L3 Ready with RxValid dropping before RxElecIdle" if args.power == "lock" else
                "D3hot, L1, D0, PME_Turn_Off/Ack, L2/L3 Ready and Beacon" if args.power else
                "both replay directions, configuration, DMA")
     print(f"PASS Gen{gen} x{lanes} W{args.width} {'RP' if root else 'EP'}: next sequence peer/DUT {link.seq}/{link.dut_seq}, "

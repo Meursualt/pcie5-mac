@@ -96,6 +96,7 @@ module tb_response_phase #(parameter int W=16, G=5, RX_OFFSET=4, MODE=0, LAG=2);
         .auto_speed_disable(1'b1),.extended_sync(1'b0),.force_eq(1'b0),.select_deemphasis(1'b0),
         .enter_compliance(1'b0),.modified_compliance(1'b0),.compliance_sos(1'b0),
         .compliance_preset(4'd0),.tx_margin(3'd0),.loop_end(2'd0),
+        .pm_rx_pending(1'b0),.framing_error(1'b0),
         .enter_sleep(1'b0),.enter_l2(1'b0),.wake_link(1'b0),.clock_request(change),.target_pclk(pclk_rate),
         .pclk_rate(timer_pclk),.gen,.at_p1(power_down==2),.pipe_ready(ready),.detect_done,
         .target_power,.detected,.rx_elec_idle(2'b00),.rx_valid(2'b11),.os_valid,.inverted(2'b00),

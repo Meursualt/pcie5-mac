@@ -62,6 +62,7 @@ module tb_rate_history #(parameter int N=4, parameter bit ROOT=1, ENHANCED=0);
         .received_dllp(1'b0),.disable_bypass(1'b0),.auto_speed_disable(1'b1),.extended_sync(1'b0),
         .force_eq(1'b0),.select_deemphasis(1'b0),.enter_compliance(1'b0),.modified_compliance(1'b0),
         .compliance_sos(1'b0),.compliance_preset(4'd0),.tx_margin(3'd0),.loop_end({N{1'b0}}),
+        .pm_rx_pending(1'b0),.framing_error(1'b0),
         .enter_sleep(1'b0),.enter_l2(1'b0),.wake_link(1'b0),.pclk_rate(5'd0),.gen(3'd1),
         .clock_request(1'b0),.target_pclk(5'd0),.at_p1(state<=pcie_pkg::DET_REPEAT),.pipe_ready(1'b1),.detect_done(detect),
         .detected({N{1'b1}}),.rx_elec_idle({N{1'b0}}),.rx_valid({N{1'b1}}),

@@ -79,6 +79,7 @@ module tb_pipe_speed_idle #(
         .auto_speed_disable(1'b1),.extended_sync(1'b0),.force_eq(1'b0),.select_deemphasis(1'b0),
         .enter_compliance(1'b0),.modified_compliance(1'b0),.compliance_sos(1'b0),
         .compliance_preset(4'd0),.tx_margin(3'd0),.loop_end(1'b0),
+        .pm_rx_pending(1'b0),.framing_error(1'b0),
         .enter_sleep(1'b0),.enter_l2(1'b0),.wake_link(1'b0),.pclk_rate(timer_pclk),.clock_request,.target_pclk,.gen,
         .pipe_ready,.at_p1(power_down==2),.detect_done,.detected,.rx_elec_idle(peer_idle),.rx_valid(!peer_idle),
         .os_valid(train || eios),.inverted(1'b0),.ts2,.link_pad(polling),

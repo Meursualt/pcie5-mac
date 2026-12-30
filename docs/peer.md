@@ -1858,6 +1858,34 @@ python sim/peer.py --pipe --queued-wake --gen 5 --lanes 16 --width 32 --direct f
 | Gen4 | ×8，32 位 | ×8，32 位 |
 | Gen5 | ×16，32 位 | ×16，32 位 |
 
+### 休眠确认与接收错误相遇
+
+Base 5.0 §4.2.2.3.3–4、§4.2.6.5 和 §5.2 要求接收端发现定界错误后停止处理该数据流，报告接收错误，并在 L0 发起恢复。若休眠协商因此中断，发起方回到 L0 后重新发送进入请求。
+
+`--eds-order pm` 使用 Gen3 至 Gen5 的 EP，每个有效 PIPE 拍至少接收 16 B。独立对端保留 PM_Request_Ack 的 CRC，只翻转结束标记 EDS 的位 20。对端按本地发送数据块的位置调整接收有效拍，让确认包与错误相隔不同的时间。它会在每个 PCLK 读取接收错误，并在解码本拍的发送数据前记录 EIOS 是否已经起发。检查包括接收错误先于后续 SKP 收齐、链路与数据链路持续有效、无 NAK、由 EP 主动发出恢复序列，以及重协商后仅用一次正确对齐的确认包完成休眠。
+
+在 Gen5 ×4、32 位 PIPE、反接且接收反相的链路上，D3hot 请求引发了下列六次恢复。前四行的距离按每次四个符号时间调整，0 表示确认包和错误在同一拍出现。
+
+| 送到 EP 的最后一段数据 | 恢复前完整发出的 EIOS 组数 |
+| --- | ---: |
+| 确认包与坏 EDS 同拍 | 0 |
+| 确认包提前 4 个符号时间 | 0 |
+| 确认包提前 8 个符号时间 | 0 |
+| 确认包提前 12 个符号时间 | 1 |
+| EP 已发完 EIOS，最后一条通道带着坏 EDS 的末拍晚到 5 ns | 1 |
+| EP 已发完 EIOS，对端同时送入 EIOS、损坏的 SKP，并让末通道缺少标记 | 1 |
+
+5 ns 取自 Base 5.0 表 8-10 的 Gen5 接收通道间偏斜上限。数字模型延后最后一条通道的整个末拍及后续 EIOS，在 1 GHz PCLK 下延后五拍。最后两例都从 P0 启动恢复。EP 最终进入 L1，唤醒后读回 D0。接着对端发出 PME_Turn_Off 并接收 PME_TO_Ack，在 L2/L3 Ready 协商中再注入一次同拍错误，重试后进入 P2。
+
+`--power lock` 用于 RP。对端在 EIOSQ 后先撤销 RxValid，下一拍才拉高 RxElecIdle。台架在这个间隔里核对引脚和两级同步器的值。Gen3 以上进入 L2/L3 Ready 时还会遮住逻辑通道 0 以外的 EIOS。RP 应能凭一条通道的 EIOS 完成协商。用例覆盖 L1、唤醒、P2、接收 Beacon 和返回 P0。
+
+```powershell
+python sim/peer.py --pipe --eds-order pm --gen 3 --lanes 4 --width 32 --reverse --port-lanes 8 --first-pin 4 --invert
+python sim/peer.py --pipe --eds-order pm --gen 5 --lanes 4 --width 32 --reverse --invert --precode tx
+python sim/peer.py --pipe --power lock --root-port --gen 4 --lanes 2 --width 32 --all-rates --invert
+python sim/peer.py --pipe --power lock --root-port --gen 5 --lanes 4 --width 32 --invert --dynamic
+```
+
 ### 独立对端发起休眠和唤醒
 
 `--power` 单独执行 PCI-PM 流程。先写 PMCSR 请求 D3hot。受测端为 EP 时，参考端扣住配置写完成包的 ACK 约 2.5 μs，检查 EP 仍保持工作，再用 NAK 要求重发。受测端为 RP 时，参考端在收到三次 PM_Request_Ack 后继续保持逻辑空闲，逐个符号时间检查 RP 是否持续确认，随后才发 EIOS。

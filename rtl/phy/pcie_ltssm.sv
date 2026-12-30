@@ -22,7 +22,7 @@ module pcie_ltssm #(
     output logic modified, sos,
     input  logic [LANES-1:0] loop_end,
     output logic [LANES-1:0] loop_noise,
-    input  logic enter_sleep, enter_l2, wake_link,
+    input  logic enter_sleep, enter_l2, wake_link, pm_rx_pending, framing_error,
     output logic got_eios, pclk_stop_ok,
     input  logic [4:0] pclk_rate, target_pclk,
     input  logic clock_request,
@@ -139,6 +139,7 @@ module pcie_ltssm #(
     wire in_eq=state>=EQ0 && state<=EQ3;
     wire at_idle=state==CFG_IDLE || state==RC_IDLE;
     wire driving=state==L0 || stop_stream;
+    wire waiting_eios=state==PM_EIOS || state==PM_WAIT;
     wire in_detect=state<=DET_REPEAT;
     wire sent_ts=finished && (sent==OS_TS1 || sent==OS_TS2);
     wire sent_idle=finished && sent==OS_DATA;
@@ -283,7 +284,8 @@ module pcie_ltssm #(
         reset_pair=|hot_pair;
         peer_config=|(active & configure);
         lane_eios=observed & eios;
-        got_eios=|lane_eios;
+        // A single lane can witness the partner EIOS (4.2.6.5).
+        got_eios=|lane_eios || (idle_seen && (state==PM_EXIT || waiting_eios));
         got_train=|(observed & training);
         got_ts2=|(observed & received_ts2);
         got_exit=|(observed & eieos);
@@ -532,7 +534,10 @@ module pcie_ltssm #(
 
     assign in_l0=state==L0;
     assign stop_stream=state==RC_EXIT || state==PM_EXIT || state==DIRECT_EXIT;
-    assign capture_data=driving || at_idle || state==CFG_COMPLETE || state==RC_CONFIG ||
+    // Keep receiving through local EIOSQ and the wait for the peer.
+    // Earlier data on a slower lane can still be in the deskew buffer.
+    assign capture_data=driving || waiting_eios || at_idle ||
+                        state==CFG_COMPLETE || state==RC_CONFIG ||
                         (state==RC_LOCK && link_up && !(&(ts_any | ~active)));
     wire wake_received=|(~rx_elec_idle & l2_listen);
     // Retain both sources until every lane acknowledges P1/P2. Local
@@ -694,7 +699,8 @@ module pcie_ltssm #(
     wire restore_pattern=enter_compliance && !from_peer && test_entry;
     logic [LANES*3-1:0] previous_seed;
     logic [LANES-1:0] previous_polarity;
-    wire recovery_entry=next==RC_LOCK && (state==RC_EXIT || state==L1_IDLE || state==PM_WAIT);
+    wire recovery_entry=next==RC_LOCK && (state==RC_EXIT || state==PM_EXIT || state==PM_EIOS ||
+                                          state==L1_IDLE || state==PM_WAIT);
     pcie_compliance #(.LANES(LANES),.MAX_GEN(MAX_GEN)) settings(
         .*,.start(test_entry),.in_poll(state==POLL_ACTIVE),.poll_config(state==POLL_CONFIG));
     always_ff @(posedge clk) begin
@@ -791,6 +797,8 @@ module pcie_ltssm #(
 
     wire [5:0] sleep_target=enter_l2 ? L2_IDLE : L1_ENTRY;
     wire force_recovery=|{got_train,!legacy && got_exit,inferred_idle,recovery_req};
+    wire pm_abort=received || force_recovery;
+    wire pm_complete=got_eios && !pm_rx_pending && !pm_abort;
     // Base 5.0 4.2.6.2.2. Center (1,2] ms on 1.5 ms. Count the old
     // period through clock_switched so waiting to switch costs no error.
     wire poll_idle_done=pipe_ready && ticks>=93750;
@@ -874,19 +882,27 @@ module pcie_ltssm #(
             end
             DIRECT_EXIT: if (stream_paused) next=exit_to;
             L0: begin
-                if (enter_sleep) next=PM_EXIT;
+                // A valid PM_Request_Ack can share a beat with a framing error.
+                // Restart negotiation after Recovery (Base 5.0, 4.2.2.3.4, 5.2).
+                if (enter_sleep && !force_recovery) next=PM_EXIT;
                 else if (|{role_speed,retrain,hot_reset,link_disable,got_eios,force_recovery}) next=RC_EXIT;
             end
-            PM_EXIT: if (stream_paused) next=PM_EIOS;
-            PM_EIOS: if (finished && sent==OS_EIOS && (gen!=2 || count!=0))
-                next=idle_seen || got_eios ? sleep_target : PM_WAIT;
+            PM_EXIT: begin
+                if (stream_paused) next=force_recovery ? RC_LOCK : PM_EIOS;
+                else if (force_recovery) next=RC_EXIT;
+            end
+            PM_EIOS: begin
+                if (sent==OS_EIEOS) next=RC_LOCK;
+                else if (finished && sent==OS_EIOS && (gen!=2 || count!=0))
+                    next=pm_complete ? sleep_target : PM_WAIT;
+            end
             // The initiator keeps RX in P0 until the other end has sent
             // its EIOS. A broken negotiation restarts through Recovery.
             PM_WAIT: begin
-                if (got_eios) next=sleep_target;
+                if (pm_complete) next=sleep_target;
                 // Allow 16 ns to sample TxElecIdle, 8 ns to settle and
                 // 20 ns in idle after the EIOSQ (Base 5.0 Table 8-7).
-                else if ((received || force_recovery) && ticks>=3) next=RC_LOCK;
+                else if (pm_abort && ticks>=3) next=RC_LOCK;
             end
             L1_ENTRY: if (ticks>=4) next=L1_IDLE;
             L1_IDLE: if (pipe_ready && (gen==1 || ticks>=3) &&
@@ -1030,7 +1046,11 @@ module pcie_ltssm #(
                 else request=preamble==2 ? OS_CTL : preamble==1 ? OS_SDS : OS_DATA;
             end
             L0,RC_EXIT,PM_EXIT,DIRECT_EXIT: request=OS_DATA;
-            RC_EIOS,PM_EIOS,POLL_EIOS,POLL_DRAIN,LB_EIOS: request=OS_EIOS;
+            // Only registered events can change the first outgoing word.
+            // A fault sampled with that word retains the complete EIOSQ.
+            PM_EIOS: request=!legacy && (received || framing_error || got_train || got_exit) ?
+                             OS_EIEOS : OS_EIOS;
+            RC_EIOS,POLL_EIOS,POLL_DRAIN,LB_EIOS: request=OS_EIOS;
             LB_ENTRY: begin pad_lane='1; pad_link='1; end
             LB_ACTIVE: tx_enable=active | loop_noise;
             HOT_RESET: if (count==0) control[0]=1; else request=OS_EIOS;
@@ -1096,9 +1116,9 @@ module pcie_ltssm #(
             state<=next;
             if (state!=next) begin
                 prescale<=0; ticks<=0; quiet<=0; count<=0; post_count<=0;
-                received<=0; trained<=0;
-                idle_seen<=((next==RC_WAIT || next==PM_EIOS) && (idle_seen || got_eios)) ||
-                           ((next==RC_EIOS || next==PM_EXIT) && got_eios);
+                received<=next==PM_WAIT && pm_abort; trained<=0;
+                idle_seen<=(next==RC_WAIT && (idle_seen || got_eios)) ||
+                           ((next==RC_EIOS || next==PM_EXIT || next==PM_EIOS || next==PM_WAIT) && got_eios);
             end else begin
                 if (state==RC_SPEED || (state==DISABLED && disabled_eios && quiet<EIOS_DELAY)) quiet<=quiet_next;
                 else if (activity) quiet<=0;
@@ -1118,7 +1138,7 @@ module pcie_ltssm #(
                     if (idle_seen && sent_idle && post_count<32)
                         post_count<=legacy ? post_count+11'(B) : 11'd1;
                 end else begin
-                    if (state==PM_WAIT) received<=received || force_recovery;
+                    if (waiting_eios) received<=pm_abort;
                     else if (sizing) received<=rx_first;
                     else if (rx_first) received<=1;
                     if (sizing && !rx_first) post_count<=0;
@@ -1126,7 +1146,7 @@ module pcie_ltssm #(
                     else if ((response_window ? count_full_ts && response_sent : received && sent_ts) &&
                              !(&post_count))
                         post_count<=post_count+1'b1;
-                    if ((state==RC_EIOS || state==PM_EXIT || state==PM_EIOS) && got_eios) idle_seen<=1;
+                    if ((state==RC_EIOS || state==PM_EXIT || waiting_eios) && got_eios) idle_seen<=1;
                     trained<=trained | idle_cfg;
                 end
             end

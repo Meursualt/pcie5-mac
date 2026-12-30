@@ -92,6 +92,9 @@ module pcie_phy #(
     wire [LANES-1:0] setting_error;
     wire [LANES-1:0] local_error;
     wire [LANES-1:0] symbol_lock;
+    // RxValid may fall before synchronized RxElecIdle after a directed EIOS.
+    wire lost_lock=!got_eios && |(active & ~symbol_lock & ~rx_elec_idle);
+    wire pm_rx_pending;
     logic recover_after_idle;
     always_ff @(posedge clk) begin
         if (!rst_n || in_l0 || state==RC_LOCK || state==DET_QUIET) recover_after_idle<=0;
@@ -135,7 +138,7 @@ module pcie_phy #(
         .ROOT_PORT(ROOT_PORT),.LINK_NUMBER(LINK_NUMBER),.L1_100MS_TIMEOUT(L1_100MS_TIMEOUT),.ASYNC_DETECT(ASYNC_DETECT)) training(
         .*,.gen2_deemphasis(negotiated_deemphasis),.set_start(tx_step && block_offset==0),
         .at_p1(power_down==2),.pclk_rate(timer_pclk),.target_pclk(pclk_rate),.packet_start(data_valid && |packet_mark),
-        .recovery_req(|{recover_after_idle,recovery_req,rx_error,active & ~symbol_lock & ~rx_elec_idle}));
+        .recovery_req(|{recover_after_idle,recovery_req,rx_error,lost_lock}));
 
     for (genvar i=0;i<LANES;i++) begin : adapt
         // PIPE 5.1 8.10. The PHY generates Beacon in P2. Keep the

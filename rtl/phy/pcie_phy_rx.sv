@@ -27,7 +27,7 @@ module pcie_phy_rx #(
     output logic [LANES-1:0] lane_error, buffer_fault, mixed_data, block_align_control,
     output logic [LANES-1:0] first_parity_error, second_parity_error,
     output logic [LANES-1:0] loop_end, symbol_lock,
-    output logic stream_valid, block_start, os_boundary, rx_error, stream_error,
+    output logic stream_valid, block_start, os_boundary, rx_error, stream_error, pm_rx_pending,
     output logic [LANES*PIPE_WIDTH-1:0] stream_data,
     output logic [LANES*PIPE_WIDTH/8-1:0] stream_k
 );
@@ -46,8 +46,12 @@ module pcie_phy_rx #(
     always_ff @(posedge clk)
         bad_order<=rst_n && !legacy && marker && (!block_start || |stream_k);
     // An empty lane that has left the stream can no longer supply
-    // the missing word. Subsequent SKPs alone can keep L0 active.
-    wire stranded=state==L0 && |(active & ~available & ~data_stream);
+    // the missing word. One lane's EIOS still suffices for directed idle.
+    wire stranded=(state==L0 || state==PM_EXIT || state==PM_EIOS || state==PM_WAIT) &&
+                  |(active & ~available & ~data_stream);
+    // Keep the deskew queue until its last data and EIOS marker retire.
+    // The framer's registered verdict is then available to the LTSSM.
+    assign pm_rx_pending=!legacy && !stranded && |(active & available);
     // The framer already reports a marker received without EDS.
     wire lane_fault=|(bad & active) || (bad_order && !framing_error);
     wire [LANES-1:0] queue_full, collecting;

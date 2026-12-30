@@ -16,15 +16,16 @@ module tb_peer #(
     // request. This keeps the packet clock entirely controlled by the peer.
     // Five optional bits per logical lane carry the post-buffer
     // RxStatus, SyncHeader and a lane-specific RxDataValid gap.
-    // The final three bits mark a 00 SyncHeader and hold Posted writes or RAM responses.
-    bit [170+41*LANES:0] stimulus;
+    // Mark a 00 SyncHeader, hold Posted / RAM traffic, or drop RxValid alone.
+    bit [171+41*LANES:0] stimulus;
+    wire drop_lock=stimulus[171+41*LANES];
     wire [36*LANES-1:0] output_lanes;
     bit [2:0] gen;
     wire [31:0] csr_rdata;
     wire [5:0] state;
     wire [PIPE_WIDTH*PINS-1:0] tx_data;
     wire [B*PINS-1:0] tx_k;
-    wire repeat_detect, config_fault, rx_fault;
+    wire repeat_detect, config_fault, rx_fault, pm_gap;
     wire [2:0] mps, tx_valid, tx_ready, rx_tlp_valid, rx_ready;
     wire [1:0] rejected_poison;
     wire [3*T-1:0] tx_tlp, rx_tlp;
@@ -236,7 +237,7 @@ module tb_peer #(
             .clk,.rst_n,.enable(1'b1),.wake(stimulus[164+36*LANES]),.pclk_stop_ok,.pclk_wake_req,
             .phy_status({PINS{phy_status}}),.rx_status(status),.rx_termination(termination),
             .rx_elec_idle({PINS{stimulus[160]}} | ~CONNECTED),
-            .rx_valid({PINS{!stimulus[160] && power_down==0}} & CONNECTED),
+            .rx_valid({PINS{!stimulus[160] && !drop_lock && power_down==0}} & CONNECTED),
             .rx_data_valid,.rx_start_block,.rx_header,.rx_data,.rx_k,
             .tx_data,.tx_k,.tx_detect_rx(detecting),.tx_elec_idle(idle),.tx_data_valid(step),
             .tx_start_block(start),.tx_header(headers),
@@ -244,6 +245,8 @@ module tb_peer #(
             .clock_switched,.clock_request,.pclk_change_ack(clock_ack),
             .m2p,.p2m,.state,.gen(trained_gen),.link_up,.in_l0,.dl_active,.errors,`APP_PORTS);
         assign repeat_detect=state==pcie_pkg::DET_WAIT;
+        assign pm_gap=drop_lock && dut.got_eios &&
+                      !(|(CONNECTED & (dut.rx_valid | dut.rx_elec_idle | dut.idle_sync)));
         assign config_fault=state>=pcie_pkg::CFG_WIDTH_START && state<=pcie_pkg::CFG_IDLE &&
                             &stimulus[171+36*LANES+:2];
         always @(posedge clk) if (in_l0 &&
@@ -273,6 +276,7 @@ module tb_peer #(
         assign framing_error=dut.framing_error;
         assign rx_fault=(dut.rx_error || framing_error) && !config_fault;
     end else begin : stream
+        assign pm_gap=0;
         assign rx_fault=0;
         assign repeat_detect=0;
         assign config_fault=0;
@@ -396,7 +400,7 @@ module tb_peer #(
             $display("%h %0h %0d %0h %h",output_lanes,
                 {np_access,mem_p_valid,transactions_pending,rx_fault,root_irq,intx,errors[3],fc_error,protocol_error,bad_dllp,fc_timeout,errors[2],system_error,errors[1],in_l0,pclk_wake_req,parity_mismatch,mem_np_valid,turn_off_ack,pclk_stop_ok,power_down,replay_timeout,tx_start_block,tx_header,
                  switch_now,rate[2:0],polarity,tx_idle,tx_step,detect,link_up,bad_tlp,
-                 req_ready,irq_ready,dl_active},writes,result,csr_rdata);
+                 req_ready,irq_ready,dl_active},writes,result,{pm_gap,csr_rdata});
             $fflush();
             @(negedge clk);
         end

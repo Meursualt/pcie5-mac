@@ -54,6 +54,7 @@ module tb_sds_hold #(parameter int G=3, parameter bit DISABLE=0);
         .auto_speed_disable(1'b0),.extended_sync(1'b0),.force_eq(1'b0),.select_deemphasis(1'b0),
         .enter_compliance(1'b0),.modified_compliance(1'b0),.compliance_sos(1'b0),
         .compliance_preset(4'd0),.tx_margin(3'd0),.loop_end(1'b0),
+        .pm_rx_pending(1'b0),.framing_error(1'b0),
         .enter_sleep(1'b0),.enter_l2(1'b0),.wake_link(1'b0),.clock_request(change),.target_pclk(pclk_rate),
         .pclk_rate(timer_pclk),.gen,.at_p1(power_down==2),.pipe_ready(ready),.detect_done,
         .target_power,.detected,.rx_elec_idle(1'b0),.rx_valid(1'b1),.os_valid,.inverted(1'b0),

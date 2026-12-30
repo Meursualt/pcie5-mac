@@ -19,6 +19,7 @@ module tb_detect #(parameter int HALF_FS=8000000);
         .select_deemphasis(1'b0),
         .enter_compliance(1'b0),.modified_compliance(1'b0),.compliance_sos(1'b0),
         .compliance_preset(4'd0),.tx_margin(3'd0),.loop_end(4'd0),
+        .pm_rx_pending(1'b0),.framing_error(1'b0),
         .enter_sleep(1'b0),.enter_l2(1'b0),.wake_link(1'b0),
         .hot_reset(1'b0),.dl_active(1'b0),.recovery_req(1'b0),.clock_request(1'b0),.target_pclk(5'd0),
         .pclk_rate(5'd0),.gen(3'd1),

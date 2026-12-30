@@ -135,6 +135,7 @@ module tb_eq_return #(parameter int W=32);
         .disable_bypass(1'b1),.auto_speed_disable(1'b1),.extended_sync(1'b0),.force_eq(1'b0),
         .select_deemphasis(1'b0),.enter_compliance(1'b0),.modified_compliance(1'b0),
         .compliance_sos(1'b0),.compliance_preset(4'b0),.tx_margin(3'b0),.loop_end(2'b0),
+        .pm_rx_pending(1'b0),.framing_error(1'b0),
         .enter_sleep(1'b0),.enter_l2(1'b0),.wake_link(1'b0),.clock_request(switch_clk),
         .pclk_rate(timer_pclk),.target_pclk(pclk_rate),.gen,.at_p1(power_down==2),
         .target_power,.pipe_ready(ready),.detect_done,.detected,.rx_elec_idle(2'b0),

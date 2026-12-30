@@ -325,6 +325,27 @@ A、B 刚发出时还有两个空闲 Tag，C 仍需等待。B 已收到的 16 �
 | RP，32，512 B | 4096 → 128 | 38,124 → 17,760 | 3,277 → 3,390 | 29 → 29 |
 | RP，32，4096 B | 32768 → 1024 | 267,500 → 104,672 | 3,277 → 4,286 | 29 → 29 |
 
+### 4 KiB 应答的写入和存储证明
+
+EP 和 RP 各使用 4 个 Tag、64 个应答槽、4096 B 最大载荷。每个槽的 32,768 位数据和 52 位控制信息合计 32,820 位。[请求端模型](../formal/requester.sv)以 `DATA=1` 接入完整的完成包数据，分两步检查。
+
+1. [写入选择](../formal/requester_payload.ys)使用任意当前状态和输入。在实际入队时，将写口与三种来源逐位比较。参考式独立选择本地 UR、超时或断链结果、通过校验的完成包，并用整条位掩码保留有效载荷。它也检查失败配置读的最低 DW、短包的高位清零和满长 1024 DW 的数据。两种角色的单拍 SAT 证明均通过。控制器对包的接纳条件另由[空间与分段证明](#请求端返回空间的形式验证)核对。
+2. [存储和读回](../formal/requester_store.ys)把写使能、读写地址、数据和控制信息设为独立输入，保留真实的两个存储阵列及读出逻辑。起始时任选一个槽，每次写该槽就记住整份应答。在其内容有效期间，检查两个阵列的合并内容，并在读指针指向该槽时核对应用输出。EP 断链或复位后重新跟踪，RP 在断链期间仍保留原内容。两端均通过三步基础检查与时序归纳，在第 2 步找到同一地址读写且新旧载荷不同的情形。
+
+在仓库根目录用支持 `read_slang` 的 Yosys、Python 和 Bitwuzla 执行下列命令。[写掩码转换脚本](../formal/requester_masks.py)只处理同一个写使能逐位重复的表达式，按声明宽度核对展开内容后换为 SMT-LIB 的 `repeat`，以免求解器解析 32,768 层嵌套的 `concat`。原始模型保留在 `build` 中。
+
+```powershell
+yosys -s formal/requester_payload.ys
+yosys -s formal/requester_store.ys
+python formal/requester_masks.py
+foreach ($role in 'ep','rp') {
+    $model = "build/requester_${role}_compact.smt2"
+    yosys-smtbmc -s bitwuzla -t 3 $model
+    yosys-smtbmc -s bitwuzla -i -t 3 $model
+    yosys-smtbmc -s bitwuzla -c -t 5 $model
+}
+```
+
 ### 请求端返回空间的形式验证
 
 [验证模块](../formal/requester.sv)分别连接 EP 和 RP，使用 64 个返回槽。两种载荷与 Tag 数组合见下表。首个时钟要求复位，并约束 DL_Active 只会在 DL_Up 时出现。链路有效时，完成包有效位与队列是否非空一致。本拍出入队后的占用量至少包含尚未取走的包，至多为 64。链路、复位、输入请求、包头和应用接收许可均可变化。请求负载固定为零。应用编号可随每笔请求变化。

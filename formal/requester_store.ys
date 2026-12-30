@@ -1,0 +1,25 @@
+read_slang --unroll-limit=50000 --top proof_requester -G ROOT_PORT=0 -G MAX_PAYLOAD=4096 -G TAGS=4 -G DATA=1 rtl/tl/pcie_tlp_pkg.sv rtl/tl/pcie_requester.sv formal/requester.sv
+script formal/requester_store.ys model
+write_smt2 build/requester_ep_store.smt2
+design -reset
+
+read_slang --unroll-limit=50000 --top proof_requester -G ROOT_PORT=1 -G MAX_PAYLOAD=4096 -G TAGS=4 -G DATA=1 rtl/tl/pcie_tlp_pkg.sv rtl/tl/pcie_requester.sv formal/requester.sv
+model:
+hierarchy -top proof_requester
+proc
+flatten
+chformal -remove
+cd proof_requester
+setattr -unset keep words_check.same_word
+add -assert storage.same_slot
+add -cover storage.overwrite
+select -assert-count 5 dut.response_meta dut.response_data dut.enqueue dut.wp dut.rp
+cutpoint dut.response_meta dut.response_data dut.enqueue dut.wp dut.rp
+cd ..
+opt_clean -purge
+opt
+memory -nomap -nordff
+opt_clean
+dffunmap
+output:
+write_smt2 build/requester_rp_store.smt2

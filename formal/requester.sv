@@ -1,7 +1,7 @@
 // The requester must always have space for the worst legal split.
 // Availability of a Tag alone is insufficient when the client stalls.
 module proof_requester #(
-    parameter bit ROOT_PORT=0,
+    parameter bit ROOT_PORT=0, DATA=0,
     parameter int TAGS=8, MAX_PAYLOAD=128
 ) (
     input logic clk, rst_n, tick_us, cpl_tick_us, dl_active, dl_up, timeout_disable, rcb_128,
@@ -21,7 +21,7 @@ module proof_requester #(
     input logic [$clog2(TAGS)-1:0] watch_tag,
     input logic [3:0] req_first_be, req_last_be,
     input logic cpl_oversize,
-    input logic [95:0] cpl
+    input logic [95+(DATA ? MAX_PAYLOAD*8 : 0):0] cpl
 );
     import pcie_tlp_pkg::*;
     localparam int T=MAX_PAYLOAD*8+160;
@@ -32,6 +32,24 @@ module proof_requester #(
         .rsp_byte_count(),.rsp_lower(),.rsp_last(),.rsp_poisoned(),.rsp_data(),
         .tx_tlp(),.tx_len(),.cpl_ready(),.unexpected_cpl(),
         .malformed_cpl(),.cpl_timeout());
+
+    // Check the complete FIFO input. Use the payload as received
+    // and the three response sources independently of the DW mask.
+    if (DATA) begin : words_check
+        localparam int W=MAX_PAYLOAD*8;
+        localparam logic [W-1:0] ONES=W'(32'hffffffff);
+        wire [W-1:0] from_wire=cpl[96+:W] & ({W{1'b1}}>>(W-32*dut.count));
+        wire [W+51:0] local_result={req_cookie,UR,11'b0,dut.request_bytes,dut.request_lower,
+                                   1'b1,1'b0,req_op==CFG_RD ? ONES : W'(0)};
+        wire [W+51:0] aborted={dut.cookie[dut.timeout_id],dut.deadline ? TIMEOUT : UR,11'b0,
+                              dut.bytes_left[dut.timeout_id],dut.lower[dut.timeout_id],1'b1,1'b0,
+                              !dut.deadline && dut.op[dut.timeout_id]==CFG_RD ? ONES : W'(0)};
+        wire [W+51:0] completed={dut.cookie[dut.id],dut.status,dut.count,dut.bytes_left[dut.id],
+                                dut.lo,dut.final_part,dut.has_data && cpl[22],
+                                dut.op[dut.id]==CFG_RD && dut.status!=SC ? ONES : from_wire};
+        wire [W+51:0] expected=dut.local_ur ? local_result : dut.expire ? aborted : completed;
+        (* keep *) wire same_word=!dut.enqueue || {dut.response_meta,dut.response_data}==expected;
+    end
 
     // A priority scan is the reference for the three parallel selectors.
     localparam int A=$clog2(TAGS);
@@ -258,6 +276,25 @@ module proof_requester #(
             assert(rsp_valid==(!blocked && (ROOT_PORT || dl_up)));
             cover(blocked && rx_post_pop && posts+4'd1==release_at);
         end
+    end
+
+    // Remember the last write to an arbitrary slot, even after a pop.
+    // The storage proof varies pointers and write data independently.
+    if (DATA) begin : storage
+        logic tracked=0;
+        logic [MAX_PAYLOAD*8+51:0] saved;
+        always_ff @(posedge clk) begin
+            if (!started || !rst_n || (!ROOT_PORT && !dl_up)) tracked<=0;
+            else if (dut.enqueue && dut.wp==slot) begin
+                tracked<=1;
+                saved<={dut.response_meta,dut.response_data};
+            end
+        end
+        wire same_slot=!tracked || (saved=={dut.response_info[slot],dut.response_payload[slot]} &&
+            (dut.rp!=slot || saved=={dut.rsp_cookie,dut.rsp_status,dut.rsp_len,dut.rsp_byte_count,
+                                     dut.rsp_lower,dut.rsp_last,dut.rsp_poisoned,dut.rsp_data}));
+        wire overwrite=tracked && rst_n && (ROOT_PORT || dl_up) && dut.enqueue && dut.wp==slot &&
+                       dut.rp==slot && dut.response_data!=saved[MAX_PAYLOAD*8-1:0];
     end
 
     // Keep the response identity through application stalls, even

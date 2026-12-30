@@ -1,16 +1,28 @@
-read_slang --top proof_requester -G ROOT_PORT=0 -G TAGS=32 rtl/tl/pcie_tlp_pkg.sv rtl/tl/pcie_requester.sv formal/requester.sv
-prep -top proof_requester -flatten
-chformal -lower
-memory_map
-opt_clean
-dffunmap
+read_slang --top proof_requester -G ROOT_PORT=0 -G TAGS=32 -G MAX_PAYLOAD=128 rtl/tl/pcie_tlp_pkg.sv rtl/tl/pcie_requester.sv formal/requester.sv
+script formal/requester.ys model
 write_smt2 build/requester_ep.smt2
-
 design -reset
-read_slang --top proof_requester -G ROOT_PORT=1 -G TAGS=32 rtl/tl/pcie_tlp_pkg.sv rtl/tl/pcie_requester.sv formal/requester.sv
-prep -top proof_requester -flatten
+
+read_slang --top proof_requester -G ROOT_PORT=1 -G TAGS=32 -G MAX_PAYLOAD=128 rtl/tl/pcie_tlp_pkg.sv rtl/tl/pcie_requester.sv formal/requester.sv
+script formal/requester.ys model
+write_smt2 build/requester_rp.smt2
+design -reset
+
+read_slang --top proof_requester -G ROOT_PORT=0 -G TAGS=4 -G MAX_PAYLOAD=4096 rtl/tl/pcie_tlp_pkg.sv rtl/tl/pcie_requester.sv formal/requester.sv
+script formal/requester.ys model
+write_smt2 build/requester_ep_page.smt2
+design -reset
+
+read_slang --top proof_requester -G ROOT_PORT=1 -G TAGS=4 -G MAX_PAYLOAD=4096 rtl/tl/pcie_tlp_pkg.sv rtl/tl/pcie_requester.sv formal/requester.sv
+model:
+hierarchy -top proof_requester
+proc
+flatten
+opt_clean -purge
+opt
 chformal -lower
 memory_map
 opt_clean
 dffunmap
-write_smt2 build/requester_rp.smt2
+output:
+write_smt2 build/requester_rp_page.smt2

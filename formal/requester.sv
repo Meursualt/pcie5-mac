@@ -2,7 +2,7 @@
 // Availability of a Tag alone is insufficient when the client stalls.
 module proof_requester #(
     parameter bit ROOT_PORT=0,
-    parameter int TAGS=8
+    parameter int TAGS=8, MAX_PAYLOAD=128
 ) (
     input logic clk, rst_n, tick_us, cpl_tick_us, dl_active, dl_up, timeout_disable, rcb_128,
     input logic [15:0] bdf, req_target,
@@ -20,13 +20,15 @@ module proof_requester #(
     input logic [5:0] watch_slot,
     input logic [$clog2(TAGS)-1:0] watch_tag,
     input logic [3:0] req_first_be, req_last_be,
-    input logic [1183:0] cpl
+    input logic cpl_oversize,
+    input logic [95:0] cpl
 );
     import pcie_tlp_pkg::*;
+    localparam int T=MAX_PAYLOAD*8+160;
     wire req_ready, req_error, rsp_valid, transactions_pending, wire_pending;
     wire [1:0] tx_valid;
-    pcie_requester #(.ROOT_PORT(ROOT_PORT),.TAGS(TAGS),.CPL_DEPTH(64)) dut(
-        .*,.cpl_oversize(1'b0),.req_cookie(16'd0),.req_data(1024'd0),.rsp_cookie(),.rsp_status(),.rsp_len(),
+    pcie_requester #(.ROOT_PORT(ROOT_PORT),.MAX_PAYLOAD(MAX_PAYLOAD),.TAGS(TAGS),.CPL_DEPTH(64)) dut(
+        .*,.cpl(T'(cpl)),.req_cookie(16'd0),.req_data('0),.rsp_cookie(),.rsp_status(),.rsp_len(),
         .rsp_byte_count(),.rsp_lower(),.rsp_last(),.rsp_poisoned(),.rsp_data(),
         .tx_tlp(),.tx_len(),.cpl_ready(),.unexpected_cpl(),
         .malformed_cpl(),.cpl_timeout());
@@ -47,19 +49,25 @@ module proof_requester #(
     wire absent=ROOT_PORT && (req_op==CFG_RD || req_op==CFG_WR) &&
                 req_target[15:8]==secondary_bus && |req_target[7:3];
     wire issue=req_valid && req_ready && !req_error && req_op!=MWR && dl_up && !absent && !d3hot;
-    // Any ordinary, successful last read fragment up to 128 bytes.
-    // Check TD against actual size before testing the two position fields.
+    // Check every successful non-BCM read fragment against the saved RCB.
+    // The large datapath gets the oversize decision with the queued packet.
     wire [A-1:0] id=cpl[80+:A];
-    wire [10:0] length={1'b0,cpl[17:16],cpl[31:24]};
-    wire final_read=cpl_valid && dut.cpl_ready && dut.matched && dut.op[id]==MRD &&
-        cpl[7:0]==CPLD && cpl[14:12]==0 && cpl[21:20]==0 && cpl[55:52]==0 &&
-        mps<=5 && length!=0 && length<=32 && length==dut.words[id];
-    wire wrong_size=cpl_len!=length+(cpl[23] ? 4 : 3);
+    wire [9:0] encoded={cpl[17:16],cpl[31:24]};
+    wire [10:0] length={encoded==0,encoded};
+    wire read_part=cpl_valid && dut.cpl_ready && dut.matched && dut.op[id]==MRD &&
+        cpl[7:0]==CPLD && cpl[14:12]==0 && cpl[21:20]==0 && cpl[55:52]==0 && mps<=5;
+    wire last=length==dut.words[id];
+    wire too_large=MAX_PAYLOAD==128 ? length>(11'd32<<mps) : cpl_oversize;
+    wire wrong_size=cpl_len!=length+(cpl[23] ? 4 : 3) || too_large;
     wire [11:0] raw_count={cpl[51:48],cpl[63:56]};
     wire wrong_position=cpl[94:88]!=dut.lower[id] || {raw_count==0,raw_count}!=dut.bytes_left[id];
     // Track the advertised boundary by the Tag on the actual NP header.
-    wire [A-1:0] tx_id=dut.tx_tlp[1184+48+:A];
+    wire [A-1:0] tx_id=dut.tx_tlp[T+48+:A];
     logic [TAGS-1:0] large_rcb;
+    wire [10:0] after_dw=length+11'(dut.lower[id][6:2]);
+    wire aligned=large_rcb[id] ? after_dw[4:0]==0 : after_dw[3:0]==0;
+    wire wrong_split=length>dut.words[id] || (!last && !aligned);
+    wire accepted=!wrong_size && !wrong_split && !wrong_position;
     always_ff @(posedge clk)
         if (issue) large_rcb[tx_id]<=ROOT_PORT || rcb_128;
     wire page=issue && req_op==MRD && req_len==1024 && (ROOT_PORT || rcb_128);
@@ -72,6 +80,32 @@ module proof_requester #(
     // Completion FIFO tail relative to a free-running count of dequeues.
     // Later timeouts move the tail. Ordinary arrivals leave it alone.
     logic [A-1:0] watched;
+    // Independently track the inclusive byte range still owed to one
+    // arbitrary Tag. A zero-BE flush has a one-byte accounting span.
+    logic [11:0] cursor, last_byte_in_page;
+    logic [1:0] first_index, last_index;
+    wire [3:0] tail_be=req_len==1 ? req_first_be : req_last_be;
+    always_comb begin
+        first_index=0; last_index=0;
+        for (int i=0;i<4;i++) begin
+            if (req_first_be[3-i]) first_index=2'(3-i);
+            if (tail_be[i]) last_index=2'(i);
+        end
+    end
+    always_ff @(posedge clk) begin
+        if (issue && tx_id==watched && req_op==MRD) begin
+            cursor<={req_addr[11:2],first_index};
+            last_byte_in_page<={last_byte[11:2],last_index};
+        end else if (cpl_valid && dut.cpl_ready && dut.push && id==watched)
+            cursor<={cursor[11:2]+length[9:0],2'b00};
+    end
+    always_comb if (started && dut.busy[watched] && dut.op[watched]==MRD) begin
+        assert(cursor<=last_byte_in_page);
+        assert(dut.lower[watched]==cursor[6:0]);
+        assert(dut.bytes_left[watched]==13'(last_byte_in_page)-13'(cursor)+1'b1);
+        assert(dut.words[watched]==11'(last_byte_in_page[11:2])-11'(cursor[11:2])+1'b1);
+    end
+
     logic [6:0] departures, tail;
     logic waiting;
     always_ff @(posedge clk) begin
@@ -253,7 +287,7 @@ module proof_requester #(
         logic [10:0] saved_len;
         always_ff @(posedge clk)
             if (issue && tx_id==watched) begin
-                saved_cfg<=dut.tx_tlp[1184+1+:127];
+                saved_cfg<=dut.tx_tlp[T+1+:127];
                 saved_len<=dut.tx_len[21:11];
             end
         always_comb if (started && dut.busy[watched] && on_cfg) begin
@@ -296,7 +330,7 @@ module proof_requester #(
                 if (target==secondary_bus) assert(header[79:75]==0);
                 assert(tx_valid[1]==(dl_active && header[0]==(target!=secondary_bus)));
                 if (tx_valid[1]) begin
-                    assert(tx_id==pick && dut.tx_tlp[1184+:128]==header);
+                    assert(tx_id==pick && dut.tx_tlp[T+:128]==header);
                     assert(dut.tx_len[21:11]==(dut.op[pick]==CFG_WR ? 4 : 3));
                 end
                 cover(rst_n && changing && pick==changed_id && header[0]!=old_type &&
@@ -328,11 +362,16 @@ module proof_requester #(
         // Round the remaining byte span up to a DW, including bytes
         // skipped at the first address. This also rules out count wrap.
         wire [13:0] span=14'(dut.bytes_left[i])+14'(dut.lower[i][1:0])+3;
+        // Count all RCB regions still touched by the unreturned DWs.
+        wire [10:0] final_dw=11'(dut.lower[i][6:2])+dut.words[i]-1'b1;
+        wire [6:0] regions=large_rcb[i] ? 7'(final_dw>>5)+1'b1 :
+                             7'(final_dw>>4)+1'b1-7'(dut.lower[i][6]);
         always_comb if (started) begin
             assert({1'b0,prefix[i+1]}=={1'b0,prefix[i]}+cost);
             if (dut.busy[i]) begin
                 if (!ROOT_PORT) assert(dut.op[i]==MRD && !dut.retry[i] && dut.restart[i]==0);
                 if (!ROOT_PORT || (dut.op[i]!=CFG_RD && dut.op[i]!=CFG_WR)) assert(cost!=0);
+                if (dut.op[i]==MRD) assert(cost>=regions);
                 assert(dut.bytes_left[i]>=1 && dut.bytes_left[i]<=4096);
                 assert(dut.words[i]<=1024 && span[13:2]==dut.words[i]);
             end
@@ -371,13 +410,22 @@ module proof_requester #(
             assert(!(dut.unexpected_cpl && dut.malformed_cpl));
             if (dut.unexpected_cpl || dut.malformed_cpl)
                 assert(!dut.push && !dut.retry_cfg && !dut.retire);
-            if (final_read) begin
-                assert(dut.malformed_cpl==wrong_size);
-                assert(dut.unexpected_cpl==(!wrong_size && wrong_position));
-                assert(dut.retire==(!wrong_size && !wrong_position));
-                cover(!wrong_size && wrong_position && dut.partial[id]);
-                cover(cpl[23] && cpl_len==length+3 && !wrong_position);
-                cover(!cpl[23] && cpl_len==length+4 && !wrong_position);
+            if (read_part) begin
+                assert(dut.malformed_cpl==(wrong_size || wrong_split));
+                assert(dut.unexpected_cpl==(!wrong_size && !wrong_split && wrong_position));
+                assert(dut.push==accepted);
+                assert(dut.retire==(accepted && last));
+                if (last && length<=32 && !too_large) begin
+                    cover(!wrong_size && wrong_position && dut.partial[id]);
+                    cover(cpl[23] && cpl_len==length+3 && !wrong_position);
+                    cover(!cpl[23] && cpl_len==length+4 && !wrong_position);
+                end
+                cover(!wrong_size && !wrong_position && !last && !aligned && length<dut.words[id]);
+                if (MAX_PAYLOAD==4096) begin
+                    cover(accepted && mps==5 && length==1024);
+                    cover(accepted && mps>=1 && !last && length==33 && dut.lower[id]==127 && large_rcb[id]);
+                    cover(accepted && last && dut.partial[id] && dut.slots[id]>1);
+                end
                 cover(cpl[23] && dut.retire && length==32);
             end
             if (issue) begin

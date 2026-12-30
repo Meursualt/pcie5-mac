@@ -213,11 +213,11 @@ yosys-smtbmc -s bitwuzla -t 3 build/posted.smt2
 yosys-smtbmc -s bitwuzla -i -t 3 build/posted.smt2
 yosys-smtbmc -s bitwuzla -c -t 5 build/posted.smt2
 yosys -s formal/requester.ys
-for role in ep rp
+for role in ep rp ep_page rp_page
 do
-  yosys-smtbmc -s bitwuzla -t 3 build/requester_$role.smt2
+  yosys-smtbmc -s bitwuzla --presat -t 3 build/requester_$role.smt2
   yosys-smtbmc -s bitwuzla -i -t 3 build/requester_$role.smt2
-  yosys-smtbmc -s bitwuzla -c -t 6 build/requester_$role.smt2
+  yosys-smtbmc -s bitwuzla -c -t 9 build/requester_$role.smt2
 done
 ```
 

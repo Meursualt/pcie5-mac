@@ -992,6 +992,31 @@ python sim/peer.py --pipe --elastic pair --gen 1 --lanes 2 --width 32 --reverse 
 python sim/peer.py --pipe --elastic pair --gen 2 --lanes 2 --width 32 --root-port --pclk-khz 250000 250000 0 0
 ```
 
+#### 加扰后的数据与训练标识相同
+
+`--elastic alias` 在 Gen1 或 Gen2 使用 ×2 和每通道 32 位的 PIPE。独立对端先写 4092 B，按上节方法连续发送两组 SKP，紧接着在同页内覆盖 128 B，再读回整个 4092 B 区间。两笔写都用 3 DW 头。第二笔写的地址和数据按加扰器从 COM 复位后的输出选择。
+
+参考端在 SKP 增减和通道延迟生效后，连续采集五拍。以首拍第一个符号的位置为 0，同时核对两条逻辑通道。
+
+- 通道 1 的位置 0 至 3 是 `COM SKP COM D`，`RxStatus=010`。第二个 COM 后的位置 9 至 17 是九个相同的训练标识，来自地址字段和载荷。检查 K 位，确认它们都是数据字符。
+- 通道 0 的位置 6 至 10 是 `COM SKP COM SKP STP`。包起点比通道 1 位置 3 的数据晚到 7 个符号时间。接收器要等到足够的信息来区分训练和数据。
+
+| 角色与速率 | 端口接线 | 通道 1 的重复值 | 读回 |
+| --- | --- | --- | ---: |
+| EP Gen1 | ×4 的引脚 2、3 反接，翻转极性 | 4Ah，TS1 | 4092 B |
+| RP Gen1 | ×2，正接 | 45h，TS2 | 4092 B |
+| EP Gen2 | ×2，反接 | B5h，反相 TS1 | 4092 B |
+| RP Gen2 | ×8 的引脚 0、1 正接 | BAh，反相 TS2 | 4092 B |
+
+四组均保持 L0，确认两笔写入和一次整段读回，逐字节比对覆盖后的内容，核对累计确认及最终流控额度。两组部分接线都经历两次接收检测，间隔 12 ms，协商宽度为 ×2。EP Gen1 使用 v0.377.0 的 RTL，其余三组使用接收器优化开发版。
+
+```sh
+python sim/peer.py --pipe --elastic alias --gen 1 --lanes 2 --width 32 --port-lanes 4 --first-pin 2 --reverse --pclk-khz 62500 250000 0 0 --poll-variation --invert
+python sim/peer.py --pipe --elastic alias --gen 1 --lanes 2 --width 32 --root-port --poll-variation --dlf skip
+python sim/peer.py --pipe --elastic alias --gen 2 --lanes 2 --width 32 --reverse --pclk-khz 250000 250000 0 0 --idle-guard --dlf plain
+python sim/peer.py --pipe --elastic alias --gen 2 --lanes 2 --width 32 --root-port --port-lanes 8 --first-pin 0 --delay-idle --dlf skip
+```
+
 ### 连续帧和作废包
 
 ×8 和 ×16 会继续执行一组连续传输。先单独发送 EDB 和取反后的 LCRC，等待 256 个符号时间，核对没有 ACK、NAK 或内存写入。再只改变一个 LCRC 位，确认控制器返回上一正确序号的 NAK 并报告 Bad TLP。

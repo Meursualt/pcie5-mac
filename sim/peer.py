@@ -429,6 +429,7 @@ class ElasticChannel:
         self.queue = [deque([(0, 1)]*(d*self.width)) for d in self.delay]
         self.count = self.skip_left = 0
         self.paired = False
+        self.pair_words = []
         self.tail_mark = self.prefix = 0
         self.extremes = set()
 
@@ -492,6 +493,8 @@ class ElasticChannel:
                 elif flags >> 3:
                     self.extremes.add((payload & 255, flags, self.prefix))
             word |= flags << (168+36*self.lanes+5*lane)
+        if self.paired and self.lanes == 2 and len(self.pair_words) < 5:
+            self.pair_words.append(data)
         if self.skip_left:
             self.skip_left -= self.width
         if self.legacy and word >> (171+36*self.lanes+5*(self.lanes-1)) & 3 == 2:
@@ -1724,17 +1727,51 @@ class PipeLink(Link):
         # The following read's cumulative ACK covers both requests.
         self.offset = 0
 
-    def elastic_data(self, pair):
-        address = self.memory_window()
+    def training_stripe(self):
+        # On lane 1 after a bare COM, address
+        # bytes at offsets 8 and 10 of a 3DW header become TS bytes 6
+        # and 7. The even payload bytes supply the remaining identifiers.
+        codec = Gen1Codec()
+        masks = bytes(codec.next_byte() for _ in range(15))
+        code = self.TS2 if self.root else self.TS1
+        if self.speed == 2:
+            code ^= 0xff
+        address = (0xc1000000 if code & 0x80 else 0x41000000) | (code ^ masks[6]) << 8
+        data = bytearray(range(128))
+        data[:16:2] = bytes(code ^ x for x in masks[7:])
+        packet = Tlp()
+        packet.requester_id = EP if self.root else ROOT
+        packet.fmt_type = T.MEM_WRITE
+        packet.set_addr_be_data(address, data)
+        return packet, code
+
+    def elastic_data(self, mode):
+        pair = mode != "normal"
+        alias = mode == "alias"
+        if alias:
+            extra, code = self.training_stripe()
+            address = extra.address & ~4095
+            if self.root:
+                self.memory_window()
+            else:
+                self.cfg(0x10, address)
+                self.cfg(0x14, 0)
+                self.cfg(4, 6)
+        else:
+            address = self.memory_window()
         if pair:
             self.register(0x68, 0x58b0)
             # A 3DW header on x2 needs one fewer data DW for an exact beat.
-            size = 2048*self.lanes-(4 if self.root and self.lanes == 2 else 0)
+            size = 2048*self.lanes-(4 if (self.root or alias) and self.lanes == 2 else 0)
         else:
             address += 0x500
             size = 128
         source, dest = (EP, ROOT) if self.root else (ROOT, EP)
-        self.elastic = ElasticChannel(self, limits=True)
+        self.elastic = ElasticChannel(self, spacing=2 if alias else 1, limits=True)
+        if alias:
+            # Delay lane zero by two words before SKP adjustments.
+            self.elastic.delay.reverse()
+            self.elastic.queue.reverse()
         if pair:
             self.elastic.edits = ((5, 1), (5, 1), (5, 0), (1, 0), (1, -1), (1, -1))
         sets = len(self.elastic.edits)
@@ -1743,10 +1780,25 @@ class PipeLink(Link):
             payload = bytes((i*31+k+17*(k >> 8)) % 256 for k in range(size))
             write = Tlp()
             write.requester_id = source
-            write.fmt_type = T.MEM_WRITE if self.root else T.MEM_WRITE_64
+            write.fmt_type = T.MEM_WRITE if self.root or alias else T.MEM_WRITE_64
             write.set_addr_be_data(address, payload)
             if pair:
                 self.elastic_pair(write)
+                if alias:
+                    self.request(extra)
+                    words = self.elastic.pair_words
+                    # The first lane has two complete short SKPs, then
+                    # K.STP seven symbol times after the other lane's D.
+                    lane0 = [(w >> (8*j) & 255) | (w >> (32+j) & 1) << 8
+                             for w in words[:3] for j in range(4)]
+                    assert lane0[6:11] == [0x1bc, 0x11c, 0x1bc, 0x11c, 0x1fb]
+                    assert [w >> 68 for w in words] == [7, 0, 0, 0, 0]
+                    raw = b"".join((w >> 36 & 0xffffffff).to_bytes(4, "little") for w in words)
+                    assert (raw[8] ^ code) & 0x80
+                    assert raw[9:18] == bytes([code])*9
+                    pos = extra.address-address
+                    payload = payload[:pos]+extra.data+payload[pos+len(extra.data):]
+                    print(f"PIPE lane 1: COM SKP COM, TS identifier {code:02x} x9, lane 0 STP delayed by 7 symbols")
             else:
                 if self.legacy:
                     self.until(lambda: self.sent == 320)
@@ -1761,17 +1813,17 @@ class PipeLink(Link):
                 self.request(write)
             read = Tlp()
             read.requester_id, read.tag = source, 0x310+i
-            read.fmt_type = T.MEM_READ if self.root else T.MEM_READ_64
+            read.fmt_type = T.MEM_READ if self.root or alias else T.MEM_READ_64
             read.set_addr_be(address, len(payload))
             self.request(read)
             c = self.receive()
             assert c.fmt_type == T.CPL_DATA and c.status == CplStatus.SC and c.tag == read.tag
             assert c.requester_id == source and c.completer_id == dest and c.data == payload
             assert c.byte_count == size and c.lower_address == 0
-            assert self.writes == i+1 and not self.bad and not self.elastic.skip_left
+            assert self.writes == i+1+alias and not self.bad and not self.elastic.skip_left
         self.until(lambda: self.limits == self.expected and self.elastic.count >= sets)
         assert not any(d.type == D.NAK for d in self.dllps)
-        assert self.writes == writes and not self.tlps and not self.bad
+        assert self.writes == writes+alias and not self.tlps and not self.bad
         if pair and self.symbols == 4:
             assert self.elastic.paired
         if not self.legacy:
@@ -4774,8 +4826,8 @@ if __name__ == "__main__":
     modes.add_argument("--prefix", action="store_true", help="Reject unsupported TLP prefixes after Link checks")
     modes.add_argument("--digest", type=int, choices=(128, 256, 512, 1024, 2048, 4096), metavar="BYTES",
                         help="Exercise TLP Digest handling at the selected maximum payload")
-    modes.add_argument("--elastic", nargs="?", const="normal", choices=("normal", "pair"),
-                       help="Vary SKP lengths and lane delays, or accumulate two SKPs behind a long Gen1/2 write")
+    modes.add_argument("--elastic", nargs="?", const="normal", choices=("normal", "pair", "alias"),
+                       help="Vary SKP lengths and lane delays, pair SKPs, or mimic a TS on one data lane")
     modes.add_argument("--credit-window", action="store_true", help="Exhaust scaled header and data credits independently")
     modes.add_argument("--ack-window", nargs="?", const="replay", choices=("init", "replay", "recovery", "busy", "maximum", "duplex"),
                        help="Check ACKs during initialization, replay, Recovery, a 4 KiB Completion or simultaneous replays")
@@ -4827,7 +4879,9 @@ if __name__ == "__main__":
     tags = 32 if args.reads == "tags" else 8
     if args.elastic == "pair" and ((args.gen or 1) > 2 or args.lanes > 2):
         parser.error("--elastic pair needs Gen1/2 x1 or x2 to defer two SKPs behind one TLP")
-    maximum = (args.timing == "overlap" or args.elastic == "pair" or
+    if args.elastic == "alias" and ((args.gen or 1) > 2 or args.lanes != 2 or args.width != 32 or args.disable):
+        parser.error("--elastic alias needs a scrambled Gen1/2 x2 link with 32-bit PIPE")
+    maximum = (args.timing == "overlap" or args.elastic in ("pair", "alias") or
                args.ack_window in ("maximum", "duplex") or args.read_resize == "page")
     minimum = args.wrap or args.credit_window or args.poison_length or args.timing == "retrain"
     payload = 4096 if maximum else 128 if minimum else args.digest or 512
@@ -5045,7 +5099,7 @@ if __name__ == "__main__":
             elif args.digest:
                 link.digest()
             elif args.elastic:
-                link.elastic_data(args.elastic == "pair")
+                link.elastic_data(args.elastic)
             elif args.credit_window:
                 link.credit_window()
             elif args.ack_window == "init":

@@ -139,6 +139,24 @@ P0 下同一组引脚还用来指定环回通道。增强环回可在其他通�
 
 [PIPE 模块功能测试](../sim/tb_pipe.sv)在各通道依次退出复位时就给出检测请求，进入检测后立即请求 P0。让通道从高编号到低编号逐一应答，交错返回有接收器和无接收器，逐拍检查 P1、全通道请求、结果及后续 P0 命令。五种通道数和三种位宽的组合与三个额外的时钟下限场景共 18 组均通过。
 
+### P1 应答期间重新启用端口
+
+[训练与 PIPE 联合测试](../sim/tb_detect_power_rate.sv)连接训练状态机和 PIPE 控制模块，由台架提供已识别的训练序列和电气空闲。×2 端口进入 Gen2 L1.Idle 时，先让一条通道确认 P1，随即拉低 `enable`。最后一条通道应答前保持 Gen2，随后在 P1 内回到 Gen1，发送端保持电气空闲，接收端保持 `RxStandby=00`。检测和退出 P1 也逐通道确认。依据为 Base 5.0 §4.2.6.1.1–2 及 PIPE 5.1 §8.3、§8.6.1、§8.9。
+
+| 32 位 PIPE 的 PCLK | 先应答 P1 的通道 | 从进入 Detect.Quiet 到 Detect.Active | 再次检测到的接收器 |
+| --- | --- | ---: | --- |
+| 62.5 → 125 → 62.5 MHz | 1 | 1.016024 ms | 通道 0 和 1 |
+| 固定 250 MHz，切速时免换钟握手 | 0 | 1.016004 ms | 仅通道 0 |
+| 固定 250 MHz，每次切速都握手 | 0 | 1.040060 ms | 仅通道 1 |
+
+最后一组把 `enable` 保持在低电平，越过 1 ms 仍未发起检测。两组单通道结果都经过至少 12 ms 再次确认。两路均退出 P1 后，只有检测到接收器的通道开始发送 TS1。
+
+```powershell
+./sim/run.ps1 detect_power_rate
+./sim/run.ps1 detect_power_rate -Parameters @{FIXED=1}
+./sim/run.ps1 detect_power_rate -Parameters @{FIXED=1; ALL_RATES=1}
+```
+
 ### P2 异步接收检测
 
 Base 5.0 §4.2.6.1、§8.4.5.7 规定接收检测使用 Gen1。PIPE 5.1 §8.3 要求进入 P1 时收发方向均空闲。退出 L2 后，对端可能一直发送 Beacon 或 Polling TS1，单靠等候两端同时空闲会让双方互相等待。按 PIPE 5.1 §8.9、§8.21、§8.22，支持 `AsynchReceiverDetectSupport` 的 PHY 可在 P2 完成检测。板级参数 `ASYNC_DETECT` 默认关闭，应按 PHY 手册选择。

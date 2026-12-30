@@ -71,7 +71,7 @@ python sim/host_probe.py
 
 ### 双端仿真的时钟周期
 
-从 v0.208.0 起，[双端模型](../sim/tb_controller.sv)按 RP 已生效的 PCLK 档位产生共享时钟。请求切换频率时继续使用原档位，确认后才切换。每次进入 L0 后，RP 和 EP 分别核对实测上升沿间距和本端频率参数。打开 `TRACE=1` 可查看状态变化时的皮秒时间戳。主机整段等待和 L1 定时退出还会分别核对周期总数及经过的仿真时间。两端共用同步数字通道，独立时钟、抖动和硬件时序需在目标 PHY 平台验证。
+从 v0.208.0 起，[双端模型](../sim/tb_controller.sv)默认按 RP 已生效的 PCLK 档位产生共享时钟。[热复位与旧应答](#热复位后接收旧的主机应答)场景让两个端口各自换钟。请求切换频率时继续使用原档位，确认后才切换。每次进入 L0 后，RP 和 EP 分别核对实测上升沿间距和本端频率参数。打开 `TRACE=1` 可查看状态变化时的皮秒时间戳。主机整段等待和 L1 定时退出还会分别核对周期总数及经过的仿真时间。两端共用同步数字通道，独立参考时钟、抖动和硬件时序需在目标 PHY 平台验证。
 
 | 速率与宽度 | 每通道 PIPE | 检查结果 |
 | --- | --- | --- |
@@ -495,6 +495,30 @@ Gen5 ×16 使用每通道 16 位 PIPE、2 GHz 时钟参数和 512 B 载荷，两
 ./sim/run.ps1 controller -Parameters @{G=1; N=2; W=32; POWER=0; MANAGE=13; REVERSE=1; RP_INVERT=1; EP_INVERT=2; HOST_TIMING=1; RP_CPL=32; POSTED_BYPASS=1; TRACE=1}
 ./sim/run.ps1 controller -Parameters @{G=1; N=4; W=32; POWER=0; MANAGE=13; REVERSE=1; RP_INVERT=5; EP_INVERT=10; TRACE=1}
 ./sim/run.ps1 controller -Parameters @{G=5; N=2; W=32; POWER=0; MANAGE=13; REVERSE=1; RP_INVERT=1; EP_INVERT=2; ALL_RATES=1; TRACE=1}
+```
+
+### 热复位后接收旧的主机应答
+
+[双端控制器](../sim/tb_controller.sv)的 `MANAGE=23` 连接 EP、RP 和两套 PIPE 控制。每个端口依据自己的握手切换 PCLK。两路从同相参考起步，分别等到新旧分频共有的上升沿再交接。两端频率不同时，数字通道仍传播电气空闲，暂停传递数据有效和块起点。这使 EP 可以按自己的 PCLK 完成热复位驻留，RP 可先回到 Gen1。对应逻辑也用于[双端链路模型](../sim/tb_link.sv)的本地时钟模式。
+
+1. EP 先写再读主机地址 42001000h。RP 应用已读到旧值，暂缓提供应答。主机通过桥控制寄存器发起 Secondary Bus Reset。两端进入热复位后，主机再保持复位位 1 ms。
+2. 检查 EP 的总线编号、BAR 和在途状态已清除。按 Base 5.0 §4.2.6.11，从 EP 最后接收连续复位训练序列起检查 2 至 3 ms 的等待。主机解除复位后，链路自动重建，随后重新枚举。
+3. EP 改写同一地址后发起新读。旧应答仍在等待时，另一笔写可先到达主机内存。第一轮交付旧数据，第二轮交付旧中止。两轮都只收到新值，RP 共发出两份完成包，Secondary Status 保持为零。应用接口见[断链时尚未返回的应用应答](transaction.md#断链时尚未返回的应用应答)。
+
+开发过程中完成了以下组合。表中每行都包含两次复位，只有打开 `HOST_TIMING` 的行执行完整的三段 100 ms 主机等待。
+
+| 链路 | 每通道位宽 | 时钟与接线 | 主机等待 |
+| --- | ---: | --- | --- |
+| Gen1 ×2 | 32 | RP ×4 接 EP ×2，反接并翻转极性，62.5 MHz | 每段 6,250,000 拍，三次部分接线确认各隔 12.192 ms |
+| Gen3 ×2 | 16 | 500 MHz 到达 Gen3，逐次握手 | 压缩 |
+| Gen4 ×4 | 32 | 250 → 125 → 500 → 500 MHz，反接，RP 发往 EP 的数据延迟两拍 | 压缩 |
+| Gen5 ×8 | 32 | 反接、极性翻转，到达 1 GHz | 压缩 |
+
+```powershell
+./sim/run.ps1 controller -Parameters @{G=1; N=2; RP_LANES=4; EP_LANES=2; W=32; MANAGE=23; POWER=0; REVERSE=1; HOST_TIMING=1; RP_INVERT=2; EP_INVERT=1}
+./sim/run.ps1 controller -Parameters @{G=3; N=2; W=16; POWER=0; MANAGE=23; RP_INVERT=1; EP_INVERT=2; ALL_RATES=1}
+./sim/run.ps1 controller -Parameters @{G=4; N=4; W=32; POWER=0; MANAGE=23; REVERSE=1; RP_INVERT=10; EP_INVERT=5; F1=250000; F2=125000; F3=500000; RP_DELAY=2; REMOTE_WAKE=1; ALL_RATES=1}
+./sim/run.ps1 controller -Parameters @{G=5; N=8; W=32; POWER=0; MANAGE=23; REVERSE=1; RP_INVERT=51; EP_INVERT=204; RP_DELAY=1; ALL_RATES=1; REMOTE_WAKE=1}
 ```
 
 ### 双向持续写入

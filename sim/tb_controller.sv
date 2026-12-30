@@ -59,13 +59,14 @@ module tb_controller #(
     // width repair. Budget it separately from reset and Beacon probes.
     localparam int WAKE_WAITS=REMOTE_WAKE && POWER && !POWER_CYCLE ?
         int'(CONNECTED<RP_LANES)+int'(CONNECTED<EP_LANES) : 0;
-    localparam int DETECT_WAITS=(CONNECTED<PINS ? (RESET_TEST ? 3 : 1) : 0)+WAKE_WAITS;
+    localparam int DETECT_WAITS=(CONNECTED<PINS ? (RESET_TEST || MANAGE==23 ? 3 : 1) : 0)+WAKE_WAITS;
     localparam int INITIAL_VISITS=COMMON<3 ? 0 : COMMON==5 && !SEQUENTIAL ? 1 : COMMON-2;
     localparam logic [63:0] BASE=64'h1_90000000;
     // The external host assigns a 32-bit target. Exercise 4-DW MSI
     // writes in the directed setup by locating the vector above 4 GiB.
     localparam logic [63:0] EP_MSI=HOST_ENUM ? 64'hfee00000 : 64'h1_fee00000;
     bit clk, rst_n, wake, turn_off, csr_write, irq, restore_link;
+    bit delay_host_response, abort_host_response;
     bit stopped;
     bit [2:0] expected_swing[2];
     localparam int RP_ZERO=LANE_LOSS ? CONNECTED/2 : 0;
@@ -128,17 +129,15 @@ module tb_controller #(
         for (int i=0;i<PAYLOAD/4;i++) write_data[32*i+:32]={sender[0],index[20:0],i[9:0]};
     endfunction
     wire [1:0] retimer_count=stage==10 ? 1 : stage==11 ? 0 : 3;
-    // The synchronous channel has one time base. Follow the Root
-    // Port's committed rate, including the old clock during a request.
-    always begin : drive_pclk
+    // During Hot Reset the RP can return to Gen1 long before the EP.
+    if (MANAGE==23) assign clk=port[0].pclk;
+    else always begin : drive_pclk
         int half_period;
         half_period=rst_n ? 8000>>port[0].dut.timer_pclk : 8000/SCALE;
         #(half_period);
         if (!stopped) clk=1;
         #(half_period); clk=0;
     end
-    time last_edge;
-    always @(posedge clk) last_edge<=$time;
     for (genvar p=0;p<2;p++) begin : port
         localparam int R=1-p, L=p==0 ? RP_LANES : EP_LANES;
         // The channel is sized to the larger port. Reversed cabling
@@ -172,7 +171,16 @@ module tb_controller #(
         wire [4:0] pclk_rate;
         wire clock_request;
         logic clock_switched;
-        always @(posedge clk) clock_switched<=clock_request;
+        wire pclk;
+        if (MANAGE==23) begin
+            pipe_test_clock divider(.rst_n,.clock_request,.pclk_rate,
+                .timer_pclk(dut.timer_pclk),.pclk,.clock_switched);
+        end else begin
+            assign pclk=clk;
+            always @(posedge pclk) clock_switched<=clock_request;
+        end
+        time last_edge;
+        always @(posedge pclk) last_edge<=$time;
         wire [PINS*3-1:0] rx_status;
         localparam int EB_PIN=p==1 && REVERSE ? L-1-BAD_LANE : BAD_LANE;
         wire [L-1:0] early_idle=L'(early_buffer[p])<<EB_PIN;
@@ -185,7 +193,7 @@ module tb_controller #(
         // PIPE 8.15.1. Replace the first symbol with EDB. The receiver
         // reports the physical Lane now and preserves byte order in deskew.
         bit expect_frame;
-        always @(posedge clk)
+        always @(posedge pclk)
             expect_frame<=stage==38+p && legacy_decode && dut.data_valid &&
                           dut.k_out[BAD_LANE] && dut.data_out[8*BAD_LANE+:8]==RX_ERROR_K;
         wire eb_event=inject || resetting!=0;
@@ -210,7 +218,7 @@ module tb_controller #(
             // echo. Change the field and its parity in the wire payload.
             int offset;
             bit change;
-            always @(posedge clk) begin
+            always @(posedge pclk) begin
                 if (!tx_idle[R][0] && tx_valid[R][0]) begin
                     if (tx_start[R][0]) begin
                         offset<=W;
@@ -235,7 +243,7 @@ module tb_controller #(
             // Retimer Y returns Receiver 4 after seeing the broadcast.
             // Convert upstream No Command 9c381978 to 55140578/0f141e78
             // including Margin CRC and parity. Preserve Data Parity bits.
-            always @(posedge clk)
+            always @(posedge pclk)
                 if (!dl[1]) response<=0;
                 else if (p==0 && port[1].dut.rx_margin_valid[EP_PIN])
                     case (port[1].dut.rx_margin_cmd[15*EP_PIN+:15])
@@ -263,7 +271,7 @@ module tb_controller #(
             bit [1:0] left;
             wire new_block=tx_start[R][BAD_LANE] && tx_valid[R][BAD_LANE];
             wire flip=left==1 && new_block;
-            always @(posedge clk) begin
+            always @(posedge pclk) begin
                 if (stage==17 && port[R].dut.dl.retry.fresh) left<=2;
                 else if (new_block && left!=0) left<=left-1'b1;
             end
@@ -280,7 +288,7 @@ module tb_controller #(
             wire first=p==1 ? ((stage==14 && flips==0) || (stage==17 && COMMON<3)) && port[R].dut.dl.retry.fresh :
                 stage==15 && flips<4 && port[R].dut.dl.ack_grant && port[R].dut.dl.ack_dllp[7:0]==0;
             wire flip=port[R].dut.tx_take && (BEAT==0 ? first : left==1);
-            always @(posedge clk) begin
+            always @(posedge pclk) begin
                 if (first) left<=BEAT;
                 else if (port[R].dut.tx_take && left!=0) left<=left-1;
                 if (flip) flips<=flips+1;
@@ -295,7 +303,7 @@ module tb_controller #(
         if (p==1 && POWER) begin : wake_updates
             bit [1:0] missing;
             int elapsed;
-            always @(posedge clk) begin
+            always @(posedge pclk) begin
                 if (!rst_n || !dl[p]) missing<=0;
                 else if (state[p]==L1_IDLE) begin
                     missing<=3;
@@ -318,17 +326,19 @@ module tb_controller #(
         wire is_msi=p==0 && mem_p_addr==EP_MSI;
         wire [APP_W-1:0] mem_p_data;
         bit mem_rsp_valid;
+        wire response_offer=mem_rsp_valid && !(p==0 && delay_host_response);
         bit [APP_W-1:0] mem_rdata;
         bit [31:0] ram[0:1023];
         wire mem_p_ready=stage!=35 && (p==0 ? stage!=33 : stage!=23 && stage!=42) && cycles%7!=1 && cycles%7!=3;
         wire mem_np_ready=stage!=24 && cycles%5!=2;
+        wire aligned=MANAGE!=23 || dut.timer_pclk==port[R].dut.timer_pclk;
         pipe_channel #(.N(PINS),.W(W),.REVERSE(REVERSE),.HANDSHAKE_ALL_RATES(ALL_RATES),
                       .EXTRA_DELAY(p==1 ? RP_DELAY : 0)) channel(
-            .clk,.rst_n,.wake,.present(one_way_loss && p==0 ? HIGH_HALF : PRESENT),
+            .clk(pclk),.rst_n,.wake,.present(one_way_loss && p==0 ? HIGH_HALF : PRESENT),
             .local_rate(rate[p]),.local_power(power[p]),
             .pclk_rate,.pclk_change_ok,.pclk_change_ack,
             .remote_rate(rate[R]),.remote_power(power[R]),.detect(detect[p]),
-            .tx_idle(tx_idle[R]),.tx_valid(tx_valid[R]),.tx_start(tx_start[R]),
+            .tx_idle(tx_idle[R]),.tx_valid(aligned ? tx_valid[R] : '0),.tx_start(aligned ? tx_start[R] : '0),
             .tx_header(channel_header),.tx_data(channel_data),.tx_k(channel_keys),.eval_req({PINS{1'b0}}),
             .phy_status,.rx_valid,.rx_data_valid,.rx_start,.rx_idle,.rx_status,.rx_data,.rx_k,.rx_header);
         for (genvar j=0;j<L;j++) begin : lane
@@ -344,21 +354,21 @@ module tb_controller #(
                           (sym==TS2_ID || (!LATE_INVERT && sym==TS1_ID));
                 assign corrected[8*(j*K+k)+:8]=substitute && j==EB_PIN && k==0 ? EDB : flip ? ~sym : sym;
             end
-            always @(posedge clk) if (state[p]==CFG_WIDTH_START && polarity!==SWAP)
+            always @(posedge pclk) if (state[p]==CFG_WIDTH_START && polarity!==SWAP)
                 $fatal(1,"p%0d lane%0d PHY polarity %b expected %b",p,j,polarity,SWAP);
             // Tune both the original Lane 0 and its successor after a width loss.
             localparam bit TUNE=j==(p==1 && REVERSE ? L-1 : 0) ||
                                 (LANE_LOSS && S+j==(p==0 ? RP_ZERO : EP_ZERO));
             localparam int FAILS=RETRY_EQ && TUNE ? p+1 : 0;
             pipe_sideband #(.REJECT_EVALS(FAILS),.SAMPLE_BITS(SAMPLED)) bus(
-                .clk,.rst_n,.link_up(link[p]),.gen(gen[p]),.m2p(m2p[j*8+:8]),
+                .clk(pclk),.rst_n,.link_up(link[p]),.gen(gen[p]),.m2p(m2p[j*8+:8]),
                 .p2m(p2m[j*8+:8]),.polarity);
             if (MANAGE==16) begin : buffer_test
                 wire request=bus.phase==2 && bus.commit && bus.addr==8 && m2p[8*j+1];
                 if (j==EB_PIN) begin
                     // Report the same 1xx status for five clocks during
                     // the PHY reset. It must not initiate another reset.
-                    always @(posedge clk) begin
+                    always @(posedge pclk) begin
                         if (request) begin
                             if (stage!=38+p || buffer_code==4 || buffer_resets[p]>=buffer_events[p])
                                 $fatal(1,"unexpected elastic reset p%0d",p);
@@ -367,12 +377,12 @@ module tb_controller #(
                             resetting<=5;
                         end else if (resetting!=0) resetting<=resetting-1'b1;
                     end
-                end else always @(posedge clk) if (request) $fatal(1,"elastic reset on lane %0d",j);
+                end else always @(posedge pclk) if (request) $fatal(1,"elastic reset on lane %0d",j);
             end
             if (MANAGE==11 && LOCAL_PRESENT[j]) begin : requalification
                 // The first Gen5 visit precedes both intermediate rates.
                 // Require a fresh PHY evaluation on every subsequent visit.
-                always @(posedge clk) if (stage==28 && l0[p]) begin
+                always @(posedge pclk) if (stage==28 && l0[p]) begin
                     if (bus.evaluations[3]!=(eq_entries[p]>=2 ? FAILS+1 : 0) ||
                         bus.evaluations[4]!=(eq_entries[p]>=3 ? FAILS+1 : 0) ||
                         bus.evaluations[5]!=(eq_entries[p]>=4 ? FAILS+2 : FAILS+1))
@@ -385,7 +395,7 @@ module tb_controller #(
                 // Of the 192 ns in Base 5.0, PIPE 8.7 allows the PHY
                 // 128 ns. Observe the committed value on every lane.
                 wire [2:0] target=expected_swing[p];
-                always @(posedge clk) if (!rst_n) begin
+                always @(posedge pclk) if (!rst_n) begin
                     elapsed<=0;
                     applied<=0;
                 end else if (MANAGE==22 ? stage==0 : stage==25 || stage==6) begin
@@ -412,7 +422,7 @@ module tb_controller #(
                 bit [3:0] trial;
                 wire requesting=state[p]==(p==0 ? EQ3 : EQ2);
                 wire [3:0] preset=dut.phy.eq[31*j+3+:4];
-                always @(posedge clk) begin
+                always @(posedge pclk) begin
                     if (!requesting) epoch<=0;
                     else if (start[j] && send[j] && dut.phy.sent==OS_TS1 &&
                              (!epoch || preset!=trial)) begin
@@ -426,13 +436,13 @@ module tb_controller #(
                 // A repair at the same speed starts again at P4 even if
                 // this lane's first EQ visit finished at P5 or P6.
                 wire repaired=EQ_CHANGE && EQ_REPAIR && gen[p]==COMMON && eq_entries[p]>INITIAL_VISITS;
-                always @(posedge clk) if (EQ_CHANGE && EQ_REPAIR && stage==1 && state[p]==EQ1 &&
+                always @(posedge pclk) if (EQ_CHANGE && EQ_REPAIR && stage==1 && state[p]==EQ1 &&
                     (preset!==4 || dut.tx_deemph[18*j+:18]!=={6'd0,6'd40,6'd0}))
                     $fatal(1,"p%0d lane%0d Gen%0d restart preset %0d",p,j,gen[p],preset);
                 // Retired physical lanes return to P4 without a fresh FOM.
                 wire [17:0] expected_taps=!TUNE || !expected_lanes[j] || repaired ? {6'd0,6'd40,6'd0} :
                     p==0 ? {6'd0,6'd35,6'd5} : {6'd0,6'd36,6'd4};
-                always @(posedge clk) if (l0[p] && gen[p]>=3 && (MANAGE!=11 || stage!=28) &&
+                always @(posedge pclk) if (l0[p] && gen[p]>=3 && (MANAGE!=11 || stage!=28) &&
                     (bus.evaluations[gen[p]]!=FAILS+1+int'(repaired) || bus.taps!==expected_taps))
                     $fatal(1,"p%0d lane%0d Gen%0d FOM count %0d taps %h expected %h",
                         p,j,gen[p],bus.evaluations[gen[p]],bus.taps,expected_taps);
@@ -446,7 +456,7 @@ module tb_controller #(
             .GEN5_TIME_STEPS(63),.GEN5_TIME_RANGE(50),.GEN5_VOLT_STEPS(127),.GEN5_VOLT_RANGE(45),
             .ROOT_PORT(p==0),.ROOT_ID(HOST_ENUM ? 16'h0008 : 0),.TAGS(POSTED_BYPASS ? 16 : 8),
             .CPL_DEPTH(p==0 ? RP_CPL : 64),.REQUEST_PRECODE(p==0 ? RP_PRECODE : EP_PRECODE)) dut(
-            .clk,.rst_n,.enable(1'b1),.wake(restore_link && p==(MANAGE==18 || REMOTE_WAKE)),
+            .clk(pclk),.rst_n,.enable(1'b1),.wake(restore_link && p==(MANAGE==18 || REMOTE_WAKE)),
             .phy_status(phy_status[S+:L]),.rx_valid(rx_valid[S+:L] | feedback),.rx_data_valid(valid_data),
             .rx_start_block(rx_start[S+:L]),.rx_elec_idle((rx_idle[S+:L] & ~activity) | early_idle),.rx_termination(term),
             .pclk_rate,.pclk_change_ok(pclk_change_ok[S+:L]),.pclk_change_ack(clock_ack),
@@ -468,7 +478,8 @@ module tb_controller #(
             .rsp_byte_count(rsp_bytes[p]),.rsp_lower(rsp_lower[p]),
             .mem_p_valid,.mem_p_ready,.mem_p_addr,.mem_p_len,.mem_p_first_be,.mem_p_last_be,.mem_p_data,
             .mem_np_valid,.mem_np_write,.mem_np_io,.mem_np_ready,.mem_np_addr,.mem_np_len,
-            .mem_np_first_be,.mem_np_last_be,.mem_rsp_valid,.mem_abort(1'b0),.mem_rsp_ready,.mem_rdata,
+            .mem_np_first_be,.mem_np_last_be,.mem_rsp_valid(response_offer),
+            .mem_abort(p==0 && abort_host_response),.mem_rsp_ready,.mem_rdata,
             .irq_valid(irq && p==1),.irq_ready(irq_ready[p]),.root_irq(root_irq[p]),.turn_off(turn_off && p==0),
             .root_msi_write,.root_msi_address,.root_msi_data,
             .turn_off_ack(ack[p]),.bdf(bdf[p]),.bar0(bar0[p]),.errors(errors[p]));
@@ -476,7 +487,7 @@ module tb_controller #(
         bit [1:0] last_retimers;
         localparam int MARGIN_PIN=p==0 ? CONNECTED-1 : EP_PIN;
         int sent_idle, detect_wait;
-        always @(posedge clk) begin
+        always @(posedge pclk) begin
             // Include the Control SKP immediately before SDS in Recovery.Idle.
             if (DROP_MARGIN && stage==12 && dut.phy.os_valid[MARGIN_PIN]) begin
                 if (dut.rx_margin_valid[MARGIN_PIN] &&
@@ -586,7 +597,7 @@ module tb_controller #(
                     last_cycle[p]=cycles;
                 end
             end
-            if (!rst_n || (mem_rsp_valid && mem_rsp_ready)) mem_rsp_valid<=0;
+            if (!rst_n || (response_offer && mem_rsp_ready)) mem_rsp_valid<=0;
             if (p==0 && ((stage==35 && drained<8) || (stage==36 && drained<9)) && rsp_valid[p]!==1'b0)
                 $fatal(1,"configuration response after %0d of nine Posted writes",drained);
             if (mem_p_valid && mem_p_ready) begin
@@ -623,6 +634,7 @@ module tb_controller #(
                 end else for (int i=0;i<mem_p_len;i++) ram[mem_p_addr[11:2]+i]<=mem_p_data[i*32+:32];
             end
             if (mem_np_valid && mem_np_ready) begin
+                if (p==0 && delay_host_response && mem_rsp_valid) $fatal(1,"RP overwrote pending host read");
                 if (mem_np_write || mem_np_io || mem_np_first_be!=15 || mem_np_last_be!=(mem_np_len==1 ? 0 : 15))
                     $fatal(1,"read operation or enables");
                 for (int i=0;i<mem_np_len;i++) mem_rdata[i*32+:32]<=ram[mem_np_addr[11:2]+i];
@@ -705,7 +717,7 @@ module tb_controller #(
         end
         if (MANAGE==17) for (genvar c=0;c<2;c++) begin : refresh
             // Count only valid, correctly scaled UpdateFCs at the far end.
-            always @(posedge clk)
+            always @(posedge pclk)
                 if (stage!=40 && stage!=41) updates[p][c]<=0;
                 else updates[p][c]<=updates[p][c]+$countones(dut.dl.flow.received[c].good);
         end
@@ -1126,12 +1138,75 @@ module tb_controller #(
         $display("PASS Gen%0d x%0d W%0d: four Completions checked by %0d ps, Tags 0/1 reused, writes retired by %0d ps",
                  COMMON,CONNECTED,W,checked,released);
     endtask
+    // The application accepted a read on the old link. Its untagged reply
+    // is still due after Secondary Bus Reset (Base 5.0 2.9.1, 7.5.1.3.13).
+    time reset_pair_ps;
+    if (MANAGE==23) always @(posedge port[1].pclk)
+        if (state[1]==L0) reset_pair_ps<=0;
+        else if (state[1]==HOT_RESET && port[1].dut.phy.training.reset_pair) reset_pair_ps<=$time;
+    int host_completions;
+    if (MANAGE==23) always @(posedge clk)
+        if (port[0].dut.tx_valid[2] && port[0].dut.tx_ready[2]) begin
+            if (delay_host_response) $fatal(1,"RP sent a Completion before the old reply arrived");
+            host_completions++;
+        end
+    task automatic late_host_reply;
+        localparam logic [63:0] A=64'h42001000;
+        for (int trial=0;trial<2;trial++) begin
+            stage=45;
+            delay_host_response=1;
+            issue(1,MWR,A,1,32'haaaa0000+trial);
+            issue(1,MRD,A,1,0);
+            wait(port[0].mem_rsp_valid); @(negedge clk);
+            if (port[0].mem_rdata[31:0]!==32'haaaa0000+trial || !port[1].dut.transactions_pending)
+                $fatal(1,"old read was not outstanding");
+            csr(12'h03c,32'h00400000);
+            wait(state[0]==HOT_RESET && state[1]==HOT_RESET);
+            rate_recovery_cycles+=190000<<port[1].pclk_rate;
+            repeat(62500<<port[0].pclk_rate) @(negedge clk);
+            if (|link || |dl || bar0[1] || bdf[1] || port[1].dut.transactions_pending)
+                $fatal(1,"EP did not reset");
+            csr(12'h03c,0);
+            last_progress=cycles;
+            wait(state[1]==DET_QUIET);
+            if (!reset_pair_ps || $time-reset_pair_ps<2ms || $time-reset_pair_ps>3ms)
+                $fatal(1,"EP Hot Reset dwell %0d ps",$time-reset_pair_ps);
+            // Let RP Polling wake the EP after Detect.Quiet.
+            wait(&dl && &l0 && gen[0]==COMMON && gen[1]==COMMON);
+            @(negedge clk);
+            host_delay(100,L0);
+            enumerate_ep();
+
+            // The new read is queued at the RP. A later Posted write must
+            // reach host RAM while the previous link's reply is withheld.
+            issue(1,MWR,A,1,32'hbbbb0000+trial);
+            issue(1,MRD,A,1,0);
+            wait(port[0].dut.rx_tlp_valid[1]); @(negedge clk);
+            issue(1,MWR,A+128,1,32'hfeed0000+trial);
+            do @(negedge clk); while (port[0].ram[32]!==32'hfeed0000+trial);
+            if (rsp_valid[1] || !port[0].mem_rsp_valid ||
+                port[0].mem_rdata[31:0]!==32'haaaa0000+trial)
+                $fatal(1,"RP lost the old reply or completed the new read early");
+            abort_host_response=trial[0];
+            delay_host_response=0;
+            do @(posedge clk); while (!(port[0].response_offer && port[0].mem_rsp_ready));
+            @(negedge clk); abort_host_response=0;
+            receive_data(1,1,1,32'hbbbb0000+trial,4);
+            csr_addr=12'h01c; @(negedge clk);
+            if (csr_rdata[0][31:16]!==0 || host_completions!=trial+1 || rsp_valid[1])
+                $fatal(1,"old response leaked: Secondary Status %h, completions %0d",
+                       csr_rdata[0][31:16],host_completions);
+        end
+        $display("PASS Gen%0d x%0d: two hot resets, delayed host data and CA, Posted bypass, two fresh reads",
+                 COMMON,CONNECTED);
+    endtask
     initial begin
         logic [1023:0] pattern;
         for (int i=0;i<32;i++) pattern[32*i+:32]=32'h01020304+32'h01010101*i;
         start_ports();
         if (MANAGE==20) begin ordered_replies(); $finish; end
         if (MANAGE==21) begin bridge_pm(); $finish; end
+        if (MANAGE==23) begin late_host_reply(); $finish; end
         if (CHECK_HINTS) lane_hints();
         if (COMMON==2) cfg(0,12'h090,32'h00010000 | EP_MAX);
         if (EQ_CHANGE) begin

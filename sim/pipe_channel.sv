@@ -61,3 +61,30 @@ module pipe_channel #(
         assign rx_idle[i]=!wake && !(local_power==0 ? rx_active : active);
     end
 endmodule
+
+// Switch each port on an edge shared by the old and new PCLK.
+// Both dividers start in phase and follow their own PHY handshake.
+module pipe_test_clock (
+    input logic rst_n, clock_request,
+    input logic [4:0] pclk_rate, timer_pclk,
+    output bit pclk, clock_switched
+);
+    timeunit 1ps;
+    timeprecision 1ps;
+    int half_ps, phase_ps=0;
+    bit [4:0] applied;
+    initial begin
+        #8ns; pclk=1;
+        forever begin
+            #1ps;
+            if (!rst_n) applied=timer_pclk;
+            else if (timer_pclk!==applied) $fatal(1,"%m PCLK code %0d, expected %0d",timer_pclk,applied);
+            half_ps=8000>>applied;
+            #(half_ps-1); pclk=0;
+            phase_ps=(phase_ps+2*half_ps)%16000;
+            clock_switched=clock_request && phase_ps%(16000>>pclk_rate)==0;
+            if (clock_switched) applied=pclk_rate;
+            #(half_ps); pclk=1;
+        end
+    end
+endmodule

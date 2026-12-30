@@ -43,25 +43,9 @@ module tb_link #(
         wire clock_request, got_eios;
         logic clock_switched;
         bit pclk;
-        if (LOCAL_CLOCK) begin : local_clock
-            // Both dividers start in phase. Switch on an edge common to
-            // the old and new PCLK, even when the ports switch separately.
-            int half_ps, phase_ps=0;
-            bit [4:0] applied;
-            initial begin
-                #8ns; pclk=1;
-                forever begin
-                    #1ps; // sample the committed code after the rising edge
-                    if (!rst_n) applied=dut.timer_pclk;
-                    else if (dut.timer_pclk!==applied) $fatal(1,"p%0d PCLK code %0d, expected %0d",p,dut.timer_pclk,applied);
-                    half_ps=8000>>applied;
-                    #((half_ps-1)*1ps); pclk=0;
-                    phase_ps=(phase_ps+2*half_ps)%16000;
-                    clock_switched=clock_request && phase_ps%(16000>>pclk_rate)==0;
-                    if (clock_switched) applied=pclk_rate;
-                    #(half_ps*1ps); pclk=1;
-                end
-            end
+        if (LOCAL_CLOCK) begin
+            pipe_test_clock divider(.rst_n,.clock_request,.pclk_rate,
+                .timer_pclk(dut.timer_pclk),.pclk,.clock_switched);
         end else begin
             assign pclk=shared_clk;
             always @(posedge pclk) clock_switched<=clock_request;

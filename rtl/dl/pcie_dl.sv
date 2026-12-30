@@ -50,7 +50,15 @@ module pcie_dl #(
     wire [NT*TLP_W-1:0] packets;
     wire [NT*11-1:0] sizes;
     wire [NT*12-1:0] numbers;
-    wire [ND-1:0] dv;
+    // Ack/Nak processing starts in DL_Feature or FC_INIT1, before DL_Up.
+    wire dllp_enabled, crc_error;
+    wire [ND-1:0] decoded;
+    // The framer registers its result on the last beat of each DLLP.
+    logic enabled_q;
+    always_ff @(posedge clk) enabled_q<=rst_n && dllp_enabled;
+    wire receive_dllp=enabled_q && link_up;
+    wire [ND-1:0] dv=receive_dllp ? decoded : '0;
+    assign bad_dllp=receive_dllp && crc_error;
     assign received_dllp=|dv;
     wire [32*ND-1:0] dllps;
     wire receiving, interrupted_tlp, queued_ack, duplicate, first_ack, duplicate_due, fc_valid, pending_tlp, new_ready, sent_tlp, new_end, ready;
@@ -176,8 +184,8 @@ module pcie_dl #(
     pcie_rx_framer #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.MAX_PAYLOAD(MAX_PAYLOAD)) deframe(
         .clk,.rst_n,.clear(!capture_data || rx_error),.legacy,.link_width,.valid(rx_valid),
         .block_start,.os_boundary,.data(rx_data),.data_k(rx_k),.tlp_valid(tv),.bad_tlp(bad),
-        .tlp(packets),.dwords(sizes),.seq(numbers),.dllp_valid(dv),.dllp(dllps),
-        .bad_dllp,.framing_error,.framing_lane,.expect_os,.stream_end(),.receiving_tlp(receiving),.interrupted_tlp,.near_end);
+        .tlp(packets),.dwords(sizes),.seq(numbers),.dllp_valid(decoded),.dllp(dllps),
+        .bad_dllp(crc_error),.framing_error,.framing_lane,.expect_os,.stream_end(),.receiving_tlp(receiving),.interrupted_tlp,.near_end);
     pcie_sequence_rx #(.NT(NT)) seq_check(
         .clk,.rst_n,.link_up(dl_up),.receiver_error,.ack_grant,
         .merge_ack(first_slot || (BYTES>=16 && large_mps && link_width>=5'(128/PIPE_WIDTH))),
@@ -202,10 +210,10 @@ module pcie_dl #(
         .clk,.rst_n,.link_up,.link_disable,.in_l0,.tx_enabled,.feature_enable,.extended_sync,.pclk_rate,.mps,
         .old_post,.posted_full,.dllp_valid(dv),.dllp(dllps),.received_tlp(|tv),.consume(tx_ready),
         .released(rx_tlp_valid & rx_ready),.costs,.returned,.grant(fc_grant),
-        .credit_ok,.valid(fc_valid),.both_due,.dl_up,.dl_active,.scaled,.feature_valid,.remote_features,
+        .credit_ok,.valid(fc_valid),.both_due,.dllp_enabled,.dl_up,.dl_active,.scaled,.feature_valid,.remote_features,
         .fc_error,.fc_timeout,.have_fc,.packet(fc_dllp));
     pcie_replay #(.TLP_W(TLP_W),.DEPTH(RETRY_DEPTH),.ND(ND),.PIPE_WIDTH(PIPE_WIDTH)) retry(
-        .clk,.rst_n,.link_up(dl_up),.in_l0(tx_enabled),.extended_sync,.symbol_step,
+        .clk,.rst_n,.link_up(dllp_enabled),.in_l0(tx_enabled),.extended_sync,.symbol_step,
         .dllp_valid(dv),.dllp(dllps),.new_valid(|eligible),
         .new_tlp(tx_tlp[selected*TLP_W+:TLP_W]),.new_len(tx_dwords[selected*11+:11]),
         .new_ready,.grant(data_grant),.sent_tlp,.new_end,.valid(pending_tlp),

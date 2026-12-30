@@ -6,7 +6,7 @@ module proof_flow (
     input logic [7:0] dllp_valid,
     input logic [255:0] dllp
 );
-    wire dl_up, feature_valid, fc_error, fc_timeout, valid;
+    wire dllp_enabled, dl_up, feature_valid, fc_error, fc_timeout, valid;
     wire [22:0] remote_features;
     wire tx_enabled=in_l0 && !tx_hold;
     pcie_flow #(.ND(8)) dut(.*,.both_due(),.old_post(1'b0),.posted_full(1'b0),.extended_sync(1'b0),.pclk_rate(5'(rate)),.mps(3'd0),
@@ -21,7 +21,7 @@ module proof_flow (
     wire [2:0] finite;
     for (genvar i=0;i<3;i++)
         assign finite[i]=!dut.pool[i].inf_h || !dut.pool[i].inf_d;
-    wire monitor=link_up && in_l0 && |finite && dllp_valid==0;
+    wire monitor=link_up && dut.state!=0 && in_l0 && |finite && dllp_valid==0;
     always_ff @(posedge clk) begin
         previous_rate<=rate;
         previous_l0<=in_l0;
@@ -67,7 +67,16 @@ module proof_flow (
         else if (dut.state==4) expected<=4;
         else expected<=link_disable ? 0 : feature_enable ? 1 : 2;
     end
-    always_comb if (check_state) assert(dut.state==expected);
+    always_comb if (check_state) begin
+        assert(dut.state==expected);
+        assert(dllp_enabled==(link_up && expected!=0));
+    end
+    always_comb begin
+        if (dl_up) assert(dllp_enabled);
+        if (dut.state==1 || dut.state==2) assert(dllp_enabled==link_up && !dl_up);
+        cover(timing && dllp_enabled && !dl_up && link_disable);
+        cover(timing && !dllp_enabled && link_up && link_disable && |dllp_valid);
+    end
 
     always_comb begin : serial
         logic [31:0] p, limit[0:2];

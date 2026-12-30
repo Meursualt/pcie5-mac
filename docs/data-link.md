@@ -49,11 +49,33 @@ Base 5.0 §3.3 表 3-1 按双方的 Feature 位 0 决定链路是否启用缩放
 
 运行 `./sim/run.ps1 fc_scales` 复现。对这一判定，[八个位置的接收模型](../formal/flow.sv)通过两步基础检查和归纳，[各类余额的独立模型](../formal/credits.sv)通过四步基础检查和归纳。
 
+## 初始化期间的确认窗口
+
+按 Base 5.0 §3.2.1 和 §3.6.2.2，接收控制包的许可与向事务层报告 DL_Up 的时刻分开。前者跟随控制包最后一拍的状态。物理链路断开时立即关闭接收。
+
+| 数据链路状态 | 接收 ACK 和 NAK | DL_Up | 允许发送新 TLP |
+| --- | --- | --- | --- |
+| DL_Inactive | 否 | 否 | 否 |
+| DL_Feature 或 FC_INIT1 | 是 | 否 | 否 |
+| FC_INIT2 | 是 | 是 | 否 |
+| DL_Active | 是 | 是 | 有额度时允许 |
+
+复位或物理断链后，最近确认序号为 FFFh。在首个 TLP 发出前，合法的 ACK 或 NAK 只能指向 FFFh。指向 000h 的有效确认触发一次 Data Link Protocol Error。若控制包 CRC 已经损坏，只报 Bad DLLP。仅进入 Recovery 且 LinkUp 持续时保留待确认包。
+
+[链路层用例](../sim/tb_ack_init.sv)在 Gen1 ×8、32 位 PIPE、62.5 MHz 下检查两种端口。首次启用特性交换，断链重连时直接从 FC_INIT1 开始。Link Disable 将链路保持在 DL_Inactive 超过 240 μs，期间没有重训请求。退出该状态的边沿同时收到错误序号和错误 CRC，两份均忽略。紧接着再发一份损坏的确认，要求只报 Bad DLLP。已经进入特性交换后再置 Link Disable，检查确认窗口仍在工作。
+
+初始化完成后发出序号 0 的写包，在 Recovery 开始时收到 NAK，回到 L0 后按原内容重发。确认后发出序号 1，再断开链路。重连后的第一包使用新载荷和序号 0，逐字节核对帧、序号和 LCRC。
+
+```powershell
+./sim/run.ps1 ack_init -Parameters @{ROOT=0}
+./sim/run.ps1 ack_init -Parameters @{ROOT=1}
+```
+
 ## 控制包静默后的自动恢复
 
 按 Base 5.0 §2.6.1.2，从 v0.182.0 起启用规范建议的接收超时机制。即使对端仍在发送空闲数据和 SKP，如果长时间收不到链路控制包，发送端也可能因额度耗尽一直等待。控制器在允许的 200 至 300 μs 内选择 **240 μs**。
 
-- 从 LinkUp 的首次 L0 开始计时，覆盖等候自主均衡、特性交换和两轮流控初始化。尚未收到的额度先按有限处理。收到对端通告且六项包头与数据额度均为无限后关闭计时。无限以初始化值判定，后续累计额度回绕到零仍按有限处理。
+- 从允许接收 DLLP 的首次 L0 开始计时，覆盖等候自主均衡、特性交换和两轮流控初始化。尚未收到的额度先按有限处理。收到对端通告且六项包头与数据额度均为无限后关闭计时。无限以初始化值判定，后续累计额度回绕到零仍按有限处理。
 - 任一接收槽出现通过链路校验的 DLLP 都重新计时。在截止拍到达也有效。离开 L0、断链或复位都清除计时。进入 Recovery 前不主动清空重发缓存。
 - 超时只发出一次 Recovery 请求。若链路保持 LinkUp，继续沿用链路层序号与额度。若训练失败并断链，执行正常的 DL_Inactive 处理。
 
@@ -65,11 +87,11 @@ Base 5.0 §3.3 表 3-1 按双方的 Feature 位 0 决定链路是否启用缩放
 
 结构检查采用 Gen5 ×16、32 位 PIPE、128 B 载荷和 32 个 Tag 的 RP。启用接收计时后，通用单元数从 66,937 增至 66,959，最长组合路径保持 63 级。
 
-[流控证明](../formal/flow.sv)用独立的 4 GHz 时间单位倒计时，RTL 按 PCLK 拍数正向计时。输入包括八个任意 DLLP 槽和三个时钟选择位。相邻两拍都在 L0 时频率保持稳定，离开 L0 后允许换钟。基础检查和时序归纳均通过。七种时钟和发送暂停、恢复共九个覆盖点在第 2 步内到达。用 [Yosys 脚本](../formal/flow.ys)生成模型后，可用下列命令检查可达性。
+[流控证明](../formal/flow.sv)用独立的 4 GHz 时间单位倒计时，RTL 按 PCLK 拍数正向计时。输入包括八个任意 DLLP 槽和三个时钟选择位。相邻两拍都在 L0 时频率保持稳定，离开 L0 后允许换钟。基础检查和时序归纳均通过。七种时钟、发送暂停与恢复、禁用期间阻止初始化、初始化期间再次置位 Link Disable 共 11 个覆盖点在第 2 步内到达。用 [Yosys 脚本](../formal/flow.ys)生成模型后，可用下列命令检查可达性。
 
 ```powershell
 $checker = Join-Path (Split-Path -Parent (Get-Command yosys-smtbmc).Source) 'yosys-smtbmc-script.py'
-python -B $checker -s bitwuzla --noprogress -c -t 6 build/flow.smt2
+python -B $checker -s bitwuzla --noprogress -c -t 8 build/flow.smt2
 ```
 
 [双端控制器](../sim/tb_controller.sv)的 `MANAGE=17` 在普通和 Extended Synch 两种设置下各保持 1 ms 空闲。两端按接收的有效 UpdateFC 分别统计 Posted 和 Non-Posted 包数，并逐拍检查链路、DL_Active 和 PCLK。考虑测量窗口的起止相位，普通模式每类应出现 33 或 34 次，Extended Synch 每类应出现 8 或 9 次。Gen1 ×1、Gen3 ×8 和 Gen5 ×16 分别在 62.5、250 和 1,000 MHz 下都观察到每端每类 33 次和 8 次。前期 Gen1 和 Gen5 场景按每类有效更新的拍数记录。Gen3 ×8 场景使用当前版本，对同拍内的接收位置逐包计数。两端静默观察期间状态始终保持 L0。
@@ -634,8 +656,8 @@ Yosys 将首次发送时的 LCRC 替换为独立的任意 32 位值。这样重�
 New-Item -ItemType Directory -Path build -Force | Out-Null
 $checker = Join-Path (Split-Path -Parent (Get-Command yosys-smtbmc).Source) 'yosys-smtbmc-script.py'
 yosys -s formal/flow.ys
-python -B $checker -s bitwuzla --noprogress -t 2 build/flow.smt2
-python -B $checker -s bitwuzla --noprogress -i -t 2 build/flow.smt2
+python -B $checker -s bitwuzla --noprogress --presat -t 3 build/flow.smt2
+python -B $checker -s bitwuzla --noprogress -i -t 3 build/flow.smt2
 yosys -s formal/replay.ys
 foreach ($model in 'replay_8','replay_16','replay') {
     python -B $checker -s bitwuzla --noprogress -t 4 "build/$model.smt2"

@@ -13,7 +13,7 @@ module pcie_flow #(
     input  logic [26:0] costs, returned,
     input  logic grant,
     output logic [2:0] credit_ok,
-    output logic valid, both_due, dl_up, dl_active, scaled, feature_valid, fc_error, fc_timeout, have_fc,
+    output logic valid, both_due, dllp_enabled, dl_up, dl_active, scaled, feature_valid, fc_error, fc_timeout, have_fc,
     output logic [22:0] remote_features,
     output logic [31:0] packet
 );
@@ -33,6 +33,7 @@ module pcie_flow #(
     wire [18:0] period=(extended_sync ? 19'd7500 : 19'd1875)<<pclk_rate;
     wire refresh=tx_enabled && timer>=period-1'b1;
     wire set_sent=sent_set || (grant && cls==COMPLETION);
+    assign dllp_enabled=link_up && state!=DOWN;
     assign dl_active=state==ACTIVE && link_up;
     assign dl_up=(state==SECOND || state==ACTIVE) && link_up;
     wire link_scaled=feature_valid && remote_features[0];
@@ -106,8 +107,8 @@ module pcie_flow #(
     wire [2:0] max_ok, finite_credit;
     logic [19:0] quiet;
     wire [19:0] timeout_limit=20'd15000 << pclk_rate;
-    // Count from physical L0, even while the first DLLP is held.
-    wire watching=link_up && in_l0 && |finite_credit && !(|dllp_valid);
+    // Count in L0 once DLLPs are enabled, even if transmission is held.
+    wire watching=dllp_enabled && in_l0 && |finite_credit && !(|dllp_valid);
     assign fc_timeout=watching && quiet==timeout_limit-1'b1;
     always_ff @(posedge clk)
         if (!rst_n || !watching || fc_timeout) quiet<=0;
@@ -186,7 +187,7 @@ module pcie_flow #(
     end
     wire [1:0] selected=dl_active ? (due[cls[0]] ? cls : {1'b0,~cls[0]}) : cls;
     assign both_due=dl_active && &due;
-    assign valid=link_up && tx_enabled && state!=DOWN && !(state==FIRST && posted_full) && (!dl_active || |due);
+    assign valid=dllp_enabled && tx_enabled && !(state==FIRST && posted_full) && (!dl_active || |due);
     assign packet=state==DISCOVER ? {8'h01,8'h00,feature_valid,7'd0,FEATURE} :
                   local_advert[selected];
 

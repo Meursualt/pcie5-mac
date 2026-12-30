@@ -834,7 +834,30 @@ $traffic.POWER = 1
 ./sim/run.ps1 controller -Parameters ($traffic + @{RP_DELAY=6; LOSS_OVERFLOW=80; REJOIN=1; REMOTE_WAKE=1})
 ```
 
-这些场景用 Verilator 5.055 的定时模型执行。仿真顶层有固定周期的抽象时钟，状态机依据各代际 PCLK 编码计时。在具备 Verilator 和 C++20 工具链的环境中，可以用下面的命令生成模型。测试平台省略部分无关的输出引脚，参数和任务实参的位宽也可能触发工具警告。
+#### 单向断线时逐通道记录满载
+
+[双端台架](../sim/tb_controller.sv)在两个发送端都清空待确认包后，以 `LOSS_WAIT` 选择断线前等待的下降沿数，默认 32。取 0 时对齐当前或下一个下降沿。在原速率和原宽度的 Recovery.RcvrLock 中，`LOSS_FULL` 检查仍连接的 RP 引脚中哪些曾经用完解偏斜空间。默认值 −1 关闭这项比较。`LOSS_OVERFLOW` 单独核对收到额外数据时报告的错误及通道号。依据 Base 5.0 §4.2.4.8、§4.2.6.4。
+
+| 速率、接线与 PIPE | 额外延迟 | 等待拍数 | 曾填满 | 报告溢出 | 恢复宽度 |
+| --- | ---: | ---: | --- | --- | --- |
+| Gen1 ×4，16 位，125 MHz | 1 | 0 | 0 | 0 | ×2 |
+| Gen5 ×16，32 位，1 GHz | 3 | 31 | 5500h | 5500h | ×8 |
+| Gen5 ×16，32 位，1 GHz | 3 | 32 | FF00h | 0 | ×8 |
+
+两组 Gen5 记录都在断线前双向各写入 32,896 B，EP 交错发出 257 次 MSI。两笔并发的 4 KiB 读核对了 64 份完成包。断线仅作用于 EP 到 RP 方向的引脚 0 至 7。
+
+等待 31 拍时，第 16,749 拍 RP 引脚 8、9 分别已有 64 和 60 个符号。该拍没有取出数据，又各收到 4 个符号。引脚 8、10、12、14 一起报告一次溢出，位图为 5500h。等待 32 拍时，引脚 8 至 15 均曾填满，直到转入训练都没有再向已满的通道写入。两组均保持数据链路和原有数据，接回线路后先维持 ×8，随后通过 L2 唤醒、重新枚举和数据访问。
+
+这组仿真使用开发时冻结的 RTL 和台架。31 拍场景从逐拍追踪读出峰值，32 拍与零等待场景使用台架内的逐通道检查。下列参数可在当前台架中选择这三种情况。
+
+```powershell
+./sim/run.ps1 controller -Parameters @{G=1; N=4; W=16; REVERSE=1; LANE_LOSS=1; RP_INVERT=6; EP_INVERT=9; POWER=1; WRITE_COUNT=49; POSTED_BYPASS=1; STREAM_MSI=1; TRACE=1; LOSS_OVERFLOW=0; ALL_RATES=1; RP_DELAY=1; REJOIN=1; REMOTE_WAKE=1; LOSS_FULL=0; LOSS_WAIT=0}
+$loss = @{G=5; N=16; W=32; REVERSE=1; LANE_LOSS=1; RP_INVERT=16988; EP_INVERT=43833; POWER=1; WRITE_COUNT=257; STRESS=1; POSTED_BYPASS=1; STREAM_MSI=1; SEQUENTIAL=1; TRACE=1; ALL_RATES=1; RP_DELAY=3; REJOIN=1; REMOTE_WAKE=1}
+./sim/run.ps1 controller -Parameters ($loss + @{LOSS_WAIT=31; LOSS_FULL=21760; LOSS_OVERFLOW=21760})
+./sim/run.ps1 controller -Parameters ($loss + @{LOSS_WAIT=32; LOSS_FULL=65280; LOSS_OVERFLOW=0; PM_RESTART=1; PM_POLL=1})
+```
+
+这些场景用 Verilator 5.055 的定时模型执行。双端共享 RP 已确认的 PCLK，各端按本地 PCLK 编码计时。在具备 Verilator 和 C++20 工具链的环境中，可以用下面的命令生成模型。测试平台省略部分无关的输出引脚，参数和任务实参的位宽也可能触发工具警告。
 
 ```sh
 verilator --binary --timing -Wno-fatal --top-module tb_controller \

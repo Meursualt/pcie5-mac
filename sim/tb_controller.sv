@@ -12,7 +12,7 @@ module tb_controller #(
     parameter bit MARGIN_DWELL=0,
     parameter int L1_TIMER_PORT=-1,
     parameter bit EARLY_EB=0,
-    parameter int RP_DELAY=0
+    parameter int RP_DELAY=0, LOSS_WAIT=32, LOSS_FULL=-1
 );
     timeunit 1ps;
     timeprecision 1ps;
@@ -103,6 +103,7 @@ module tb_controller #(
     int drained=0, window_writes=0, cycles=0, stage=0, last_progress=0, msi_seen=0;
     bit [D-1:0] inject_idle;
     bit one_way_loss, received_off, loss_reported;
+    bit [RP_LANES-1:0] filled;
     int rate_recovery_cycles, host_cycles, eq_wait_cycles;
     int frame_faults;
     bit rollover_seen, recovered;
@@ -655,8 +656,14 @@ module tb_controller #(
                 (!dut.tl.got_cpl || dut.rx_cpl_prior!==dut.dl.store.posted_level))
                 $fatal(1,"Completion stalled or lost its Posted predecessors");
             if (stage==19 && (!dl[p] || !link[p])) $fatal(1,"lost DL during width recovery p%0d",p);
-            // When expected, only the named surviving lanes may fill
-            // up once during receiver lock (Base 5.0 section 4.2.4.8).
+            // Occupancy and overflow are distinct. A full lane can
+            // remain at capacity if no more data reach it before TS1.
+            if (p==0 && LOSS_FULL>=0 && stage==19 && one_way_loss &&
+                state[p]==RC_LOCK && width[p]==CONNECTED && gen[p]==COMMON)
+                for (int i=0;i<L;i++)
+                    if (HIGH_HALF[S+i] && dut.phy.receive_path.relative_space[7*i+:7]==0)
+                        filled[i]<=1;
+            // Allow one overflow on the expected pins (Base 5.0 section 4.2.4.8).
             if (p==0 && stage==19 && one_way_loss && dut.phy.receive_path.deskew_error) begin
                 if (loss_reported || LOSS_OVERFLOW==0 || state[p]!=RC_LOCK || width[p]!=CONNECTED ||
                     dut.phy.receive_path.rx_valid!==HIGH_HALF[S+:L] ||
@@ -1454,7 +1461,8 @@ module tb_controller #(
             stage=19;
             issue(0,MWR,BASE+64,4,~pattern);
             wait(!port[0].dut.outstanding && !port[1].dut.outstanding);
-            repeat(32) @(negedge clk);
+            if (LOSS_WAIT==0 && clk) @(negedge clk);
+            repeat(LOSS_WAIT) @(negedge clk);
             csr(12'h070,32'hc0000400);
             // Erase only the lower half of the Endpoint-to-Root wires.
             // The peer still receives all lanes until the change is negotiated.
@@ -1470,6 +1478,10 @@ module tb_controller #(
                 $fatal(1,"width management %h",csr_rdata[0]);
             csr(12'h070,32'h40000000);
             if (root_irq[0]) $fatal(1,"width IRQ clear");
+            if (LOSS_FULL>=0) begin
+                if (int'(filled)!==LOSS_FULL) $fatal(1,"full lanes %h expected %h",filled,LOSS_FULL);
+                $display("PASS one-way loss: full lanes %h at wait %0d",filled,LOSS_WAIT);
+            end
             if (LOSS_OVERFLOW!=0) begin
                 if (!loss_reported) $fatal(1,"missing deskew overflow");
                 csr_addr=12'h068; #1;

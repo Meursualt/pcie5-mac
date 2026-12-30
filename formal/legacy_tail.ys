@@ -1,0 +1,8 @@
+read_slang -Wno-unconnected-output-port --top proof_legacy_tail rtl/pcie_pkg.sv rtl/phy/pcie_os_rx.sv formal/legacy_tail.sv
+prep -top proof_legacy_tail -flatten
+chformal -lower
+async2sync
+opt_clean
+check -assert
+dffunmap
+write_smt2 build/legacy_tail.smt2

@@ -113,7 +113,7 @@ module pcie_phy_rx #(
         wire peer_start=wide && i==first_pin;
         wire [6:0] free_after=relative_space[7*i+:7]+7'(B)-7'($countones(aligned[B*i+:B]));
         pcie_skp_resolve #(.W(PIPE_WIDTH)) compensation(
-            .clk,.rst_n,.legacy,.rx_valid(rx_valid[i] && !resync && !queue_full[i]),
+            .clk,.rst_n,.legacy,.rx_valid(&{rx_valid[i],!resync,!queue_full[i]}),
             .rx_data_valid(rx_data_valid[i]),
             .rx_data(rx_data[i*PIPE_WIDTH+:PIPE_WIDTH]),.rx_k(rx_k[B*i+:B]),.rx_status(rx_status[3*i+:3]),
             .lane_zero(i==first_pin),.train_head(train_head[i]),
@@ -173,7 +173,7 @@ module pcie_phy_rx #(
         wire tail_only=located && !(|(edb & ~past_eios));
         // If the fourth symbol crosses a word boundary it can still
         // carry a fault, even after several cycles without valid data.
-        wire reported=valid && !past_eios[0] && status[2];
+        wire reported=&{valid,!past_eios[0],status[2]};
         wire decode_error=reported && !tail_only;
         pcie_os_rx #(.PIPE_WIDTH(PIPE_WIDTH)) parser(
             .clk,.rst_n,.idle(!locked),.step(valid),.drained,.past_eios,.collecting(collecting[i]),
@@ -215,8 +215,7 @@ module pcie_phy_rx #(
         wire pipe_fault=reported && (!(bad_sync[i] || truncated) || |status[1:0]);
         // PIPE 5.1 8.15.1-2. An EDB substitution can locate a decode
         // error. Disparity can affect any symbol of this lane's word.
-        wire mark_word=legacy && data_stream[i] && capture_data && reported &&
-                        (status[1:0]==0 || status[1:0]==3);
+        wire mark_word=&{legacy,data_stream[i],capture_data,reported,status[1:0]==0 || status[1:0]==3};
         wire code_fault=mark_word && !tail_only;
         assign marked=mark_word ? (located ? edb : '1) : '0;
         for (genvar j=0;j<B;j++) begin : symbol
@@ -228,7 +227,7 @@ module pcie_phy_rx #(
         end
         assign aligned_k[B*i+:B]=legacy ? keys | marked : B'(invalid_order);
         assign ordered_fault[i]=code_fault && !(|(marked & keep[B*i+:B]));
-        wire immediate=queue_full[i] || (!tail_only && (config_decode || (checking && pipe_fault && !mark_word)));
+        wire immediate=|{queue_full[i],!tail_only && config_decode,&{!tail_only,checking,pipe_fault,!mark_word}};
         // A slower lane can finish the same set after Recovery begins.
         logic started, in_set;
         wire bad_set=os_valid[i] && !rejected && !header_report &&
@@ -293,7 +292,8 @@ module pcie_phy_rx #(
         assign data_stream[i]=(started || start) && !closing;
         assign ordered[i]=block_starting && data_stream[i] &&
                           sync!=HDR_DATA && !truncated;
-        assign aligned[B*i+:B]=drain ? '0 : ordered[i] ? '1 : data_stream[i] ? keep[B*i+:B] : 0;
+        assign aligned[B*i+:B]=!drain && ordered[i] ? '1 :
+                              keep[B*i+:B] & {B{!drain && data_stream[i]}};
     end
     // Base 5.0 4.2.6.3.6 and 4.2.6.4.5. Qualify eight common Idle
     // Symbol Times. Only deskewed Data Stream symbols can contribute.
@@ -305,8 +305,7 @@ module pcie_phy_rx #(
             if (!idle_next[3]) idle_next=idle_symbols[j] ? idle_next+1'b1 : 0;
     end
     always_ff @(posedge clk)
-        if (!rst_n || !capture_data || clear_runs || rx_error || framing_error ||
-            |(active & ~data_stream)) idles<=0;
+        if (|{!rst_n,!capture_data,clear_runs,rx_error,framing_error,active & ~data_stream}) idles<=0;
         else if (stream_valid) idles<=idle_next;
 
     pcie_deskew #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH)) deskew(
@@ -319,5 +318,5 @@ module pcie_phy_rx #(
     // A removed SKP can precede retirement of an earlier END on another lane.
     // Report it without invalidating the queued TLP (Base 5.0 3.6.3.1).
     assign stream_error=deskew_error || lane_fault;
-    assign rx_error=stream_error || |(ordered_fault & active);
+    assign rx_error=|{deskew_error,lane_fault,ordered_fault & active};
 endmodule

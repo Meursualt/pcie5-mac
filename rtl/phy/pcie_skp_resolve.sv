@@ -78,6 +78,12 @@ module pcie_skp_resolve #(
         wire ambiguous=remove_one && |(com & (com-1'b1));
         wire complete=count>=(S+1)'(A) || arriving || |lost;
         wire [B-1:0] bare, undecided, candidate, suspect, possible, short_com;
+        // Only a positive lead of 1..14 can require a marker
+        // search while waiting. Share those prefixes across COMs.
+        wire [15:0] recent_hit;
+        assign recent_hit[0]=0;
+        assign recent_hit[15]=0;
+        for (genvar n=1;n<15;n++) assign recent_hit[n]=|markers[63-:n];
         wire [1:0] offset[0:B-1];
         for (genvar j=0;j<B;j++) begin : position
             wire [127:0] item=window[8*j+:128];
@@ -86,16 +92,16 @@ module pcie_skp_resolve #(
             // K.SDP instead of Link Number can mimic a packet start.
             // Only x16 can follow this DLLP with a TLP on the same row.
             assign suspect[j]=k[1] && first==SDP;
-            wire fields=(!k[1] || first==PAD || suspect[j]) && (!k[2] || item[23:16]==PAD) && !(|k[4:3]);
-            wire ids=!(|k[8:5]) && (id==TS1_ID || id==TS2_ID || id==~TS1_ID || id==~TS2_ID) &&
-                     item[71:64]==id && (item[55:48]==id || (item[55] ^ id[7]));
-            assign possible[j]=com[j] && fields && (!ids_ready || ids);
+            wire fields=&{|{!k[1],first==PAD,suspect[j]},!k[2] || item[23:16]==PAD,!(|k[4:3])};
+            wire ids=&{!(|k[8:5]),|{id==TS1_ID,id==TS2_ID,id==~TS1_ID,id==~TS2_ID},
+                       item[71:64]==id,item[55:48]==id || (item[55] ^ id[7])};
+            assign possible[j]=&{com[j],fields,!ids_ready || ids};
             wire train=!(|lost[(j+15)/B:0]) && fields && ids && !(|k[15:9]) && item[127:72]=={7{id}};
-            wire ordered=k[1] && (first==SKP || first==EIE || first==IDL || first==FTS);
+            wire ordered=k[1] && |{first==SKP,first==EIE,first==IDL,first==FTS};
             wire previous_com=|(com & B'((1<<j)-1));
-            wire separate=k[1] && first==COM && (!previous_com || (k[4] && item[39:32]==IDL));
-            wire idle=!separate && k[2] && k[3] && item[31:16]=={2{IDL}} &&
-                      !(|lost[(j+3)/B:0]);
+            wire next_com=k[1] && first==COM;
+            wire separate=&{next_com,(!previous_com || (&{k[4],item[39:32]==IDL}))};
+            wire idle_tail=&{k[2],k[3],item[31:16]=={2{IDL}}};
             // A legal data stripe can look like a TS. Use the actual
             // packet starts at corresponding positions on lane zero.
             wire [7:0] prefix=8'($countones(~(com | skp) & B'((1<<j)-1)));
@@ -105,15 +111,16 @@ module pcie_skp_resolve #(
             // Lane zero checks lane eight for a concurrent STP. Other
             // lanes can stop waiting as soon as lane zero is collecting
             // an ordered set in this column, before the full TS arrives.
-            wire same=reference_head[3] && distance== -8'(reference_head[2:0]);
+            wire different=!reference_head[3] || distance!= -8'(reference_head[2:0]);
             assign offset[j]=prefix[1:0];
             wire [14:0] starts=15'(markers>>6'(-distance));
             wire packet=consult && !distance[7] && distance!=0 &&
                         (lane_zero ? starts[0] : |starts);
             assign candidate[j]=com[j] && train;
-            assign undecided[j]=candidate[j] && consult && !packet && !same && !reference_done &&
-                                (distance[7] || distance<(lane_zero ? 1 : 15));
-            assign short_com[j]=com[j] && !ordered && !idle;
+            wire recent=consult && !distance[7] && recent_hit[distance[3:0]];
+            assign undecided[j]=&{candidate[j],consult,!recent,different,!reference_done,
+                                  distance[7] || distance<(lane_zero ? 1 : 15)};
+            assign short_com[j]=&{com[j],!ordered,|{separate,!idle_tail,lost[(j+3)/B:0]}};
             assign bare[j]=short_com[j] && (!train || packet);
         end
         // Match the candidate's column, including preceding data bytes.
@@ -129,32 +136,40 @@ module pcie_skp_resolve #(
         // The oldest word is already registered. Once no COM can
         // begin a TS, forward it without waiting for a full set or
         // another output stage. Keep a pending result ahead of it.
-        wire head_ready=rx_valid && count!=0 && !pending && count<=(S+1)'(2*H) &&
-                        (!ambiguous || (prefix_ready && !complete && !(|possible)));
+        wire ruled_out=&{prefix_ready,!complete,!(|possible)};
+        wire head_ready=&{rx_valid,count!=0,!pending,count<=(S+1)'(2*H),!ambiguous || ruled_out};
         wire [B-1:0] normal_mask=remove_one ? com : '0;
         wire [B-1:0] local_mask=ambiguous ? short_com : normal_mask;
         // A separator behind a complete candidate must eventually
         // retire even when the other lane never established its stream.
-        wire wait_more=ambiguous && !head_ready && (!complete || (|undecided && (previous || reference_valid)));
-        wire pop=count!=0 && !wait_more;
-        wire full=take && !pop && count==(S+1)'(D);
+        wire [B-1:0] waiting=undecided & {B{previous || reference_valid}};
+        wire wait_more=&{ambiguous,!head_ready,|{!complete,waiting}};
+        wire hold_head=count==0 || wait_more;
+        wire pop=!hold_head;
+        wire full=&{take,hold_head,count==(S+1)'(D)};
         always_ff @(posedge clk) overflow<=rst_n && full;
-        wire [S:0] held=count-(S+1)'(pop);
+        // A full queue wraps the tail to zero. A simultaneous pop
+        // puts the new word in the last slot instead.
+        wire [S-1:0] tail=S'(count % (S+1)'(D));
+        wire [S:0] admitted=count+(S+1)'(take);
         always_ff @(posedge clk or negedge rst_n) begin
             if (!rst_n) begin count<=0; previous<=0; pending<=0; end
             else begin
                 previous<=rx_valid;
                 pending<=legacy && pop && !head_ready;
-                count<=!legacy || full ? 0 : held+(S+1)'(take);
+                count<=!legacy || full ? 0 : admitted-(S+1)'(pop);
             end
         end
         always_ff @(posedge clk) begin
             if (pop) begin
                 result<=q[0];
                 resolved<=ambiguous ? bare : normal_mask;
-                for (int j=0;j<D-1;j++) q[j]<=q[j+1];
             end
-            if (take) q[held[S-1:0]]<=incoming;
+            // Decode both insertion positions in parallel with the head decision.
+            for (int j=0;j<D;j++) begin
+                if (take && (pop ? tail==S'(j+1) : tail==S'(j))) q[j]<=incoming;
+                else if (pop && j<D-1) q[j]<=q[j+1];
+            end
         end
         wire show=legacy && (pending || head_ready);
         // Select the stored word independently of the decision to

@@ -1017,6 +1017,31 @@ python sim/peer.py --pipe --elastic alias --gen 2 --lanes 2 --width 32 --reverse
 python sim/peer.py --pipe --elastic alias --gen 2 --lanes 2 --width 32 --root-port --port-lanes 8 --first-pin 0 --delay-idle --dlf skip
 ```
 
+#### 缩短和延长的 SKP 与读写交错
+
+`--elastic cross` 仍使用 Gen1 或 Gen2 ×2、每通道 32 位。在独立对端的发送方向检查经过延迟和补偿后的实际 PIPE 字，每条通道独立核对 K 位和 `RxStatus`。读写双方都启用加扰。
+
+1. 写入 4092 B 后，紧接两组 SKP。通道 1 同拍给出 `END COM SKP COM`，后一个 COM 后的数据恰好含九个连续的训练标识。通道 0 的 `COM SKP COM STP` 落在第三拍的四个位置。两条通道的删除报告分别在第一和第三拍。紧随其后的 128 B 写入覆盖同一页的一部分。
+2. 读取整段 4092 B。长完成包仍在返回时，参考端在两条通道都增加一个 SKP。通道 0 的 COM 在第二拍末尾，六个 SKP 跨入第四拍，最后两个 SKP 和下一笔写的 STP 同拍。这笔写从页内偏移 F80h 起覆盖 64 B。
+3. 记录第三笔写被应用接收时，对端已经收集的完成包字节数，要求此刻还没有发到覆盖区域。先核对整段旧内容，再用另一个 Tag 读回新写的 64 B。检查三笔写、两笔读、累计 ACK、七组 SKP 补偿、各通道剩余延迟及最终流控额度。
+
+| 被测端 | 工作 PCLK | 训练标识 | 第三笔写入时已收集的字节 | 流控 |
+| --- | ---: | --- | ---: | --- |
+| Gen1 EP | 62.5 MHz | 4Ah | 864 | 缩放 |
+| Gen1 RP，×4 的引脚 2、3 | 250 MHz | 45h | 912 | 普通 |
+| Gen2 EP，反接 | 250 MHz | B5h | 888 | 普通、缩放各一次 |
+| Gen2 RP | 125 MHz | BAh | 856 | 跳过特性交换 |
+
+Gen1 RP 与 Gen2 EP 使用开发中的接收优化和 v0.383.0 休眠逻辑。另两组在 v0.385.0 休眠逻辑上完成。每组逐字节核对 4156 B。
+
+```sh
+python sim/peer.py --pipe --elastic cross --gen 1 --lanes 2 --width 32 --invert --poll-variation --pclk-khz 62500 250000 0 0
+python sim/peer.py --pipe --elastic cross --gen 1 --lanes 2 --width 32 --root-port --port-lanes 4 --first-pin 2 --pclk-khz 250000 0 0 0 --dlf plain
+python sim/peer.py --pipe --elastic cross --gen 2 --lanes 2 --width 32 --reverse --pclk-khz 250000 250000 0 0 --dlf plain
+python sim/peer.py --pipe --elastic cross --gen 2 --lanes 2 --width 32 --reverse --pclk-khz 250000 250000 0 0 --invert
+python sim/peer.py --pipe --elastic cross --gen 2 --lanes 2 --width 32 --root-port --invert --dlf skip --pclk-khz 62500 125000 0 0
+```
+
 ### 连续帧和作废包
 
 ×8 和 ×16 会继续执行一组连续传输。先单独发送 EDB 和取反后的 LCRC，等待 256 个符号时间，核对没有 ACK、NAK 或内存写入。再只改变一个 LCRC 位，确认控制器返回上一正确序号的 NAK 并报告 Bad TLP。

@@ -1722,13 +1722,13 @@ class PipeLink(Link):
         assert not self.bad and not any(d.type == D.NAK for d in self.dllps)
         print(f"PIPE digest: {self.payload} B data, ignored ECRC changes, six TD errors and live Tag verified")
 
-    def elastic_pair(self, write):
+    def elastic_pair(self, write, cross=False):
         # Base 4.2.7.3. Start four symbols before the next deadline.
         # The write crosses two deadlines, so both sets follow END.
-        # Earlier insertions leave eight extra symbols on the last lane,
-        # aligning COM SKP COM D in one W32 beat (x1 ends in K.STP).
+        # With five extra symbols, lane 1 still has END before COM SKP COM.
+        # Eight instead align COM SKP COM D in one W32 beat (x1 ends in K.STP).
         self.until(lambda: self.elastic.count == 3 and self.sent == 319)
-        assert len(self.elastic.queue[-1]) == self.elastic.delay[-1]*self.symbols+8
+        assert len(self.elastic.queue[-1]) == self.elastic.delay[-1]*self.symbols+(5 if cross else 8)
         packet = frame(write.pack(), self.seq, True)
         assert write.check() and len(packet) % self.size == 0
         self.charge(write)
@@ -1738,7 +1738,7 @@ class PipeLink(Link):
         self.skip()
         self.skip()
         assert self.elastic.count == 5 and self.sent < 320
-        # The following read's cumulative ACK covers both requests.
+        # The next request's cumulative Ack also covers this write.
         self.offset = 0
 
     def training_stripe(self):
@@ -1761,7 +1761,20 @@ class PipeLink(Link):
 
     def elastic_data(self, mode):
         pair = mode != "normal"
-        alias = mode == "alias"
+        cross = mode == "cross"
+        alias = mode == "alias" or cross
+
+        def symbols(words, lane):
+            base = 36*lane
+            return [(w >> (base+8*j) & 255) | (w >> (base+32+j) & 1) << 8
+                    for w in words for j in range(4)]
+
+        def completion(read, data):
+            c = self.receive()
+            assert c.fmt_type == T.CPL_DATA and c.status == CplStatus.SC and c.tag == read.tag
+            assert c.requester_id == source and c.completer_id == dest and c.data == data
+            assert c.byte_count == len(data) and c.lower_address == 0
+
         if alias:
             extra, code = self.training_stripe()
             address = extra.address & ~4095
@@ -1781,12 +1794,38 @@ class PipeLink(Link):
             address += 0x500
             size = 128
         source, dest = (EP, ROOT) if self.root else (ROOT, EP)
-        self.elastic = ElasticChannel(self, spacing=2 if alias else 1, limits=True)
+        if cross:
+            short, long = [], []
+
+            class Crossing(ElasticChannel):
+                write_at = None
+
+                def transfer(channel, word, packed, *, adjust):
+                    word, data = super().transfer(word, packed, adjust=adjust)
+                    # Check both RxStatus edits on the actual beats containing COM.
+                    status = word >> (171+36*2) & 0x63
+                    if channel.count == 5 and len(short) < 5:
+                        assert status == (2 << 5, 0, 2, 0, 0)[len(short)]
+                        short.append(data)
+                    if channel.count == 6 and len(long) < 4:
+                        assert status == (1 << 5, 1, 0, 0)[len(long)]
+                        long.append(data)
+                    if self.writes == 3 and channel.write_at is None:
+                        channel.write_at = len(self.buf)
+                    return word, data
+
+            self.elastic = Crossing(self, spacing=2)
+            # Net edits per lane before the pair: +4/+5. Both lose the
+            # last SKP. The next COM reaches lane 0 in slot 3.
+            self.elastic.edits = ((5, 1), (4, 0), (4, 0), (1, 0), (1, (-1, -1)),
+                                  (5, (1, 1)), (1, (0, -1)))
+        else:
+            self.elastic = ElasticChannel(self, spacing=2 if alias else 1, limits=True)
         if alias:
             # Delay lane zero by two words before SKP adjustments.
             self.elastic.delay.reverse()
             self.elastic.queue.reverse()
-        if pair:
+        if pair and not cross:
             self.elastic.edits = ((5, 1), (5, 1), (5, 0), (1, 0), (1, -1), (1, -1))
         sets = len(self.elastic.edits)
         writes = 1 if pair else sets
@@ -1797,22 +1836,23 @@ class PipeLink(Link):
             write.fmt_type = T.MEM_WRITE if self.root or alias else T.MEM_WRITE_64
             write.set_addr_be_data(address, payload)
             if pair:
-                self.elastic_pair(write)
+                self.elastic_pair(write, cross)
                 if alias:
                     self.request(extra)
-                    words = self.elastic.pair_words
-                    # The first lane has two complete short SKPs, then
-                    # K.STP seven symbol times after the other lane's D.
-                    lane0 = [(w >> (8*j) & 255) | (w >> (32+j) & 1) << 8
-                             for w in words[:3] for j in range(4)]
-                    assert lane0[6:11] == [0x1bc, 0x11c, 0x1bc, 0x11c, 0x1fb]
-                    assert [w >> 68 for w in words] == [7, 0, 0, 0, 0]
-                    raw = b"".join((w >> 36 & 0xffffffff).to_bytes(4, "little") for w in words)
-                    assert (raw[8] ^ code) & 0x80
-                    assert raw[9:18] == bytes([code])*9
+                    words = short if cross else self.elastic.pair_words
+                    lane0, lane1 = symbols(words, 0), symbols(words, 1)
+                    if cross:
+                        assert lane1[0] == 0x1fd
+                        lane1 = lane1[1:]
+                        assert lane0[8:12] == [0x1bc, 0x11c, 0x1bc, 0x1fb]
+                    else:
+                        assert lane0[6:11] == [0x1bc, 0x11c, 0x1bc, 0x11c, 0x1fb]
+                    assert lane1[:3] == [0x1bc, 0x11c, 0x1bc] and all(s < 256 for s in lane1[3:])
+                    assert (lane1[8] ^ code) & 0x80
+                    assert lane1[9:18] == [code]*9
                     pos = extra.address-address
                     payload = payload[:pos]+extra.data+payload[pos+len(extra.data):]
-                    print(f"PIPE lane 1: COM SKP COM, TS identifier {code:02x} x9, lane 0 STP delayed by 7 symbols")
+                    print(f"PIPE lane 1: COM SKP COM, TS identifier {code:02x} x9, lane 0 STP at symbol {lane0.index(0x1fb)}")
             else:
                 if self.legacy:
                     self.until(lambda: self.sent == 320)
@@ -1829,16 +1869,37 @@ class PipeLink(Link):
             read.requester_id, read.tag = source, 0x310+i
             read.fmt_type = T.MEM_READ if self.root or alias else T.MEM_READ_64
             read.set_addr_be(address, len(payload))
-            self.request(read)
-            c = self.receive()
-            assert c.fmt_type == T.CPL_DATA and c.status == CplStatus.SC and c.tag == read.tag
-            assert c.requester_id == source and c.completer_id == dest and c.data == payload
-            assert c.byte_count == size and c.lower_address == 0
-            assert self.writes == i+1+alias and not self.bad and not self.elastic.skip_left
+            if cross:
+                # The Ack can follow the long CplD. Let the next write's
+                # cumulative Ack cover this read so the two can overlap.
+                self.charge(read)
+                self.send(frame(read.pack(), self.seq, True))
+                self.seq = (self.seq+1) % 4096
+                # After six SKPs the next STP shares a beat with SKP 5 and 6.
+                self.until(lambda: self.sent == 320)
+                self.offset = 0
+                # Return a whole group of four scaled data credits.
+                write.set_addr_be_data(address+0xf80, bytes(range(64)))
+                self.request(write)
+                assert self.elastic.write_at is not None and 8 < self.elastic.write_at < 0xf80
+                extended = [0x1bc]+[0x11c]*6
+                assert symbols(long, 0)[7:15] == extended+[0x1fb]
+                lane1 = symbols(long, 1)
+                assert lane1[:7] == extended and lane1[7] < 256
+            else:
+                self.request(read)
+            completion(read, payload)
+            if cross:
+                read.tag += 1
+                read.set_addr_be(write.address, 64)
+                self.request(read)
+                completion(read, write.data)
+                print(f"PIPE END COM SKP COM, six SKPs across three beats, 64 B written at CplD byte {self.elastic.write_at}")
+            assert self.writes == i+1+alias+cross and not self.bad and not self.elastic.skip_left
         self.until(lambda: self.limits == self.expected and self.elastic.count >= sets)
         assert not any(d.type == D.NAK for d in self.dllps)
-        assert self.writes == writes+alias and not self.tlps and not self.bad
-        if pair and self.symbols == 4:
+        assert self.writes == writes+alias+cross and not self.tlps and not self.bad
+        if pair and self.symbols == 4 and not cross:
             assert self.elastic.paired
         if not self.legacy:
             ends = (0xe1,) if self.speed == 3 else (0xe1, 0x78)
@@ -1846,7 +1907,7 @@ class PipeLink(Link):
                                              for flags, length in ((8, 24), (18, 0))}
         assert pair or self.elastic.count == sets
         assert all(len(q) == d*self.symbols for q, d in zip(self.elastic.queue, self.elastic.delay))
-        print(f"PIPE elastic: {sets} variable SKP sets, {writes*size} bytes verified, delays {self.elastic.delay}")
+        print(f"PIPE elastic: {sets} variable SKP sets, {writes*size+64*cross} bytes verified, delays {self.elastic.delay}")
 
     def credit_window(self):
         # The peer starts with PH=4, PD=32, NPH=16 and NPD=4. Count in
@@ -5041,8 +5102,8 @@ if __name__ == "__main__":
     modes.add_argument("--prefix", action="store_true", help="Reject unsupported TLP prefixes after Link checks")
     modes.add_argument("--digest", type=int, choices=(128, 256, 512, 1024, 2048, 4096), metavar="BYTES",
                         help="Exercise TLP Digest handling at the selected maximum payload")
-    modes.add_argument("--elastic", nargs="?", const="normal", choices=("normal", "pair", "alias"),
-                       help="Vary SKP lengths and lane delays, pair SKPs, or mimic a TS on one data lane")
+    modes.add_argument("--elastic", nargs="?", const="normal", choices=("normal", "pair", "alias", "cross"),
+                       help="Vary SKPs, mimic a TS, or cross shortened and extended SKPs with writes")
     modes.add_argument("--credit-window", action="store_true", help="Exhaust scaled header and data credits independently")
     modes.add_argument("--ack-window", nargs="?", const="replay", choices=("init", "replay", "recovery", "busy", "maximum", "duplex"),
                        help="Check ACKs during initialization, replay, Recovery, a 4 KiB Completion or simultaneous replays")
@@ -5097,9 +5158,9 @@ if __name__ == "__main__":
     tags = 32 if args.reads == "tags" else 8
     if args.elastic == "pair" and ((args.gen or 1) > 2 or args.lanes > 2):
         parser.error("--elastic pair needs Gen1/2 x1 or x2 to defer two SKPs behind one TLP")
-    if args.elastic == "alias" and ((args.gen or 1) > 2 or args.lanes != 2 or args.width != 32 or args.disable):
-        parser.error("--elastic alias needs a scrambled Gen1/2 x2 link with 32-bit PIPE")
-    maximum = (args.timing == "overlap" or args.elastic in ("pair", "alias") or args.reads == "refill" or
+    if args.elastic in ("alias", "cross") and ((args.gen or 1) > 2 or args.lanes != 2 or args.width != 32 or args.disable):
+        parser.error(f"--elastic {args.elastic} needs a scrambled Gen1/2 x2 link with 32-bit PIPE")
+    maximum = (args.timing == "overlap" or args.elastic in ("pair", "alias", "cross") or args.reads == "refill" or
                args.ack_window in ("maximum", "duplex") or args.read_resize == "page")
     minimum = args.wrap or args.credit_window or args.poison_length or args.timing == "retrain"
     payload = 4096 if maximum else 128 if minimum else args.digest or 512

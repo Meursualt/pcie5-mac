@@ -12,7 +12,7 @@ module tb_link #(
     bit [1:0] hot_done;
     time hot_idle_at[2];
     bit stuck_busy;
-    localparam bit LOCAL_CLOCK=GEN2_LEVEL || HOT==5 || BEACON!=0 || FIR_ACK!=0;
+    localparam bit LOCAL_CLOCK=GEN2_LEVEL || ABORT_PM==2 || HOT==5 || BEACON!=0 || FIR_ACK!=0;
     // FIR_ACK=-1 holds both 404h ACKs past Speed and 12 ms of Detect.Quiet.
     localparam bit FIR_TIMEOUT=FIR_ACK<0;
     wire [1:0] fir_pass;
@@ -555,17 +555,19 @@ module tb_link #(
     // the complete EIOSQ. Check actual 32-bit PIPE words and idle samples.
     task automatic abort_sleep;
         int words=0, idle_cycles=0, idle_ps;
-        if (N!=1 || W!=32) $fatal(1,"PM abort fixture requires one 32-bit PIPE lane");
+        realtime last_word, arrival;
+        if (W!=32 || (N!=1 && ABORT_PM!=2)) $fatal(1,"PM abort needs W32 and x1 for a Recovery");
         wait(&l0 && gen[1]==COMMON && gen[0]==COMMON);
         repeat(8) @(negedge clk);
         sleep_req=1; @(negedge clk); sleep_req=0;
         wait(state[1]==PM_EIOS);
         do begin
             @(posedge clk);
-            if (tx_valid[1] && !tx_idle[1]) begin
-                if (COMMON<3 ? {tx_k[1],tx_data[1]}!=={4'hf,IDL,IDL,IDL,COM} :
-                    tx_data[1]!=={4{EIOS}} || tx_start[1]!=(words==0))
+            if (&tx_valid[1] && !(|tx_idle[1])) begin
+                if (COMMON<3 ? tx_k[1]!=='1 || tx_data[1]!=={N{IDL,IDL,IDL,COM}} :
+                    tx_data[1]!=={B{EIOS}} || tx_start[1]!=={N{words==0}})
                     $fatal(1,"invalid EIOS word %0d",words);
+                last_word=$realtime;
                 words++;
             end
             @(negedge clk);
@@ -574,15 +576,18 @@ module tb_link #(
             $fatal(1,"missing EIOSQ before PM_WAIT");
         pm_abort=1;
         if (ABORT_PM==2) begin
-            // Run Gen1 with FLOOR=250000 to return the real peer EIOS
-            // before the 48 ns hold expires.
+            // Check 8b/10b at 250 MHz. The partner EIOS reaches us
+            // after the transient request clears but before Recovery.
             @(negedge clk); pm_abort=0;
             do @(posedge clk); while (state[1]==PM_WAIT && !port[1].got_eios);
-            if (state[1]!=PM_WAIT) $fatal(1,"late EIOS outside PM_WAIT");
+            arrival=$realtime-last_word;
+            if (state[1]!=PM_WAIT || !port[1].dut.training.received ||
+                port[1].dut.training.idle_seen || port[1].dut.training.ticks>=3 || arrival>48ns)
+                $fatal(1,"missing EIOS after a saved transient request");
             @(negedge clk);
             if (state[1]!=L1_ENTRY) $fatal(1,"lost EIOS after transient fault");
             wait(power[0]==2 && power[1]==2);
-            $display("PASS PM abort pulse followed by partner EIOS to L1");
+            $display("PASS Gen%0d x%0d transient request, partner EIOS at +%.1f ns, both in P1",COMMON,N,arrival);
         end else begin
             do begin
                 @(posedge clk);

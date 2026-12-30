@@ -798,7 +798,9 @@ module pcie_ltssm #(
     wire [5:0] sleep_target=enter_l2 ? L2_IDLE : L1_ENTRY;
     wire force_recovery=|{got_train,!legacy && got_exit,inferred_idle,recovery_req};
     wire pm_abort=received || force_recovery;
-    wire pm_complete=got_eios && !pm_rx_pending && !pm_abort;
+    // A brief 8b/10b disturbance can clear before the partner EIOS.
+    // Retain a 128b/130b framing failure through the entire handshake.
+    wire pm_complete=got_eios && !pm_rx_pending && !force_recovery && (legacy || !received);
     // Base 5.0 4.2.6.2.2. Center (1,2] ms on 1.5 ms. Count the old
     // period through clock_switched so waiting to switch costs no error.
     wire poll_idle_done=pipe_ready && ticks>=93750;

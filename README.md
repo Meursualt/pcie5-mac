@@ -165,6 +165,7 @@ yosys-smtbmc -s bitwuzla -t 4 build/credits.smt2
 yosys-smtbmc -s bitwuzla -i -t 4 build/credits.smt2
 yosys-smtbmc -s bitwuzla -c -t 14 build/credits.smt2
 yosys -s formal/schedule.ys
+yosys -s formal/multi_tlp.ys
 for width in 8 16 32
 do
   yosys-smtbmc -s bitwuzla -t 8 build/schedule_$width.smt2

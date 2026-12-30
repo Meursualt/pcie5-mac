@@ -1,0 +1,17 @@
+read_slang --top proof_multi_tlp -G LANES=8 -G PIPE_WIDTH=32 rtl/pcie_pkg.sv rtl/dl/pcie_dl_pkg.sv rtl/tl/pcie_tlp_pkg.sv rtl/dl/pcie_crc.sv rtl/dl/pcie_rx_framer.sv formal/multi_tlp.sv
+script formal/multi_tlp.ys check
+design -reset
+
+read_slang --top proof_multi_tlp -G LANES=16 -G PIPE_WIDTH=16 rtl/pcie_pkg.sv rtl/dl/pcie_dl_pkg.sv rtl/tl/pcie_tlp_pkg.sv rtl/dl/pcie_crc.sv rtl/dl/pcie_rx_framer.sv formal/multi_tlp.sv
+script formal/multi_tlp.ys check
+design -reset
+
+read_slang --top proof_multi_tlp -G LANES=16 -G PIPE_WIDTH=32 rtl/pcie_pkg.sv rtl/dl/pcie_dl_pkg.sv rtl/tl/pcie_tlp_pkg.sv rtl/dl/pcie_crc.sv rtl/dl/pcie_rx_framer.sv formal/multi_tlp.sv
+check:
+hierarchy -top proof_multi_tlp
+proc
+flatten
+opt_clean -purge
+opt
+chformal -lower
+sat -seq 1 -verify -prove-asserts

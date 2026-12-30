@@ -22,7 +22,7 @@ module pcie_rx_framer #(
     import pcie_pkg::*;
     import pcie_dl_pkg::*;
     localparam int B=PIPE_WIDTH/8, HIST=TLP_W/8+8;
-    localparam int A=$clog2(HIST+BYTES), P=$clog2(BYTES+1), T=$clog2(NT+1);
+    localparam int P=$clog2(BYTES+1), T=$clog2(NT+1);
     localparam logic [2:0] TOKEN=0, LEGACY_TLP=1, DLLP_BODY=2, STP_HEADER=3,
         TLP_BODY=4, EDB_BODY=5, DISCARD=6;
     typedef struct packed {
@@ -364,14 +364,18 @@ module pcie_rx_framer #(
         assign long_dw0=saved;
     end else assign long_dw0=0;
     for (genvar i=0;i<NT;i++) begin : extract
-        // A short packet starts near the end of joined. A logical shift
-        // pads the high bits even when a maximum-size slice would overrun.
-        wire [A-1:0] origin=A'(HIST+ends[i*P+:P]-4-sizes[11*i+:11]*4);
-        wire [TLP_W-1:0] payload=TLP_W'(joined >> {origin,3'b0});
+        // Every later slot began after a packet ended on this beat.
+        // Mask before zero extension so these slots need no history shifter.
+        localparam int PAST=i==0 ? HIST : 0, A=$clog2(PAST+BYTES);
+        localparam int W=i==0 ? TLP_W : 8*BYTES;
+        wire [10:0] size=sizes[11*i+:11];
+        wire [A-1:0] origin=A'(PAST+ends[i*P+:P]-4-size*4);
+        wire [8*(PAST+BYTES)-1:0] source=joined[8*(HIST-PAST)+:8*(PAST+BYTES)];
+        wire [W-1:0] payload=W'(source >> {origin,3'b0});
+        wire [W-1:0] packet=payload & ({W{1'b1}}>>(W-32*size));
         always_ff @(posedge clk)
             if (emit[i] && valid)
-                tlp[TLP_W*i+:TLP_W]<=sizes[11*i+:11]>11'(TLP_W/32) ? (i==0 ? TLP_W'(long_dw0) : '0) :
-                    payload & ({TLP_W{1'b1}}>>(TLP_W-32*sizes[11*i+:11]));
+                tlp[TLP_W*i+:TLP_W]<=i==0 && size>11'(TLP_W/32) ? TLP_W'(long_dw0) : TLP_W'(packet);
     end
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin

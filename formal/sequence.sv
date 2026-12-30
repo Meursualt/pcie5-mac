@@ -8,7 +8,7 @@ module sequence_contract #(parameter int NT=4) (
 );
     import pcie_dl_pkg::*;
     wire [NT-1:0] accept;
-    wire ack_valid, bad_tlp, duplicate, duplicate_due;
+    wire ack_valid, bad_tlp, duplicate, first_ack, duplicate_due;
     wire [31:0] ack_dllp;
     pcie_sequence_rx #(.NT(NT)) dut(.*);
 
@@ -74,6 +74,8 @@ module sequence_contract #(parameter int NT=4) (
         assert({ack_dllp[23:20],ack_dllp[15:8]}==0);
         assert(bad_tlp==report_bad);
         assert(duplicate==report_duplicate);
+        assert(first_ack==(deliver[0] || (valid[0] && link_up && !corrupt[0] &&
+                                          seq[11:0]-received>=12'd2048)));
         // Make the hidden "already signalled" state inductive even
         // after a NAK leaves the output and no other TLP has arrived.
         assert(dut.scheduled==gap);

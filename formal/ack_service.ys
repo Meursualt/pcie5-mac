@@ -1,3 +1,13 @@
+read_slang -Wno-unconnected-input-port -Wno-unconnected-output-port --top proof_ack_service -G LANES=1 -G WIDTH=16 -G PINS=8 -G MPS=0 -f rtl/files.f formal/ack_service.sv
+script formal/ack_service.ys proof
+write_smt2 build/ack_service_x8_to_x1_w16.smt2
+design -reset
+
+read_slang -Wno-unconnected-input-port -Wno-unconnected-output-port --top proof_ack_service -G LANES=2 -G WIDTH=32 -G PINS=16 -G MPS=0 -f rtl/files.f formal/ack_service.sv
+script formal/ack_service.ys proof
+write_smt2 build/ack_service_x16_to_x2_w32.smt2
+design -reset
+
 read_slang -Wno-unconnected-input-port -Wno-unconnected-output-port --top proof_ack_service -G LANES=1 -G WIDTH=16 -f rtl/files.f formal/ack_service.sv
 script formal/ack_service.ys proof
 write_smt2 build/ack_service_x1_w16.smt2

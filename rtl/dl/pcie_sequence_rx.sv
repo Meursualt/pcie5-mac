@@ -7,7 +7,7 @@ module pcie_sequence_rx #(
     input  logic [NT-1:0] valid, corrupt,
     input  logic [NT*12-1:0] seq,
     output logic [NT-1:0] accept,
-    output logic ack_valid, bad_tlp, duplicate, duplicate_due,
+    output logic ack_valid, bad_tlp, duplicate, first_ack, duplicate_due,
     output logic [31:0] ack_dllp
 );
     import pcie_dl_pkg::*;
@@ -22,7 +22,7 @@ module pcie_sequence_rx #(
 
     always @* begin : check_seq
         logic [11:0] distance;
-        accept=0; invalid=0; repeated=0;
+        accept=0; first_ack=0; invalid=0; repeated=0;
         next=expected;
         pending=ack_valid && !ack_grant;
         need_nak=pending && send_nak;
@@ -41,15 +41,16 @@ module pcie_sequence_rx #(
                         need_nak=1;
                         scheduled_d=1;
                     end
-                end else if (distance!=0) begin
-                    repeated=1;
-                    pending=1;
                 end else begin
-                    accept[i]=1;
-                    next=next+1'b1;
+                    if (i==0) first_ack=1;
                     pending=1;
-                    need_nak=0;
-                    scheduled_d=0;
+                    if (distance!=0) repeated=1;
+                    else begin
+                        accept[i]=1;
+                        next=next+1'b1;
+                        need_nak=0;
+                        scheduled_d=0;
+                    end
                 end
             end
         end

@@ -53,7 +53,7 @@ module pcie_dl #(
     wire [ND-1:0] dv;
     assign received_dllp=|dv;
     wire [32*ND-1:0] dllps;
-    wire receiving, interrupted_tlp, queued_ack, duplicate, duplicate_due, fc_valid, pending_tlp, new_ready, sent_tlp, new_end, ready;
+    wire receiving, interrupted_tlp, queued_ack, duplicate, first_ack, duplicate_due, fc_valid, pending_tlp, new_ready, sent_tlp, new_end, ready;
     wire [31:0] ack_dllp, fc_dllp, lcrc;
     wire [2:0] credit_ok;
     wire [26:0] costs, returned;
@@ -87,7 +87,8 @@ module pcie_dl #(
                     (mps>=4 || replaying);
     // A narrow link can finish just one TLP. Send its Ack now
     // instead of leaving a bubble, even if both FC pools are due.
-    wire ack_valid=queued_ack || (first_slot && accept[0]);
+    // The next slot after a duplicate may be the only opening for replay.
+    wire ack_valid=queued_ack || (first_slot && first_ack);
     wire urgent=prompt || large_mps || ack_age>=(short_ack ? 6'd8 : budget);
     wire priority_fc=fc_burst[0] || fc_age>=budget;
     // At x16 W32, each DLLP leaves three idle symbol times. Two
@@ -180,7 +181,7 @@ module pcie_dl #(
     pcie_sequence_rx #(.NT(NT)) seq_check(
         .clk,.rst_n,.link_up(dl_up),.receiver_error,.ack_grant,
         .merge_ack(first_slot || (BYTES>=16 && large_mps && link_width>=5'(128/PIPE_WIDTH))),
-        .valid(tv),.corrupt(bad),.seq(numbers),.accept,.ack_valid(queued_ack),.bad_tlp,.duplicate,.duplicate_due,.ack_dllp);
+        .valid(tv),.corrupt(bad),.seq(numbers),.accept,.ack_valid(queued_ack),.bad_tlp,.duplicate,.first_ack,.duplicate_due,.ack_dllp);
     // An oversized frame bypasses all queues. Its DW0 is retained for
     // PCI parity status only after LCRC, sequence and length checks.
     wire [1:0] kind0=credit_class(packets[7:0]);

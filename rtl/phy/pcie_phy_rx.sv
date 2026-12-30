@@ -113,6 +113,7 @@ module pcie_phy_rx #(
             .rx_data_valid(rx_data_valid[i]),
             .rx_data(rx_data[i*PIPE_WIDTH+:PIPE_WIDTH]),.rx_k(rx_k[B*i+:B]),.rx_status(rx_status[3*i+:3]),
             .lane_zero(i==first_pin),.train_head(train_head[i]),
+            .before_data(!data_seen[i] && (state==CFG_COMPLETE || state==RC_CONFIG)),
             .compare_lane(active[i] && (i!=first_pin || wide) && data_seen[i] && capture_data),
             .reference_valid(reference_valid[peer_start]),
             .reference_head(reference_head[peer_start]),

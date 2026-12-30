@@ -40,7 +40,7 @@ module proof_deskew #(
             assert(!(retire && |over));
             assert(valid==(aligned && !marker[lane_base]));
             assert(os_boundary==(aligned && marker[lane_base]));
-            if (valid) assert(block_start==flag[lane_base]);
+            if (aligned) assert(block_start==flag[lane_base]);
             cover(retire && conflict);
             cover(valid && reversed && link_width>1);
             cover(os_boundary);
@@ -63,7 +63,10 @@ module proof_deskew #(
         logic [A-1:0] head;
         wire [A-1:0] distance=watched-head;
         wire [A:0] retained=count-(retire ? (A+1)'(B) : 0);
-        wire [10:0] front=dut.fifo[i].mem[head];
+        wire [10:0] front=dut.fifo[i].bank[0].mem[head/B];
+        wire [10:0] slot [0:B-1];
+        for (genvar b=0;b<B;b++)
+            assign slot[b]=dut.fifo[i].bank[b].mem[watched/B];
         assign flag[i]=front[9];
         assign marker[i]=front[10];
         assign ready[i]=count>=B;
@@ -99,14 +102,16 @@ module proof_deskew #(
         always_comb if (started && rst_n) begin
             assert(count<=DEPTH);
             assert(dut.fifo[i].space==DEPTH-count);
+            assert(head%B==0);
             assert(dut.fifo[i].rp==head);
             assert(dut.fifo[i].wp==head+count[A-1:0]);
             if (distance<count) begin
-                assert(dut.fifo[i].mem[watched]==saved);
-                if (valid && active[i] && distance<B)
+                assert(slot[watched%B]==saved);
+                if (aligned && active[i] && distance<B)
                     assert({k_out[pos],data_out[8*pos+:8]}==saved[8:0]);
             end
             if (i==0) begin
+                if (B>1) cover(valid && active[i] && head+count[A-1:0]==A'(DEPTH-1) && arriving>=2);
                 cover(valid && active[i] && count==DEPTH && arriving==B);
                 cover(valid && active[i] && head==DEPTH-B && arriving!=0);
             end

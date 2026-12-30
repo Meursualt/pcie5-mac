@@ -3,7 +3,7 @@
 module pcie_deskew #(
     parameter int LANES=4,
     parameter int PIPE_WIDTH=32,
-    parameter int DEPTH=64
+    parameter int DEPTH=64  // power of two, at least PIPE_WIDTH/8
 ) (
     input  logic clk, rst_n, clear,
     input  logic [LANES-1:0] active, start_block, ordered,
@@ -41,7 +41,9 @@ module pcie_deskew #(
     assign block_start = |(head & available & active);
 
     for (genvar lane=0;lane<LANES;lane++) begin : fifo
-        logic [10:0] mem [0:DEPTH-1];
+        localparam int SHIFT=$clog2(B), ROW_BITS=A>SHIFT ? A-SHIFT : 1;
+        wire [10:0] item [0:B-1];
+        wire [A-1:0] target [0:B-1];
         logic [A-1:0] wp, rp;
         logic [A:0] space;
         wire [B-1:0] mask=keep[B*lane+:B];
@@ -52,18 +54,37 @@ module pcie_deskew #(
         wire [A:0] room=space+(pop ? (A+1)'(B) : 0);
         assign no_room[lane]=active[lane] && n>space;
         assign available[lane]=space<=(A+1)'(DEPTH-B);
-        assign head[lane]=mem[rp][9];
-        assign marker[lane]=mem[rp][10];
-        for (genvar i=0;i<B;i++) begin : queue
-            wire [A-1:0] index=rp+A'(i);
-            wire [A-1:0] dest=wp+A'($countones(mask & B'((1<<i)-1)));
+        // Compact into at most B consecutive slots. Their low address
+        // bits select distinct banks even across a row or ring boundary.
+        for (genvar i=0;i<B;i++) begin : compact
             localparam int J=lane*B+i;
-            assign lanes[8*J+:8]=mem[index][7:0];
-            assign codes[J]=mem[index][8];
+            wire [A-1:0] dest=wp+A'($countones(mask & B'((1<<i)-1)));
+            assign target[i]=dest & A'(B-1);
+            assign item[i]={i==0 && ordered[lane],i==0 && start_block[lane],
+                            data_k[J],data_in[8*J+:8]};
+        end
+        for (genvar b=0;b<B;b++) begin : bank
+            localparam int J=lane*B+b;
+            logic [10:0] mem [0:DEPTH/B-1];
+            // Banks below wp%B use the next row. Add before shifting
+            // so the A-bit address also wraps the last row to zero.
+            wire [A-1:0] addr=wp+A'(B-1-b);
+            logic write;
+            logic [10:0] word;
+            always @* begin
+                write=0; word='0;
+                for (int j=0;j<B;j++)
+                    if (mask[j] && target[j]==A'(b)) begin
+                        write=1;
+                        word=item[j];
+                    end
+            end
             always_ff @(posedge clk)
-                if (active[lane] && mask[i])
-                    mem[dest]<={i==0 && ordered[lane],i==0 && start_block[lane],
-                                data_k[J],data_in[8*J+:8]};
+                if (active[lane] && write) mem[ROW_BITS'(addr>>SHIFT)]<=word;
+            // rp advances only by B, so all banks share one read row.
+            wire [10:0] front=mem[ROW_BITS'(rp>>SHIFT)];
+            assign {codes[J],lanes[8*J+:8]}=front[8:0];
+            if (b==0) assign {marker[lane],head[lane]}=front[10:9];
         end
         always_ff @(posedge clk or negedge rst_n) begin
             if (!rst_n) begin wp<=0; rp<=0; space<=(A+1)'(DEPTH); end

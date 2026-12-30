@@ -1,7 +1,8 @@
 module tb_link #(
     parameter int N=1, W=32, MAX_GEN=5, PEER_GEN=5, FLOOR=62500,
     parameter bit REVERSE=0, TRACE=0, BYPASS=0, parameter int SILENCE=0, ABORT_PM=0, HOT=0, DISABLE=0,
-    parameter int BEACON=0, PCLK_GEN1_KHZ=0, PCLK_GEN2_KHZ=0, FIR_ACK=0, RX_DELAY=0
+    parameter int BEACON=0, PCLK_GEN1_KHZ=0, PCLK_GEN2_KHZ=0, FIR_ACK=0, RX_DELAY=0,
+    parameter bit GEN2_LEVEL=0
 );
     timeunit 1ns;
     timeprecision 1ps;
@@ -11,7 +12,7 @@ module tb_link #(
     bit [1:0] hot_done;
     time hot_idle_at[2];
     bit stuck_busy;
-    localparam bit LOCAL_CLOCK=HOT==5 || BEACON!=0 || FIR_ACK!=0;
+    localparam bit LOCAL_CLOCK=GEN2_LEVEL || HOT==5 || BEACON!=0 || FIR_ACK!=0;
     // FIR_ACK=-1 holds both 404h ACKs past Speed and 12 ms of Detect.Quiet.
     localparam bit FIR_TIMEOUT=FIR_ACK<0;
     wire [1:0] fir_pass;
@@ -20,6 +21,7 @@ module tb_link #(
     if (!LOCAL_CLOCK) always #(HOT>=3 ? 8 : 5) shared_clk=!shared_clk;
     wire clk=port[0].pclk;
     logic [2:0] target;
+    wire reselect=GEN2_LEVEL && target==3;
     wire [N-1:0] detect[2], tx_idle[2], tx_valid[2], tx_start[2], eval_req[2];
     wire [D-1:0] tx_data[2], dout[2];
     wire [B-1:0] tx_k[2], kout[2];
@@ -131,7 +133,99 @@ module tb_link #(
         end
 
         wire [N-1:0] presets_ready;
-        if (FIR_TIMEOUT || (FIR_ACK>0 && p==1)) begin : fir
+        // Base 5.0 4.2.6.4.3-4. The RP requests Gen3 from a Gen2 EP.
+        // Both ports revisit Speed and select -6 dB without changing Rate.
+        if (GEN2_LEVEL) begin : level
+            bit in_speed, resumed, peer_ts2, full_set, idle_sampled;
+            wire [N-1:0] arriving_ts2, first_word, last_word;
+            wire transfer=tx_valid[p]==='1;
+            wire idle_pins=tx_idle[p]==='1;
+            wire eios_word=tx_k[p]==='1 && tx_data[p]==={N{IDL,IDL,IDL,COM}};
+            wire exit_word=tx_k[p]==='1 && tx_data[p]==={N{EIE,EIE,EIE,COM}};
+            int responses, eios;
+            realtime idle_at;
+            wire restart=idle_sampled && !resumed && transfer && !idle_pins;
+            assign fir_pass[p]=resumed;
+            always @(posedge pclk) if (reselect) begin
+                if (link_up[p]!==1'b1 || rate[p]!==4'd1 || width[p]!==5'(N) || pclk_rate!==5'd2 ||
+                    clock_request!==1'b0 || dut.bw_event!=='0) $fatal(1,"%m changed link during Gen2 retrain");
+                if (state[p]==RC_SPEED) in_speed<=1;
+                if (idle_at==0 && &tx_idle[p] && &tx_idle[R]) idle_at=$realtime;
+                // EIOSQ is two consecutive valid COM/IDL/IDL/IDL words
+                // on every pin, followed by idle on the next valid slot.
+                if (!resumed) begin
+                    if (tx_valid[p]!=={N{transfer}} || tx_idle[p]!=={N{idle_pins}} ||
+                        (!transfer && idle_pins!=idle_sampled)) $fatal(1,"%m invalid PIPE idle edge");
+                    if (transfer && !idle_sampled) begin
+                        if (idle_pins) begin
+                            if (eios!=2) $fatal(1,"%m EIOS count %0d",eios);
+                            idle_sampled<=1;
+                        end else if (eios_word) eios++;
+                        else if (eios!=0) $fatal(1,"%m interrupted EIOSQ");
+                    end
+                end
+                if (!in_speed) begin
+                    if (|arriving_ts2) peer_ts2<=1;
+                    if (&first_word) full_set<=peer_ts2 || |arriving_ts2;
+                    if (transfer && !idle_pins && exit_word) responses=0;
+                    if (&last_word && full_set) responses++;
+                end
+                if (restart) begin
+                    if (!in_speed || !exit_word ||
+                        responses<32 || idle_at==0 ||
+                        $realtime-idle_at<800ns || $realtime-idle_at>1ms)
+                        $fatal(1,"%m TS2=%0d EIOS=%0d idle=%.1f ns",responses,eios,$realtime-idle_at);
+                    resumed<=1;
+                    $display("%m Gen2 TS2=%0d EIOS=%0d idle=%.1f ns",responses,eios,$realtime-idle_at);
+                end
+            end
+            for (genvar i=0;i<N;i++) begin : lane
+                wire [7:0] m2p, p2m;
+                pcie_pipe_bus bus(.clk(pclk),.rst_n,.phy_status(phy_status[i]),.m2p,.p2m,
+                    .gen(gen[p]),.rate_ready(dut.rate_ready),.pclk_rate(dut.timer_pclk),
+                    .presets_ready(presets_ready[i]),.deemph(dut.tx_deemph[18*i+:18]),
+                    .peer_limits(dut.peer_limits[12*i+:12]),.align_blocks(dut.block_align_control[i]),
+                    .polarity(dut.rx_polarity[i]),.tx_eq_phase(1'b0),.eval_phase(1'b0),
+                    .eval_req(1'b0),.eval_reject(1'b0),.elastic_reset(1'b0),.tx_margin(3'b0),.margin_control(12'b0));
+                pipe_sideband #(.PIN(i)) model(.clk(pclk),.rst_n,.gen(gen[p]),.link_up(link_up[p]),.m2p,.p2m);
+                assign arriving_ts2[i]=state[p]==RC_CONFIG && dut.active[i] &&
+                    dut.os_valid[i] && dut.os_kind[4*i+:4]==OS_TS2;
+                wire [31:0] word=tx_data[p][i*W+:W];
+                wire [3:0] keys=tx_k[p][i*(W/8)+:W/8];
+                bit [1:0] part, announced;
+                int writes;
+                realtime ack_at;
+                wire sample=state[p]==RC_CONFIG && transfer && !idle_pins &&
+                            (gen[p]==1 || (reselect && !in_speed));
+                assign first_word[i]=sample && {keys,word[7:0]}==={4'h1,COM};
+                assign last_word[i]=sample && part==3;
+                always @(posedge pclk) begin
+                    // Count only complete TS2s on all pins. The RP advertises
+                    // the level in Symbol 4, independently of the EP default.
+                    if (sample) begin
+                        if (part!=0) begin
+                            if (keys!==0 || (part==1 ? {word[31:16],word[7]}!=={TS2_ID,TS2_ID,1'b1} ||
+                                (p==0 && word[6]!==!reselect) : word!=={4{TS2_ID}}))
+                                $fatal(1,"%m TS2 word %h",word);
+                            if (part==3) announced[reselect]<=1;
+                            part<=part+1'b1;
+                        end else if (first_word[i]) part<=1;
+                    end
+                    if (l0[p] && gen[p]==2 && !announced[resumed]) $fatal(1,"%m missing TS2");
+                    if (l0[p] && gen[p]==2 && (model.taps!==18'(!resumed) || dut.gen2_deemphasis!==!resumed))
+                        $fatal(1,"%m Gen2 status or taps %h",model.taps);
+                    if (reselect && model.phase==2 && model.addr>=12'h402 && model.addr<=12'h404) begin
+                        if (model.addr!=12'h402+writes || model.commit!=(writes==2) || m2p!==0)
+                            $fatal(1,"%m de-emphasis write %h=%h",model.addr,m2p);
+                        writes++;
+                    end
+                    if (writes==3 && p2m==8'h50 && ack_at==0) ack_at=$realtime;
+                    if (restart && (writes!=3 || ack_at==0 || $realtime-ack_at<128ns ||
+                                    presets_ready[i]!==1'b1 || model.taps!==0))
+                        $fatal(1,"%m restart before Gen2 taps settled");
+                end
+            end
+        end else if (FIR_TIMEOUT || (FIR_ACK>0 && p==1)) begin : fir
             // Hold the last lane's BlockAlignControl and FIR write ACKs
             // on the second visit to the trained rate.
             wire [7:0] m2p, reply;
@@ -227,7 +321,7 @@ module tb_link #(
             .link_disable(p==0 && link_disable),.hot_reset(p==0 && hot_reset),.dl_active(&link_up),.received_dllp(1'b0),.recovery_req(p && pm_abort),
             .framing_lane({N{1'b0}}),.framing_error(1'b0),
             .disable_bypass(!BYPASS),.auto_speed_disable(1'b0),.extended_sync(1'b0),
-            .force_eq(1'b0),.select_deemphasis(1'b0),
+            .force_eq(1'b0),.select_deemphasis(GEN2_LEVEL && (p==0 ? !reselect : reselect)),
             .enter_compliance(1'b0),.modified_compliance(1'b0),.compliance_sos(1'b0),
             .compliance_preset(4'd0),.tx_margin(3'd0),
             .got_eios,.enter_sleep(p ? sleep_req : (ABORT_PM==2 || BEACON!=0) && got_eios),
@@ -586,6 +680,9 @@ module tb_link #(
     initial begin
         if (!BEACON && HOT>=3 && (W!=32 || FLOOR!=62500 || (HOT==5 ? COMMON<=1 : COMMON!=1)))
             $fatal(1,"Hot Reset needs 32-bit PIPE, 62.5 MHz floor and HOT=5 for Gen2+");
+        if (GEN2_LEVEL && (W!=32 || MAX_GEN!=3 || PEER_GEN!=2 ||
+            (FLOOR!=250000 && PCLK_GEN2_KHZ!=250000)))
+            $fatal(1,"GEN2_LEVEL needs W=32 MAX_GEN=3 PEER_GEN=2 and Gen2 PCLK 250 MHz");
         target=COMMON; drive[0]=0; drive[1]=0;
         repeat (4) @(negedge clk);
         rst_n=1; wake=1;
@@ -653,6 +750,13 @@ module tb_link #(
         if (DISABLE!=0) begin disable_link(); $finish; end
         if (ABORT_PM!=0) begin abort_sleep(); $finish; end
         exchange(COMMON);
+        if (GEN2_LEVEL) begin
+            target=3; retrain=1; @(negedge clk); retrain=0;
+            wait(&fir_pass);
+            exchange(2);
+            $display("PASS Gen2 same-rate speed negotiation x%0d, -3.5 to -6 dB, both directions",N);
+            $finish;
+        end
         if (SILENCE) lose_signal();
         if (!entered[0][0] || !entered[1][0]) $fatal(1,"initial link rate");
         if (COMMON>=3 && !(&extended)) $fatal(1,"short EQ training %b",extended);

@@ -913,6 +913,21 @@ verilator --binary --timing -Wno-fatal --replication-limit 131072 --top-module t
 build/deemphasis/Vtb_peer +gen=2 +deemphasis
 ```
 
+### Gen2 同速重训时改变去加重
+
+[双端 PHY 台架](../sim/tb_link.sv)让 RP 最高支持 Gen3，EP 最高支持 Gen2。先在 Gen2 以 −3.5 dB 互发数据。RP 将目标调到 Gen3 并发起重训，双方最高共同速率仍是 Gen2。第二次 RP 选择 −6 dB，EP 两次的本地默认值都与 RP 相反。依据为 Base 5.0 §4.2.6.4.3–4、§4.2.6.5 和 §7.5.3.20。
+
+台架从每条 PIPE 的数据、K 位和有效拍识别完整 TS2。RP 的符号 4 位 7 和位 6 从二进制 11 变为 10。第二次协商期间，每端从收到首个对端 TS2 起都发出 32 组完整 TS2，随后逐通道发出两组连续的 EIOS。RP 和 EP 分别在双方共同空闲 832 ns 和 836 ns 后恢复发送。在这次重训中，PIPE 速率、250 MHz 的 PCLK 和链路宽度均保持不变，带宽变化指示保持为零。
+
+第二次协商还检查各引脚的 402h 至 404h 写入、末次提交和应答，要求从写应答到恢复发送至少经过 128 ns。两次进入 L0 时都核对 PHY 送往 `090h[16]` 的状态和对端模型保存的值，再各交换 96 拍双向数据。完整配置空间读回由[控制器场景](#gen2-发射去加重的读回)覆盖。
+
+下列两种接线分别在固定 250 MHz 下直接连接单通道，以及在四通道反接下从 Gen1 的 62.5 MHz 切换至 Gen2 的 250 MHz。
+
+```powershell
+./sim/run.ps1 link -Parameters @{GEN2_LEVEL=1; N=1; W=32; MAX_GEN=3; PEER_GEN=2; FLOOR=250000}
+./sim/run.ps1 link -Parameters @{GEN2_LEVEL=1; N=4; W=32; MAX_GEN=3; PEER_GEN=2; FLOOR=62500; PCLK_GEN2_KHZ=250000; REVERSE=1}
+```
+
 ### 修改型码型的锁定和暂停
 
 在 Gen1 和 Gen2 下，每条通道独立查找连续四个符号。若 `RxValid` 撤低，旧的半段序列随符号锁定一起失效。若只有 `RxDataValid` 撤低，接收器保留这半段。两种情况都保留已获得的码型锁定指示和累计错误数。

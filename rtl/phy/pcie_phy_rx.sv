@@ -47,7 +47,7 @@ module pcie_phy_rx #(
         bad_order<=rst_n && !legacy && marker && (!block_start || |stream_k);
     // An empty lane that has left the stream can no longer supply
     // the missing word. One lane's EIOS still suffices for directed idle.
-    wire stranded=(state==L0 || state==PM_EXIT || state==PM_EIOS || state==PM_WAIT) &&
+    wire stranded=(legacy || state==L0 || state==PM_EXIT || state==PM_EIOS || state==PM_WAIT) &&
                   |(active & ~available & ~data_stream);
     // Keep the deskew queue until its last data and EIOS marker retire.
     // The framer's registered verdict is then available to the LTSSM.
@@ -55,7 +55,9 @@ module pcie_phy_rx #(
     // The framer already reports a marker received without EDS.
     wire lane_fault=|(bad & active) || (bad_order && !framing_error);
     wire [LANES-1:0] queue_full, collecting;
-    wire discard=|(queue_full & active) || (!legacy && (lane_fault || framing_error));
+    // Clear all lanes after the fault retires. Only a new TS2 or SDS
+    // may start a stream while Recovery is waiting for its peer.
+    wire discard=lane_fault || framing_error;
     wire [LANES*7-1:0] relative_space;
     localparam int PIN_BITS=LANES==1 ? 1 : $clog2(LANES);
     wire [PIN_BITS-1:0] first_pin=PIN_BITS'(lane_base+(reversed ? link_width[3:0]-1'b1 : 4'b0));
@@ -169,6 +171,7 @@ module pcie_phy_rx #(
         // PIPE 8.15.1 and 9.4. Only a located decode error entirely
         // beyond the four-symbol Gen1 EIOS belongs to the discarded tail.
         wire [B-1:0] edb, marked, past_eios;
+        wire drain;
         wire located=status[1:0]==0 && |edb;
         wire tail_only=located && !(|(edb & ~past_eios));
         // If the fourth symbol crosses a word boundary it can still
@@ -217,7 +220,7 @@ module pcie_phy_rx #(
         // error. Disparity can affect any symbol of this lane's word.
         wire mark_word=&{legacy,data_stream[i],capture_data,reported,status[1:0]==0 || status[1:0]==3};
         wire code_fault=mark_word && !tail_only;
-        assign marked=mark_word ? (located ? edb : '1) : '0;
+        assign marked=legacy && drain ? '1 : mark_word ? (located ? edb : '1) : '0;
         for (genvar j=0;j<B;j++) begin : symbol
             localparam int K=B*i+j;
             assign edb[j]=keys[j] && raw[8*j+:8]==EDB;
@@ -242,7 +245,11 @@ module pcie_phy_rx #(
         // A malformed SKP can be recognized after its marker was queued.
         // Stop this lane at the fault and retire its older words first.
         logic pending;
-        wire drain=!legacy && capture_data && (malformed || pending);
+        assign drain=capture_data && (malformed || pending);
+        // Complete a partial 8b/10b word with the in-band error code.
+        // The framer can accept END before it or reject an interrupted TLP.
+        wire [6:0] gap=relative_space[7*i+:7] & 7'(B-1);
+        wire [B-1:0] fill=legacy ? B'((1<<gap)-1) : '0;
         always_ff @(posedge clk)
             pending<=rst_n && drain && active[i] && !deskew_error && !discard;
         always_ff @(posedge clk)
@@ -250,7 +257,7 @@ module pcie_phy_rx #(
             else if (block_starting && !truncated)
                 in_set<=ordered[i] && active[i] && capture_data && !drain && !discard && !deskew_error;
             else if (raw_valid) in_set<=0;
-        assign bad[i]=immediate || (legacy ? malformed : drain && (!available[i] || stranded) && !framing_error);
+        assign bad[i]=immediate || (drain && ((!available[i] && !(|fill)) || stranded) && !framing_error);
         // A four-symbol Control SKP may follow a truncated block on this beat.
         assign lane_error[i]=active[i] && (immediate || (bad_set && (checking || in_set)) ||
             late_buffer || code_fault || invalid_order || header_report ||
@@ -292,8 +299,7 @@ module pcie_phy_rx #(
         assign data_stream[i]=(started || start) && !closing;
         assign ordered[i]=block_starting && data_stream[i] &&
                           sync!=HDR_DATA && !truncated;
-        assign aligned[B*i+:B]=!drain && ordered[i] ? '1 :
-                              keep[B*i+:B] & {B{!drain && data_stream[i]}};
+        assign aligned[B*i+:B]=drain ? fill : ordered[i] ? '1 : keep[B*i+:B] & {B{data_stream[i]}};
     end
     // Base 5.0 4.2.6.3.6 and 4.2.6.4.5. Qualify eight common Idle
     // Symbol Times. Only deskewed Data Stream symbols can contribute.

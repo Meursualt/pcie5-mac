@@ -934,6 +934,21 @@ python sim/peer.py --pipe --gen 2 --lanes 2 --width 32 --root-port --rx-disparit
 python sim/peer.py --pipe --gen 2 --lanes 4 --width 32 --reverse --invert --rx-disparity
 ```
 
+### 坏 SKP 与写入重放
+
+`--bad-skp` 让奇数逻辑通道晚送一个有效数据拍，将通道 0 上的第一个 K.SKP 改为 K.COM，保留 `RxStatus=000`。控制器须从收到的字符中识别出错位置。
+
+对端先截去写入帧的最后一拍，收到 NAK 后确认应用尚未写入，再用原序号完整重发。第二笔写入在坏 SKP 之前已发完，控制器需要保留慢通道带来的 END。对端收到 ACK 后再发一遍第二笔，检查再次 ACK 且没有重复写入。每次恢复后核对物理通道状态、设备状态及流控额度。
+
+帧长均为 64 字节。EP 两笔合计 80 字节，RP 两笔合计 88 字节。从偏移 64 处发起读请求，逐笔检查两个 CplD 的 Tag、低地址、剩余字节数和数据。
+
+```sh
+python sim/peer.py --pipe --bad-skp --gen 1 --lanes 4 --width 32 --reverse --invert --pclk-khz 250000 0 0 0
+python sim/peer.py --pipe --bad-skp --gen 2 --lanes 8 --width 32 --root-port --invert --dlf plain
+python sim/peer.py --pipe --bad-skp --gen 2 --lanes 2 --width 32 --root-port --invert --all-rates --pclk-khz 250000 250000 0 0
+python sim/peer.py --pipe --bad-skp --gen 1 --lanes 2 --width 32 --root-port --dlf skip
+```
+
 ### 弹性缓冲与通道延迟
 
 `--elastic` 在 L0 开始时给每条通道安排不同的到达时间。Gen1、Gen2 的通道轮流延迟 0、1 个有效数据拍。Gen3 至 Gen5 依次延迟 0、1、2、3 个有效数据拍。PCLK 高于最低频率时，每个数据拍之间仍保留原有的空拍。接收的同步头和 RxStatus 随各自的数据移动。

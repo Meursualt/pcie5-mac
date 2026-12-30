@@ -26,12 +26,14 @@ module pcie_os_rx #(
     logic [4:0] count, count_d;
     logic [127:0] history;
     logic [15:0] history_k;
-    wire [127+PIPE_WIDTH:0] window={data_in,history};
+    // Legacy training and EIEOS symbols are never scrambled. Use the
+    // raw tail to classify a set before the following data enters deskew.
+    wire [127+PIPE_WIDTH:0] window={raw,history};
     wire [15+B:0] window_k={data_k,history_k};
     // K symbols bypass scrambling. Detect control boundaries from PIPE
     // in parallel with the descrambler, using the previous three bytes.
     wire [PIPE_WIDTH+23:0] control_bytes={raw,history[127:104]};
-    wire [127:0] latest=window[8*B+:128];
+    wire [127:0] latest={data_in,history[127:8*B]};
     wire [31:0] last_dw=latest[127:96];
     logic finished, finished_d, added;
     logic event_d, inverted_d, pad_link_d, pad_lane_d, margin_ok, damaged;
@@ -59,11 +61,12 @@ module pcie_os_rx #(
         logic [3:0] keys, short_kind;
         logic [127:0] collected;
         logic [15:0] collected_k;
-        logic k, first, second, complement, idl1, idl2, idl3, full;
+        logic k, first, second, complement, idl1, idl2, idl3, full, suffix;
         logic [1:0] pending;
+        logic pl, pn;
         // As in an if condition, only a definite match selects the symbol.
-        bit finish_idle, comma;
-        mode_d=mode; count_d=count; idl_needed_d=idl_needed; pending=0;
+        bit finish_idle, comma, rejected, missed, eieos, training;
+        mode_d=mode; count_d=count; idl_needed_d=idl_needed; pending=0; rejected=0; suffix=0;
         keep=0; event_d=0; kind_d=OS_BAD; ts_d=0;
         inverted_d=0; pad_link_d=0; pad_lane_d=0;
         margin_d=0; margin_ok=0; tail_d=OS_DATA;
@@ -72,7 +75,7 @@ module pcie_os_rx #(
         sym=0; recent=0; keys=0; short_kind=OS_DATA; k=0; full=0;
         // A 16-symbol set ending here began in an earlier word.
         // Align it from the registered count before scanning this word.
-        collected=latest; collected_k=window_k[B+:16];
+        collected=window[8*B+:128]; collected_k=window_k[B+:16];
         for (int i=1;i<B;i++)
             if (legacy && count==5'(16-i)) begin
                 collected=window[8*i+:128];
@@ -81,6 +84,8 @@ module pcie_os_rx #(
         finished_d=drained && finished;
         // Select the block decoder only after scanning all byte positions.
         for (int i=0;i<B;i++) begin
+            // Only a set completed before this slot can have a suffix.
+            suffix=full;
             sym=raw[8*i+:8]; k=data_k[i]; short_kind=OS_DATA;
             recent=control_bytes[8*i+:32];
             keys=window_k[13+i+:4];
@@ -96,7 +101,8 @@ module pcie_os_rx #(
             // candidate alive while parsing the possible new set.
             pending=idl_needed_d;
             idl_needed_d=0;
-            if (pending!=0 && !idl3) begin
+            missed=pending!=0 && !idl3;
+            if (missed) begin
                 if (event_d) tail_d=OS_BAD;
                 else begin event_d=1; kind_d=OS_BAD; end
             end
@@ -111,13 +117,13 @@ module pcie_os_rx #(
                     mode_d=gen==1 ? IDL_TAIL : mode_d==COLLECT && count_d==2 ? EXTRA_IDL : STREAM;
                 end
                 5'b01???: begin
+                    if (shortened[i]) short_kind=OS_SKP;
                     if (mode_d==COLLECT) begin
                         if (count_d==1) idl_needed_d=2;
                         else if (count_d==2 && idl2) idl_needed_d=1;
                         else short_kind=OS_BAD;
                     end
                     mode_d=shortened[i] ? SKIP_RUN : COLLECT;
-                    if (shortened[i]) short_kind=OS_SKP;
                     count_d=1;
                 end
                 {2'b00,STREAM}: keep[i]=step && !idle;
@@ -154,11 +160,42 @@ module pcie_os_rx #(
                 end
                 default: ;
             endcase
+            // Do not splice the rest of a failed set's word onto
+            // the earlier data before OS_BAD becomes visible.
+            if (missed || rejected) keep[i]=0;
+            rejected=|{rejected,missed,short_kind==OS_BAD};
             if (short_kind!=OS_DATA) begin
                 if (event_d) tail_d=short_kind;
                 else begin event_d=1; kind_d=short_kind; end
             end
         end
+        // Long legacy sets begin in an earlier word. Decode their
+        // trailing bytes in parallel with the block receiver.
+        pl=collected[15:8]==PAD && collected_k[1];
+        pn=collected[23:16]==PAD && collected_k[2];
+        id=collected[63:56];
+        complement=id==~TS1_ID || id==~TS2_ID;
+        first=id==TS1_ID || id==~TS1_ID;
+        second=id==TS2_ID || id==~TS2_ID;
+        eieos=collected_k==16'h7fff && collected[119:8]=={14{EIE}} && gen==2;
+        training=(first || second) && collected[127:56]=={9{id}} &&
+                 (collected[55:48]==id || (collected[55] ^ complement)) &&
+                 collected_k=={13'b0,pn,pl,1'b1};
+
+        if (legacy && full && !damaged && !symbol_error) begin
+            if (event_d) tail_d=kind_d;
+            event_d=1; kind_d=OS_BAD;
+            ts_d=collected[79:0]; pad_link_d=pl; pad_lane_d=pn;
+            if (eieos) kind_d=OS_EIEOS;
+            else if (training) begin
+                inverted_d=complement;
+                kind_d=first ? OS_TS1 : OS_TS2;
+            end
+        end
+        if (&{suffix,!damaged,!symbol_error,!eieos,!training}) keep=0;
+        // An additional short set must not overwrite an earlier
+        // failure when all three events occupy the same PIPE word.
+        if (rejected && kind_d!=OS_BAD) tail_d=OS_BAD;
         if (!legacy) begin
             mode_d=mode; count_d=count; idl_needed_d=idl_needed;
             keep=0; event_d=0; kind_d=OS_BAD; tail_d=OS_DATA; full=0;
@@ -211,34 +248,19 @@ module pcie_os_rx #(
                 default: ;
             endcase
         end
-        // At most one sixteen-symbol set ends in a beat. Decode it
-        // once, regardless of the byte offset of its last symbol.
-        if (full && !damaged && !symbol_error) begin
+        if (!legacy && full && !damaged && !symbol_error) begin
             if (event_d) tail_d=kind_d;
             event_d=1; kind_d=OS_BAD;
-            ts_d=collected[79:0];
-            pad_link_d=collected[15:8]==PAD && (!legacy || collected_k[1]);
-            pad_lane_d=collected[23:16]==PAD && (!legacy || collected_k[2]);
-            if (legacy) begin
-                id=collected[63:56];
-                complement=id==~TS1_ID || id==~TS2_ID;
-                first=id==TS1_ID || id==~TS1_ID;
-                second=id==TS2_ID || id==~TS2_ID;
-                if (collected_k==16'h7fff && collected[119:8]=={14{EIE}} && gen==2)
-                    kind_d=OS_EIEOS;
-                else if ((first || second) && collected[127:56]=={9{id}} &&
-                         (collected[55:48]==id || (collected[55] ^ complement)) &&
-                         collected_k=={13'b0,pad_lane_d,pad_link_d,1'b1}) begin
-                    inverted_d=complement;
-                    kind_d=first ? OS_TS1 : OS_TS2;
-                end
-            end else if (collected[7:0]==TS1 && collected[111:80]=={4{TS1_ID}} &&
-                         !(^collected[79:48])) kind_d=OS_TS1;
-            else if (collected[7:0]==TS2 && collected[111:64]=={6{TS2_ID}} &&
-                     (collected[63] || collected[63:56]==TS2_ID)) kind_d=OS_TS2;
-            else if (collected==exit_pattern(gen)) kind_d=OS_EIEOS;
-            else if (collected==sds_pattern(gen)) kind_d=OS_SDS;
-            else if (collected==FTS_PATTERN) kind_d=OS_FTS;
+            ts_d=latest[79:0];
+            pad_link_d=latest[15:8]==PAD;
+            pad_lane_d=latest[23:16]==PAD;
+            if (latest[7:0]==TS1 && latest[111:80]=={4{TS1_ID}} &&
+                         !(^latest[79:48])) kind_d=OS_TS1;
+            else if (latest[7:0]==TS2 && latest[111:64]=={6{TS2_ID}} &&
+                     (latest[63] || latest[63:56]==TS2_ID)) kind_d=OS_TS2;
+            else if (latest==exit_pattern(gen)) kind_d=OS_EIEOS;
+            else if (latest==sds_pattern(gen)) kind_d=OS_SDS;
+            else if (latest==FTS_PATTERN) kind_d=OS_FTS;
         end
     end
 
@@ -248,8 +270,8 @@ module pcie_os_rx #(
             os_valid<=0; os_kind<=OS_BAD; ts<=0; os_tail<=OS_DATA;
             pad_link<=0; pad_lane<=0; inverted<=0; margin<=0; margin_valid<=0;
         end else begin
-            // The second event is always short. Report both in wire
-            // order, including two compressed SKP sets on one beat.
+            // A second short event shares this beat with the first.
+            // Preserve a failure even if a third event follows.
             os_valid<=0; os_tail<=OS_DATA;
             margin_valid<=0;
             if (idle) begin

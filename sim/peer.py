@@ -2324,12 +2324,12 @@ class PipeLink(Link):
         assert not self.bad and self.writes == 1 and not any(d.type == D.NAK for d in self.dllps)
         print("PIPE ACK window: Bad DLLP, three protocol errors, exactly two Completions replayed")
 
-    def rx_disparity(self):
-        # The PHY flags a word on one physical lane. Put the fault just
-        # inside a write, then in Idle immediately after a different write.
+    def write_boundary(self, bad_skp):
+        # Interrupt one write and damage only the symbols after the next.
         address = self.memory_window()+0x2c0
         source = EP if self.root else ROOT
-        size = 12 if self.root else 8
+        # A 64-byte frame spans at least two words even at x8.
+        size = (44 if self.root else 40) if bad_skp else (12 if self.root else 8)
         image = bytes(range(2*size))
         write = Tlp()
         write.fmt_type = T.MEM_WRITE if self.root else T.MEM_WRITE_64
@@ -2348,6 +2348,10 @@ class PipeLink(Link):
 
         for after in (False, True):
             write.set_addr_be_data(address+after*size, image[after*size:(after+1)*size])
+            if bad_skp:
+                self.skp_at_write(write, after, True)
+                check_status(1 << (self.first_pin+(self.lanes-1 if self.reverse else 0)))
+                continue
             packet = frame(write.pack(), self.seq, True)
             assert len(packet) == 32
             # wire() applies the status bits to the final PIPE beat of its
@@ -2392,46 +2396,79 @@ class PipeLink(Link):
             seen = [(d.type, d.seq) for d in self.dllps[begin:] if d.type in (D.ACK, D.NAK)]
             assert seen == expect, (seen, expect)
             check_status(0 if clear else lane)
-        if self.symbols == 4 and self.divider == 1 and 2 <= self.lanes <= 8:
-            # Let the odd lanes trail one PCLK. A SKP error on Lane 0 then
-            # reaches the port before the preceding END retires from deskew.
+        if not bad_skp and self.symbols == 4 and self.divider == 1 and 2 <= self.lanes <= 8:
             image += bytes(range(2*size, 3*size))
             write.set_addr_be_data(address+2*size, image[-size:])
-            packet = frame(write.pack(), self.seq, True)
-            self.until(lambda: self.sent == 320-len(packet)//self.size)
-            self.charge(write)
-            begin = len(self.dllps)
-            self.elastic = ElasticChannel(self)
-            self.offset = 0
-            self.send(packet)
-            channel, self.elastic = self.elastic, None
-            skp = sum((self.SKP | 15 << 32) << (36*i) for i in range(self.lanes))
-            self.expected_fault = 256
-            self.clock(*channel.transfer(3 << (171+36*self.lanes), skp, adjust=False))
-            # Stop advancing even lanes for one beat so all lanes finish
-            # the SKP before the peer starts its Recovery training sets.
-            hold = sum(1 << (168+36*self.lanes+5*i) for i in range(0, self.lanes, 2))
-            self.clock(*channel.transfer(hold, 0))
-            self.tx.reset()
-            self.sent = 1
-            self.until(lambda: not self.flags & (1 << 26))
-            assert not self.expected_fault
-            self.resume(sleeping=False)
-            self.until(lambda: self.limits == self.expected and self.ack_seq == self.seq)
-            assert [(d.type, d.seq) for d in self.dllps[begin:] if d.type in (D.ACK, D.NAK)] == [(D.ACK, self.seq)]
-            self.seq = (self.seq+1) % 4096
-            pin = self.first_pin+(self.lanes-1 if self.reverse else 0)
-            check_status(1 << pin)
-            print("PIPE SKP disparity: delayed END committed across Recovery")
+            self.skp_at_write(write, True, False)
+            check_status(1 << (self.first_pin+(self.lanes-1 if self.reverse else 0)))
         read = Tlp()
         read.requester_id = source
         read.fmt_type = T.MEM_READ if self.root else T.MEM_READ_64
         read.set_addr_be(address, len(image))
         self.request(read)
-        cpl = self.receive()
-        assert cpl.status == CplStatus.SC and cpl.data == image
+        # Starting at offset 64, the longer pair needs a second CplD.
+        for i in range(0, len(image), 64):
+            cpl = self.receive()
+            assert cpl.status == CplStatus.SC and cpl.tag == read.tag
+            assert cpl.lower_address == (address+i) & 127 and cpl.byte_count == len(image)-i
+            assert cpl.data == image[i:i+64]
         assert self.writes == len(image)//size and not self.bad
-        print("PIPE disparity: interrupted write replayed, complete write retained, readback verified")
+        print("PIPE write boundary: interrupted write replayed, complete write retained, readback verified")
+
+    def skp_at_write(self, write, after, bad_skp):
+        # Delay odd lanes by one data word. The first fault interrupts a
+        # write. With END present the same fault belongs to the next set.
+        packet = frame(write.pack(), self.seq, True)
+        assert write.check() and len(packet) % self.size == 0
+        n = len(packet) if after else len(packet)-self.size
+        self.until(lambda: self.sent == 320-n//self.size)
+        begin, count = len(self.dllps), self.writes
+        self.elastic = ElasticChannel(self)
+        if after:
+            self.charge(write)
+            self.offset = 0
+            self.send(packet)
+        else:
+            for i in range(0, n, self.size):
+                self.data_word(packet[i:i+self.size], int(i == 0))
+        channel, self.elastic = self.elastic, None
+        skp = sum((self.SKP | 15 << 32) << (36*i) for i in range(self.lanes))
+        if bad_skp:
+            # K.COM K.COM K.SKP K.SKP on lane zero, RxStatus=000.
+            skp ^= 0xa0 << 8
+        status = 0 if bad_skp else 3 << (171+36*self.lanes)
+        # Stop even lanes for a beat so the others can finish the set.
+        hold = sum(1 << (168+36*self.lanes+5*i) for i in range(0, self.lanes, 2))
+        self.expected_fault = 256
+        for cmd, word in ((status, skp), (hold, 0)):
+            for _ in range(self.divider-1):
+                self.clock(1 << 161, 0)
+            self.clock(*channel.transfer(cmd, word, adjust=False))
+        self.tx.reset()
+        self.sent = 1
+        self.until(lambda: not self.flags & (1 << 26))
+        assert not self.expected_fault
+        self.resume(sleeping=False)
+
+        def reply(start, expected):
+            self.until(lambda: any(d.type in (D.ACK, D.NAK) for d in self.dllps[start:]))
+            seen = [(d.type, d.seq) for d in self.dllps[start:] if d.type in (D.ACK, D.NAK)]
+            assert seen == [expected], (seen, expected, self.writes)
+
+        if after:
+            reply(begin, (D.ACK, self.seq))
+            if bad_skp:
+                begin = len(self.dllps)
+                self.send(packet)
+                reply(begin, (D.ACK, self.seq))
+            self.seq = (self.seq+1) % 4096
+        else:
+            reply(begin, (D.NAK, (self.seq-1) % 4096))
+            assert self.writes == count
+            self.request(write)
+        self.until(lambda: self.limits == self.expected)
+        assert self.writes == count+1
+        print("PIPE SKP fault:", "END retained" if after else "partial write discarded", "across Recovery")
 
     def sequence_errors(self):
         # Base 5.0 section 3.6.3.1. Probe both sides of the half-space
@@ -5107,6 +5144,7 @@ if __name__ == "__main__":
     modes.add_argument("--credit-window", action="store_true", help="Exhaust scaled header and data credits independently")
     modes.add_argument("--ack-window", nargs="?", const="replay", choices=("init", "replay", "recovery", "busy", "maximum", "duplex"),
                        help="Check ACKs during initialization, replay, Recovery, a 4 KiB Completion or simultaneous replays")
+    modes.add_argument("--bad-skp", action="store_true", help="Damage a SKP after a partial or complete write with lane skew")
     modes.add_argument("--rx-disparity", action="store_true", help="Inject Gen1/2 disparity at STP and after END")
     modes.add_argument("--sequence", action="store_true", help="Probe sequence gaps, duplicates and nullified TLPs")
     modes.add_argument("--wrap", action="store_true", help="Wrap both sequence and flow-credit spaces on PIPE")
@@ -5139,6 +5177,8 @@ if __name__ == "__main__":
     if not args.pipe and (args.traffic or args.credit_window or args.wrap or args.page or args.timing or args.power or args.queued_wake or
                           args.reads or args.poison or args.poison_length or args.errors or args.messages or args.sequence or args.ack_window or args.elastic or args.digest or args.prefix):
         parser.error("The selected traffic scenario requires --pipe")
+    if args.bad_skp and (not args.pipe or (args.gen or 1)>2 or args.width!=32 or not 2<=args.lanes<=8):
+        parser.error("--bad-skp needs Gen1/2 x2, x4 or x8 with 32-bit PIPE")
     if args.rx_disparity and (not args.pipe or (args.gen or 1) > 2):
         parser.error("--rx-disparity needs Gen1/2 PIPE")
     if args.d3_reports and (not args.pipe or args.root_port):
@@ -5396,8 +5436,8 @@ if __name__ == "__main__":
                 link.ack_recovery(args.ack_window == "busy")
             elif args.ack_window:
                 link.ack_window()
-            elif args.rx_disparity:
-                link.rx_disparity()
+            elif args.rx_disparity or args.bad_skp:
+                link.write_boundary(args.bad_skp)
             elif args.sequence:
                 link.sequence_errors()
             elif args.wrap:
@@ -5472,7 +5512,7 @@ if __name__ == "__main__":
                "ACK timing under reverse writes after three Recoveries" if args.ack_window == "busy" else
                "ACK timing around same-speed Recovery" if args.ack_window == "recovery" else
                "ACK validity, Bad DLLP and suffix replay" if args.ack_window else
-               "Gen1/2 Receiver Error at write boundaries" if args.rx_disparity else
+               "Gen1/2 Receiver Error at write boundaries" if args.rx_disparity or args.bad_skp else
                "TLP sequence gaps, duplicates and cancellation" if args.sequence else
                "bidirectional sequence and FC counter wrap" if args.wrap else
                "continuous writes, readback and ACK latency" if args.traffic else

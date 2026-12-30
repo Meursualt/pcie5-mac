@@ -2349,7 +2349,7 @@ class PipeLink(Link):
         for after in (False, True):
             write.set_addr_be_data(address+after*size, image[after*size:(after+1)*size])
             if bad_skp:
-                self.skp_at_write(write, after, True)
+                self.skp_at_write(write, after, bad_skp)
                 check_status(1 << (self.first_pin+(self.lanes-1 if self.reverse else 0)))
                 continue
             packet = frame(write.pack(), self.seq, True)
@@ -2431,20 +2431,24 @@ class PipeLink(Link):
         else:
             for i in range(0, n, self.size):
                 self.data_word(packet[i:i+self.size], int(i == 0))
-        channel, self.elastic = self.elastic, None
-        skp = sum((self.SKP | 15 << 32) << (36*i) for i in range(self.lanes))
-        if bad_skp:
+        skp = [self.SKP | 15 << 32]*self.lanes
+        status = 3 << (171+36*self.lanes)
+        if bad_skp == "symbols":
             # K.COM K.COM K.SKP K.SKP on lane zero, RxStatus=000.
-            skp ^= 0xa0 << 8
-        status = 0 if bad_skp else 3 << (171+36*self.lanes)
-        # Stop even lanes for a beat so the others can finish the set.
-        hold = sum(1 << (168+36*self.lanes+5*i) for i in range(0, self.lanes, 2))
+            skp[0] ^= 0xa0 << 8
+            status = 0
         self.expected_fault = 256
-        for cmd, word in ((status, skp), (hold, 0)):
-            for _ in range(self.divider-1):
-                self.clock(1 << 161, 0)
-            self.clock(*channel.transfer(cmd, word, adjust=False))
+        self.recovery = True
+        self.wire(status, skp)
         self.tx.reset()
+        if not after and bad_skp == "disparity":
+            # Keep the original tail intact. A receiver that merely
+            # removes the SKP would accept a valid LCRC and END.
+            self.data_word(packet[n:], 1 << (self.size-1))
+        # Stop even lanes while the odd lanes deliver their final word.
+        hold = sum(1 << (168+36*self.lanes+5*i) for i in range(0, self.lanes, 2))
+        self.wire(hold, [0]*self.lanes)
+        self.elastic = None
         self.sent = 1
         self.until(lambda: not self.flags & (1 << 26))
         assert not self.expected_fault
@@ -5144,7 +5148,8 @@ if __name__ == "__main__":
     modes.add_argument("--credit-window", action="store_true", help="Exhaust scaled header and data credits independently")
     modes.add_argument("--ack-window", nargs="?", const="replay", choices=("init", "replay", "recovery", "busy", "maximum", "duplex"),
                        help="Check ACKs during initialization, replay, Recovery, a 4 KiB Completion or simultaneous replays")
-    modes.add_argument("--bad-skp", action="store_true", help="Damage a SKP after a partial or complete write with lane skew")
+    modes.add_argument("--bad-skp", nargs="?", const="symbols", choices=("symbols", "disparity"),
+                       help="Damage SKP symbols or flag SKP disparity and send the original write tail")
     modes.add_argument("--rx-disparity", action="store_true", help="Inject Gen1/2 disparity at STP and after END")
     modes.add_argument("--sequence", action="store_true", help="Probe sequence gaps, duplicates and nullified TLPs")
     modes.add_argument("--wrap", action="store_true", help="Wrap both sequence and flow-credit spaces on PIPE")

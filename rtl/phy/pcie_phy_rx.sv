@@ -27,7 +27,7 @@ module pcie_phy_rx #(
     output logic [LANES-1:0] lane_error, buffer_fault, mixed_data, block_align_control,
     output logic [LANES-1:0] first_parity_error, second_parity_error,
     output logic [LANES-1:0] loop_end, symbol_lock,
-    output logic stream_valid, block_start, os_boundary, rx_error, stream_error, pm_rx_pending,
+    output logic stream_valid, block_start, os_boundary, rx_error, stream_error, pm_rx_pending, legacy_tail_pending,
     output logic [LANES*PIPE_WIDTH-1:0] stream_data,
     output logic [LANES*PIPE_WIDTH/8-1:0] stream_k
 );
@@ -35,7 +35,8 @@ module pcie_phy_rx #(
     localparam int B=PIPE_WIDTH/8;
     wire [LANES*PIPE_WIDTH-1:0] data, aligned_data;
     wire [LANES*B-1:0] keep, aligned, aligned_k;
-    wire [LANES-1:0] bad, ordered, available, data_stream, bad_sync, ordered_fault;
+    wire [LANES-1:0] bad, ordered, available, data_stream, bad_sync, report, cutting, partial, draining;
+    logic [LANES-1:0] pending;
     wire deskew_error, marker;
     wire legacy=gen<3;
     wire recovery=state==RC_EXIT || (state>=RC_LOCK && state<=EQ3);
@@ -48,12 +49,16 @@ module pcie_phy_rx #(
     // An empty lane that has left the stream can no longer supply
     // the missing word. One lane's EIOS still suffices for directed idle.
     wire stranded=(legacy || state==L0 || state==PM_EXIT || state==PM_EIOS || state==PM_WAIT) &&
-                  |(active & ~available & ~data_stream);
+                  |(active & ~available & ~data_stream & ~partial);
     // Keep the deskew queue until its last data and EIOS marker retire.
     // The framer's registered verdict is then available to the LTSSM.
-    assign pm_rx_pending=!legacy && !stranded && |(active & available);
+    // Use only registered state when extending capture through the
+    // last TS1. The current error still participates in PM arbitration.
+    assign legacy_tail_pending=legacy && |(active & pending);
+    assign pm_rx_pending=legacy ? |(active & cutting) : !stranded && |(active & available);
     // The framer already reports a marker received without EDS.
-    wire lane_fault=|(bad & active) || (bad_order && !framing_error);
+    wire order_error=bad_order && !framing_error;
+    wire lane_fault=|(bad & active) || order_error;
     wire [LANES-1:0] queue_full, collecting;
     // Clear all lanes after the fault retires. Only a new TS2 or SDS
     // may start a stream while Recovery is waiting for its peer.
@@ -172,6 +177,9 @@ module pcie_phy_rx #(
         // beyond the four-symbol Gen1 EIOS belongs to the discarded tail.
         wire [B-1:0] edb, marked, past_eios;
         wire drain;
+        // When a peer is cutting the stream, a lane already closed by
+        // EIOS or TS1 must also release its last partial word.
+        wire finish=drain || (legacy && !data_stream[i] && |(draining & active));
         wire located=status[1:0]==0 && |edb;
         wire tail_only=located && !(|(edb & ~past_eios));
         // If the fourth symbol crosses a word boundary it can still
@@ -220,7 +228,7 @@ module pcie_phy_rx #(
         // error. Disparity can affect any symbol of this lane's word.
         wire mark_word=&{legacy,data_stream[i],capture_data,reported,status[1:0]==0 || status[1:0]==3};
         wire code_fault=mark_word && !tail_only;
-        assign marked=legacy && drain ? '1 : mark_word ? (located ? edb : '1) : '0;
+        assign marked=legacy && finish ? '1 : mark_word ? (located ? edb : '1) : '0;
         for (genvar j=0;j<B;j++) begin : symbol
             localparam int K=B*i+j;
             assign edb[j]=keys[j] && raw[8*j+:8]==EDB;
@@ -229,7 +237,12 @@ module pcie_phy_rx #(
             assign aligned_data[8*K+:8]=marked[j] ? RX_ERROR_K : data[8*K+:8];
         end
         assign aligned_k[B*i+:B]=legacy ? keys | marked : B'(invalid_order);
-        assign ordered_fault[i]=code_fault && !(|(marked & keep[B*i+:B]));
+        // If the parser removed the first faulty symbol, retain only
+        // data before it. An END following that EDB cannot close a TLP.
+        wire [B-1:0] payload=keep[B*i+:B];
+        wire [B-1:0] first_fault=located ? edb & -edb : '1;
+        wire ordered_fault=~|{!code_fault,first_fault & payload};
+        wire [B-1:0] prefix=payload & (first_fault-1'b1);
         wire immediate=|{queue_full[i],!tail_only && config_decode,&{!tail_only,checking,pipe_fault,!mark_word}};
         // A slower lane can finish the same set after Recovery begins.
         logic started, in_set;
@@ -244,22 +257,34 @@ module pcie_phy_rx #(
         wire late_buffer=in_set && !rx_start_block[i] && buffer_error;
         // A malformed SKP can be recognized after its marker was queued.
         // Stop this lane at the fault and retire its older words first.
-        logic pending;
-        assign drain=capture_data && (malformed || pending);
+        logic notified;
+        assign drain=capture_data && (malformed || pending[i]);
         // Complete a partial 8b/10b word with the in-band error code.
         // The framer can accept END before it or reject an interrupted TLP.
         wire [6:0] gap=relative_space[7*i+:7] & 7'(B-1);
         wire [B-1:0] fill=legacy ? B'((1<<gap)-1) : '0;
-        always_ff @(posedge clk)
-            pending<=rst_n && drain && active[i] && !deskew_error && !discard;
+        assign partial[i]=|fill;
+        assign draining[i]=drain;
+        assign cutting[i]=ordered_fault || drain;
+        // With no residual data, report immediately and cut the framer
+        // only after the queued words retire. Otherwise K00 or a stranded
+        // lane reports the fault at its position in the stream.
+        wire early=~|{!ordered_fault,drain,prefix,fill};
+        wire hold=rst_n && capture_data && active[i] && !deskew_error && !discard;
+        always_ff @(posedge clk) begin
+            pending[i]<=hold && (drain || ordered_fault);
+            notified<=hold && (early || notified);
+        end
         always_ff @(posedge clk)
             if (!rst_n || idle || legacy) in_set<=0;
             else if (block_starting && !truncated)
                 in_set<=ordered[i] && active[i] && capture_data && !drain && !discard && !deskew_error;
             else if (raw_valid) in_set<=0;
-        assign bad[i]=immediate || (drain && ((!available[i] && !(|fill)) || stranded) && !framing_error);
+        wire cut=drain && ((!available[i] && !(|fill)) || stranded) && !framing_error;
+        assign bad[i]=immediate || cut;
+        assign report[i]=|{immediate,early,cut && !notified};
         // A four-symbol Control SKP may follow a truncated block on this beat.
-        assign lane_error[i]=active[i] && (immediate || (bad_set && (checking || in_set)) ||
+        assign lane_error[i]=active[i] && (immediate || (bad_set && (checking || in_set) && !(legacy && pending[i])) ||
             late_buffer || code_fault || invalid_order || header_report ||
             (os_valid[i] && (kind==OS_CTL || tail==OS_CTL) && !margin_valid[i]));
         // Match PIPE errors to the parser's registered event. A fault
@@ -299,7 +324,8 @@ module pcie_phy_rx #(
         assign data_stream[i]=(started || start) && !closing;
         assign ordered[i]=block_starting && data_stream[i] &&
                           sync!=HDR_DATA && !truncated;
-        assign aligned[B*i+:B]=drain ? fill : ordered[i] ? '1 : keep[B*i+:B] & {B{data_stream[i]}};
+        assign aligned[B*i+:B]=finish ? fill : ordered_fault ? prefix :
+                              ordered[i] ? '1 : payload & {B{data_stream[i]}};
     end
     // Base 5.0 4.2.6.3.6 and 4.2.6.4.5. Qualify eight common Idle
     // Symbol Times. Only deskewed Data Stream symbols can contribute.
@@ -324,5 +350,5 @@ module pcie_phy_rx #(
     // A removed SKP can precede retirement of an earlier END on another lane.
     // Report it without invalidating the queued TLP (Base 5.0 3.6.3.1).
     assign stream_error=deskew_error || lane_fault;
-    assign rx_error=|{deskew_error,lane_fault,ordered_fault & active};
+    assign rx_error=|{deskew_error,order_error,report & active};
 endmodule

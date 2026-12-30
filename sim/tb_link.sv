@@ -2,7 +2,7 @@ module tb_link #(
     parameter int N=1, W=32, MAX_GEN=5, PEER_GEN=5, FLOOR=62500,
     parameter bit REVERSE=0, TRACE=0, BYPASS=0, parameter int SILENCE=0, ABORT_PM=0, HOT=0, DISABLE=0,
     parameter int BEACON=0, PCLK_GEN1_KHZ=0, PCLK_GEN2_KHZ=0, FIR_ACK=0, RX_DELAY=0,
-    parameter bit GEN2_LEVEL=0
+    parameter bit GEN2_LEVEL=0, parameter int RX_PM=0
 );
     timeunit 1ns;
     timeprecision 1ps;
@@ -20,6 +20,9 @@ module tb_link #(
     wire [1:0] stop_ok;
     if (!LOCAL_CLOCK) always #(HOT>=3 ? 8 : 5) shared_clk=!shared_clk;
     wire clk=port[0].pclk;
+    bit advance_skp;
+    bit [1:0] edited;
+    always @(posedge clk) edited<={edited[0],advance_skp};
     logic [2:0] target;
     wire reselect=GEN2_LEVEL && target==3;
     wire [N-1:0] detect[2], tx_idle[2], tx_valid[2], tx_start[2], eval_req[2];
@@ -53,6 +56,8 @@ module tb_link #(
             always @(posedge pclk) clock_switched<=clock_request;
         end
         wire [N*3-1:0] rx_status;
+        wire [N-1:0] lane_error;
+        wire stream_error;
         wire [D-1:0] rx_data;
         wire [B-1:0] rx_k;
         wire [N*2-1:0] rx_header;
@@ -126,6 +131,21 @@ module tb_link #(
                     end while (!stop_ok[p]);
                     if (count!=4) $fatal(1,"%m buffered EIOS bytes %0d",count);
                 end
+            end
+        end else if (RX_PM && p==1) begin : adjust
+            // Move the next scheduled SKP one idle symbol earlier and
+            // extend it by one SKP at a retimer. Odd lanes lag by a word.
+            assign {rx_valid,rx_data_valid,idle_in}={lock,valid,sensed_idle};
+            for (genvar i=0;i<N;i++) begin : lane
+                wire head=i%2 ? edited[0] : advance_skp;
+                wire rest=edited[i%2];
+                wire [31:0] word=payload[32*i+:32];
+                wire [3:0] k=keys[4*i+:4];
+                assign rx_data[32*i+:32]=head ? {COM,word[23:0]} : rest ? {4{SKP}} : word;
+                assign rx_k[4*i+:4]=head ? 4'h8 : k;
+                always @(posedge pclk) if (head || rest)
+                    if (!lock[i] || !valid[i] || (head ? k!==0 : {k,word}!=={4'hf,SKP,SKP,SKP,COM}))
+                        $fatal(1,"%m missing idle/SKP pair");
             end
         end else begin
             assign {rx_valid,rx_data_valid,rx_data,rx_k}={lock,valid,payload,keys};
@@ -330,7 +350,8 @@ module tb_link #(
             .rx_data_valid(rx_data_valid & ~(N'(hide)<<PIN) & ~N'(drop_eios)),
             .rx_start_block(rx_start),.rx_elec_idle(idle_in),
             .pclk_rate,.pclk_change_ok,.pclk_change_ack,.clock_request,.clock_switched,
-            .rx_header,.rx_data,.rx_k,.rx_status,.tx_data(tx_data[p]),.tx_k(tx_k[p]),
+            .rx_header,.rx_data,.rx_k,.rx_status(p==1 && edited[0] ? (3*N)'(7) : rx_status),
+            .lane_error,.stream_error,.tx_data(tx_data[p]),.tx_k(tx_k[p]),
             .tx_header(tx_header[p]),.tx_detect_rx(detect[p]),.tx_elec_idle(tx_idle[p]),
             .tx_data_valid(tx_valid[p]),.tx_start_block(tx_start[p]),.power_down(power[p]),.rate(rate[p]),
             .eval_req(eval_req[p]),.eval_done,.eval_good({N{1'b1}}),.tx_margin_cmd({15*N{1'b0}}),
@@ -551,6 +572,50 @@ module tb_link #(
         $display("PASS L0 silence: %0d PCLK, lanes with SKP %h, data both ways",quiet,observed);
     endtask
 
+    // RX_PM=1 collides with enter_sleep, RX_PM=2 with stream_paused.
+    // Lane 0 reports disparity on four removed SKPs. Its three queued
+    // idle bytes still have to retire before the receive error.
+    task automatic sleep_at_skp;
+        int fills=0, faults=0;
+        bit [1:0] locked;
+        if (W!=32 || N<2 || COMMON>2 || RX_PM>2) $fatal(1,"RX_PM needs legacy x2+ W32");
+        wait(&l0 && gen[0]==COMMON && gen[1]==COMMON);
+        repeat(2) do @(negedge clk); while (tx_valid[0]!=='1 || tx_k[0]!=='1 ||
+                                           tx_data[0]!=={N{SKP,SKP,SKP,COM}});
+        advance_skp=1; sleep_req=RX_PM==2;
+        @(negedge clk); advance_skp=0; sleep_req=RX_PM==1;
+        @(posedge clk);
+        if (state[1] !== (RX_PM==1 ? L0 : PM_EXIT) || port[1].lane_error!==N'(1) ||
+            {port[1].dut.pm_rx_pending,rx_error[1],port[1].stream_error}!==3'b100 ||
+            (RX_PM==2 && !(pause_req[1] && tx_last[1] && tx_take[1])))
+            $fatal(1,"missed PM collision at state %0d",state[1]);
+        @(negedge clk); sleep_req=0;
+        if (state[1] !== (RX_PM==1 ? RC_EXIT : RC_LOCK))
+            $fatal(1,"pending cut entered state %0d",state[1]);
+        do begin
+            @(posedge clk);
+            for (int p=0;p<2;p++) begin
+                if (state[p]==RC_LOCK) locked[p]=1;
+                if (!link_up[p] || gen[p]!=COMMON || power[p]!=0 || |tx_idle[p] ||
+                    (tx_valid[p]==='1 && tx_k[p]==='1 && tx_data[p]==={N{IDL,IDL,IDL,COM}}))
+                    $fatal(1,"p%0d unexpected sleep or rate change",p);
+            end
+            if (rx_error[1]) begin
+                if (fills!=1 || port[1].stream_error!==1'b1) $fatal(1,"early cut");
+                faults++;
+            end
+            if (data_valid[1] && |kout[1]) begin
+                if (dout[1]!==0 || kout[1]!==B'(1)<<(3*N+(REVERSE ? N-1 : 0)) || faults)
+                    $fatal(1,"partial idle %h K=%h",dout[1],kout[1]);
+                fills++;
+            end
+            @(negedge clk);
+        end while (!(&l0));
+        if (!(&locked) || faults!=1) $fatal(1,"Recovery %b faults %0d",locked,faults);
+        exchange(COMMON);
+        $display("PASS Gen%0d x%0d RX_PM=%0d SKP disparity, partial idle, Recovery and 96 beats both ways",COMMON,N,RX_PM);
+    endtask
+
     // Abort on the very first PM_WAIT clock, after the Endpoint has sent
     // the complete EIOSQ. Check actual 32-bit PIPE words and idle samples.
     task automatic abort_sleep;
@@ -753,6 +818,7 @@ module tb_link #(
             $finish;
         end
         if (DISABLE!=0) begin disable_link(); $finish; end
+        if (RX_PM!=0) begin sleep_at_skp(); $finish; end
         if (ABORT_PM!=0) begin abort_sleep(); $finish; end
         exchange(COMMON);
         if (GEN2_LEVEL) begin

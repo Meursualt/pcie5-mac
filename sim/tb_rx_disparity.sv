@@ -2,11 +2,13 @@
 // affected lane so its peer ends the data stream first.
 module tb_rx_disparity #(parameter int N=1, G=1, W=8, SKEW=0, LANE=0,
                          parameter bit AFTER=0, DECODE=0, SAME=0, IN_SKP=0,
-                         parameter int BAD_OS=0, PHASE=0, ROW=0);
+                         parameter int BAD_OS=0, PHASE=0, ROW=0, CODE_AT=-1,
+                         parameter bit CLOSE=0);
     import pcie_pkg::*;
     import pcie_dl_pkg::*;
     localparam int T=1184, B=W/8, D=N*B;
     localparam bit PADDED=AFTER && SAME, KEEP=AFTER || BAD_OS==1;
+    localparam bit CODE_FAULT=CODE_AT>=0;
     localparam bit RESUMED=BAD_OS==3 || BAD_OS==5 || BAD_OS==6;
     localparam int FAULT=SAME ? (AFTER ? 24 : 0) : (AFTER ? 24 : D);
     bit clk, rst_n, capture, run, aligned, measuring;
@@ -24,6 +26,7 @@ module tb_rx_disparity #(parameter int N=1, G=1, W=8, SKEW=0, LANE=0,
     wire [W*N-1:0] data, tx_data;
     wire [D-1:0] data_k, tx_k;
     wire [N-1:0] lane_error;
+    wire legacy_tail_pending;
     wire valid, block_start, os_boundary, rx_error, stream_error, framing_error, dl_up, dl_active;
     wire [2:0] rx_tlp_valid;
     wire [3*T-1:0] rx_tlp;
@@ -47,7 +50,7 @@ module tb_rx_disparity #(parameter int N=1, G=1, W=8, SKEW=0, LANE=0,
         .rx_valid({N{aligned}}),.rx_data_valid(delayed_step),.rx_start_block(N'(0)),.rx_header((2*N)'(0)),
         .rx_status(status),.rx_data(delayed),.rx_k(delayed_k),
         .active({N{1'b1}}),.link_width(5'(N)),.lane_base(4'd0),.reversed(1'b0),
-        .clear_runs(1'b0),.capture_data(capture),.framing_error,.lane_error,
+        .clear_runs(1'b0),.capture_data(capture),.legacy_tail_pending,.framing_error,.lane_error,
         .stream_data(data),.stream_k(data_k),.stream_valid(valid),.block_start,.os_boundary,.rx_error,.stream_error);
     pcie_dl #(.LANES(N),.PIPE_WIDTH(W)) dl(
         .clk,.rst_n,.link_up(rst_n),.in_l0(run),.tx_hold(1'b0),.capture_data(capture),
@@ -87,7 +90,7 @@ module tb_rx_disparity #(parameter int N=1, G=1, W=8, SKEW=0, LANE=0,
                                 j==4 ? 6 : j>=6 ? (ts1 ? TS1_ID : TS2_ID) : 0;
             end
             @(negedge clk);
-            if (ts1 && &seen_ts1) capture=0;
+            if (ts1 && &seen_ts1 && !legacy_tail_pending) capture=0;
         end
         symbols=0; keys=0;
     endtask
@@ -97,10 +100,15 @@ module tb_rx_disparity #(parameter int N=1, G=1, W=8, SKEW=0, LANE=0,
     // off the last word. BAD_OS=3 resumes the same packet immediately
     // after the broken set, without changing its LCRC or END.
     // BAD_OS=4 leaves ROW symbols of an incomplete word on both
-    // lanes. The good lane ends the stream first with TS1.
+    // lanes. The good lane ends the stream first with TS1. AFTER
+    // selects a complete write whose END is in the last partial word.
     // BAD_OS=5 sees SKP, a failed EIOS candidate, and another SKP in
     // one word. BAD_OS=6 interrupts an unfinished set with a lone COM
     // carrying a PHY removal indication.
+    // CODE_AT=0 reports disparity on a removed SKP. A positive
+    // offset replaces that TS2 symbol with EDB and reports decode
+    // failure. CLOSE substitutes EIOS for SKP, so neither lane can
+    // finish the last deskew word with later data.
     task automatic bad_set;
         // Position the ordered set on PIPE independently of the
         // remaining data in the deskew word.
@@ -108,25 +116,39 @@ module tb_rx_disparity #(parameter int N=1, G=1, W=8, SKEW=0, LANE=0,
         // ROW=0 leaves eight bytes including the whole LCRC. Other
         // rows finish the partial deskew word with the original tail.
         localparam int RESUME=RESUMED ? (ROW==0 ? 8/N : B-ROW) : 0;
-        localparam int AT=1280+EDIT+ROW, FIRST=AT-24/N+(BAD_OS==2 ? B : BAD_OS==4 ? B-ROW : RESUME);
+        localparam int AT=1280+EDIT+ROW, FIRST=AT-24/N+(BAD_OS==2 ? B : BAD_OS==4 && !AFTER ? B-ROW : RESUME);
         localparam int BAD=AT+(BAD_OS==5 ? 2 : 0);
-        localparam int TAIL=BAD+(BAD_OS==6 ? 5 : 4), STOP=TAIL+RESUME;
+        localparam int TAIL=BAD+(CODE_AT>0 ? 16 : BAD_OS==6 ? 5 : 4), STOP=TAIL+RESUME;
+        localparam int CODE_WORD=(AT+CODE_AT)/B*B;
         logic [255:0] packet;
         packet=write_packet(0);
         for (int t=0;t<STOP;t+=B) begin
             symbols=0; keys=0;
-            status[3*LANE+:3]=BAD_OS==6 && t==AT+4 ? 2 : 0;
+            status[3*LANE+:3]=CODE_FAULT && t==CODE_WORD ? (CODE_AT ? 4 : 7) :
+                              BAD_OS==6 && t==AT+4 ? 2 : 0;
             for (int l=0;l<N;l++) for (int b=0;b<B;b++) begin
                 int j, p;
                 j=t+b;
                 if (j<4+EDIT || (j>=AT && j<TAIL)) begin
-                    if (BAD_OS==6 && l==LANE && j>=AT) begin
+                    if (CLOSE && j>=AT) begin
+                        keys[B*l+b]=1;
+                        symbols[W*l+8*b+:8]=j==AT ? COM : IDL;
+                    end else if (CODE_AT>0 && j>=AT) begin
+                        if (l==LANE && j==AT+CODE_AT) begin
+                            keys[B*l+b]=1;
+                            symbols[W*l+8*b+:8]=EDB;
+                        end else begin
+                            keys[B*l+b]=j==AT;
+                            symbols[W*l+8*b+:8]=j==AT ? COM : j==AT+1 ? 1 : j==AT+2 ? l :
+                                j==AT+3 ? 32 : j==AT+4 ? 6 : j>=AT+6 ? TS2_ID : 0;
+                        end
+                    end else if (BAD_OS==6 && l==LANE && j>=AT) begin
                         keys[B*l+b]=j==AT || j==AT+4;
                         symbols[W*l+8*b+:8]=keys[B*l+b] ? COM : 0;
                     end else begin
                         keys[B*l+b]=1;
                         symbols[W*l+8*b+:8]=(j==0 || j==AT || j==BAD ||
-                                           (j==BAD+1 && l==LANE)) ? COM : SKP;
+                                           (!CODE_FAULT && j==BAD+1 && l==LANE)) ? COM : SKP;
                     end
                 end else if (j>=FIRST && j<STOP) begin
                     p=(j-FIRST-(j>=TAIL ? TAIL-AT : 0))*N+l;
@@ -165,7 +187,7 @@ module tb_rx_disparity #(parameter int N=1, G=1, W=8, SKEW=0, LANE=0,
         end
         symbols=0; keys=0; status=0;
     endtask
-    int acks, naks, errors, writes, duplicates, physical;
+    int acks, naks, errors, writes, duplicates, physical, cuts;
     int cycle, end_at, bad_at, pin_end, removed_at;
     wire [31:0] ack=ack_packet(0,12'(BAD_OS && acks==1+int'(KEEP)));
     bit [63:0] wire_dl;
@@ -175,16 +197,22 @@ module tb_rx_disparity #(parameter int N=1, G=1, W=8, SKEW=0, LANE=0,
             if (lane_error!==(N'(1)<<LANE)) $fatal(1,"wrong physical lane");
             physical++;
         end
-        if (measuring) begin
+        if (measuring || (BAD_OS==4 && !replaying && !run)) begin
             cycle++;
             if (status[3*LANE+:3]==2) removed_at=cycle;
+            if (CODE_FAULT && status[3*LANE+2]) begin
+                if (lane_error[LANE]!==1) $fatal(1,"missing PIPE error on the fault beat");
+                if (CODE_AT ? rx.keep[LANE*B+(PHASE+CODE_AT)%B]!==0 : rx.keep[LANE*B+:B]!==0)
+                    $fatal(1,"expected removed fault");
+                bad_at=cycle;
+            end
             // The interrupted tail must reach PIPE even if the receiver
             // discards it before the aligned data interface.
             if (RESUMED && delayed_step[N-1]) for (int j=D-B;j<D;j++)
                 if (delayed_k[j] && delayed[8*j+:8]==END_K) pin_end=cycle;
             for (int j=N-1;j<D;j+=N)
                 if (valid && data_k[j] && data[8*j+:8]==END_K) end_at=cycle;
-            if (rx.os_valid[LANE] &&
+            if (!CODE_FAULT && rx.os_valid[LANE] &&
                 (rx.os_kind[4*LANE+:4]==OS_BAD || rx.os_tail[4*LANE+:4]==OS_BAD)) begin
                 if (BAD_OS==5 && (rx.os_kind[4*LANE+:4]!=OS_SKP || rx.os_tail[4*LANE+:4]!=OS_BAD))
                     $fatal(1,"lost SKP or failed EIOS candidate");
@@ -192,13 +220,23 @@ module tb_rx_disparity #(parameter int N=1, G=1, W=8, SKEW=0, LANE=0,
             end
         end
         if (BAD_OS==4 && bad_at && !replaying) begin
-            if (valid && (!run || {data_k,data} !== '0)) $fatal(1,"stale data after cut");
+            if (valid && !run && !measuring) begin
+                if (!capture || !legacy_tail_pending || cut || seen_ts1!==~(N'(SKEW!=0)<<LANE))
+                    $fatal(1,"misplaced partial word");
+                for (int j=ROW*N;j<D;j++)
+                    if ({data_k[j],data[8*j+:8]}!=={1'b1,RX_ERROR_K})
+                        $fatal(1,"bad suffix on a closed lane");
+                cut=1;
+            end
             for (int i=0;i<N;i++)
                 if (rx.os_valid[i] && rx.os_kind[4*i+:4]==OS_TS1) seen_ts1[i]=1;
-            if (capture && !run && !measuring && stream_error && seen_ts1==~(N'(1)<<LANE)) cut=1;
         end
-        if ((!BAD_OS && stream_error) || |dl.framing_lane)
-            $fatal(1,"duplicate lane report or early flush");
+        if (|dl.framing_lane) $fatal(1,"duplicate lane report");
+        if (!BAD_OS && stream_error) begin
+            if (rx_error || !physical || (!IN_SKP && physical==1))
+                $fatal(1,"stream cut before fault retirement");
+            cuts++;
+        end
         if (dl.duplicate) duplicates++;
         if (passing) for (int i=0;i<D;i++) begin
             wire_dl={tx_data[8*i+:8],wire_dl[63:8]};
@@ -217,8 +255,10 @@ module tb_rx_disparity #(parameter int N=1, G=1, W=8, SKEW=0, LANE=0,
         end
     end
     initial begin
-        if (24%D || LANE>=N || (BAD_OS && (BAD_OS>6 || PHASE<0 || PHASE>=B || ROW<0 || ROW>=B || AFTER || SAME || DECODE || IN_SKP)) ||
-            (BAD_OS==4 && (N!=2 || G!=1 || PHASE || !ROW || SKEW!=1)) ||
+        if (24%D || LANE>=N || (BAD_OS && (BAD_OS>6 || PHASE<0 || PHASE>=B || ROW<0 || ROW>=B || (AFTER && BAD_OS!=4) || SAME || DECODE || IN_SKP)) ||
+            (CLOSE && (CODE_AT!=0 || BAD_OS>2)) ||
+            (CODE_FAULT && (!BAD_OS || BAD_OS>3 || CODE_AT>15 || (!CODE_AT && PHASE))) ||
+            (BAD_OS==4 && (N!=2 || PHASE || !ROW)) ||
             (BAD_OS==5 && (W!=32 || PHASE!=3)) || (BAD_OS==6 && PHASE) ||
             (PADDED && (D!=8 || (N==8 ? LANE<4 : !DECODE))) ||
             (SAME && !AFTER && !LANE) || (IN_SKP && (!AFTER || SAME || DECODE)))
@@ -242,7 +282,7 @@ module tb_rx_disparity #(parameter int N=1, G=1, W=8, SKEW=0, LANE=0,
                 // RC_LOCK until each lane has actually decoded TS1.
                 run=0; train(1);
                 measuring=0; train(1);
-                if (!cut || capture) $fatal(1,"missing cut between TS1 events");
+                if (!cut || capture) $fatal(1,"missing final partial word");
             end else repeat((8+D-1)/D) @(negedge clk);
         end else begin
             skip(0);
@@ -254,11 +294,11 @@ module tb_rx_disparity #(parameter int N=1, G=1, W=8, SKEW=0, LANE=0,
         if (RESUMED && !pin_end) $fatal(1,"missing PIPE END after broken SKP");
         if (BAD_OS==6 && (!removed_at || bad_at!=removed_at+1))
             $fatal(1,"missing failed candidate at shortened COM");
-        if (BAD_OS==3 && W==32 && PHASE>=2 && ROW==PHASE && LANE==N-1 &&
+        if (!CODE_FAULT && BAD_OS==3 && W==32 && PHASE>=2 && ROW==PHASE && LANE==N-1 &&
             bad_at!=pin_end+1) $fatal(1,"expected END in the fault detection word");
         if (run || (!BAD_OS && acks) || (BAD_OS<2 && naks) || !dl_active) $fatal(1,"Recovery entry");
-        capture=0; repeat(4) @(negedge clk);
-        capture=1; train(0); run=1; repeat(36) @(negedge clk);
+        capture=0; if (CLOSE) aligned=0; repeat(4) @(negedge clk);
+        aligned=1; capture=1; train(0); run=1; repeat(36) @(negedge clk);
         if (physical!=1 || errors!=1 || writes!=KEEP || acks!=KEEP || naks!=!KEEP)
             $fatal(1,"keep=%b PIPE END=%d END=%d OS_BAD=%d errors=%d writes=%d ACK=%d NAK=%d",
                    KEEP,pin_end,end_at,bad_at,errors,writes,acks,naks);
@@ -273,8 +313,11 @@ module tb_rx_disparity #(parameter int N=1, G=1, W=8, SKEW=0, LANE=0,
             if ((!RESUMED && (end_at!=0)!=KEEP) || !bad_at || physical!=1 || errors!=1 || writes!=2 ||
                 duplicates!=KEEP || acks!=2+int'(KEEP) || naks!=!KEEP || !dl_active)
                 $fatal(1,"bad SKP: END=%d OS_BAD=%d writes=%d ACK=%d NAK=%d",end_at,bad_at,writes,acks,naks);
-            if (BAD_OS==4)
-                $display("PASS x2 W%0d lane=%0d row=%0d TS1 cut in RC_LOCK, NAK fff, ACK 0/1",W,LANE,ROW);
+            if (CODE_FAULT)
+                $display("PASS Gen%0d x%0d W%0d lane=%0d code=%0d case=%0d phase=%0d row=%0d ACK=%0d NAK=%0d",
+                   G,N,W,LANE,CODE_AT,BAD_OS,PHASE,ROW,acks,naks);
+            else if (BAD_OS==4)
+                $display("PASS Gen%0d x2 W%0d lane=%0d row=%0d TS1 cut, writes=%0d ACK=%0d NAK=%0d",G,W,LANE,ROW,writes,acks,naks);
             else if (RESUMED)
                 $display("PASS Gen%0d x%0d W%0d skew=%0d phase=%0d row=%0d case=%0d spliced write, PIPE END=%0d OS_BAD=%0d, NAK fff, ACK 0/1",
                          G,N,W,SKEW,PHASE,ROW,BAD_OS,pin_end,bad_at);
@@ -286,7 +329,7 @@ module tb_rx_disparity #(parameter int N=1, G=1, W=8, SKEW=0, LANE=0,
             $finish;
         end
         skip(1); repeat(4) @(negedge clk);
-        if (physical!=2 || errors!=2 || dl.ack_valid || naks!=!AFTER) $fatal(1,"SKP fault");
+        if (physical!=2 || errors!=2 || cuts!=1+int'(IN_SKP) || dl.ack_valid || naks!=!AFTER) $fatal(1,"SKP fault");
         $display("PASS x%0d Gen%0d W%0d skew=%0d lane=%0d after=%b decode=%b same=%b SKP=%b",
                  N,G,W,SKEW,LANE,AFTER,DECODE,SAME,IN_SKP);
         $finish;

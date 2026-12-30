@@ -284,6 +284,22 @@ Gen1 和 Gen2 在等待时可能遇到一个短暂的恢复请求。请求持续
 ./sim/run.ps1 link -Parameters @{N=2; MAX_GEN=3; PEER_GEN=2; FLOOR=62500; PCLK_GEN2_KHZ=250000; ABORT_PM=2}
 ```
 
+#### 休眠前的接收错误
+
+Gen1 和 Gen2 在发出本端 EIOS 之前，如果已有待处理的接收错误，LTSSM 优先进入 Recovery。此时解偏斜队列可能还有故障前的有效数据。状态机先停止休眠流程，链路层等到前面的字节交付后再处理错误。EIOSQ 已开始发送时仍遵循上面的完成和等待规则。
+
+[双端 PHY 台架](../sim/tb_link.sv)将一个实际发出的 SKP 提前一个符号并延长一个符号，保留奇数通道的一拍延迟。通道 0 的四个 K.SKP 伴随 `RxStatus=111`，它之前的三个有效空闲字符仍需交付。两种碰撞都检查了故障后的状态转移、剩余字符与 K00、两端保持 P0、恢复前没有发送 EIOS、返回原速以及双向各 96 拍数据。
+
+| `RX_PM` | 错误发生的时机 | EP 下一状态 | 连接 |
+| --- | --- | --- | --- |
+| 1 | L0 收到休眠请求 | RC_EXIT | Gen1 ×2 正接、Gen2 ×2 反接 |
+| 2 | PM_EXIT 完成停发 | RC_LOCK | Gen2 ×4 正接、Gen1 ×4 反接 |
+
+```powershell
+./sim/run.ps1 link -Parameters @{MAX_GEN=2; PEER_GEN=2; N=2; REVERSE=1; RX_PM=1}
+./sim/run.ps1 link -Parameters @{MAX_GEN=1; PEER_GEN=1; N=4; REVERSE=1; RX_PM=2}
+```
+
 #### 休眠入口的状态机证明
 
 [状态机模型](../formal/pm_entry.sv)从 L0 接受休眠握手的那一拍开始。EP 收到确认，RP 至少在一条活动通道上收到 EIOS。保留实际 LTSSM，使用两条 32 位 PIPE 通道。允许 Gen1 至 Gen5 及各自可选的固定 PCLK，通道独立报告训练、EIOS、失锁及电气空闲。发送端按字提交，排空数据可停顿任意拍。封包、解帧和物理通道的实际交互另见[独立 PIPE 对端](peer.md#休眠确认与接收错误相遇)。

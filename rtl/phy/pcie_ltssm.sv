@@ -796,11 +796,14 @@ module pcie_ltssm #(
     end
 
     wire [5:0] sleep_target=enter_l2 ? L2_IDLE : L1_ENTRY;
-    wire force_recovery=|{got_train,!legacy && got_exit,inferred_idle,recovery_req};
+    // A pending 8b/10b cut is a known fault. In L0 and PM_EXIT
+    // block EIOS launch while earlier data retires.
+    wire force_recovery=|{got_train,!legacy && got_exit,inferred_idle,recovery_req,
+                          legacy && pm_rx_pending};
     wire pm_abort=received || force_recovery;
     // A brief 8b/10b disturbance can clear before the partner EIOS.
     // Retain a 128b/130b framing failure through the entire handshake.
-    wire pm_complete=got_eios && !pm_rx_pending && !force_recovery && (legacy || !received);
+    wire pm_complete=&{got_eios,!pm_rx_pending,!force_recovery,legacy || !received};
     // Base 5.0 4.2.6.2.2. Center (1,2] ms on 1.5 ms. Count the old
     // period through clock_switched so waiting to switch costs no error.
     wire poll_idle_done=pipe_ready && ticks>=93750;
@@ -1120,7 +1123,7 @@ module pcie_ltssm #(
                 prescale<=0; ticks<=0; quiet<=0; count<=0; post_count<=0;
                 received<=next==PM_WAIT && pm_abort; trained<=0;
                 idle_seen<=(next==RC_WAIT && (idle_seen || got_eios)) ||
-                           ((next==RC_EIOS || next==PM_EXIT || next==PM_EIOS || next==PM_WAIT) && got_eios);
+                           ((|{next==RC_EIOS,next==PM_EXIT,next==PM_EIOS,next==PM_WAIT}) && got_eios);
             end else begin
                 if (state==RC_SPEED || (state==DISABLED && disabled_eios && quiet<EIOS_DELAY)) quiet<=quiet_next;
                 else if (activity) quiet<=0;

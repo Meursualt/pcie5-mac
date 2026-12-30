@@ -940,6 +940,8 @@ python sim/peer.py --pipe --gen 2 --lanes 4 --width 32 --reverse --invert --rx-d
 
 对端先截去写入帧的最后一拍，收到 NAK 后确认应用尚未写入，再用原序号完整重发。第二笔写入在坏 SKP 之前已发完，控制器需要保留慢通道带来的 END。对端收到 ACK 后再发一遍第二笔，检查再次 ACK 且没有重复写入。每次恢复后核对物理通道状态、设备状态及流控额度。
 
+`--bad-skp disparity` 保留 SKP 的全部字符，在逻辑通道 0 设置 `RxStatus=111`。第一笔写入的最后一拍跟在坏 SKP 后，携带原来的 LCRC 和 END。旧实现会把两段拼成一次成功写入并归还额度。现在对端先收到 NAK，完整重发后才看到写入。第二笔写入的 END 在 SKP 之前，重复发送时只需再次确认。Gen2 ×2 RP 和使用物理通道 4 至 7 的反接 Gen2 ×4 EP 均通过内存读回和状态核对。
+
 帧长均为 64 字节。EP 两笔合计 80 字节，RP 两笔合计 88 字节。从偏移 64 处发起读请求，逐笔检查两个 CplD 的 Tag、低地址、剩余字节数和数据。
 
 ```sh
@@ -947,6 +949,8 @@ python sim/peer.py --pipe --bad-skp --gen 1 --lanes 4 --width 32 --reverse --inv
 python sim/peer.py --pipe --bad-skp --gen 2 --lanes 8 --width 32 --root-port --invert --dlf plain
 python sim/peer.py --pipe --bad-skp --gen 2 --lanes 2 --width 32 --root-port --invert --all-rates --pclk-khz 250000 250000 0 0
 python sim/peer.py --pipe --bad-skp --gen 1 --lanes 2 --width 32 --root-port --dlf skip
+python sim/peer.py --pipe --bad-skp disparity --gen 2 --lanes 2 --width 32 --root-port --invert --all-rates --pclk-khz 250000 250000 0 0
+python sim/peer.py --pipe --bad-skp disparity --gen 2 --lanes 4 --port-lanes 8 --first-pin 4 --width 32 --reverse --invert --dlf plain --pclk-khz 250000 250000 0 0
 ```
 
 ### 弹性缓冲与通道延迟

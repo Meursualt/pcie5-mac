@@ -94,7 +94,10 @@ module pcie_phy #(
     wire [LANES-1:0] symbol_lock;
     // RxValid may fall before synchronized RxElecIdle after a directed EIOS.
     wire lost_lock=!got_eios && |(active & ~symbol_lock & ~rx_elec_idle);
-    wire pm_rx_pending;
+    wire pm_rx_pending, legacy_tail_pending, training_capture;
+    // TS1 can close every lane on the cycle that the last partial
+    // word enters deskew. Retain capture until it has retired.
+    assign capture_data=training_capture || (state==RC_LOCK && link_up && legacy_tail_pending);
     logic recover_after_idle;
     always_ff @(posedge clk) begin
         if (!rst_n || in_l0 || state==RC_LOCK || state==DET_QUIET) recover_after_idle<=0;
@@ -136,7 +139,7 @@ module pcie_phy #(
     assign pipe_ready=rate_ready && (!wait_taps || &presets_ready);
     pcie_ltssm #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.MAX_GEN(MAX_GEN),
         .ROOT_PORT(ROOT_PORT),.LINK_NUMBER(LINK_NUMBER),.L1_100MS_TIMEOUT(L1_100MS_TIMEOUT),.ASYNC_DETECT(ASYNC_DETECT)) training(
-        .*,.gen2_deemphasis(negotiated_deemphasis),.set_start(tx_step && block_offset==0),
+        .*,.capture_data(training_capture),.gen2_deemphasis(negotiated_deemphasis),.set_start(tx_step && block_offset==0),
         .at_p1(power_down==2),.pclk_rate(timer_pclk),.target_pclk(pclk_rate),.packet_start(data_valid && |packet_mark),
         .recovery_req(|{recover_after_idle,recovery_req,rx_error,lost_lock}));
 

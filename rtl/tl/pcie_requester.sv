@@ -68,7 +68,9 @@ module pcie_requester #(
     logic [127:0] cfg_packet[0:TAGS-1];
     logic [Q:0] reserved, queued;
     logic [Q-1:0] rp, wp;
-    logic [W+51:0] responses[0:CPL_DEPTH-1];
+    // Both arrays share one enqueue, read pointer and write pointer.
+    logic [51:0] response_info[0:CPL_DEPTH-1];
+    logic [W-1:0] response_payload[0:CPL_DEPTH-1];
     logic [$clog2(RX_DEPTH):0] prior[0:CPL_DEPTH-1];
     wire posted=req_op==MWR;
     wire mem=req_op==MRD || posted;
@@ -232,8 +234,8 @@ module pcie_requester #(
     // Keep delivery behind older Posted traffic (Table 2-40, D2a).
     // An accepted Completion can be validated while its response waits.
     assign rsp_valid=queued!=0 && prior[rp]==0 && (dl_up || ROOT_PORT);
-    assign {rsp_cookie,rsp_status,rsp_len,rsp_byte_count,rsp_lower,rsp_last,rsp_poisoned,
-            rsp_data}=responses[rp];
+    assign {rsp_cookie,rsp_status,rsp_len,rsp_byte_count,rsp_lower,rsp_last,rsp_poisoned}=response_info[rp];
+    assign rsp_data=response_payload[rp];
     assign cpl_timeout=outstanding && !extend_wire;
     // Old Completions can arrive during timeout arbitration. Keep expired
     // Tags out of allocation until that FIFO prefix has retired (2.3.2).
@@ -249,11 +251,24 @@ module pcie_requester #(
             if (older==1) held<=0;
         end
     end
-    // Root software probes absent functions by reading an all-ones ID.
-    // This value is local. A UR/CA Completion carries no data on the Link.
-    localparam logic [W-1:0] ABSENT=W'(32'hffffffff);
-    wire [W-1:0] received_data=op[id]==CFG_RD && status!=SC ? ABSENT :
-        cpl[96+:W] & ({W{1'b1}}>>(W-32*count));
+
+    // Select one response before writing the FIFO. Local failures and
+    // timeouts carry no payload, even if a Completion is on the input.
+    wire [51:0] response_meta=local_ur ?
+        {req_cookie,UR,11'b0,request_bytes,request_lower,1'b1,1'b0} :
+        expire ? {cookie[timeout_id],deadline ? TIMEOUT : UR,11'b0,bytes_left[timeout_id],
+                  lower[timeout_id],1'b1,1'b0} :
+                 {cookie[id],status,count,bytes_left[id],lo,final_part,has_data && cpl[22]};
+    // Failed configuration reads return all ones in DW 0 only.
+    wire absent_read=local_ur ? req_op==CFG_RD :
+                     expire ? !deadline && op[timeout_id]==CFG_RD : op[id]==CFG_RD && status!=SC;
+    // One mask bit per DW, including the full 1024-DW case.
+    localparam int DW=MAX_PAYLOAD/4;
+    wire [DW-1:0] keep_dw=local_ur || expire ? '0 : ({DW{1'b1}} >> (DW-32'(count)));
+    wire [W-1:0] response_data;
+    for (genvar d=0;d<DW;d++)
+        assign response_data[32*d+:32]=(cpl[96+32*d+:32] & {32{keep_dw[d]}}) |
+                                       {32{d==0 && absent_read}};
 
     always_ff @(posedge clk) begin
         if (!rst_n || (!ROOT_PORT && !dl_up)) begin
@@ -315,15 +330,8 @@ module pcie_requester #(
             if (enqueue) begin
                 wp<=wp+1'b1;
                 prior[wp]<=local_ur || expire ? '0 : rx_cpl_prior-(rx_post_pop && rx_cpl_prior!=0);
-                if (local_ur)
-                    responses[wp]<={req_cookie,UR,11'b0,request_bytes,request_lower,1'b1,1'b0,
-                                     req_op==CFG_RD ? ABSENT : {W{1'b0}}};
-                else if (expire)
-                    responses[wp]<={cookie[timeout_id],deadline ? TIMEOUT : UR,11'b0,bytes_left[timeout_id],
-                                     lower[timeout_id],1'b1,1'b0,
-                                     !deadline && op[timeout_id]==CFG_RD ? ABSENT : {W{1'b0}}};
-                else responses[wp]<={cookie[id],status,count,bytes_left[id],lo,final_part,
-                                     has_data && cpl[22],received_data};
+                response_info[wp]<=response_meta;
+                response_payload[wp]<=response_data;
             end
         end
     end

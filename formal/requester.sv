@@ -5,7 +5,7 @@ module proof_requester #(
     parameter int TAGS=8, MAX_PAYLOAD=128
 ) (
     input logic clk, rst_n, tick_us, cpl_tick_us, dl_active, dl_up, timeout_disable, rcb_128,
-    input logic [15:0] bdf, req_target,
+    input logic [15:0] bdf, req_target, req_cookie,
     input logic bus_master, memory_enable, io_enable, isa_enable, d3hot,
     input logic [2:0] mps, mrrs, req_op,
     input logic [7:0] secondary_bus, subordinate_bus,
@@ -28,7 +28,7 @@ module proof_requester #(
     wire req_ready, req_error, rsp_valid, transactions_pending, wire_pending;
     wire [1:0] tx_valid;
     pcie_requester #(.ROOT_PORT(ROOT_PORT),.MAX_PAYLOAD(MAX_PAYLOAD),.TAGS(TAGS),.CPL_DEPTH(64)) dut(
-        .*,.cpl(T'(cpl)),.req_cookie(16'd0),.req_data('0),.rsp_cookie(),.rsp_status(),.rsp_len(),
+        .*,.cpl(T'(cpl)),.req_data('0),.rsp_cookie(),.rsp_status(),.rsp_len(),
         .rsp_byte_count(),.rsp_lower(),.rsp_last(),.rsp_poisoned(),.rsp_data(),
         .tx_tlp(),.tx_len(),.cpl_ready(),.unexpected_cpl(),
         .malformed_cpl(),.cpl_timeout());
@@ -49,24 +49,29 @@ module proof_requester #(
     wire absent=ROOT_PORT && (req_op==CFG_RD || req_op==CFG_WR) &&
                 req_target[15:8]==secondary_bus && |req_target[7:3];
     wire issue=req_valid && req_ready && !req_error && req_op!=MWR && dl_up && !absent && !d3hot;
-    // Check every successful non-BCM read fragment against the saved RCB.
+    // Check every successful read fragment against the saved RCB.
     // The large datapath gets the oversize decision with the queued packet.
     wire [A-1:0] id=cpl[80+:A];
     wire [9:0] encoded={cpl[17:16],cpl[31:24]};
     wire [10:0] length={encoded==0,encoded};
     wire read_part=cpl_valid && dut.cpl_ready && dut.matched && dut.op[id]==MRD &&
-        cpl[7:0]==CPLD && cpl[14:12]==0 && cpl[21:20]==0 && cpl[55:52]==0 && mps<=5;
+        cpl[7:0]==CPLD && cpl[14:12]==0 && cpl[21:20]==0 && cpl[55:53]==0 && mps<=5;
     wire last=length==dut.words[id];
     wire too_large=MAX_PAYLOAD==128 ? length>(11'd32<<mps) : cpl_oversize;
     wire wrong_size=cpl_len!=length+(cpl[23] ? 4 : 3) || too_large;
     wire [11:0] raw_count={cpl[51:48],cpl[63:56]};
-    wire wrong_position=cpl[94:88]!=dut.lower[id] || {raw_count==0,raw_count}!=dut.bytes_left[id];
+    // For the first PCI-X fragment, Byte Count plus the starting
+    // offset describes just this packet. All later counts include the tail.
+    wire [12:0] reported={raw_count==0,raw_count};
+    wire bad_count=cpl[52] && !last ? reported+13'(dut.lower[id][1:0])!={length,2'b00} :
+                                     reported!=dut.bytes_left[id];
+    wire wrong_position=cpl[94:88]!=dut.lower[id] || bad_count;
     // Track the advertised boundary by the Tag on the actual NP header.
     wire [A-1:0] tx_id=dut.tx_tlp[T+48+:A];
     logic [TAGS-1:0] large_rcb;
     wire [10:0] after_dw=length+11'(dut.lower[id][6:2]);
     wire aligned=large_rcb[id] ? after_dw[4:0]==0 : after_dw[3:0]==0;
-    wire wrong_split=length>dut.words[id] || (!last && !aligned);
+    wire wrong_split=length>dut.words[id] || (!last && !aligned) || (cpl[52] && dut.partial[id]);
     wire accepted=!wrong_size && !wrong_split && !wrong_position;
     always_ff @(posedge clk)
         if (issue) large_rcb[tx_id]<=ROOT_PORT || rcb_128;
@@ -83,6 +88,8 @@ module proof_requester #(
     // Independently track the inclusive byte range still owed to one
     // arbitrary Tag. A zero-BE flush has a one-byte accounting span.
     logic [11:0] cursor, last_byte_in_page;
+    logic [9:0] first_dw;
+    wire [12:0] left=13'(last_byte_in_page)-13'(cursor)+1'b1;
     logic [1:0] first_index, last_index;
     wire [3:0] tail_be=req_len==1 ? req_first_be : req_last_be;
     always_comb begin
@@ -94,15 +101,17 @@ module proof_requester #(
     end
     always_ff @(posedge clk) begin
         if (issue && tx_id==watched && req_op==MRD) begin
+            first_dw<=req_addr[11:2];
             cursor<={req_addr[11:2],first_index};
             last_byte_in_page<={last_byte[11:2],last_index};
         end else if (cpl_valid && dut.cpl_ready && dut.push && id==watched)
             cursor<={cursor[11:2]+length[9:0],2'b00};
     end
     always_comb if (started && dut.busy[watched] && dut.op[watched]==MRD) begin
-        assert(cursor<=last_byte_in_page);
+        assert(cursor[11:2]>=first_dw && cursor<=last_byte_in_page);
+        assert(dut.partial[watched]==(cursor[11:2]!=first_dw));
         assert(dut.lower[watched]==cursor[6:0]);
-        assert(dut.bytes_left[watched]==13'(last_byte_in_page)-13'(cursor)+1'b1);
+        assert(dut.bytes_left[watched]==left);
         assert(dut.words[watched]==11'(last_byte_in_page[11:2])-11'(cursor[11:2])+1'b1);
     end
 
@@ -248,6 +257,38 @@ module proof_requester #(
         if (distance==0) begin
             assert(rsp_valid==(!blocked && (ROOT_PORT || dl_up)));
             cover(blocked && rx_post_pop && posts+4'd1==release_at);
+        end
+    end
+
+    // Keep the response identity through application stalls, even
+    // when the same Tag has already issued a different read.
+    if (MAX_PAYLOAD==4096) begin : delivery
+        logic [15:0] token;
+        logic tracked, short_count;
+        logic [51:0] expected;
+        always_ff @(posedge clk) begin
+            if (issue && tx_id==watched) token<=req_cookie;
+            if (!rst_n || (!ROOT_PORT && !dl_up)) tracked<=0;
+            else if (dut.enqueue && dut.wp==slot) begin
+                tracked<=read_part && accepted && id==watched;
+                short_count<=cpl[52] && !last;
+                expected<={token,SC,length,left,cursor[6:0],last,cpl[22]};
+            end else if (consume && slot==dut.rp) tracked<=0;
+        end
+        always_comb if (started) begin
+            if (dut.busy[watched]) assert(dut.cookie[watched]==token);
+            if (tracked) begin
+                assert(distance<dut.queued);
+                assert(dut.response_info[slot]==expected);
+                cover(rst_n && distance==0 && blocked && rx_post_pop);
+                if (distance==0 && rsp_valid) begin
+                    cover(rst_n && !rsp_ready && short_count);
+                    assert({dut.rsp_cookie,dut.rsp_status,dut.rsp_len,dut.rsp_byte_count,
+                            dut.rsp_lower,dut.rsp_last,dut.rsp_poisoned}==expected);
+                    cover(rst_n && rsp_ready && short_count && dut.busy[watched] &&
+                          dut.op[watched]==MRD && token!=expected[51:36]);
+                end
+            end
         end
     end
 
@@ -414,19 +455,22 @@ module proof_requester #(
                 assert(dut.malformed_cpl==(wrong_size || wrong_split));
                 assert(dut.unexpected_cpl==(!wrong_size && !wrong_split && wrong_position));
                 assert(dut.push==accepted);
+                if (accepted) assert(dut.enqueue);
                 assert(dut.retire==(accepted && last));
-                if (last && length<=32 && !too_large) begin
+                if (!cpl[52] && last && length<=32 && !too_large) begin
                     cover(!wrong_size && wrong_position && dut.partial[id]);
                     cover(cpl[23] && cpl_len==length+3 && !wrong_position);
                     cover(!cpl[23] && cpl_len==length+4 && !wrong_position);
                 end
-                cover(!wrong_size && !wrong_position && !last && !aligned && length<dut.words[id]);
+                cover(!cpl[52] && !wrong_size && !wrong_position && !last && !aligned && length<dut.words[id]);
+                cover(cpl[52] && dut.partial[id] && last && !wrong_size && !wrong_position);
+                cover(cpl[52] && accepted && !last && reported==1 && dut.lower[id]==127);
                 if (MAX_PAYLOAD==4096) begin
                     cover(accepted && mps==5 && length==1024);
                     cover(accepted && mps>=1 && !last && length==33 && dut.lower[id]==127 && large_rcb[id]);
                     cover(accepted && last && dut.partial[id] && dut.slots[id]>1);
                 end
-                cover(cpl[23] && dut.retire && length==32);
+                cover(!cpl[52] && cpl[23] && dut.retire && length==32);
             end
             if (issue) begin
                 assert(tx_valid[1] && tx_ready[1] && !dut.busy[dut.free_id] && !dut.held[tx_id]);

@@ -1758,6 +1758,30 @@ python sim/peer.py --pipe --lanes 16 --gen 5 --width 32 --all-rates --eds-order 
 python sim/peer.py --pipe --lanes 16 --gen 5 --width 32 --all-rates --eds-order --reverse --precode rx --direct no-eq --renumber
 ```
 
+### 写入载荷末尾恰好等于 EDS
+
+在 `--eds-order payload` 中，对端按 Base 5.0 §4.2.2.3.3–4 和 §3.6.3.1 发送两笔相邻的内存写入 A、B。含起始标记和 LCRC 的帧长分别为 40 B、60 B。B 的最后四个载荷字节是 `1F 80 90 00`，恰好占据数据块的最后一个 DW。此处仍在 TLP 内，接收端要把这四个字节作为数据交给应用。
+
+连续传输时，下一块的第一个 DW 是 B 的 LCRC。第二轮将同样的两笔写入放到下一个 SKP 发送位置，省去真正的 EDS，在 B 的载荷和 LCRC 之间插入一组 SKP。逻辑通道 0 增加四个 SKP 符号，各通道依次延迟 0、1、2、3 个有效拍，模拟 PIPE 的时钟补偿和通道偏斜。
+
+| 检查位置 | 对端要求 |
+| --- | --- |
+| 最慢通道收到 SKP 首字之前 | 保留所有较早的数据，尚无接收错误 |
+| 各通道送完 SKP，尚未送出 B 的 LCRC | 已报告一次接收错误 |
+| 送完原 LCRC 和真正的 EDS，链路以原速率恢复 | 只有 A 写入应用，流控只归还 A 的额度，NAK 携带 A 的序号 |
+| 按原序号重放完整的 B | 收到 B 的 ACK，两笔写入各交付一次，数据及额度与连续传输一致 |
+
+在 EP 上用 64 位地址，两帧共读回 52 B。在 RP 上用 32 位地址，共读回 60 B。每轮都核对完成包的两个 ID、Tag、状态、剩余字节数、低地址和载荷。下列命令还包含 Gen3 每两个 PCLK 传输一个有效字的情况，以及 Gen5 ×16 反接、重新编号和双向预编码。
+
+```sh
+python sim/peer.py --pipe --gen 3 --lanes 8 --width 32 --all-rates --reverse --invert --pclk-khz 250000 250000 500000 500000 --eds-order payload
+python sim/peer.py --pipe --gen 3 --lanes 16 --width 32 --root-port --invert --pclk-khz 250000 250000 500000 0 --dlf plain --eds-order payload
+python sim/peer.py --pipe --gen 5 --lanes 16 --width 32 --reverse --renumber --invert --all-rates --direct full --precode both --eds-order payload --dlf plain
+python sim/peer.py --pipe --gen 3 --lanes 8 --width 32 --root-port --invert --all-rates --eds-order payload
+python sim/peer.py --pipe --gen 4 --lanes 8 --width 32 --root-port --all-rates --eds-order payload --dlf plain
+python sim/peer.py --pipe --gen 5 --lanes 8 --width 32 --root-port --all-rates --eds-order payload --precode tx --invert --dlf skip
+```
+
 ### SKP 中途损坏后的同速恢复
 
 [独立对端](../sim/peer.py)用 `--eds-order skp` 在两笔写入和 EDS 后发送标准 SKP。保留逻辑通道 0 的首符号，翻转第二个符号的一位。多通道接收时，先到的错误可能与慢通道上尚未交付的包尾重叠。×2 让另一条通道晚四个符号，×4 及以上按通道号循环延迟 0、1、2、3 个有效拍。×1 用来单独检查损坏与恢复。

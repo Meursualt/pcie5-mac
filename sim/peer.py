@@ -4347,6 +4347,84 @@ class BlockLink(PipeLink):
                 self.until(lambda: self.limits == self.expected)
         assert not self.bad and not any(d.type == D.NAK for d in self.dllps)
 
+    def payload_eds(self, address, write, dest):
+        # A and B occupy 40 and 60 bytes in either role. The final payload
+        # DW of B looks like EDS, but its LCRC belongs to the next block.
+        split, total = (20, 60) if self.root else (16, 52)
+        for fault in (False, True):
+            if fault:
+                # Place the block at the usual EDS opportunity (372 blocks).
+                for _ in range(self.next_skip-self.sent):
+                    self.tick()
+                assert self.sent == self.next_skip
+                self.elastic = ElasticChannel(self)
+                self.elastic.edits = ((3, (1,)+(0,)*(self.lanes-1)),)
+            else:
+                while self.sent % 4:
+                    self.tick()
+            offset = 64*fault
+            base = address+offset
+            image = bytes(range(offset, offset+total-4)) + self.EDS.to_bytes(4, "little")
+            a, b = self.seq, (self.seq+1) % 4096
+            write.set_addr_be_data(base, image[:split])
+            self.charge(write)
+            first = frame(write.pack(), a, False)
+            after_a = self.expected.copy()
+            write.set_addr_be_data(base+split, image[split:])
+            self.charge(write)
+            second = frame(write.pack(), b, False)
+            assert (len(first), len(second)) == (40, 60)
+            block = bytes(4*self.size-96) + first + second[:-4]
+            start, count = len(self.dllps), self.writes
+            for i in range(0, len(block), self.size):
+                self.data_word(block[i:i+self.size])
+            if fault:
+                # A real SKP with no preceding EDS interrupts B. Lane 0
+                # gains four SKPs while other lanes lag up to three beats.
+                self.exits = 0
+                self.expected_fault = 256
+                self.recovery = True
+                control = self.speed >= 4 and self.sent_skips % 2 == 1
+                self.block([c.skip(control, v) for c, v in zip(self.encoders, self.in_margin)])
+                self.sent_skips += 1
+                self.next_skip += 372*4
+                # The fourth beat carries the SKP start on lanes delayed
+                # by three beats. Drain all lanes before releasing B's LCRC.
+                last_start = self.time
+                delay = [len(q)//4 for q in self.elastic.queue]
+                assert self.elastic.count == 1 and delay == [1]+self.elastic.delay[1:]
+                for t in range(max(delay)):
+                    hold = sum(1 << (168+36*self.lanes+5*i) for i, n in enumerate(delay) if t >= n)
+                    self.wire(hold, [0]*self.lanes)
+                self.elastic = None
+                assert not self.expected_fault and self.fault_time >= last_start
+            self.data_word(second[-4:] + bytes(self.size-4))
+            if fault:
+                self.end_stream()
+                self.tx_stream = False
+                assert not self.flags & (1 << 26)
+                self.resume(sleeping=False, early_exits=self.exits, refresh=True)
+                self.until(lambda: any(d.type == D.NAK for d in self.dllps[start:]))
+                assert self.writes == count+1 and self.limits == after_a
+                assert all(d.seq == a for d in self.dllps[start:] if d.type in (D.ACK, D.NAK))
+                self.send(second)  # Replay the exact bytes, without spending credits again.
+            self.until(lambda: any(d.type == D.ACK and d.seq == b for d in self.dllps[start:]))
+            self.seq = (b+1) % 4096
+            read = Tlp()
+            read.requester_id, read.tag = write.requester_id, 0x16
+            read.fmt_type = T.MEM_READ if self.root else T.MEM_READ_64
+            read.set_addr_be(base, len(image))
+            self.request(read)
+            cpl = self.receive()
+            assert cpl.fmt_type == T.CPL_DATA and cpl.status == CplStatus.SC
+            assert (cpl.requester_id, cpl.completer_id, cpl.tag) == (read.requester_id, dest, read.tag)
+            assert cpl.data == image and cpl.byte_count == len(image) and cpl.lower_address == base & 127
+            self.until(lambda: self.limits == self.expected)
+            assert self.writes == count+2 and not self.bad
+            assert [d.seq for d in self.dllps[start:] if d.type == D.NAK] == ([a] if fault else [])
+            print(f"PIPE payload EDS: {'SKP interruption and replay' if fault else 'continuous data'}, "
+                  f"writes {a}/{b} delivered once, {len(image)} B read back")
+
     def eds_order(self, order):
         address = self.memory_window()+0x500
         if order == "skp":
@@ -4356,6 +4434,8 @@ class BlockLink(PipeLink):
         write = Tlp()
         write.requester_id = source
         write.fmt_type = T.MEM_WRITE if self.root else T.MEM_WRITE_64
+        if order == "payload":
+            return self.payload_eds(address, write, dest)
         data = bytearray()
         for start, end in ((0, 16), (16, 28)):
             write.set_addr_be_data(address+start, bytes(range(start, end)))
@@ -5245,8 +5325,8 @@ if __name__ == "__main__":
     parser.add_argument("--eq-extend", action="store_true", help="Hold Gen4/5 equalization using a Retimer")
     parser.add_argument("--reserved", action="store_true",
                         help="Send a reserved initial preset and a rejected adjustment to the Endpoint")
-    modes.add_argument("--eds-order", nargs="?", const="fts", choices=("fts", "00", "11", "skp", "pm"),
-                       help="Check ordering at EDS after writes or a PM_Request_Ack DLLP")
+    modes.add_argument("--eds-order", nargs="?", const="fts", choices=("fts", "00", "11", "skp", "pm", "payload"),
+                       help="Check EDS ordering after writes or PM_Request_Ack, or distinguish EDS from payload")
     args = parser.parse_args()
     if args.power == "lock" and not args.root_port:
         parser.error("--power lock requires --root-port")
@@ -5319,6 +5399,8 @@ if __name__ == "__main__":
         parser.error("--timing initial-silence requires a Gen3+ PIPE Endpoint")
     if args.eds_order and (not pipe or gen < 3):
         parser.error("--eds-order requires Gen3 or higher with PIPE")
+    if args.eds_order == "payload" and (args.width != 32 or lanes not in (8, 16)):
+        parser.error("--eds-order payload requires x8 or x16 with 32-bit PIPE")
     if args.eds_order == "pm" and (root or lanes*args.width < 128):
         parser.error("--eds-order pm requires an Endpoint with at least 16 bytes per PIPE transfer")
     if args.skp_tail and (not pipe or root or gen < 3 or lanes != 2 or args.width != 32):
@@ -5562,6 +5644,7 @@ if __name__ == "__main__":
                "oversized poison, PCI parity, ACK/NAK and retained read Tag" if args.poison_length else
                "host enumeration, BAR0 and MSI" if args.enumerate else
                "PM_Request_Ack with corrupt EDS, Recovery and retries to L1 and L2/L3 Ready" if args.eds_order == "pm" else
+               "EDS inside a payload, SKP interruption, NAK and replay" if args.eds_order == "payload" else
                "invalid block after EDS and same-speed Recovery" if args.eds_order else
                "initial DLLP timeout, Recovery, equalization, InitFC and configuration" if initial_silence else
                "DLLP inactivity and same-speed Recovery" if args.timing == "silence" else

@@ -1387,6 +1387,32 @@ python sim/peer.py --pipe --poison-length --gen 3 --lanes 8 --width 32 --port-la
 python sim/peer.py --pipe --poison-length --gen 5 --lanes 16 --width 32 --reverse --precode both --invert --direct full
 ```
 
+### 初始化期间的 ACK 与 NAK
+
+`--ack-window init` 通过 PIPE 观察本端发出的特性交换、InitFC1-P 和 InitFC2-P。每次等到本端开始相应阶段，参考端暂缓发送推进下一阶段所需的包。特性交换期间检查尚未发出 InitFC1-P，第一轮初始化期间检查尚未发出 InitFC2-P。所有注入结束前 DL_Active 保持为低。使用 `--dlf skip` 时，参考端直接以 InitFC1-P 结束特性交换，只检查两轮初始化。
+
+每个阶段依次发送四份控制包，下表按 Base 5.0 §3.2.1、§3.6.2.2 检查接收结果。发生错误后留出一拍，检查同一控制包是否重复报错。
+
+| 参考端发送 | 控制器输出 |
+| --- | --- |
+| ACK FFFh | 无错误，未发出数据包 |
+| CRC 损坏的 ACK 000h | 仅报 Bad DLLP |
+| CRC 正确的 ACK 000h | 一次 Data Link Protocol Error，Fatal 置位 |
+| CRC 正确的 NAK 000h | 一次 Data Link Protocol Error，Fatal 置位 |
+
+完成初始化后，EP 返回配置读完成包，RP 发起一笔单 DW 写。检查本端首个 TLP 的序号为 0，并核对 LCRC、内容、接收额度及 Device Control / Status 合并读值 00052810h。整个过程中没有额外的 NAK。链路层内部的接收许可和跨状态收尾另见[初始化期间的确认窗口](data-link.md#初始化期间的确认窗口)。
+
+EP 在 ×4 反接、16 位 PIPE 上验证 Gen1、Gen3 和 Gen5。RP 在 ×8、32 位 PIPE 上验证 Gen2、Gen4 和 Gen5。Gen2 的两轮流控初始化发生在首次 Gen1 建链时，随后再进入 Gen2。六组均通过。
+
+```powershell
+python sim/peer.py --pipe --gen 1 --lanes 4 --reverse --width 16 --pclk-khz 500000 500000 0 0 --ack-window init --poll-variation --dlf plain
+python sim/peer.py --pipe --gen 3 --lanes 4 --reverse --width 16 --pclk-khz 500000 500000 0 0 --ack-window init --dlf skip --invert --delay-idle
+python sim/peer.py --pipe --gen 5 --lanes 4 --reverse --width 16 --pclk-khz 500000 500000 0 0 --ack-window init --precode off --invert --idle-guard
+python sim/peer.py --pipe --gen 2 --lanes 8 --width 32 --root-port --ack-window init --idle-guard --delay-idle
+python sim/peer.py --pipe --gen 4 --lanes 8 --width 32 --root-port --ack-window init --dlf skip --invert --delay-idle
+python sim/peer.py --pipe --gen 5 --lanes 8 --width 32 --root-port --ack-window init --precode off --direct --dlf plain
+```
+
 ### 确认窗口与重放范围
 
 `--ack-window` 用四笔 32 B 读取保留四份连续的未确认完成包，记为 A、B、C、D。序号按 4096 回绕。独立对端从 PIPE 上收取每个包，保存原序号和完整包内容。依据为 Base 5.0 §3.5、§3.6.2.2、§4.2.1.2 和 §4.2.2.3.2。

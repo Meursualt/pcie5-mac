@@ -204,7 +204,25 @@ class Link:
         d.hdr_scale, d.data_scale = pair[2:] or (self.scale_code, self.scale_code)
         self.control(d, command)
 
-    def exchange_features(self, initiate):
+    def init_acks(self, phase, following=None):
+        # Base 5.0 3.6.2.2. Keep the peer in this phase until each
+        # response has crossed PIPE. A bad CRC takes precedence over DLPE.
+        self.until(lambda: any(d.type == phase for d in self.dllps))
+        self.control(Dllp.create_ack(0xfff))
+        broken = bytearray(Dllp.create_ack(0).pack_crc())
+        broken[-1] ^= 1
+        for fault, packet in ((16, broken), (36, Dllp.create_ack(0).pack_crc()),
+                              (36, Dllp.create_nak(0).pack_crc())):
+            self.expected_fault = fault
+            self.send(self.dllp_frame(packet))
+            self.until(lambda: not self.expected_fault)
+            self.tick()  # a second error from the same DLLP must not satisfy the next probe
+            assert not self.flags & 1 and not self.tlps
+        if following is not None:
+            assert not any(d.type == following for d in self.dllps)
+        print(f"PIPE {phase.name}: no error for Ack FFF, one Bad DLLP and two Data Link Protocol Errors")
+
+    def exchange_features(self, initiate, check_acks=False):
         feature = Dllp()
         feature.type, feature.feature_support = D.DATA_LINK_FEATURE, self.scale_code
         if initiate:
@@ -215,15 +233,21 @@ class Link:
         if not initiate:
             self.control(feature)
         self.until(lambda: any(d.feature_ack for d in self.dllps))
+        if check_acks:
+            self.init_acks(D.DATA_LINK_FEATURE, D.INIT_FC1_P)
         feature.feature_ack = True
         self.control(feature)
 
-    def initialize(self, initiate=False):
+    def initialize(self, initiate=False, check_acks=False):
         if self.dlf != "skip":
-            self.exchange_features(initiate)
+            self.exchange_features(initiate, check_acks)
         for kinds in ((D.INIT_FC1_P, D.INIT_FC1_NP, D.INIT_FC1_CPL),
                       (D.INIT_FC2_P, D.INIT_FC2_NP, D.INIT_FC2_CPL)):
             for index, kind in enumerate(kinds):
+                # InitFC1-P also releases an EP waiting for its first
+                # downstream DLLP when Feature exchange is skipped.
+                if check_acks and kind in (D.INIT_FC1_NP, D.INIT_FC2_P):
+                    self.init_acks(kinds[0], D.INIT_FC2_P if index else None)
                 self.advertise(kind, (*self.grant.values(), (0, 0))[index])
             self.until(lambda: any(d.type == kinds[-1] for d in self.dllps))
             for kind, expected in zip(kinds, (*self.limits.values(), (0, 0))):
@@ -2082,6 +2106,19 @@ class PipeLink(Link):
         self.until(lambda: self.limits == self.expected)
         assert self.writes == len(writes) and not self.bad and not self.tlps
         assert not any(d.type == D.NAK for d in self.dllps)
+
+    def first_after_init(self):
+        # receive() checks sequence zero and LCRC. The EP's first
+        # response is a Config0 Completion, the RP initiates a write.
+        if self.root:
+            self.memory_window()
+            write = self.trigger(2, command(1, 0x80000000, 0xd7000000))
+            assert write.fmt_type == T.MEM_WRITE and write.requester_id == ROOT
+            assert write.address == 0x80000000 and write.data == bytes.fromhex("000000d7")
+            self.release(write)
+        assert self.register(0x68) == 0x52810
+        self.until(lambda: self.limits == self.expected)
+        assert not self.bad and not any(d.type == D.NAK for d in self.dllps)
 
     def ack_window(self):
         # Base 5.0 sections 3.5 and 3.6.2.2. Retain four unacknowledged
@@ -4663,8 +4700,8 @@ if __name__ == "__main__":
     modes.add_argument("--elastic", nargs="?", const="normal", choices=("normal", "pair"),
                        help="Vary SKP lengths and lane delays, or accumulate two SKPs behind a long Gen1/2 write")
     modes.add_argument("--credit-window", action="store_true", help="Exhaust scaled header and data credits independently")
-    modes.add_argument("--ack-window", nargs="?", const="replay", choices=("replay", "recovery", "busy", "maximum", "duplex"),
-                       help="Check ACK replay, Recovery timing, a 4 KiB Completion or simultaneous replays")
+    modes.add_argument("--ack-window", nargs="?", const="replay", choices=("init", "replay", "recovery", "busy", "maximum", "duplex"),
+                       help="Check ACKs during initialization, replay, Recovery, a 4 KiB Completion or simultaneous replays")
     modes.add_argument("--rx-disparity", action="store_true", help="Inject Gen1/2 disparity at STP and after END")
     modes.add_argument("--sequence", action="store_true", help="Probe sequence gaps, duplicates and nullified TLPs")
     modes.add_argument("--wrap", action="store_true", help="Wrap both sequence and flow-credit spaces on PIPE")
@@ -4862,7 +4899,7 @@ if __name__ == "__main__":
             elif args.wrap:
                 link.grant[D.UPDATE_FC_P] = (8, 8)
             if not args.late_gen3:
-                link.initialize(initiate=pipe and gen >= 3 and not root)
+                link.initialize(initiate=pipe and gen >= 3 and not root, check_acks=args.ack_window == "init")
             if pipe and gen >= 3:
                 link.cross_skip()
             if args.rc_interval:
@@ -4932,6 +4969,8 @@ if __name__ == "__main__":
                 link.elastic_data(args.elastic == "pair")
             elif args.credit_window:
                 link.credit_window()
+            elif args.ack_window == "init":
+                link.first_after_init()
             elif args.ack_window == "maximum":
                 link.maximum_ack()
             elif args.ack_window == "duplex":
@@ -5005,6 +5044,7 @@ if __name__ == "__main__":
                "digest sizes, malformed TLPs and Completion data" if args.digest else
                "lane delays and elastic buffer adjustment" if args.elastic else
                "P and NP credit windows, rejected updates and replay" if args.credit_window else
+               "empty ACK window during initialization and first TLP sequence zero" if args.ack_window == "init" else
                "ACK timing for a short write during a 4 KiB Completion" if args.ack_window == "maximum" else
                "simultaneous replay, duplicate ACK timing and 512 writes delivered once" if args.ack_window == "duplex" else
                "ACK timing under reverse writes after three Recoveries" if args.ack_window == "busy" else

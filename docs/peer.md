@@ -1025,7 +1025,7 @@ python sim/peer.py --pipe --gen 5 --lanes 16 --root-port --invert --precode both
 
 ### 重训练开始时收到反向确认
 
-`--timing retrain` 使用 Gen1 ×1 或 ×2、每通道 32 位、62.5 MHz 和 128 B MPS。RP 发出一笔单 DW 写后，主机置位 Link Control 的 Retrain Link。参考端在 RP 第一组 TS1 开始后 4 个符号时间发送反向 ACK，整份 ACK 在该组结束前发完。按 Base 5.0 §4.2.6.4.1，RP 进入 Recovery.RcvrLock 后仍须接收反向训练序列到来前的有效包。
+`--timing retrain` 在 Gen1 下使用 ×1 或 ×2、每通道 32 位、62.5 MHz 和 128 B MPS。RP 发出一笔单 DW 写后，主机置位 Link Control 的 Retrain Link。参考端在 RP 第一组 TS1 开始后 4 个符号时间发送反向 ACK，整份 ACK 在该组结束前发完。按 Base 5.0 §4.2.6.4.1，RP 进入 Recovery.RcvrLock 后仍须接收反向训练序列到来前的有效包。
 
 - 第一轮确认序号 0。重连后继续观察至少 31,004 个符号时间，RP 没有超时或重发。
 - 第二轮让序号 1 的写包在对端交付前丢失，只重复确认序号 0。对端按 Extended Synch 发送至少 1,024 组 TS1，RP 保持普通模式。重连后出现一次超时，重发序号仍为 1，包头和载荷与首发一致。
@@ -1042,6 +1042,35 @@ python sim/peer.py --pipe --gen 5 --lanes 16 --root-port --invert --precode both
 ```powershell
 python sim/peer.py --pipe --root-port --timing retrain --gen 1 --lanes 1 --width 32 --dlf skip --poll-variation
 python sim/peer.py --pipe --root-port --timing retrain --gen 1 --lanes 2 --width 32 --invert --poll-variation --idle-guard --dlf skip
+```
+
+### Gen2 至 Gen5 的重训练确认时序
+
+同一选项还支持 Gen2 ×1、×2 和 Gen3 至 Gen5 ×4。每条通道使用本速率的原生 32 位 PIPE 时钟，MPS 为 128 B。通过 Link Control 2 固定当前目标速率，再发起同速重训。
+
+- Gen2 先检查完整的 EIEOS，再从首组 TS1 的 COM 计时。参考端在第 4 个符号时间后开始反向确认，整包位于这组 TS1 内。扩展训练期间每 32 组 TS1 插入 EIEOS，SKP 独立计数。
+- Gen3 至 Gen5 的 ×4 链路在一个 32 位 PIPE 拍里传送 16 字节。参考端用最后一拍发出 4 字节空闲、8 字节 DLLP 和 4 字节 EDS。首轮确认的 SDP 在 RP 首组 EIEOS 起点之后 1 个符号时间。第二轮重复确认放在 RP 的 EDS 之后、首组 EIEOS 之前的同步头补偿拍。参考端直接观察 TxDataValid，分别检查两次落点。Gen5 还检查两组连续的 EIEOS。
+
+第一轮均未出现重发。第二轮在原包结束至重发开始之间，按原生时钟统计时间，计入同步头补偿拍，仅扣除离开 L0 的区间。表中单位为符号时间。P / NP 表示重新进入 L0 后两类 UpdateFC 的起发间隔，双方都在 1 μs 内发起更新。
+
+| 速率与宽度 | 重训前 | 扣除的重训时长 | 重训后 | 两段 L0 合计 | P / NP |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Gen2 ×1 | 12,008 | 17,312 | 14,993 | 27,001 | 0 / 8 |
+| Gen2 ×2 | 12,008 | 17,308 | 14,993 | 27,001 | 0 / 4 |
+| Gen3 ×4 | 12,046 | 17,572 | 15,377 | 27,423 | 0 / 4 |
+| Gen4 ×4 | 12,082 | 17,588 | 15,341 | 27,423 | 0 / 4 |
+| Gen5 ×4 | 12,062 | 18,124 | 15,361 | 27,423 | 0 / 4 |
+| Gen5 ×4，使用 ×8 端口的引脚 4 至 7 | 12,066 | 18,124 | 15,357 | 27,423 | 0 / 4 |
+
+最后一组还按实际引脚做两轮接收检测，等待 12 ms 后协商 ×4。Gen1 至 Gen5 的 PCLK 分别为 250、125、500、500 和 1,000 MHz。这组同时检查升速时 PCLK 降低、保持不变和提高三种情况。
+
+```powershell
+python sim/peer.py --pipe --root-port --timing retrain --gen 2 --lanes 1 --width 32 --dlf plain --invert --poll-variation
+python sim/peer.py --pipe --root-port --timing retrain --gen 2 --lanes 2 --width 32 --dlf skip --idle-guard --delay-idle
+python sim/peer.py --pipe --root-port --gen 3 --lanes 4 --width 32 --timing retrain --dlf skip --delay-idle --invert
+python sim/peer.py --pipe --root-port --gen 4 --lanes 4 --width 32 --timing retrain --poll-variation --idle-guard --dlf plain
+python sim/peer.py --pipe --root-port --gen 5 --lanes 4 --width 32 --timing retrain --precode both --invert --idle-guard --dlf skip
+python sim/peer.py --pipe --root-port --gen 5 --lanes 4 --port-lanes 8 --first-pin 4 --timing retrain --width 32 --precode both --pclk-khz 250000 125000 500000 500000 --all-rates --invert --dlf plain
 ```
 
 ### 双向重放期间的确认时限

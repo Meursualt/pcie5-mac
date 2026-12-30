@@ -608,6 +608,8 @@ class PipeLink(Link):
         if self.elastic and not self.recovery:
             assert self.flags & (1 << 26), "left L0 during elastic buffer adjustment"
         if self.power_check or self.elastic:
+            if self.flags & (1 << 26):
+                self.last_l0 = self.time
             assert not self.flags & (1 << 24), "unexpected parity mismatch"
             assert self.flags & 0x11 == 0x11, "Link or DL dropped"
             assert not self.flags & (1 << 21) or (self.flags >> 17) & 15 == 3, "early PCLK stop"
@@ -3051,8 +3053,13 @@ class PipeLink(Link):
             self.ordered(self.EXIT2, 0x7fff)
         if peer_extended:
             # Only the partner sets Extended Synch (4.2.6.4.1).
-            for _ in range(1024):
+            for count in range(1, 1025):
                 self.ts(*lock)
+                if self.speed == 2 and count % 32 == 0:
+                    # 4.2.4.3: a scheduled SKP takes its boundary
+                    # without counting against the 32 training sets.
+                    self.skip()
+                    self.ordered(self.EXIT2, 0x7fff)
         for _ in range(64):
             if self.last in (lock, cfg) and self.consecutive >= 8:
                 break
@@ -3331,11 +3338,37 @@ class PipeLink(Link):
         replay, low, high = self.wait_replay(seq, first, extended)
         print(f"PIPE timing: ACK {latency}/{limit}, replay {replay} in [{low}, {high}] symbol times")
 
+    def early_ack(self, seq):
+        # 4.2.6.4.1(b): Ack after the RP starts TS1, before the peer
+        # receives the whole set and switches its transmitter to TS1.
+        lock = self.TS1, self.number, 0, 0
+        while self.sent >= (304 if self.speed == 2 else 310):
+            self.tick()
+        self.exits = 0
+        self.register(0x70, 0x20)
+        self.until(lambda: not self.flags & (1 << 26))
+        self.until(lambda: self.partial_ts)
+        if self.speed == 2:
+            # The first 16-symbol set must be EIEOS. Time the Ack
+            # from the next training COM, allowing an intervening SKP.
+            self.until(lambda: not self.partial_ts)
+            assert self.exits == 1
+            self.until(lambda: self.partial_ts)
+        start = self.os_start-3
+        self.offset = 0
+        self.control(Dllp.create_ack(seq))
+        ack = self.peer_end-8//self.lanes+1
+        assert self.last_l0 < start < ack and self.peer_end < start+15
+        self.until(lambda: not self.partial_ts)
+        assert self.last == lock
+        return ack, start, "TS1"
+
     def retrain_ack(self):
-        # Gen1 native W32. Each PCLK covers four consecutive symbol times.
+        # Sample each native W32 PCLK, including Sync Header compensation.
         self.memory_window()
         self.power_check = True
-        lock = self.TS1, self.number, 0, 0
+        if self.speed > 1:
+            self.register(0x90, self.speed)  # keep a directed retrain at this rate
 
         def idle(span):
             start = refresh = self.time
@@ -3349,6 +3382,8 @@ class PipeLink(Link):
             assert not self.tlps
 
         for lost in (False, True):
+            if not self.legacy and not lost:
+                self.reserve_ack_slot()
             self.hold_req = 1 << 33 | command(1, 0x80000000, 0xd7000000+self.dut_seq)
             self.until(lambda: self.tlps)
             seq, first = self.tlps.popleft()
@@ -3358,30 +3393,20 @@ class PipeLink(Link):
             if lost:
                 # Observe the original on the pins but model loss before peer delivery.
                 idle(12000)
+                if not self.legacy:
+                    self.reserve_ack_slot(compensate=True)
             else:
                 self.release(first)
-            # Keep the peer's next SKP away from the L0 edge and the Ack.
-            while self.sent >= 310:
-                self.tick()
-            self.register(0x70, 0x20)
-            self.until(lambda: not self.flags & (1 << 26))
-            last_l0 = self.time-4
-            # 4.2.6.4.1(b): Ack after the RP starts TS1, before the peer
-            # receives the whole set and switches its transmitter to TS1.
-            self.until(lambda: self.partial_ts)
-            ts_start = self.os_start-3
-            self.offset = 0
-            self.control(Dllp.create_ack(seq-int(lost)))
-            ack = self.peer_end-8//self.lanes+1
-            assert last_l0 < ts_start < ack and self.peer_end < ts_start+15
-            self.until(lambda: not self.partial_ts)
-            assert self.last == lock
-            self.resume(sleeping=False, peer_extended=lost, refresh=True)
+            ack, start, marker = self.early_ack(seq-int(lost))
+            if not self.legacy:
+                assert marker == ("Sync Header gap" if lost else "EIEOS"), marker
+            last_l0 = self.last_l0
+            self.resume(sleeping=False, early_exits=self.exits, peer_extended=lost, refresh=True)
             if not lost:
                 assert ack-end <= self.ack_limit(128)
                 self.dut_seq += 1
                 idle(31004)
-                print(f"PIPE RcvrLock ACK {seq}: SDP {ack-ts_start:g} ST after TS1 start, no replay in 31004 ST")
+                print(f"PIPE RcvrLock ACK {seq}: SDP {ack-start:g} ST after {marker} start, no replay in 31004 ST")
             else:
                 # 3.6.2.1: count END..STP in L0 only. Training alone
                 # exceeds the remaining time on the original replay timer.
@@ -3390,7 +3415,7 @@ class PipeLink(Link):
                 assert paused >= 1024*16 and not self.tlps
                 replay, _, _ = self.wait_replay(seq, first, False, paused)
                 self.release(first)
-                print(f"PIPE RcvrLock duplicate ACK {seq-1}: SDP {ack-ts_start:g} ST after TS1 start, replay {seq} after "
+                print(f"PIPE RcvrLock duplicate ACK {seq-1}: SDP {ack-start:g} ST after {marker} start, replay {seq} after "
                       f"{before:g}+{replay-before:g}={replay:g} L0 ST, excluded {paused:g} ST")
         assert self.timeouts == 1 and not self.bad
 
@@ -3847,6 +3872,33 @@ class BlockLink(PipeLink):
         self.until(lambda: self.limits == self.expected)
         fault = {"fts": "FTS", "skp": "damaged SKP"}.get(order, f"EIEOS with SyncHeader {order}")
         print(f"PIPE EDS + {fault}: two writes delivered once, Recovery to L0, new write and 32 B readback")
+
+    def reserve_ack_slot(self, compensate=False):
+        # Avoid both SKP deadlines. For the second retrain, request it
+        # three native beats before the 65th PIPE clock (Sync Headers).
+        self.until(lambda: self.next_skip-self.sent > 32 and 8 < self.rx_words % 1488 < 1488-32
+                   and (self.in_count == 61*4 if compensate else self.in_count < 44*4 and self.sent % 64 < 44))
+
+    def early_ack(self, seq):
+        self.exits = 0
+        self.register(0x70, 0x20)
+        self.until(lambda: self.ended)
+        # 4.2.2.3.2: the last x4 beat contains IDL, one DLLP and EDS.
+        while self.sent % 4 != 3:
+            self.data_word(bytes(self.size))
+        packet = self.dllp_frame(Dllp.create_ack(seq).pack_crc())
+        self.data_word(bytes(4)+packet+self.EDS.to_bytes(4, "little"))
+        self.tx_stream = False
+        ack = self.time-2
+        if not self.in_count:
+            # The RP just withheld TxDataValid. Its EIEOS starts later.
+            assert self.ended and self.time == self.eds_at[1]+4 and self.last_l0 < ack
+            return ack, self.time-3, "Sync Header gap"
+        start = self.os_start-3
+        assert self.last_l0 < start < ack and self.time <= start+15
+        assert start == self.eds_at[1]+1
+        assert self.exits == 1 or self.rx_blocks[0][:1] == b"\x00"
+        return ack, start, "EIEOS"
 
     def end_stream(self):
         while self.sent % 4 != 3:
@@ -4688,8 +4740,9 @@ if __name__ == "__main__":
     if args.first_pin < 0 or args.first_pin+lanes > pins or (pins != lanes and not args.pipe):
         parser.error("The connected group must fit inside the specified PIPE port")
     gen, root, pipe = args.gen or (1 if args.pipe else 5), int(args.root_port), int(args.pipe)
-    if args.timing == "retrain" and not (root and gen == 1 and lanes <= 2 and args.width == 32 and ratios[0] == 1):
-        parser.error("--timing retrain needs a native Gen1 x1/x2 W32 PIPE Root Port")
+    if args.timing == "retrain" and not (root and args.width == 32 and ratios[gen-1] == 1 and
+                                         (gen <= 2 and lanes <= 2 or gen >= 3 and lanes == 4)):
+        parser.error("--timing retrain needs a native W32 PIPE Root Port, Gen1/2 x1/x2 or Gen3+ x4")
     if args.ack_window in ("recovery", "busy") and (gen > 2 or lanes < 8 or args.width != 32 or ratios[gen-1] != 1):
         parser.error(f"--ack-window {args.ack_window} needs native Gen1/2 x8/x16 W32 PIPE")
     if args.ack_window == "duplex" and not (root and gen == 1 and lanes == 2):

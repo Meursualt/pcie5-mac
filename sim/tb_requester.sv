@@ -1,4 +1,4 @@
-module tb_requester #(parameter bit ROOT=1, CFG_SCAN=0, parameter int TAGS=4);
+module tb_requester #(parameter bit ROOT=1, CFG_SCAN=0, parameter int TAGS=4, parameter bit BCM_END=0);
     import pcie_tlp_pkg::*;
     bit clk, rst_n, dl_up, dl_active, tick_us, rcb_128;
     always #5 clk=!clk;
@@ -45,10 +45,11 @@ module tb_requester #(parameter bit ROOT=1, CFG_SCAN=0, parameter int TAGS=4);
         req_valid=0;
     endtask
     task automatic complete(input int tag, status, words, bytes, lo, value, input int fault,
-                            input logic [2:0] attr=0, input bit bcm=0, input logic [2:0] tc=0);
+                            input logic [2:0] attr=0, input bit bcm=0, input logic [2:0] tc=0,
+                            input logic [9:0] no_data_len=0);
         cpl=0;
         cpl[7:0]=words ? 8'h4a : 8'h0a;
-        cpl[31:24]=words;
+        {cpl[17:16],cpl[31:24]}=words ? words[9:0] : no_data_len;
         cpl[14:12]=tc;
         {cpl[10],cpl[21:20]}=attr;
         cpl[47:32]=16'h0002;
@@ -154,6 +155,24 @@ module tb_requester #(parameter bit ROOT=1, CFG_SCAN=0, parameter int TAGS=4);
         pop(41,32,94,1,SC);
         if (transactions_pending || req.reserved!=0) $fatal(1,"BCM tag or slot leak");
     endtask
+    task automatic modified_count_abort;
+        // PCI-X bridge: only byte 127 precedes the first RCB (2.3.1.1).
+        issue(MRD,32'h8000007c,34,8'h18,43,0);
+        complete(0,SC,1,1,127,32'ha5000000,0,0,1);
+        if ({transactions_pending,rsp_valid,rsp_byte_count,rsp_lower}!=={2'b11,13'd130,7'd127})
+            $fatal(1,"BCM first byte");
+        // CA has a three-DW header and undefined Length. Keep the application stalled.
+        complete(0,CA,0,129,0,0,0,0,0,0,10'h3ff);
+        if ({transactions_pending,req.reserved}!=='0) $fatal(1,"CA retained read resources");
+        // Inject the next otherwise valid fragment before any Tag reuse (2.3.2).
+        complete(0,SC,32,129,0,32'hdeadbeef,2);
+        if ({rsp_byte_count,rsp_lower,rsp_poisoned}!=={13'd130,7'd127,1'b0}) $fatal(1,"BCM response changed");
+        pop(43,1,32'ha5000000,0,SC);
+        if ({rsp_byte_count,rsp_lower,rsp_poisoned}!=={13'd129,7'd0,1'b0}) $fatal(1,"CA remaining bytes");
+        pop(43,0,0,1,CA);
+        if ({rsp_valid,transactions_pending,req.reserved}!=='0) $fatal(1,"late fragment accepted");
+        $display("PASS BCM first byte, CA termination and late Completion discard");
+    endtask
     task automatic tag_pressure;
         logic [127:0] cfg[0:TAGS-1];
         for (int i=0;i<TAGS;i++) begin
@@ -246,11 +265,7 @@ module tb_requester #(parameter bit ROOT=1, CFG_SCAN=0, parameter int TAGS=4);
         if (rsp_valid || transactions_pending) $fatal(1,"unexpected response");
         $display("PASS RP configuration scan: local UR for Devices 1-31, Type 0/1 and queue reuse");
     endtask
-    initial begin
-        repeat(3) @(negedge clk);
-        rst_n=1; dl_up=1; dl_active=1; tx_ready=3;
-        @(negedge clk);
-        if (CFG_SCAN) begin scan_devices(); $finish; end
+    task automatic requester_tests;
         tag_pressure();
         modified_count();
         if (!ROOT) begin
@@ -364,6 +379,14 @@ module tb_requester #(parameter bit ROOT=1, CFG_SCAN=0, parameter int TAGS=4);
         cpl_valid=0;
         pop(23,0,0,1,TIMEOUT);
         $display("PASS requester: addressing, BE, split/reordered reads, CRS, reservation and timeout");
+    endtask
+    initial begin
+        repeat(3) @(negedge clk);
+        rst_n=1; dl_up=1; dl_active=1; tx_ready=3;
+        @(negedge clk);
+        if (BCM_END) modified_count_abort();
+        else if (CFG_SCAN) scan_devices();
+        else requester_tests();
         $finish;
     end
     initial #500000 $fatal(1,"requester timeout");

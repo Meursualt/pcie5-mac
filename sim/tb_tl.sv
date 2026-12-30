@@ -1,4 +1,4 @@
-module tl_events #(parameter bit ROOT=0, VDM=0, CPL_PARITY=0, REQ_PARITY=0, D0_READY=0, HINTS=0)(input logic clk,output logic done);
+module tl_events #(parameter bit ROOT=0, VDM=0, CPL_PARITY=0, REQ_PARITY=0, D0_READY=0, HINTS=0, CFG_ZERO=0)(input logic clk,output logic done);
     import pcie_tlp_pkg::*;
     localparam int T=1184;
     bit rst_n, csr_write, req_valid, irq_valid, turn_off, outstanding;
@@ -56,14 +56,14 @@ module tl_events #(parameter bit ROOT=0, VDM=0, CPL_PARITY=0, REQ_PARITY=0, D0_R
         .irq_ready,.root_irq,.system_error,.intx,.turn_off,.turn_off_ack,.bdf);
 
     task automatic config_access(input logic [11:0] off,input logic wr, input logic [31:0] value,
-                                 input logic [3:0] enables=15);
+                                 input logic [3:0] enables=15, input logic [15:0] target=16'h0100);
         logic [127:0] hdr;
         if (ROOT) begin
             csr_write=wr; csr_addr=off; csr_wdata=value; csr_be=enables; #1;
             if (!wr && csr_rdata!==value) $fatal(1,"RP %h got %h expected %h",off,csr_rdata,value);
             @(negedge clk); csr_write=0;
         end else begin
-            hdr=request_header(wr ? CFG_WR : CFG_RD,off,16'h0100,0,0,0,1,enables,0);
+            hdr=request_header(wr ? CFG_WR : CFG_RD,off,target,0,0,0,1,enables,0);
             rx_tlp[T+:128]={value,hdr[95:0]};
             rx_dwords[21:11]=wr ? 4 : 3;
             rx_tlp_valid=2;
@@ -86,6 +86,30 @@ module tl_events #(parameter bit ROOT=0, VDM=0, CPL_PARITY=0, REQ_PARITY=0, D0_R
         if ((channels & rx_ready)!==channels || errors!==expected)
             $fatal(1,"%m ready %b errors %b expected %b",rx_ready,errors,expected);
         @(negedge clk); rx_tlp_valid=0;
+    endtask
+    // Base 5.0 2.2.5 and 2.2.6.2. A successful zero-byte CfgWr0
+    // captures a new BDF while preserving both RW and RW1C fields.
+    task automatic cfg_zero;
+        logic [127:0] hdr;
+        config_access(12'h068,1,0);
+        correctable=1; @(negedge clk); correctable=0;
+        if (bdf!==16'h0100) $fatal(1,"initial BDF");
+        config_access(12'h068,0,32'h00010000);
+        for (int i=0;i<4;i++) begin
+            // Clean, absent Function 7, poisoned, then illegal Last BE.
+            hdr=request_header(CFG_WR,12'h068,i==0 ? 16'h0200 : i==1 ? 16'h0307 : 16'h0300,
+                               0,0,0,1,0,i==3);
+            hdr[22]=i==2;
+            rx_tlp[T+:128]={32'hffffffff,hdr[95:0]};
+            rx_dwords[21:11]=4;
+            accept_rx(2,i<2 ? 0 : i==2 ? 2 : 4);
+            if (bdf!==16'h0200 || tx_valid!==(i==3 ? 0 : 4) ||
+                (i!=3 && (dut.tx_dwords[32:22]!==3 ||
+                          tx_tlp[2*T+:96]!==completion_header(hdr[63:0],16'h0200,i==0 ? SC : UR,0,4,0))))
+                $fatal(1,"CfgWr0 case %0d BDF %h valid %b Cpl %h",i,bdf,tx_valid,tx_tlp[2*T+:96]);
+            @(negedge clk);
+            config_access(12'h068,0,i<2 ? 32'h00010000 : i==2 ? 32'h00030000 : 32'h00070000,15,16'h0200);
+        end
     endtask
     // A poisoned Completion with an unused Tag is discarded. PCI parity
     // logging still sees the packet on the receiving side of the Port.
@@ -719,7 +743,8 @@ module tl_events #(parameter bit ROOT=0, VDM=0, CPL_PARITY=0, REQ_PARITY=0, D0_R
     endtask
     initial begin
         done=0; repeat(2) @(negedge clk); rst_n=1;
-        if (HINTS) hints();
+        if (CFG_ZERO) cfg_zero();
+        else if (HINTS) hints();
         else if (D0_READY) immediate_d0();
         else if (REQ_PARITY) request_parity();
         else if (CPL_PARITY) cpl_parity();
@@ -728,15 +753,17 @@ module tl_events #(parameter bit ROOT=0, VDM=0, CPL_PARITY=0, REQ_PARITY=0, D0_R
         done=1;
     end
 endmodule
-module tb_tl #(parameter bit VDM=0, CPL_PARITY=0, REQ_PARITY=0, D0_READY=0, HINTS=0);
+module tb_tl #(parameter bit VDM=0, CPL_PARITY=0, REQ_PARITY=0, D0_READY=0, HINTS=0, CFG_ZERO=0);
     bit clk;
     always #5 clk=!clk;
     wire [1:0] done;
-    tl_events #(0,VDM,CPL_PARITY,REQ_PARITY,D0_READY,HINTS) ep(clk,done[0]);
-    tl_events #(1,VDM,CPL_PARITY,REQ_PARITY,D0_READY,HINTS) rp(clk,done[1]);
+    tl_events #(0,VDM,CPL_PARITY,REQ_PARITY,D0_READY,HINTS,CFG_ZERO) ep(clk,done[0]);
+    if (CFG_ZERO) assign done[1]=1'b1;
+    else tl_events #(1,VDM,CPL_PARITY,REQ_PARITY,D0_READY,HINTS) rp(clk,done[1]);
     initial begin
         wait(&done);
-        if (HINTS) $display("PASS EP and RP: steering tags, byte enables, split SC and CA attributes");
+        if (CFG_ZERO) $display("PASS EP zero-byte CfgWr0: BDF capture, RW and RW1C, absent Function, poison and Last BE");
+        else if (HINTS) $display("PASS EP and RP: steering tags, byte enables, split SC and CA attributes");
         else if (D0_READY) $display("PASS first beat after D0: EP BAR write and MSI, RP Command read");
         else if (REQ_PARITY) $display("PASS EP and RP: 18 write cases, PCI parity and independent error reporting");
         else if (CPL_PARITY) $display("PASS EP and RP: 24 Completion faults, poison parity, fatal reports and live reads");

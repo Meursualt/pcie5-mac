@@ -38,6 +38,16 @@ Base 5.0 表 2-3、§2.3.2 规定，失败的完成包以无数据格式返回�
 
 [32 Tag 形式模型](../formal/requester.sv)直接检查包头原始状态。接收握手时，只要包带数据且状态非零，就必须报告 Malformed。该包与 Unexpected 互斥，原请求继续保留，错误包本身不会触发配置重试或向应用返回数据。两种角色都在第 2 步覆盖包长正确但 Tag 超出范围的带数据 UR。RP 还在第 4 步覆盖了同一 Tag 的配置重发已提交给发送口、等待握手时收到带数据的 CRS，且请求者 ID 与 Tag 均匹配。
 
+### 首片修改字节计数后中止
+
+[请求端台架](../sim/tb_requester.sv)模拟 PCI-X 桥向 RP 返回分段读结果。按 Base 5.0 §2.2.9、§2.3.1.1 和 §2.3.2，起始地址 `8000007Ch`、长度 34 DW、首尾字节使能 8h 和 1h 的请求需要 130 字节。第一片只有地址低七位为 127 的那个字节，BCM 为 1，Byte Count 为 1。本地应答保留首片数据，报告含本片的剩余长度 130 和 `Last=0`。
+
+第二片是无数据 CA，Byte Count 为 129，Lower Address 为 0。包头的 Length 字段填入 `3FFh`，实际只发送 3 DW。应用仍在暂停时，请求端已释放 Tag 和剩余预留空间。此时再给相同的 Tag 发来 32 DW，接收端报告 Unexpected Completion 并丢弃。应用恢复后按序取到首片和长度为零的 CA，只有 CA 置位 Last。
+
+```powershell
+./sim/run.ps1 requester -Parameters @{BCM_END=1}
+```
+
 ### 配置重试期间的在途状态
 
 Device Status 的 Transactions Pending 位在 068h 的第 21 位。按 Base 5.0 §2.3.2、§2.8 和表 7-21，收到合法的配置重试状态（CRS）后，本次请求结束。这个实现用 Non-Posted 发送口的握手作为发出新请求的时点。
@@ -160,6 +170,23 @@ yosys-smtbmc -s bitwuzla -c -t 6 build/tick.smt2
 
 ```powershell
 ./sim/run.ps1 requester -Parameters @{CFG_SCAN=1}
+```
+
+### 零字节配置写与设备地址
+
+单功能 EP 采用 Base 5.0 §2.2.6.2 的建议，只在成功完成 Type 0 配置写时重新捕获总线号和设备号。首字节使能为零时，设备地址仍可更新，寄存器内容按字节使能保留。见 §2.2.5、§2.2.7、§2.2.9 和 §2.7.2.2。
+
+[事务层台架](../sim/tb_tl.sv)先把设备地址设为 `0100h`，将 Device Control 清零并置位一个可纠正错误。随后向 `068h` 连续发出四笔 1 DW 写，载荷全 1，First DW BE 全零。每次写后读取 Device Control 和 Device Status，核对写入和写 1 清除的效果。每份完成包都核对 3 DW 包头和送入链路层的实际长度。
+
+| 目标与条件 | 完成状态 | 当前 BDF | 068h 读回 |
+| --- | --- | --- | --- |
+| 0200h，合法写 | SC，Completer ID 为 0200h | 0200h | 00010000h |
+| 0307h，功能 7 未实现 | UR，Completer ID 为 0200h | 0200h | 00010000h |
+| 0300h，数据带毒 | UR，Completer ID 为 0200h | 0200h | 00030000h |
+| 0300h，Last DW BE 为 1 | 报告 Malformed，无完成包 | 0200h | 00070000h |
+
+```powershell
+./sim/run.ps1 tl -Parameters @{CFG_ZERO=1}
 ```
 
 ### 配置读完成边界

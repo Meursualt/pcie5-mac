@@ -265,6 +265,29 @@ Gen4 ×4 在 L1 计满 50,000,000 拍后保持 Gen4 和 D3hot，唤醒后两类 
 
 在 PIPE 的 RP 基本场景中，参考端暂停应用对读与 I/O 的接收，依次发送字节使能全零的 I/O 读、I/O 写和内存读，检查完成状态、长度、地址、Byte Count、Tag 和数据。仅由控制器完成握手，接收应用始终保持暂停。
 
+### 配置读失败后的桥状态与 Tag 复用
+
+根据 Base 5.0 §2.3.1、§2.3.2、§6.2.3.2.5 和表 7-11，`--cfg-aborts` 用独立 EP 检查 RP 作为请求者时的处理。应用先读不存在的功能 1，参考端返回 UR。应用再读功能 0 的偏移 008h，参考端返回 CA。两次线上完成都没有数据。本控制器向应用返回相应的错误状态、零长度和全 1 读值。最后应用重新读取 008h，成功得到 `0xff000001`。三笔请求逐笔结束。根据当前最低空闲 Tag 优先的分配方式，三次都用同一个 Tag。
+
+| 操作 | 01Ch 高半字 Secondary Status |
+| --- | --- |
+| 打开 SERR、设备错误报告和根端口系统错误报告 | `0000` |
+| 收到 UR | `2000` |
+| 再收到 CA | `3000` |
+| 向位 12 写 1 | `2000` |
+| 向位 13 写 1，随后成功读回 | `0000` |
+
+每一步都核对 01Ch 低半字的 I/O 窗口保持 `1111`、004h 和 068h 保持原值、Root Control 保持 `7`。六组均通过，每组线上各发出三份新请求和三份完成包。最后一组只接通 ×16 端口的引脚 8 至 15，两次接收检测相隔 12 ms，最后按 Gen5 ×8 工作。
+
+```sh
+python sim/peer.py --pipe --root-port --gen 1 --lanes 1 --width 8 --cfg-aborts
+python sim/peer.py --pipe --root-port --gen 2 --lanes 2 --width 32 --cfg-aborts --invert
+python sim/peer.py --pipe --root-port --gen 3 --lanes 16 --width 32 --cfg-aborts --all-rates
+python sim/peer.py --pipe --root-port --gen 4 --lanes 8 --width 16 --cfg-aborts --eq-extend --dynamic --reject
+python sim/peer.py --pipe --root-port --gen 5 --lanes 4 --width 32 --cfg-aborts --eq-extend --invert --direct
+python sim/peer.py --pipe --gen 5 --port-lanes 16 --lanes 8 --first-pin 8 --width 32 --root-port --invert --dynamic --all-rates --eq-extend --cfg-aborts
+```
+
 ### 排队期间改写桥地址窗口
 
 `--np-windows` 从 PIPE 训练开始检查 RP。参考设备先发一笔 12 字节的写，主机暂停交付。随后设备在桥窗口变更前后，向相同的两处内存和两处 I/O 地址各发一组请求，Tag 为 100h 至 107h。每笔等到链路 ACK。软件在队列释放前恢复最初的窗口。
@@ -684,6 +707,29 @@ python sim/peer.py --pipe --gen 5 --lanes 2 --reverse --invert --direct --disabl
 
 ```sh
 python sim/peer.py --pipe --gen 5 --lanes 2 --reverse --invert --direct --retimers
+```
+
+### Retimer 延长均衡的结束条件
+
+按 Base 5.0 §4.2.6.4.2.1.3、§4.2.6.4.2.2.3 和 §4.3.7.2，`--eq-extend` 在控制器各通道通过评估后，继续发送带 Retimer Equalization Extend 的 TS1。故障注入时，其他通道的标志已清零，最后一条逻辑通道四次只清零一组就再次置位。脚本按通道更新奇偶位，检查控制器保持当前阶段。
+
+最后只让第 31 和第 32 组 TS1 在全部通道清零，随后按周期插入 EIEOS，Gen5 使用一对。观察期间重新置位延长标志，排除第 3 组清零才放行的情况。脚本解码下一阶段第一份 TS1 后回看它的首拍，确认它晚于清零对的末拍。本场景固定参考端的 EIEOS 位置。表中计数统计从各通道评估完成、开始延长检查起，到最终清零对之前控制器发出的同阶段 TS1。
+
+| 被测端 | PIPE 配置 | 维持的阶段 | 实测 TS1 组数 |
+| --- | --- | --- | --- |
+| EP | Gen4 ×2，16 位，反接，保留预设 | 2 | 27 |
+| EP | Gen5 ×4，32 位，反接，拒绝 P7 后重选 | 2 | Gen4 为 27，Gen5 为 26 |
+| EP | Gen5 ×1，16 位，仅接 ×4 端口引脚 3 | 2 | Gen4 为 28，Gen5 为 26 |
+| RP | Gen4 ×8，16 位，拒绝 P7 后重选 | 3 | 27 |
+| RP | 直升 Gen5 ×4，32 位，反相 | 3 | 26 |
+| RP | Gen5 ×8，32 位，仅接 ×16 端口引脚 8 至 15 | 3 | Gen4 为 27，Gen5 为 26 |
+
+EP 三组都在 Link Status 2 读到一级 Retimer，随后完成双向重放、配置和 DMA。RP 三组继续执行[配置读错误与逐位清除](#配置读失败后的桥状态与-tag-复用)，对应命令在该节末尾。
+
+```sh
+python sim/peer.py --pipe --gen 4 --lanes 2 --width 16 --reverse --retimers --eq-extend --invert --reserved
+python sim/peer.py --pipe --gen 5 --lanes 4 --width 32 --eq-extend --reverse --invert --dynamic --reject --retimers
+python sim/peer.py --pipe --gen 5 --port-lanes 4 --lanes 1 --first-pin 3 --width 16 --invert --dynamic --reject --all-rates --eq-extend --retimers
 ```
 
 ### 多通道 PIPE

@@ -3455,6 +3455,7 @@ class BlockLink(PipeLink):
                 self.last_ts1 = decoded
                 ec = ts[6] & 3
                 self.phase_count[ec] += 1
+                self.phase_start.setdefault(ec, self.os_start)
                 preset = ts[6] >> 3 & 15
                 if ec == (2 if self.root else 3) and preset == 6 and self.p6_at is None:
                     assert not ts[9] & 0x40, "P6 rejected"
@@ -3601,7 +3602,7 @@ class BlockLink(PipeLink):
             self.block([codec.exit() for codec in self.encoders])
         self.ts_interval = 0
 
-    def ts(self, identifier, link, lane, change, ec=0, request=None):
+    def ts(self, identifier, link, lane, change, ec=0, request=None, extend=0):
         if self.speed < 3:
             super().ts(identifier, link, lane, change)
             return
@@ -3637,16 +3638,58 @@ class BlockLink(PipeLink):
                 pre = 4 if self.echo == 5 else 5
                 row[7:10] = bytes([data[7] & 0x40 | pre, 40-pre, 0x40 if self.echo == 7 else 0])
                 row[9] |= (int.from_bytes(row[6:10], "little").bit_count() & 1) << 7
+            if extend >> lane & 1:
+                row = row.copy()
+                row[7] |= 0x80
+                row[9] ^= 0x80  # TS1 parity covers Retimer Equalization Extend.
             blocks.append(codec.train(row))
         self.block(blocks)
 
     def phase(self, sent, expected):
+        if self.eq_extend and self.speed >= 4 and sent == (3 if self.root else 2):
+            self.extend_phase(sent, expected)
         for _ in range(2048 if self.reject else 512):
             if (self.last == (self.TS1, self.number, 0, 0) and self.identity[2] & 3 == expected
                     and self.consecutive >= 2):
                 return
             self.ts(self.TS1, self.number, 0, 0, ec=sent)
         raise TimeoutError(f"Expected EC={expected}, received {self.phase_count}, last={self.identity.hex()}")
+
+    def extend_phase(self, phase, expected):
+        # Base 5.0 4.3.7.2. Keep the opposite Pseudo Port active until the
+        # DUT clears Reset EIEOS Interval Count on every preset request.
+        prior = self.phase_count[expected]
+        args = self.TS1, self.number, 0, 0
+        active = (1 << self.lanes)-1
+        for _ in range(2048 if self.reject else 512):
+            self.ts(*args, ec=phase, extend=active)
+            if self.consecutive >= 2 and all(row[6] & 0x87 == 0x80 | phase for row in self.last_ts1):
+                break
+        else:
+            raise TimeoutError(f"Phase {phase} evaluation did not finish with Extend set")
+
+        # Inject isolated clears on the last Lane while all others clear.
+        # Leave eight more TS1s for an early phase change to reach PIPE.
+        last = 1 << (self.lanes-1)
+        start = self.phase_count[phase]
+        for mask in [active]*8 + [0, last]*4 + [last]*8:
+            self.ts(*args, ec=phase, extend=mask)
+        # Finish the pair exactly at a normal 32-TS1 EIEOS boundary.
+        for _ in range((30-self.ts_interval) % 32):
+            self.ts(*args, ec=phase, extend=last)
+        held = self.phase_count[phase]-start
+        assert held >= 16 and self.phase_count[expected] == prior, (held, self.phase_count)
+        self.phase_start.pop(expected, None)
+        for _ in range(2):
+            self.ts(*args, ec=phase)
+        released = self.time
+        # Leave just one qualifying pair. A third clear would mask a late exit.
+        for _ in range(8):
+            if expected in self.phase_start:
+                break
+            self.ts(*args, ec=phase, extend=active)
+        assert self.phase_start.get(expected, 0) > released, (phase, released, self.phase_start)
+        print(f"PIPE Gen{self.speed} Phase {phase}: held for {held} TS1s, Lane {self.lanes-1} released")
 
     def profile(self, lane):
         if not self.dynamic:
@@ -3689,6 +3732,7 @@ class BlockLink(PipeLink):
         self.stream_skips = self.sent_skips = 0
         self.stream = self.tx_stream = self.ended = self.sending_cfg = self.saw_request = False
         self.phase_count = [0]*4
+        self.phase_start = {}
         self.p6_at = None
         self.next_skip = 372*4
         if self.waking:
@@ -4080,7 +4124,7 @@ def endpoint(link):
     link.result(dma.address, int.from_bytes(bytes(range(16)), "little"), 4, 16, 0x40)
 
 
-def root_port(link, config_only=False):
+def root_port(link, config_only=False, cfg_aborts=False):
     if isinstance(link, BlockLink) and link.speed == 5:
         link.tick(command(0, 0x1ac))
         assert int(link.csr, 16) == link.status32(), link.csr
@@ -4110,8 +4154,41 @@ def root_port(link, config_only=False):
             c.set_data(value.to_bytes(4, "little"))
         link.request(c)
         if status != CplStatus.CRS:
-            expected = 0xffffffff if status == CplStatus.UR else value or 0
+            absent = req.fmt_type == T.CFG_READ_0 and status != CplStatus.SC
+            expected = 0xffffffff if absent else value or 0
             link.result(req.address, expected, int(value is not None), 4, c.lower_address, status)
+
+    if cfg_aborts:
+        # Base 5.0 2.3.2 and Table 7-11. A failed downstream read sets
+        # Secondary Status even when both local error reporting paths are armed.
+        reg = link.register
+        reg(4, 0x107)
+        reg(0x68, 0x585f)
+        reg(0x7c, 7)
+
+        def check_status(bits):
+            assert reg(0x7c) == 7
+            assert reg(0x1c) == bits << 16 | 0x1111
+            assert reg(4) == 0x100107 and reg(0x68) == 0x585f
+
+        check_status(0)
+        missing = issue(2, T.CFG_READ_0, 0, target=PcieId(2, 0, 1))
+        complete(missing, status=CplStatus.UR)
+        check_status(0x2000)
+        failed = issue(2, T.CFG_READ_0, 8)
+        assert failed.tag == missing.tag
+        complete(failed, status=CplStatus.CA)
+        check_status(0x3000)
+        reg(0x1c, 0x10001111)
+        check_status(0x2000)
+        reg(0x1c, 0x20001111)
+        check_status(0)
+        again = issue(2, T.CFG_READ_0, 8)
+        assert again.tag == failed.tag
+        complete(again, 0xff000001)
+        check_status(0)
+        link.until(lambda: link.limits == link.expected)
+        return
 
     cfg = issue(2, T.CFG_READ_0, 0)
     if config_only:
@@ -4215,6 +4292,7 @@ if __name__ == "__main__":
     modes.add_argument("--retimers", action="store_true", help="Qualify Retimer presence at the Endpoint")
     modes.add_argument("--messages", action="store_true", help="Check Message routing, INTx and slot power limits")
     modes.add_argument("--errors", action="store_true", help="Check local and forwarded error Messages")
+    modes.add_argument("--cfg-aborts", action="store_true", help="Check RP Secondary Status after UR and CA configuration reads")
     modes.add_argument("--poison", action="store_true", help="Check poisoned writes and error reporting")
     modes.add_argument("--poison-length", action="store_true", help="Check PCI parity for poisoned TLPs beyond the RX slot")
     modes.add_argument("--enumerate", action="store_true", help="Enumerate the PIPE Endpoint and deliver its MSI")
@@ -4253,6 +4331,7 @@ if __name__ == "__main__":
     parser.add_argument("--phase1-only", action="store_true",
                         help="End Endpoint equalization after Phase 1 using EC=00")
     parser.add_argument("--reject", action="store_true", help="Reject the P7 request on logical lane zero")
+    parser.add_argument("--eq-extend", action="store_true", help="Hold Gen4/5 equalization using a Retimer")
     parser.add_argument("--reserved", action="store_true",
                         help="Send a reserved initial preset and a rejected adjustment to the Endpoint")
     modes.add_argument("--eds-order", nargs="?", const="fts", choices=("fts", "00", "11", "skp"),
@@ -4269,6 +4348,8 @@ if __name__ == "__main__":
         parser.error("--posted-order requires a PIPE Endpoint")
     if args.np_windows and not (args.pipe and args.root_port):
         parser.error("--np-windows requires a PIPE Root Port")
+    if args.cfg_aborts and not (args.pipe and args.root_port):
+        parser.error("--cfg-aborts requires a PIPE Root Port")
     if args.read_resize and not (args.pipe and args.root_port):
         parser.error("--read-resize requires a PIPE Root Port")
     if args.enumerate and (not args.pipe or args.root_port):
@@ -4331,6 +4412,8 @@ if __name__ == "__main__":
         parser.error("--retimers requires a PIPE Endpoint")
     if args.phase1_only and (root or not pipe or gen < 3 or args.reject or args.reserved):
         parser.error("--phase1-only needs a Gen3+ PIPE Endpoint without preset adjustment requests")
+    if args.eq_extend and (not pipe or gen < 4 or args.phase1_only):
+        parser.error("--eq-extend requires Gen4/5 PIPE with all equalization phases")
     if args.reserved and not (pipe and gen >= 3 and not root):
         parser.error("--reserved requires a Gen3+ PIPE Endpoint")
     if (args.dynamic or args.reject) and not (pipe and gen >= 3):
@@ -4386,6 +4469,7 @@ if __name__ == "__main__":
                 link.pins, link.first_pin = pins, args.first_pin
                 link.dynamic, link.reverse, link.retimers = args.dynamic, args.reverse, args.retimers
                 link.vary_precode, link.reject = args.vary_precode, args.reject
+                link.eq_extend = args.eq_extend
                 link.phase1_only, link.disable = args.phase1_only, args.disable
                 link.wait_idle, link.test_idle_retry = args.delay_idle, args.idle_timeout
                 link.idle_guard = args.idle_guard
@@ -4440,6 +4524,8 @@ if __name__ == "__main__":
                 link.messages()
             elif args.errors:
                 link.error_reports()
+            elif args.cfg_aborts:
+                root_port(link, cfg_aborts=True)
             elif args.poison:
                 link.poisoned_writes()
             elif args.poison_length:
@@ -4541,6 +4627,7 @@ if __name__ == "__main__":
                "page read replay, byte enables and split Completions" if args.page else
                "Message routing, INTx and slot power" if args.messages else
                "local and forwarded error reporting" if args.errors else
+               "RP configuration UR and CA, independent status clears and same-Tag reuse" if args.cfg_aborts else
                "prefix rejection, ACK/NAK, retained memory and live Tag" if args.prefix else
                "digest sizes, malformed TLPs and Completion data" if args.digest else
                "lane delays and elastic buffer adjustment" if args.elastic else

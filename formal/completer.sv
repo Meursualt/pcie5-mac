@@ -38,7 +38,7 @@ module proof_completer #(parameter bit ROOT=0, DATA=0)(
     wire [10:0] mem_np_len, cpl_len;
     wire [63:0] mem_np_addr;
     wire [3:0] mem_np_first_be, mem_np_last_be;
-    wire cpl_valid, mem_np_valid, mem_np_io, mem_np_write, mem_rsp_ready, malformed;
+    wire cpl_valid, mem_np_valid, mem_np_io, mem_np_write, mem_rsp_ready, malformed, aborted, completer_busy;
     pcie_completer #(.ROOT_PORT(ROOT),.MAX_PAYLOAD(4096)) dut(
         .clk,.rst_n,.dl_up,.np_oversize(1'b0),.bdf(16'h3400),.bar0(bar),.mps,.next_mps,.memory_enable(1'b1),
         .rx_np_upstream(ROOT),.rx_posted_cfg('0),
@@ -49,7 +49,7 @@ module proof_completer #(parameter bit ROOT=0, DATA=0)(
         .cpl,.cpl_len,.cpl_valid,.cpl_ready,.malformed,.unsupported,
         .cfg_write(),.cfg_addr(),.cfg_be(),.cfg_wdata(),.cfg_target(),.mem_np_wdata(),
         .mem_p_valid(),.mem_p_addr(),.mem_p_len(),.mem_p_first_be(),.mem_p_last_be(),.mem_p_data(),
-        .message_valid(),.message(),.poison(),.aborted(),.completer_busy());
+        .message_valid(),.message(),.poison(),.aborted,.completer_busy);
 
     // The control proof checks the state and the remaining shift. Compare
     // one payload transition from arbitrary old registers, including the
@@ -58,8 +58,8 @@ module proof_completer #(parameter bit ROOT=0, DATA=0)(
         logic live;
         logic [T-1:96] value;
         always_ff @(posedge clk) begin
-            live<=rst_n && dl_up && (mem_np_valid || mem_rsp_ready || cpl_valid || dut.repack);
-            if (mem_rsp_ready && mem_rsp_valid) value<={64'b0,mem_rdata};
+            live<=rst_n && (mem_rsp_ready || mem_np_valid || cpl_valid || (dl_up && dut.repack));
+            if (mem_rsp_ready && dl_up && !dut.drain && mem_rsp_valid) value<={64'b0,mem_rdata};
             else if (dut.repack && dut.completed>=32) value<={1024'b0,cpl[T-1:1120]};
             else if (dut.repack && dut.completed!=0) value<={32'b0,cpl[T-1:128]};
             else value<=cpl[T-1:96];
@@ -69,6 +69,15 @@ module proof_completer #(parameter bit ROOT=0, DATA=0)(
     end else begin
         logic started=0;
         logic [2:0] phase;
+        // Track the application handshake separately from the PCIe tag.
+        logic owed, prior_up;
+        wire free_slot=phase==FREE && !owed;
+        always_ff @(posedge clk) begin
+            prior_up<=dl_up;
+            if (!rst_n || (!ROOT && !dl_up)) owed<=0;
+            else if (dl_up && phase==READ && mem_np_ready) owed<=1;
+            else if (mem_rsp_valid) owed<=0;
+        end
         logic [9:0] cursor;
         logic [10:0] end_dw;
         logic [3:0] first_be, last_be;
@@ -114,7 +123,7 @@ module proof_completer #(parameter bit ROOT=0, DATA=0)(
             started<=1;
             if (!rst_n || !dl_up) phase<=FREE;
             else case (phase)
-                FREE: if (valid && legal) begin
+                FREE: if (!owed && valid && legal) begin
                     original<=packet[63:0]; upper<=high; saved_mps<=mps;
                     cursor<=at_dw; end_dw<=limit; first_be<=f; last_be<=l;
                     phase<=f==0 ? SEND : READ; failed<=0;
@@ -156,15 +165,26 @@ module proof_completer #(parameter bit ROOT=0, DATA=0)(
             if (!started) assume(!rst_n);
             assume(mps<=5);
             if (ROOT) assume(next_mps<=5);
+            if (started) begin
+                assert(mem_rsp_ready==(owed && (ROOT || dl_up)));
+                assert(aborted==(dl_up && phase==WAIT_RSP && mem_rsp_valid && mem_abort));
+                assert(completer_busy==(phase!=FREE));
+                assert(dut.drain==(ROOT && phase==FREE && owed));
+                if (phase!=FREE || !ROOT) assert(owed==(phase==WAIT_RSP));
+                if (!dl_up) assert(!rx_ready[1] && !mem_np_valid && !cpl_valid);
+                if (ROOT) begin
+                    cover(rst_n && prior_up && !dl_up && phase==WAIT_RSP && mem_rsp_valid && mem_abort);
+                    cover(rst_n && !prior_up && dl_up && phase==FREE && owed && valid && legal && mem_rsp_valid);
+                end
+            end
             if (started && dl_up) begin
                 assert(phase<=SHIFT);
-                assert(rx_ready[1]==(phase==FREE));
-                assert(malformed==(phase==FREE && valid && !legal));
+                assert(rx_ready[1]==free_slot);
+                assert(malformed==(free_slot && valid && !legal));
                 assert(!unsupported);
                 cover(malformed && masks);
                 cover(malformed && !masks && limit<=1024);
                 assert(mem_np_valid==(phase==READ));
-                assert(mem_rsp_ready==(phase==WAIT_RSP));
                 assert(cpl_valid==(phase==SEND));
                 if (phase!=FREE) begin
                     assert(cursor<end_dw && end_dw<=1024 && saved_mps<=5);

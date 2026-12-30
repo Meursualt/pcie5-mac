@@ -369,7 +369,7 @@ foreach ($role in 'ep','rp') {
 | 通道 | 应用接收的字段 | 接收后 |
 | --- | --- | --- |
 | `mem_p_valid` 和 `mem_p_ready` | 普通内存写，含 MSI。字段为 `mem_p_addr`、`mem_p_len`、`mem_p_first_be`、`mem_p_last_be`、`mem_p_data` | 按字节使能提交写入，无返回包 |
-| `mem_np_valid` 和 `mem_np_ready` | 内存读或 RP 接收的 I/O 读写。字段为 `mem_np_addr`、`mem_np_len`、`mem_np_first_be`、`mem_np_last_be`。`mem_np_io` 表示 I/O，`mem_np_write` 标识 I/O 写，写值在 `mem_np_wdata[31:0]` | 每次握手对应一份应答。拉高 `mem_rsp_valid`，保持至 `mem_rsp_ready`。读值放在 `mem_rdata`，用 `mem_abort` 表示中止 |
+| `mem_np_valid` 和 `mem_np_ready` | 内存读或 RP 接收的 I/O 读写。字段为 `mem_np_addr`、`mem_np_len`、`mem_np_first_be`、`mem_np_last_be`。`mem_np_io` 表示 I/O，`mem_np_write` 标识 I/O 写，写值在 `mem_np_wdata[31:0]` | 每次握手对应一份应答。拉高 `mem_rsp_valid`，保持至 `mem_rsp_ready`。读值放在 `mem_rdata`，用 `mem_abort` 表示中止。发生断链时遵循[分角色约定](#断链时尚未返回的应用应答) |
 
 按 §2.2.5，1 DW 请求的字节使能可以全部为零。对支持的地址，控制器丢弃空内存写，直接完成空内存读和空 I/O 读写，两组应用请求口都不会拉高。读完成携带 1 DW 零值。空内存读的 Byte Count 为 1，Lower Address 保留请求地址低 7 位。I/O 的 Byte Count 为 4，Lower Address 为 0。对未开放的地址仍按 UR 处理。
 
@@ -393,16 +393,16 @@ Base 5.0 表 2-16 中，带处理提示的内存读写把 Steering Tag 放在不
 
 [完成端证明](../formal/completer.sv)分别检查单功能 EP 和 RP。模型只送入内存读。EP 的 BAR 已开启，RP 已选定上游路径，硬件载荷上限为 4096 B。请求从该页内起始，长度为 1 至 1024 DW，允许 3 DW 或 4 DW 地址、任意 TC、10 位 Tag、RO 和 No Snoop。TH 置位时按全字节读处理。参考模型独立计算首尾字节、跨页条件、已向应用提出的读取区间和下一完成包的终点。违规请求应报告格式错误。
 
-**控制和包头**用 5 步基础检查及时序归纳验证。允许应用暂停接收、延后应答、返回 CA，也允许下游暂停。模型从复位开始，在数据链路有效时检查握手和字段，复位或断链后重新从空闲态接收请求。EP 沿用接收请求时的 MPS。RP 的当前 MPS 和下一 MPS 可在合法范围内独立变化，检查已经提出的应用读能否保持，较小的完成包发出后是否只移走已发送部分。逐包核对地址、首尾字节使能、剩余字节数和完成包字段。非末段在自然 128 B 边界结束。零字节读还会检查返回的一个 DW 为零。
+**控制和包头**用 6 步基础检查和 4 步时序归纳验证。允许应用暂停接收、延后应答、返回 CA，也允许下游暂停。模型从复位开始，分别记录已接收的链路请求和应用尚欠的应答。断链后 EP 取消两项，RP 仍须等应用交付旧应答。逐拍核对响应口就绪、完成者忙和中止信号，检查旧应答被取走前新请求保持等待。EP 沿用接收请求时的 MPS。RP 的当前 MPS 和下一 MPS 可在合法范围内独立变化，检查已经提出的应用读能否保持，较小的完成包发出后是否只移走已发送部分。逐包核对地址、首尾字节使能、剩余字节数和完成包字段。非末段在自然 128 B 边界结束。零字节读还会检查返回的一个 DW 为零。
 
 - 两种角色都覆盖跨页和非法字节使能、空字节读、整页单包以及分段后中途 CA。
-- RP 还覆盖单次接收 1024 DW，先以 128 B 的上限返回 32 DW，再升回 4096 B，用同一份数据发出剩余 992 DW。另有一次移出 511 DW 的路径，先移 15 次 32 DW，再移 31 次 1 DW，共 46 拍。重新组包另需一拍，等待外部握手的时间由对端决定。EP 的 5 项和 RP 的 7 项覆盖最晚都在第 7 步达到。
+- RP 还覆盖单次接收 1024 DW，先以 128 B 的上限返回 32 DW，再升回 4096 B，用同一份数据发出剩余 992 DW。另有一次移出 511 DW 的路径，先移 15 次 32 DW，再移 31 次 1 DW，共 46 拍。重新组包另需一拍，等待外部握手的时间由对端决定。RP 还覆盖断链同拍的应用中止，以及重连同拍旧应答与新请求同时到达。11 步覆盖检查中，EP 的 5 项和 RP 的 9 项最晚都在第 7 步达到。
 
-**载荷**由[逐位比较脚本](../formal/completer_payload.ys)检查一个时钟沿前后的数据。以任意旧寄存器和应用数据为输入，前一拍处于有效应用读、等待应答、返回完成包或重排阶段，且复位已释放、数据链路有效时，比较以下结果。
+**载荷**由[逐位比较脚本](../formal/completer_payload.ys)检查一个时钟沿前后的数据。以任意旧寄存器和应用数据为输入，复位已释放时，比较应用读、等待应答、重连后接收旧应答、返回完成包和重排期间的结果。
 
-- 接受应用响应时，装入 4096 B 数据并将顶部 64 位清零。
+- 接受当前链路的读应答时，装入 4096 B 数据并将顶部 64 位清零。
 - RP 在重排阶段根据剩余量移出 32 DW 或 1 DW，空出的位置填零。
-- 其余受检查的拍保持数据，包括等待发送许可的拍。
+- 等待发送许可、断链后等待旧应答和接收旧应答时，载荷寄存器保持原值。
 
 每种角色比较 32,832 位，其中 32,768 位为数据，64 位为扩展填充。此次按输出位连续分成八组，前七组各 4096 位，最后一组 4160 位。每组都使用完整的旧寄存器作为移位输入，跨组取数仍参与比较。EP 和 RP 共 65,664 个比较点全部通过。脚本按整段输出比较，并在开始前核对比较点数。控制归纳检查分段顺序，逐位比较检查每拍的数据搬移。线路上的完整字节流见[独立对端](peer.md#整页读回期间的反向确认)。
 
@@ -411,9 +411,9 @@ New-Item -ItemType Directory -Force build | Out-Null
 yosys -s formal/completer.ys
 $checker = Join-Path (Split-Path -Parent (Get-Command yosys-smtbmc).Source) 'yosys-smtbmc-script.py'
 foreach ($model in 'build/completer.smt2','build/rp_completer.smt2') {
-    python -B $checker -s bitwuzla --noprogress --presat -t 5 $model
-    python -B $checker -s bitwuzla --noprogress -i -t 3 $model
-    python -B $checker -s bitwuzla --noprogress -c -t 10 $model
+    python -B $checker -s bitwuzla --noprogress --presat -t 6 $model
+    python -B $checker -s bitwuzla --noprogress -i -t 4 $model
+    python -B $checker -s bitwuzla --noprogress -c -t 11 $model
 }
 yosys -s formal/completer_payload.ys
 ```
@@ -568,6 +568,25 @@ python sim/peer.py --pipe --gen 5 --lanes 4 --root-port --invert --dynamic --rea
 ```
 
 RP 的 Bridge Control 位于配置偏移 03Eh。bit 0 控制 Secondary Status 中的主设备数据奇偶错误记录，bit 1 控制接收错误消息向上转发，bit 2 控制低 64 KiB 中的 ISA I/O 地址例外。错误报告依次经过转发控制、Device Control 与 Command 的报告使能，以及 Root Control 的系统错误使能。本地检测的错误直接进入报告使能判断。门控和状态记录按 Base 5.0 图 6-3、§6.2.8 和 §7.5.1 实现。
+
+### 断链时尚未返回的应用应答
+
+应用在 `mem_np_valid && mem_np_ready` 的时钟沿接收一条命令。返回口没有 Tag，控制器须先分清哪条命令拥有下一份应答。
+
+| 发生的事件 | 应用端的动作 | 控制器的动作 |
+| --- | --- | --- |
+| RP 已握手，随后 `dl_up` 拉低 | 继续返回一次数据或中止，保持到 `mem_rsp_ready` 为高的采样沿 | 从断链当拍就接收旧应答，丢弃数据和中止。即使多次重连，也等这次握手结束后再接纳新的 Non-Posted 请求 |
+| EP 已握手，随后 `dl_up` 拉低 | 取消旧命令和应答 | 重新建链后可直接接收新请求 |
+| 命令尚未握手便断链，或任一角色基本复位 | 撤销未完成的操作 | 清除原来的上下文 |
+
+RP 等待旧应答时仍可交付 Posted 写。旧应答不会在新链路上产生完成包、置位次级状态的 Signaled Target Abort，或单独阻塞 PME_Turn_Off。应用若在断链时直接丢掉已接纳的 RP 命令，后续读和 I/O 会一直等待。
+
+[事务层功能测试](../sim/tb_rsp_disconnect.sv)把数据和中止分别放在断链当拍、断链期间、重连当拍和重连后。检查新读的数据和 Tag，另外覆盖 EP 取消、两次断链间的关机请求以及当前连接上真实的 CA。[I/O 功能测试](../sim/tb_io_drain.sv)让地址 1234h 的 I/O 写跨过两次断链后才返回中止。重连后，D3hot 期间入队的读得到 UR，回到 D0 后的读得到成功应答，后到的内存写可先交付。
+
+```powershell
+./sim/run.ps1 rsp_disconnect
+./sim/run.ps1 io_drain
+```
 
 ## DMA 写与 MSI 共用发送队列
 

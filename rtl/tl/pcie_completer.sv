@@ -50,7 +50,7 @@ module pcie_completer #(
     localparam logic [63:0] BAR_MASK=~(64'(BAR0_BYTES)-1'b1);
     // Only an RP can change MPS locally while a read occupies the NP port.
     localparam bit RESIZE=ROOT_PORT && MAX_PAYLOAD>128;
-    localparam logic [2:0] IDLE=0, ISSUE=1, WAIT_DATA=2, RETURN=3, REALIGN=4;
+    localparam logic [2:0] IDLE=0, ISSUE=1, WAIT_DATA=2, RETURN=3, REALIGN=4, DRAIN=5;
     logic [2:0] state;
     logic [63:0] address;
     logic [10:0] left, completed, offered;
@@ -128,7 +128,7 @@ module pcie_completer #(
     assign unsupported={take_np && !bad_np && !support_np,take_p && !bad_p && !hit_p && !msg};
     assign malformed=(take_p && bad_p) || (take_np && bad_np);
     assign poison={take_np && bad_np_data && !bad_np,take_p && bad_data && !bad_p};
-    assign aborted=mem_rsp_valid && mem_rsp_ready && mem_abort;
+    assign aborted=dl_up && state==WAIT_DATA && mem_rsp_valid && mem_abort;
 
     assign cfg_target=swap16(np[79:64]);
     assign cfg_addr={np[83:80],np[95:90],2'b0};
@@ -164,12 +164,18 @@ module pcie_completer #(
     assign mem_np_first_be=portion==1 && first_be==15 && end_be!=0 ? end_be : first_be;
     assign mem_np_last_be=portion==1 ? 4'h0 : end_be;
     assign mem_np_wdata=io_data;
-    assign mem_rsp_ready=dl_up && state==WAIT_DATA;
+    // The RP application owes one untagged response after its command
+    // handshake, even if the link goes down before the data returns.
+    wire drain=ROOT_PORT && state==DRAIN;
+    assign mem_rsp_ready=(dl_up || ROOT_PORT) && (state==WAIT_DATA || drain);
     assign cpl_valid=dl_up && state==RETURN;
-    assign completer_busy=state!=IDLE;
+    // An old application response has no pending PCIe Completion.
+    assign completer_busy=state!=IDLE && !drain;
 
     always_ff @(posedge clk) begin
-        if (!rst_n || !dl_up) state<=IDLE;
+        if (!rst_n) state<=IDLE;
+        else if (!dl_up || drain)
+            state<=ROOT_PORT && mem_rsp_ready && !mem_rsp_valid ? DRAIN : IDLE;
         else case (state)
             IDLE: if (take_np && !bad_np) begin
                 original<=np[63:0];

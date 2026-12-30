@@ -1002,6 +1002,27 @@ python sim/peer.py --pipe --gen 5 --lanes 16 --root-port --invert --precode both
 | RP Gen5 ×16 逐代均衡，动态预设和双向预编码 | 扩展 | 17 / 182 | 91407 | 80000 至 100000 |
 | EP Gen5 ×16 逐代均衡，反接、反相、保留预设与双向预编码 | 普通 | 9 / 182 | 27427 | 24000 至 31000 |
 
+### 重训练开始时收到反向确认
+
+`--timing retrain` 使用 Gen1 ×1 或 ×2、每通道 32 位、62.5 MHz 和 128 B MPS。RP 发出一笔单 DW 写后，主机置位 Link Control 的 Retrain Link。参考端在 RP 第一组 TS1 开始后 4 个符号时间发送反向 ACK，整份 ACK 在该组结束前发完。按 Base 5.0 §4.2.6.4.1，RP 进入 Recovery.RcvrLock 后仍须接收反向训练序列到来前的有效包。
+
+- 第一轮确认序号 0。重连后继续观察至少 31,004 个符号时间，RP 没有超时或重发。
+- 第二轮让序号 1 的写包在对端交付前丢失，只重复确认序号 0。对端按 Extended Synch 发送至少 1,024 组 TS1，RP 保持普通模式。重连后出现一次超时，重发序号仍为 1，包头和载荷与首发一致。
+
+按 §3.6.2.1，以首发 END 和重发 STP 为边界，只累计 L0 中的符号时间。两次重训练都从新一轮 L0 起单独检查双方的 UpdateFC。下表最后一列为 RP 两类 UpdateFC 的起发间隔，均从 L0 起算，1 μs 对应 250 个符号时间。
+
+| 链路 | 重训前 | 扣除的重训时长 | 重训后 | 两段 L0 合计 | P / NP |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Gen1 ×1 | 12,008 | 16,764 | 14,993 | 27,001 | 0 / 8 |
+| Gen1 ×2 | 12,008 | 16,764 | 14,993 | 27,001 | 0 / 4 |
+
+两段 L0 之和落在 24,000 至 31,000 的重放窗口内。若重复确认清零了计时器，或训练期间继续计时，这个场景都会越过窗口。
+
+```powershell
+python sim/peer.py --pipe --root-port --timing retrain --gen 1 --lanes 1 --width 32 --dlf skip --poll-variation
+python sim/peer.py --pipe --root-port --timing retrain --gen 1 --lanes 2 --width 32 --invert --poll-variation --idle-guard --dlf skip
+```
+
 ### 双向重放期间的确认时限
 
 `--ack-window duplex` 在 Gen1 ×2 下检查 RP。独立物理层对端先训练并完成流控初始化，读回 4096 B 的 MPS 设置。RP 发出一笔单 DW 写，对端向相反方向发出 512 笔各 4 字节的写。模拟双向丢失确认，期间继续更新流控额度。对端随后用原来的序号和数据逐包重发。RP 应在这批重复写结束前重发自己的写包，且只出现一次重放超时。

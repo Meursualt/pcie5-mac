@@ -3018,7 +3018,7 @@ class PipeLink(Link):
         self.until(lambda: self.limits == self.expected)
         print(f"PIPE DLLP silence: Recovery after {delay}/{limit} symbol times, P/NP gaps {gaps}, 128 B preserved")
 
-    def resume(self, sleeping=True, autonomous=False, early_exits=0):
+    def resume(self, sleeping=True, autonomous=False, early_exits=0, peer_extended=False, refresh=False):
         self.recovery = self.waking = True
         self.sds_seen = False
         self.wake_start, self.wake_updates = None, {}
@@ -3049,6 +3049,10 @@ class PipeLink(Link):
             self.exit_sequence()
         elif self.speed == 2:
             self.ordered(self.EXIT2, 0x7fff)
+        if peer_extended:
+            # Only the partner sets Extended Synch (4.2.6.4.1).
+            for _ in range(1024):
+                self.ts(*lock)
         for _ in range(64):
             if self.last in (lock, cfg) and self.consecutive >= 8:
                 break
@@ -3079,6 +3083,11 @@ class PipeLink(Link):
             return
         assert self.flags & 1
         limit = 250 << (self.speed-1)
+        if refresh:
+            # Refresh the peer windows independently of the DUT's response.
+            for kind, pair in self.grant.items():
+                self.advertise(kind, pair)
+            assert self.peer_end-self.wake_start < limit
         while len(self.wake_updates) < len(self.limits) and self.time-self.wake_start <= limit+8:
             self.tick()
         delays = [self.wake_updates[k]-self.wake_start for k in (D.UPDATE_FC_P, D.UPDATE_FC_NP)]
@@ -3322,14 +3331,77 @@ class PipeLink(Link):
         replay, low, high = self.wait_replay(seq, first, extended)
         print(f"PIPE timing: ACK {latency}/{limit}, replay {replay} in [{low}, {high}] symbol times")
 
-    def wait_replay(self, seq, first, extended):
-        end = self.tlp_end
+    def retrain_ack(self):
+        # Gen1 native W32. Each PCLK covers four consecutive symbol times.
+        self.memory_window()
+        self.power_check = True
+        lock = self.TS1, self.number, 0, 0
+
+        def idle(span):
+            start = refresh = self.time
+            while self.time-start < span:
+                if self.time-refresh >= 6000:
+                    refresh = self.time
+                    for kind, pair in self.grant.items():
+                        self.advertise(kind, pair)
+                else:
+                    self.tick()
+            assert not self.tlps
+
+        for lost in (False, True):
+            self.hold_req = 1 << 33 | command(1, 0x80000000, 0xd7000000+self.dut_seq)
+            self.until(lambda: self.tlps)
+            seq, first = self.tlps.popleft()
+            end = self.tlp_end
+            assert seq == self.dut_seq and first.fmt_type == T.MEM_WRITE and first.requester_id == ROOT
+            assert first.address == 0x80000000 and int.from_bytes(first.data, "little") == 0xd7000000+seq
+            if lost:
+                # Observe the original on the pins but model loss before peer delivery.
+                idle(12000)
+            else:
+                self.release(first)
+            # Keep the peer's next SKP away from the L0 edge and the Ack.
+            while self.sent >= 310:
+                self.tick()
+            self.register(0x70, 0x20)
+            self.until(lambda: not self.flags & (1 << 26))
+            last_l0 = self.time-4
+            # 4.2.6.4.1(b): Ack after the RP starts TS1, before the peer
+            # receives the whole set and switches its transmitter to TS1.
+            self.until(lambda: self.partial_ts)
+            ts_start = self.os_start-3
+            self.offset = 0
+            self.control(Dllp.create_ack(seq-int(lost)))
+            ack = self.peer_end-8//self.lanes+1
+            assert last_l0 < ts_start < ack and self.peer_end < ts_start+15
+            self.until(lambda: not self.partial_ts)
+            assert self.last == lock
+            self.resume(sleeping=False, peer_extended=lost, refresh=True)
+            if not lost:
+                assert ack-end <= self.ack_limit(128)
+                self.dut_seq += 1
+                idle(31004)
+                print(f"PIPE RcvrLock ACK {seq}: SDP {ack-ts_start:g} ST after TS1 start, no replay in 31004 ST")
+            else:
+                # 3.6.2.1: count END..STP in L0 only. Training alone
+                # exceeds the remaining time on the original replay timer.
+                before = last_l0-end
+                paused = self.wake_start-last_l0-1
+                assert paused >= 1024*16 and not self.tlps
+                replay, _, _ = self.wait_replay(seq, first, False, paused)
+                self.release(first)
+                print(f"PIPE RcvrLock duplicate ACK {seq-1}: SDP {ack-ts_start:g} ST after TS1 start, replay {seq} after "
+                      f"{before:g}+{replay-before:g}={replay:g} L0 ST, excluded {paused:g} ST")
+        assert self.timeouts == 1 and not self.bad
+
+    def wait_replay(self, seq, first, extended, paused=0):
+        end = self.tlp_end+paused
         prior = self.timeouts
         span = (len(first.pack())+7)//self.lanes+1
         low, high = (80000, 100000) if extended else (24000, 31000)
         self.waiting_timeout = True
-        duplicate = False
-        refresh = end
+        duplicate = bool(paused)
+        refresh = self.time if paused else end
         while not self.tlps and self.time-end <= high+span+64:
             if not duplicate and self.time-end >= low//2:
                 # An ACK which makes no progress must leave the timer running.
@@ -4504,7 +4576,7 @@ if __name__ == "__main__":
     modes.add_argument("--read-resize", nargs="?", const="short", choices=("short", "page"),
                        help="Change RP MPS after the RAM accepts a read, optionally restore it during a full-page response")
     modes.add_argument("--page", action="store_true", help="Full-page read, in-flight NAK and masked write")
-    modes.add_argument("--timing", choices=("normal", "extended", "overlap", "silence", "initial-silence"),
+    modes.add_argument("--timing", choices=("normal", "extended", "overlap", "silence", "initial-silence", "retrain"),
                         help="Measure replay or Recovery after missing DLLPs on PIPE")
     modes.add_argument("--prefix", action="store_true", help="Reject unsupported TLP prefixes after Link checks")
     modes.add_argument("--digest", type=int, choices=(128, 256, 512, 1024, 2048, 4096), metavar="BYTES",
@@ -4564,7 +4636,8 @@ if __name__ == "__main__":
         parser.error("--elastic pair needs Gen1/2 x1 or x2 to defer two SKPs behind one TLP")
     maximum = (args.timing == "overlap" or args.elastic == "pair" or
                args.ack_window in ("maximum", "duplex") or args.read_resize == "page")
-    payload = 4096 if maximum else 128 if args.wrap or args.credit_window or args.poison_length else args.digest or 512
+    minimum = args.wrap or args.credit_window or args.poison_length or args.timing == "retrain"
+    payload = 4096 if maximum else 128 if minimum else args.digest or 512
     if (args.invert or args.poll_variation or args.delay_idle or args.lanes > 1 or args.width != 32) and not args.pipe:
         parser.error("--invert, --poll-variation, --delay-idle, narrow words and multiple lanes require --pipe")
     if (any(args.pclk_khz) or args.all_rates) and not args.pipe:
@@ -4588,6 +4661,8 @@ if __name__ == "__main__":
     if args.first_pin < 0 or args.first_pin+lanes > pins or (pins != lanes and not args.pipe):
         parser.error("The connected group must fit inside the specified PIPE port")
     gen, root, pipe = args.gen or (1 if args.pipe else 5), int(args.root_port), int(args.pipe)
+    if args.timing == "retrain" and not (root and gen == 1 and lanes <= 2 and args.width == 32 and ratios[0] == 1):
+        parser.error("--timing retrain needs a native Gen1 x1/x2 W32 PIPE Root Port")
     if args.ack_window in ("recovery", "busy") and (gen > 2 or lanes < 8 or args.width != 32 or ratios[gen-1] != 1):
         parser.error(f"--ack-window {args.ack_window} needs native Gen1/2 x8/x16 W32 PIPE")
     if args.ack_window == "duplex" and not (root and gen == 1 and lanes == 2):
@@ -4748,6 +4823,8 @@ if __name__ == "__main__":
                 assert not link.bad
             elif args.timing == "silence":
                 link.silence()
+            elif args.timing == "retrain":
+                link.retrain_ack()
             elif args.timing == "overlap":
                 link.overlap()
             elif args.rc_interval:
@@ -4827,6 +4904,7 @@ if __name__ == "__main__":
                "invalid block after EDS and same-speed Recovery" if args.eds_order else
                "initial DLLP timeout, Recovery, equalization, InitFC and configuration" if initial_silence else
                "DLLP inactivity and same-speed Recovery" if args.timing == "silence" else
+               "RcvrLock final and duplicate ACKs, replay timer held through Recovery" if args.timing == "retrain" else
                "4 KiB Completion overlap and replay" if args.timing == "overlap" else
                "Recovery TS2 and EIEOS intervals" if args.rc_interval else
                "Retimer broadcasts, delayed PHY Clear and Stop" if args.margin_chain else

@@ -1,0 +1,46 @@
+read_slang -Wno-unconnected-input-port -Wno-unconnected-output-port --top proof_ack_service -G LANES=1 -G WIDTH=16 -f rtl/files.f formal/ack_service.sv
+script formal/ack_service.ys proof
+write_smt2 build/ack_service_x1_w16.smt2
+design -reset
+
+read_slang -Wno-unconnected-input-port -Wno-unconnected-output-port --top proof_ack_service -G LANES=1 -G WIDTH=32 -f rtl/files.f formal/ack_service.sv
+script formal/ack_service.ys proof
+write_smt2 build/ack_service_x1_w32.smt2
+design -reset
+
+read_slang -Wno-unconnected-input-port -Wno-unconnected-output-port --top proof_ack_service -G LANES=2 -G WIDTH=16 -f rtl/files.f formal/ack_service.sv
+script formal/ack_service.ys proof
+write_smt2 build/ack_service_x2_w16.smt2
+design -reset
+
+read_slang -Wno-unconnected-input-port -Wno-unconnected-output-port --top proof_ack_service -G LANES=2 -G WIDTH=32 -f rtl/files.f formal/ack_service.sv
+script formal/ack_service.ys proof
+write_smt2 build/ack_service_x2_w32.smt2
+design -reset
+
+read_slang -Wno-unconnected-input-port -Wno-unconnected-output-port --top proof_ack_service -G LANES=4 -G WIDTH=32 -f rtl/files.f formal/ack_service.sv
+script formal/ack_service.ys proof
+write_smt2 build/ack_service_x4_w32.smt2
+design -reset
+
+read_slang -Wno-unconnected-input-port -Wno-unconnected-output-port --top proof_ack_service -G LANES=8 -G WIDTH=16 -f rtl/files.f formal/ack_service.sv
+script formal/ack_service.ys proof
+write_smt2 build/ack_service_x8_w16.smt2
+design -reset
+
+read_slang -Wno-unconnected-input-port -Wno-unconnected-output-port --top proof_ack_service -G LANES=8 -G WIDTH=32 -f rtl/files.f formal/ack_service.sv
+proof:
+hierarchy -top proof_ack_service
+proc
+flatten
+select -set free */w:dut.tv */w:dut.numbers */w:dut.bad */w:dut.dl_up */w:dut.dl_active \
+    */w:dut.busy */w:dut.pending_tlp */w:dut.replaying */w:dut.fc_valid */w:dut.both_due */w:dut.ready \
+    */w:dut.near_end */w:dut.receiving */w:dut.interrupted_tlp
+select -assert-count 14 @free
+cutpoint @free
+chformal -lower
+opt_clean -purge
+opt
+dffunmap
+default_output:
+write_smt2 build/ack_service_x8_w32.smt2

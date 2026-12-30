@@ -19,7 +19,7 @@ module tb_replay;
     wire [2:0] accept;
     wire ack_valid, bad_tlp, duplicate;
     wire [31:0] ack_dllp;
-    pcie_sequence_rx #(.NT(3)) rx(.clk,.rst_n,.link_up,.receiver_error,.ack_grant,
+    pcie_sequence_rx #(.NT(3)) rx(.clk,.rst_n,.merge_ack(1'b0),.link_up,.receiver_error,.ack_grant,
         .valid(rv),.corrupt(rc),.seq(numbers),.accept,.ack_valid,.bad_tlp,.duplicate,.ack_dllp);
 
     task automatic launch(input int n, input bit retry, input bit finish);

@@ -20,13 +20,13 @@ rtl/phy/pcie_phy.sv
 rtl/dl/pcie_dl_pkg.sv
 rtl/dl/pcie_crc.sv
 rtl/dl/pcie_tx_framer.sv
+rtl/tl/pcie_tlp_pkg.sv
 rtl/dl/pcie_rx_framer.sv
 rtl/dl/pcie_lcrc.sv
 rtl/dl/pcie_replay.sv
 rtl/dl/pcie_sequence_rx.sv
 rtl/dl/pcie_flow.sv
 rtl/dl/pcie_rx_queues.sv
-rtl/tl/pcie_tlp_pkg.sv
 rtl/dl/pcie_dl.sv
 rtl/dl/pcie_pm.sv
 rtl/tl/pcie_config.sv

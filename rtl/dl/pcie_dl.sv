@@ -53,7 +53,7 @@ module pcie_dl #(
     wire [ND-1:0] dv;
     assign received_dllp=|dv;
     wire [32*ND-1:0] dllps;
-    wire receiving, interrupted_tlp, ack_valid, duplicate, duplicate_due, fc_valid, pending_tlp, new_ready, sent_tlp, new_end, ready;
+    wire receiving, interrupted_tlp, queued_ack, duplicate, duplicate_due, fc_valid, pending_tlp, new_ready, sent_tlp, new_end, ready;
     wire [31:0] ack_dllp, fc_dllp, lcrc;
     wire [2:0] credit_ok;
     wire [26:0] costs, returned;
@@ -71,6 +71,7 @@ module pcie_dl #(
     // symbol times respectively (Base 5.0 Tables 3-7 through 3-9).
     logic [5:0] ack_age, fc_age;
     logic [1:0] fc_burst;
+    logic pair_served;
     wire [5:0] budget=gen==1 ? 6'd12 : gen==2 ? 6'd24 : 6'd32;
     wire replaying, busy;
     // During replay a fresh duplicate Ack can wait one beat. A stream of
@@ -79,7 +80,15 @@ module pcie_dl #(
     // At 2.5 GT/s x16 the 48-symbol limit includes compensation
     // lookahead, a possible SKP and a PM turn. Allow two beats to aggregate.
     wire short_ack=LANES==16 && PIPE_WIDTH==32 && gen==1 && link_width==16;
-    wire urgent=prompt || ack_age>=(short_ack ? 6'd8 : budget);
+    // A Gen1 x1 4 KiB write without TD plus four SKPs takes 4136 of
+    // 4143 symbol times in Table 3-7. A replay may use an older MPS.
+    wire large_mps=MAX_PAYLOAD>=512 && gen==1 && link_width<16 && (mps>=2 || replaying);
+    wire first_slot=PIPE_WIDTH>8 && MAX_PAYLOAD>=2048 && gen==1 && link_width<=2 &&
+                    (mps>=4 || replaying);
+    // A narrow link can finish just one TLP. Send its Ack now
+    // instead of leaving a bubble, even if both FC pools are due.
+    wire ack_valid=queued_ack || (first_slot && accept[0]);
+    wire urgent=prompt || large_mps || ack_age>=(short_ack ? 6'd8 : budget);
     wire priority_fc=fc_burst[0] || fc_age>=budget;
     // At x16 W32, each DLLP leaves three idle symbol times. Two
     // intervening DLLPs would make the legacy PM gap 9 instead of <=8.
@@ -94,13 +103,23 @@ module pcie_dl #(
     wire want_fc=fc_due || (fill && fc_valid);
     wire want_pm=pm_valid && dl_active;
     wire control_valid=|{choose_ack,want_fc,want_pm};
-    wire send_control=pending_tlp ? (ack_due || fc_due || want_pm) : control_valid;
+    // A receive END can already be several symbols old
+    // when sequence checking starts. Let DLLPs use this boundary.
+    wire near_end;
+    localparam int B=PIPE_WIDTH/8;
+    wire [2*B-1:0] keys=(2*B)'(rx_k);
+    wire tail=receiving && rx_valid && (|keys[B-1:0] || (link_width==2 && |keys[2*B-1:B]));
+    wire receiver_error=(rx_error && receiving) || interrupted_tlp;
+    wire check_first=first_slot && (tv[0] || near_end || tail || receiver_error);
+    wire offer_tlp=pending_tlp && !check_first;
+    wire send_control=offer_tlp ? (ack_due || fc_due || want_pm) : control_valid;
     wire [31:0] control=choose_ack ? ack_dllp : want_fc ? fc_dllp : {24'b0,pm_type};
     // A replay pass starts at a fresh beat so the end of a preceding
     // TLP cannot start its retry timer.
     wire tx_enabled=in_l0 && !tx_hold;
     wire offer=tx_enabled && (!replaying || !busy);
     wire tx_grant=ready && offer;
+    wire data_grant=tx_grant && !send_control && !check_first;
     wire ack_grant=tx_grant && send_control && choose_ack;
     wire fc_grant=tx_grant && send_control && !choose_ack && want_fc;
     assign pm_ready=tx_grant && !choose_ack && !want_fc && want_pm;
@@ -117,20 +136,22 @@ module pcie_dl #(
         default: selected=eligible[2] ? 2 : eligible[0] ? 0 : 1;
     endcase
     always_ff @(posedge clk) begin
-        if (!rst_n || !link_up) begin rr<=0; fc_age<=0; ack_age<=0; pm_turn<=0; fc_burst<=0; end
+        if (!rst_n || !link_up) begin rr<=0; fc_age<=0; ack_age<=0; pm_turn<=0; fc_burst<=0; pair_served<=0; end
         else begin
             if (|tx_ready) rr<=selected==2 ? 0 : selected+1'b1;
             if (!pm_valid || tx_grant) pm_turn<=pm_valid && (choose_ack || want_fc);
-            // When both pools wait, serve the other one before another
-            // long TLP, even if the first filled an idle slot (2.6.1.2).
-            // A second grant ends the pair even under continuous returns.
+            // At x2 W32 a minimum read ends every 2 or 3 beats.
+            // Both pools get one priority pair per waiting TLP (2.6.1.2).
+            if (!first_slot || !pending_tlp || data_grant)
+                pair_served<=0;
+            else if (fc_grant && fc_burst==1) pair_served<=1;
             if (!tx_enabled) fc_burst<={2{dl_active}};
             else if (!fc_valid) fc_burst<=0;
-            else if (fc_grant) fc_burst<={1'b0,fc_burst[1] || (!fc_burst[0] && both_due)};
+            else if (fc_grant) fc_burst<={1'b0,fc_burst[1] || (!fc_burst[0] && both_due && !pair_served)};
             if (!fc_valid || fc_grant) fc_age<=0;
             else if (symbol_step && !priority_fc) fc_age<=fc_age+6'(PIPE_WIDTH/8);
             if (!ack_valid || ack_grant) ack_age<=0;
-            else if (prompt) ack_age<=budget;
+            else if (prompt || large_mps) ack_age<=budget;
             else if (symbol_step && !urgent) ack_age<=ack_age+6'(PIPE_WIDTH/8);
         end
     end
@@ -155,10 +176,11 @@ module pcie_dl #(
         .clk,.rst_n,.clear(!capture_data || rx_error),.legacy,.link_width,.valid(rx_valid),
         .block_start,.os_boundary,.data(rx_data),.data_k(rx_k),.tlp_valid(tv),.bad_tlp(bad),
         .tlp(packets),.dwords(sizes),.seq(numbers),.dllp_valid(dv),.dllp(dllps),
-        .bad_dllp,.framing_error,.framing_lane,.expect_os,.stream_end(),.receiving_tlp(receiving),.interrupted_tlp);
+        .bad_dllp,.framing_error,.framing_lane,.expect_os,.stream_end(),.receiving_tlp(receiving),.interrupted_tlp,.near_end);
     pcie_sequence_rx #(.NT(NT)) seq_check(
-        .clk,.rst_n,.link_up(dl_up),.receiver_error((rx_error && receiving) || interrupted_tlp),.ack_grant,
-        .valid(tv),.corrupt(bad),.seq(numbers),.accept,.ack_valid,.bad_tlp,.duplicate,.duplicate_due,.ack_dllp);
+        .clk,.rst_n,.link_up(dl_up),.receiver_error,.ack_grant,
+        .merge_ack(first_slot || (BYTES>=16 && large_mps && link_width>=5'(128/PIPE_WIDTH))),
+        .valid(tv),.corrupt(bad),.seq(numbers),.accept,.ack_valid(queued_ack),.bad_tlp,.duplicate,.duplicate_due,.ack_dllp);
     // An oversized frame bypasses all queues. Its DW0 is retained for
     // PCI parity status only after LCRC, sequence and length checks.
     wire [1:0] kind0=credit_class(packets[7:0]);
@@ -185,12 +207,12 @@ module pcie_dl #(
         .clk,.rst_n,.link_up(dl_up),.in_l0(tx_enabled),.extended_sync,.symbol_step,
         .dllp_valid(dv),.dllp(dllps),.new_valid(|eligible),
         .new_tlp(tx_tlp[selected*TLP_W+:TLP_W]),.new_len(tx_dwords[selected*11+:11]),
-        .new_ready,.grant(tx_grant && !send_control),.sent_tlp,.new_end,.valid(pending_tlp),
+        .new_ready,.grant(data_grant),.sent_tlp,.new_end,.valid(pending_tlp),
         .packet,.dwords(length),.seq,.lcrc,.replaying,.outstanding,.protocol_error,
         .timeout(replay_timeout),.retrain(replay_rollover));
     pcie_tx_framer #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.MAX_PAYLOAD(MAX_PAYLOAD)) frame(
         .clk,.rst_n,.link_up,.legacy,.link_width,
-        .busy,.valid(offer && (control_valid || pending_tlp)),.is_dllp(send_control),
+        .busy,.valid(offer && (control_valid || offer_tlp)),.is_dllp(send_control),
         .packet,.dllp(control),.dwords(length),.seq,.lcrc,
         .ready,.sent_tlp,.new_end,.step(tx_take),.pause_req,.block_offset,.paused(stream_paused),
         .data(tx_data),.data_k(tx_k));

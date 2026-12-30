@@ -17,7 +17,7 @@ module tb_framer_cut #(parameter int W=32, MAX_PAYLOAD=128);
     wire [ND*32-1:0] dllp;
     wire [N-1:0] framing_lane;
     wire bad_dllp, framing_error, stream_end, interrupted_tlp, receiving_tlp;
-    pcie_rx_framer #(.LANES(N),.PIPE_WIDTH(W),.MAX_PAYLOAD(MAX_PAYLOAD)) dut(.*,.expect_os());
+    pcie_rx_framer #(.LANES(N),.PIPE_WIDTH(W),.MAX_PAYLOAD(MAX_PAYLOAD)) dut(.*,.expect_os(),.near_end());
     bit [8:0] symbols[0:639];
     bit [11:0] number;
     int size, span, scenarios, faults, seen, controls, packets;

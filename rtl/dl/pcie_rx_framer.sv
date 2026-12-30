@@ -16,7 +16,7 @@ module pcie_rx_framer #(
     output logic [NT*12-1:0] seq,
     output logic [ND-1:0] dllp_valid,
     output logic [ND*32-1:0] dllp,
-    output logic bad_dllp, framing_error, expect_os, stream_end, receiving_tlp, interrupted_tlp,
+    output logic bad_dllp, framing_error, expect_os, stream_end, receiving_tlp, interrupted_tlp, near_end,
     output logic [LANES-1:0] framing_lane
 );
     import pcie_pkg::*;
@@ -41,6 +41,14 @@ module pcie_rx_framer #(
     logic [8*HIST-1:0] history;
     wire [8*(HIST+BYTES)-1:0] joined={data,history};
     wire [6:0] beat_bytes=7'(link_width*B);
+    // Locate DW0 on the first beat after all four bytes have arrived.
+    // Narrow links can start a TLP at any byte position.
+    localparam int WINDOW=MAX_PAYLOAD==4096 ? 4 : BYTES;
+    localparam int INDEX=WINDOW==1 ? 1 : $clog2(WINDOW);
+    wire [12:0] after_dw0=legacy ? q.count-13'd6 : {q.length,2'b00}-q.count;
+    wire [INDEX-1:0] dw0_index=INDEX'(WINDOW-1)-INDEX'(after_dw0);
+    wire [8*(WINDOW+3)-1:0] dw0_window=history[8*HIST-1-:8*(WINDOW+3)];
+    wire [31:0] first_dw=dw0_window[8*dw0_index+:32];
     logic [NT-1:0] done, cancelled;
     wire [NT-1:0] emit, corrupt;
     logic [(NT+1)*P-1:0] starts, ends;
@@ -280,6 +288,8 @@ module pcie_rx_framer #(
         if (legacy) begin
             d.mode=legacy_mode;
             d.count=byte_bias+13'(beat_bytes);
+            if (PIPE_WIDTH>8 && MAX_PAYLOAD==4096 && link_width==1 && after_dw0<13'(B))
+                d.length=pcie_tlp_pkg::packet_dw(first_dw);
         end else begin
             d.block_left=block_bytes-9'(beat_bytes);
             d.mode=boundary>13'(beat_bytes) || (boundary==13'(beat_bytes) && block_mode==TLP_BODY) ? block_mode : TOKEN;
@@ -287,6 +297,14 @@ module pcie_rx_framer #(
         end
         if (malformed) d.mode=DISCARD;
     end
+
+    // On x1 reserve the four symbols leading up to the END beat.
+    // END is 4*length+6-count bytes ahead. Only the arbiter uses
+    // this prediction. K.END and LCRC still govern delivery.
+    wire [12:0] before_end=q.count+13'(B)-13'd3;
+    assign near_end=PIPE_WIDTH>8 && MAX_PAYLOAD==4096 && link_width==1 &&
+                    valid && !clear && q.mode==LEGACY_TLP && q.count>=11 &&
+                    before_end[12:2]==q.length;
 
     // A DLLP's six bytes end at the current byte (128b/130b) or
     // immediately before END (8b/10b). Use the last six bytes of history.
@@ -336,17 +354,13 @@ module pcie_rx_framer #(
     always_ff @(posedge clk)
         if (valid) history<=joined[8*beat_bytes+:8*HIST];
     // A frame longer than a queue slot loses its head from history.
-    // Save DW0 on the first beat after all four header bytes arrived.
     // Only slot zero can span more than a beat.
     wire [31:0] long_dw0;
     if (MAX_PAYLOAD<4096) begin : keep_header
-        wire [12:0] after_dw0=legacy ? q.count-13'd6 : {q.length,2'b00}-q.count;
-        wire [P-1:0] index=P'(BYTES-1)-P'(after_dw0);
-        wire [8*(BYTES+3)-1:0] window=history[8*HIST-1-:8*(BYTES+3)];
         logic [31:0] saved;
         always_ff @(posedge clk)
             if (valid && receiving_tlp && after_dw0<13'(beat_bytes))
-                saved<=window[8*index+:32];
+                saved<=first_dw;
         assign long_dw0=saved;
     end else assign long_dw0=0;
     for (genvar i=0;i<NT;i++) begin : extract

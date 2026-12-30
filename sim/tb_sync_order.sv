@@ -33,7 +33,7 @@ module tb_sync_order;
         .link_width(width),.valid,.block_start,.os_boundary,.data,.data_k,.tlp_valid(tv),
         .bad_tlp(corrupt),.seq,.dwords(sizes),.dllp_valid(dv),.dllp,.bad_dllp,.framing_error,
         .stream_end,.receiving_tlp(receiving),.interrupted_tlp(interrupted));
-    pcie_sequence_rx #(.NT(4)) check_seq(.clk,.rst_n,.link_up(rst_n),
+    pcie_sequence_rx #(.NT(4)) check_seq(.clk,.rst_n,.merge_ack(1'b0),.link_up(rst_n),
         .receiver_error((rx_error && receiving) || interrupted),.ack_grant(ack_valid),
         .valid(tv),.corrupt,.seq,.accept,.ack_valid,.ack_dllp(ack));
 

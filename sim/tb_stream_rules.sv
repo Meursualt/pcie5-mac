@@ -38,7 +38,7 @@ module tb_stream_rules;
         .valid,.block_start,.os_boundary,.data(stream),.data_k(stream_k),
         .framing_error,.stream_end,.framing_lane,.tlp_valid(tv),.bad_tlp(corrupt),
         .seq(number),.receiving_tlp(receiving),.interrupted_tlp(interrupted));
-    pcie_sequence_rx sequence_check(.clk,.rst_n,.link_up(rst_n),
+    pcie_sequence_rx sequence_check(.clk,.rst_n,.merge_ack(1'b0),.link_up(rst_n),
         .receiver_error((rx_error && receiving) || interrupted),.ack_grant(ack_valid),
         .valid(tv),.corrupt,.seq(number),.ack_valid,.ack_dllp);
     always @(posedge clk) begin

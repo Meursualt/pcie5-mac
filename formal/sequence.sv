@@ -2,7 +2,7 @@
 // Every input, including the relative sequence numbers and output stalls,
 // is free on each cycle following the initial synchronous reset.
 module sequence_contract #(parameter int NT=4) (
-    input logic clk, rst_n, link_up, receiver_error, ack_grant,
+    input logic clk, rst_n, link_up, receiver_error, ack_grant, merge_ack,
     input logic [NT-1:0] valid, corrupt,
     input logic [12*NT-1:0] seq
 );
@@ -50,22 +50,25 @@ module sequence_contract #(parameter int NT=4) (
         end
     end
 
+    wire include_batch=merge_ack && !nak && !damaged;
     always_ff @(posedge clk) begin
         started<=1;
         if (!rst_n || !link_up) begin
             received<=0; gap<=0; ack<=0; nak<=0; report_bad<=0; report_duplicate<=0; repeat_ack<=0;
         end else begin
             received<=cursor; gap<=gap_after;
-            ack<=acknowledge; nak<=reject; report_bad<=damaged; report_duplicate<=repeated;
-            if (repeated) repeat_ack<=1;
+            ack<=acknowledge && !(include_batch && ack_grant);
+            nak<=reject; report_bad<=damaged; report_duplicate<=repeated;
+            if (repeated && !(include_batch && ack_grant)) repeat_ack<=1;
             else if (ack_grant && !nak) repeat_ack<=0;
         end
     end
 
     wire [11:0] cumulative={ack_dllp[19:16],ack_dllp[31:24]};
+    always_comb if (!started) assume(!rst_n);
     always_comb if (started) begin
         assert(accept==deliver);
-        assert(cumulative==received-12'd1);
+        assert(cumulative==(include_batch ? cursor : received)-12'd1);
         assert(ack_valid==(ack || nak || repeat_ack));
         assert(ack_dllp[7:0]==(nak ? NAK : ACK));
         assert({ack_dllp[23:20],ack_dllp[15:8]}==0);
@@ -79,7 +82,7 @@ module sequence_contract #(parameter int NT=4) (
 endmodule
 
 module proof_sequence (
-    input logic clk, rst_n, link_up, receiver_error, ack_grant,
+    input logic clk, rst_n, link_up, receiver_error, ack_grant, merge_ack,
     input logic [3:0] valid, corrupt,
     input logic [47:0] seq
 );

@@ -3,7 +3,7 @@
 module pcie_sequence_rx #(
     parameter int NT=1
 ) (
-    input  logic clk, rst_n, link_up, receiver_error, ack_grant,
+    input  logic clk, rst_n, link_up, receiver_error, ack_grant, merge_ack,
     input  logic [NT-1:0] valid, corrupt,
     input  logic [NT*12-1:0] seq,
     output logic [NT-1:0] accept,
@@ -14,7 +14,11 @@ module pcie_sequence_rx #(
     logic [11:0] expected, next;
     logic need_nak, pending, scheduled, scheduled_d;
     logic send_nak, invalid, repeated;
-    assign ack_dllp=ack_packet(send_nak,expected-1'b1);
+    // Fold the clean batch into a queued Ack, or grant it directly
+    // when the arbiter can serve this beat without waiting.
+    wire merge=merge_ack && !send_nak && !invalid;
+    wire covered=merge && ack_grant;
+    assign ack_dllp=ack_packet(send_nak,(merge ? next : expected)-1'b1);
 
     always @* begin : check_seq
         logic [11:0] distance;
@@ -58,9 +62,12 @@ module pcie_sequence_rx #(
             expected<=0; ack_valid<=0; send_nak<=0; scheduled<=0;
             bad_tlp<=0; duplicate<=0; duplicate_due<=0;
         end else begin
-            expected<=next; ack_valid<=pending; send_nak<=need_nak; scheduled<=scheduled_d;
+            expected<=next; send_nak<=need_nak; scheduled<=scheduled_d;
+            // A later interruption can still require a Nak for the
+            // TLP following the batch covered by this Ack.
+            ack_valid<=need_nak || (pending && !covered);
             bad_tlp<=invalid; duplicate<=repeated;
-            duplicate_due<=repeated || (duplicate_due && (send_nak || !ack_grant));
+            duplicate_due<=(repeated && !covered) || (duplicate_due && (send_nak || !ack_grant));
         end
     end
 endmodule

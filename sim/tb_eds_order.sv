@@ -54,7 +54,7 @@ module tb_eds_order #(parameter int W=32, G=5, parameter bit REVERSE=0, PRECODE=
     pcie_rx_framer #(.LANES(16),.PIPE_WIDTH(W)) parse(.clk,.rst_n,.clear(!capture_data || rx_error),.legacy(1'b0),
         .link_width,.valid,.block_start,.os_boundary,.data,.data_k,.tlp_valid,.bad_tlp(corrupt),
         .seq,.dllp_valid,.dllp,.bad_dllp,.framing_error,.stream_end,.receiving_tlp,.interrupted_tlp);
-    pcie_sequence_rx #(.NT(NT)) check_seq(.clk,.rst_n,.link_up(rst_n),
+    pcie_sequence_rx #(.NT(NT)) check_seq(.clk,.rst_n,.merge_ack(1'b0),.link_up(rst_n),
         .receiver_error((rx_error && receiving_tlp) || interrupted_tlp),.ack_grant(ack_valid),
         .valid(tlp_valid),.corrupt,.seq,.accept,.ack_valid,.bad_tlp,.ack_dllp);
 

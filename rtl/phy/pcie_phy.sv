@@ -98,6 +98,11 @@ module pcie_phy #(
         else if (gen>=3 && capture_data && (rx_error || recovery_req)) recover_after_idle<=1;
     end
     wire request_eq, preset_exchange, restore_eq, restart_eq;
+    // Compliance and Loopback can override the negotiated Gen2 level.
+    wire negotiated_deemphasis;
+    wire [LANES-1:0] deemphasis;
+    // Use the same first selected pin as the Loopback rate decision.
+    assign gen2_deemphasis=|(deemphasis & (active & -active));
     wire [LANES*3-1:0] rx_preset_gen;
     // Keep loopback selected until TxElecIdle can be sampled (PIPE 5.1, 8.16).
     assign tx_detect_rx=(state==LB_ACTIVE || state==LB_EXIT) ? active & ~tx_elec_idle : detect_pins;
@@ -128,7 +133,8 @@ module pcie_phy #(
     assign pipe_ready=rate_ready && (!wait_taps || &presets_ready);
     pcie_ltssm #(.LANES(LANES),.PIPE_WIDTH(PIPE_WIDTH),.MAX_GEN(MAX_GEN),
         .ROOT_PORT(ROOT_PORT),.LINK_NUMBER(LINK_NUMBER),.L1_100MS_TIMEOUT(L1_100MS_TIMEOUT),.ASYNC_DETECT(ASYNC_DETECT)) training(
-        .*,.set_start(tx_step && block_offset==0),.at_p1(power_down==2),.pclk_rate(timer_pclk),.target_pclk(pclk_rate),.packet_start(data_valid && |packet_mark),
+        .*,.gen2_deemphasis(negotiated_deemphasis),.set_start(tx_step && block_offset==0),
+        .at_p1(power_down==2),.pclk_rate(timer_pclk),.target_pclk(pclk_rate),.packet_start(data_valid && |packet_mark),
         .recovery_req(|{recover_after_idle,recovery_req,rx_error,active & ~symbol_lock & ~rx_elec_idle}));
 
     for (genvar i=0;i<LANES;i++) begin : adapt
@@ -138,12 +144,13 @@ module pcie_phy #(
         if (LANES==1) assign lane_error[i]=local_error[i] || (active[i] && framing_lane[0]);
         else assign lane_error[i]=local_error[i] ||
             (active[i] && framing_lane[lane_id[8*i+:$clog2(LANES)]]);
+        assign deemphasis[i]=tx_deemph[18*i];
         pcie_equalizer #(.ROOT_PORT(ROOT_PORT),.REQUEST_PRECODE(REQUEST_PRECODE),
             .ROUND_TRIP_NS(EQ_ROUND_TRIP_NS),
             .GEN3_RX_HINT(GEN3_RX_HINTS[3*i+:3]),.DYNAMIC_PRESETS(DYNAMIC_PRESETS)) tuner(
             .taps_ready(presets_ready[i]),.preset_taps(preset_taps[198*i+:198]),.local_limits(local_limits[12*i+:12]),
             .clk,.rst_n,.state,.gen,.proposed_gen,.preset_gen(rx_preset_gen[3*i+:3]),.active(active[i]),
-            .select_deemphasis(gen2_deemphasis),.test_preset(test_preset[4*i+:4]),
+            .select_deemphasis(negotiated_deemphasis),.test_preset(test_preset[4*i+:4]),
             .setting_error(setting_error[i]),.request_eq,.preset_exchange,.restore_eq,.restart_eq,
             .trained_presets(trained_presets[15*i+:15]),
             .pclk_rate(timer_pclk),.tx_precode,.ts(last_ts[80*i+:80]),.ts2(ts2[i]),.run(run[4*i+:4]),

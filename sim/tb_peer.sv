@@ -21,6 +21,7 @@ module tb_peer #(
     wire [36*LANES-1:0] output_lanes;
     bit [2:0] gen;
     wire [31:0] csr_rdata;
+    wire [5:0] state;
     wire [PIPE_WIDTH*PINS-1:0] tx_data;
     wire [B*PINS-1:0] tx_k;
     wire repeat_detect, config_fault, rx_fault;
@@ -215,6 +216,9 @@ module tb_peer #(
                     {tx_idle,tx_step,tx_start_block,detect,polarity,pclk_change_ack})
                     $fatal(1,"inconsistent lane %0d PIPE signals",J);
                 if (tx_start_block && headers[2*i+:2]!==tx_header) $fatal(1,"lane %0d header",J);
+                if ($test$plusargs("deemphasis") && state==POLL_COMPLIANCE && !tx_idle && tx_step &&
+                    bus.taps!==18'(csr_rdata[16]))
+                    $fatal(1,"Gen2 lane %0d de-emphasis %0d status %0b",J,bus.taps,csr_rdata[16]);
                 if (DYNAMIC && !tx_idle && trained_gen>=3 && bus.queries!=11)
                     $fatal(1,"lane %d incomplete PHY table",J);
                 if (in_l0 && dl_active && trained_gen>=3 &&
@@ -234,9 +238,9 @@ module tb_peer #(
             .tx_start_block(start),.tx_header(headers),
             .power_down,.rate,.pclk_rate,.pclk_change_ok({PINS{pclk_change_ok}}),
             .clock_switched,.clock_request,.pclk_change_ack(clock_ack),
-            .m2p,.p2m,.gen(trained_gen),.link_up,.in_l0,.dl_active,.errors,`APP_PORTS);
-        assign repeat_detect=dut.state==pcie_pkg::DET_WAIT;
-        assign config_fault=dut.state>=pcie_pkg::CFG_WIDTH_START && dut.state<=pcie_pkg::CFG_IDLE &&
+            .m2p,.p2m,.state,.gen(trained_gen),.link_up,.in_l0,.dl_active,.errors,`APP_PORTS);
+        assign repeat_detect=state==pcie_pkg::DET_WAIT;
+        assign config_fault=state>=pcie_pkg::CFG_WIDTH_START && state<=pcie_pkg::CFG_IDLE &&
                             &stimulus[171+36*LANES+:2];
         always @(posedge clk) if (in_l0 &&
             (dut.link_width!==LANES || dut.active!==CONNECTED || termination!==(ROOT_PORT ? '1 : CONNECTED)))
@@ -245,7 +249,7 @@ module tb_peer #(
         // Exclude SKPs, header gaps and the symbols occupied by EDS.
         int idle_sent;
         bit waiting;
-        wire at_idle=dut.state==pcie_pkg::CFG_IDLE || dut.state==pcie_pkg::RC_IDLE;
+        wire at_idle=state==pcie_pkg::CFG_IDLE || state==pcie_pkg::RC_IDLE;
         always @(posedge clk) begin
             waiting<=at_idle;
             if (!at_idle || !dut.phy.training.idle_seen) idle_sent<=0;
@@ -337,6 +341,14 @@ module tb_peer #(
             for (int i=0;i<mem_np_len;i++) mem_rdata[32*i+:32]<=ram[mem_np_addr[11:2]+i];
         end
     end
+    task automatic set_compliance(input bit level, enter);
+        stimulus[143:112]={19'b0,level,7'b0,enter,4'd2};
+        stimulus[41]=1;
+        @(negedge clk); stimulus[41]=0;
+    endtask
+    initial if ($test$plusargs("deemphasis")) begin
+        #24ms; $fatal(1,"Gen2 compliance timeout");
+    end
     initial begin
         if (!$value$plusargs("gen=%d",gen)) gen=5;
         if ($test$plusargs("params")) begin
@@ -347,7 +359,28 @@ module tb_peer #(
             $finish;
         end
         repeat(4) @(negedge clk); rst_n=1;
-        while ($fscanf(32'h80000000,"%h",stimulus)==1) begin
+        if ($test$plusargs("deemphasis")) begin
+            // Write the next Gen2 level while the current pattern is live.
+            wait(detect); @(negedge clk);
+            stimulus[160]=1;
+            stimulus[59:48]=12'h090;
+            for (int level=0;level<2;level++) begin
+                set_compliance(level[0],1);
+                wait(state==POLL_COMPLIANCE && rate==1 && tx_step && !tx_idle);
+                @(negedge clk);
+                if (csr_rdata[16]!==level[0] || csr_rdata[12]!==level[0])
+                    $fatal(1,"Gen2 Compliance level=%0d Link Control/Status 2=%h",level,csr_rdata);
+                set_compliance(!level[0],1);
+                // Leave time for a full three-register PIPE write.
+                repeat(32) @(negedge clk);
+                if (csr_rdata[16]!==level[0] || csr_rdata[12]!==~level[0])
+                    $fatal(1,"active Gen2 level followed a future setting");
+                set_compliance(!level[0],0);
+                wait(state==POLL_ACTIVE && rate==0 && tx_step && !tx_idle);
+                @(negedge clk);
+            end
+            $display("PASS Gen2 Compliance: both de-emphasis levels, PIPE settings and Link Status 2");
+        end else while ($fscanf(32'h80000000,"%h",stimulus)==1) begin
             if (repeat_detect) begin
                 // Hold the input over the entire timer, clocking real RTL.
                 time began;

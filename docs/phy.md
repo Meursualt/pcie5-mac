@@ -844,6 +844,21 @@ Gen3 至 Gen5 按 Base 5.0 §4.2.7 检查 8、12、16、20、24 字节的 SKP，
 
 在 Gen5 ×16 的 RP 训练状态机中，改为依次检查更高速率并覆盖选择结果，Yosys 展开的优先选择路径由 11 级降为 4 级，模块最长组合路径由 71 级降为 64 级，通用逻辑单元从 4,777 降为 4,479。
 
+### Gen2 发射去加重的读回
+
+按 Base 5.0 §4.2.6.2.2、§7.5.3.19 表 7-34 和 §7.5.3.20 表 7-35，链路在 5 GT/s 运行时，Link Status 2 的位 0 应反映当前发射去加重。控制器把这个状态放在 `090h[16]`。0 表示 −6 dB，1 表示 −3.5 dB。
+
+普通训练保存协商值。进入 Polling.Compliance 或 Loopback 时，均衡器可能另选发射值。状态位跟随[均衡器实际送给 PIPE 的设置](../rtl/phy/pcie_phy.sv)，多通道以最低编号的有效物理引脚为准，与传统环回的参考通道选择一致。下一次测试用的设置可提前写入 `090h[15:12]`。当前码型保持原档位直至退出。
+
+[控制器台架](../sim/tb_peer.sv)在 RP 写入 `0012h`、`1012h`，每轮等到 Gen2 有效发射，写下一档预设并保持 32 拍，核对控制字段、状态和每条已连接通道的 [PIPE 消息总线寄存器](../sim/pipe_sideband.sv)，再清除进入位，等到 Gen1 恢复发送 TS1。原实现首轮读到 `00010052h`，修正后位 16 为 0。两种接线均通过，一种为 ×8 全接、Gen1 和 Gen2 同为 250 MHz 并逐次握手，另一种只接 ×8 的 6、7 号引脚，经过两轮检测和完整等待。
+
+```sh
+verilator --binary --timing -Wno-fatal --replication-limit 131072 --top-module tb_peer \
+  --Mdir build/deemphasis -GPIPE=1 -GROOT_PORT=1 -GPAYLOAD=128 -GLANES=2 -GPINS=8 -GFIRST_PIN=6 \
+  -f rtl/files.f sim/pipe_sideband.sv sim/tb_peer.sv
+build/deemphasis/Vtb_peer +gen=2 +deemphasis
+```
+
 ### 修改型码型的锁定和暂停
 
 在 Gen1 和 Gen2 下，每条通道独立查找连续四个符号。若 `RxValid` 撤低，旧的半段序列随符号锁定一起失效。若只有 `RxDataValid` 撤低，接收器保留这半段。两种情况都保留已获得的码型锁定指示和累计错误数。

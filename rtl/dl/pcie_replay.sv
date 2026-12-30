@@ -27,10 +27,15 @@ module pcie_replay #(
     logic [1:0] retries;
     logic [16:0] timer;
     logic timer_on, nak, invalid, wait_first, first_started, deferred, replay_tail;
-    wire [11:0] used=next_seq-acked-1'b1;
+    // Measure the cursor and the end of the window from its original
+    // head. The ACK batch retires [0,delta), even across sequence wrap.
+    wire [11:0] oldest=acked+1'b1;
+    wire [11:0] used=next_seq-oldest;
+    wire [11:0] cursor_pos=cursor-oldest;
     wire [11:0] delta;
-    wire [11:0] live=used-delta;
-    wire [11:0] offset=cursor-ack_d-1'b1;
+    wire [11:0] new_head=oldest+delta;
+    wire empty=delta==used;
+    wire one_left=delta==used-1'b1;
     wire progress=|delta;
     wire [16:0] limit=extended_sync ? 17'd90000 : 17'd27000;
     wire counting=in_l0 && timer_on;
@@ -39,8 +44,8 @@ module pcie_replay #(
     wire expired=deadline && symbol_step;
     // A NAK can wait for the pass to finish or a later ACK to supersede
     // it. Expiry can wait only for the frame already on the wire (3.6.2.1).
-    wire nak_due=(nak || (deferred && !progress)) && live!=0;
-    wire expiry_due=(deadline && live!=0) && symbol_step;
+    wire nak_due=(nak || (deferred && !progress)) && !empty;
+    wire expiry_due=deadline && !empty && symbol_step;
     // A Nak during the final replay frame still waits for its last
     // Symbol. Without a retry request a new TLP can share that beat.
     wire start_retry=expiry_due || (nak_due && !replaying && !replay_tail);
@@ -51,13 +56,15 @@ module pcie_replay #(
     // The newest original TLP can occupy a retry slot before its last
     // symbol. Only completed transmissions count for REPLAY_TIMER (3.6.2).
     logic unfinished;
-    wire timed=live==0 ? fresh && new_end : live>1 || !unfinished || sent_tlp;
+    wire timed=empty ? fresh && new_end : !one_left || !unfinished || sent_tlp;
     wire first_end=sent_tlp && wait_first && (first_started || (accepted && replaying));
     wire [31:0] new_crc;
-    wire [11:0] read_seq=offset<live ? cursor : ack_d+1'b1;
+    wire keep_cursor=cursor_pos<used && cursor_pos>=delta;
+    wire [11:0] read_seq=keep_cursor ? cursor : new_head;
+    wire last_retry=keep_cursor ? cursor==next_seq-1'b1 : one_left;
     wire [TLP_W+42:0] saved=ram[read_seq[A-1:0]];
     // A symbol-step deadline vetoes an otherwise eligible transfer.
-    assign valid=can_issue && (replaying ? live!=0 : new_valid && room) && !expiry_due;
+    assign valid=can_issue && (replaying ? !empty : new_valid && room) && !expiry_due;
     assign new_ready=can_issue && !replaying && room && grant && !expiry_due;
     assign outstanding=used!=0;
     assign seq=replaying ? read_seq : next_seq;
@@ -111,15 +118,15 @@ module pcie_replay #(
             // A NAK outside replay resets the timer even at its deadline (3.6.2.1).
             timeout<=expired && (!nak || replaying || replay_tail);
             deferred<=nak_due && !start_retry;
-            if (start_retry || live==0 || accepted || sent_tlp)
-                replay_tail<=accepted && replaying && !new_end && read_seq+12'd1==next_seq;
+            if (start_retry || empty || accepted || sent_tlp)
+                replay_tail<=accepted && replaying && !new_end && last_retry;
             acked<=ack_d;
             if (fresh) next_seq<=next_seq+1'b1;
             if (fresh || sent_tlp) unfinished<=fresh && !new_end;
             if (progress) retries<=0;
             if (!in_l0) retrain<=0;
             if (start_retry) begin
-                cursor<=ack_d+1'b1;
+                cursor<=new_head;
                 replaying<=1;
                 if (!progress) begin
                     retries<=retries+1'b1;
@@ -127,10 +134,10 @@ module pcie_replay #(
                 end
             end else if (replaying) begin
                 if (accepted) cursor<=read_seq+1'b1;
-                if (live==0 || (accepted && read_seq+12'd1==next_seq)) replaying<=0;
+                if (empty || (accepted && last_retry)) replaying<=0;
             end
 
-            if (start_retry || (live==0 && !fresh)) begin
+            if (start_retry || (empty && !fresh)) begin
                 wait_first<=start_retry; first_started<=0;
             end else if (first_end) wait_first<=0;
             else if (accepted && replaying) first_started<=1;

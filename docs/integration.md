@@ -284,6 +284,24 @@ Gen1 和 Gen2 在等待时可能遇到一个短暂的恢复请求。请求持续
 ./sim/run.ps1 link -Parameters @{N=2; MAX_GEN=3; PEER_GEN=2; FLOOR=62500; PCLK_GEN2_KHZ=250000; ABORT_PM=2}
 ```
 
+#### 休眠入口的状态机证明
+
+[状态机模型](../formal/pm_entry.sv)从 L0 接受休眠握手的那一拍开始。EP 收到确认，RP 至少在一条活动通道上收到 EIOS。保留实际 LTSSM，使用两条 32 位 PIPE 通道。允许 Gen1 至 Gen5 及各自可选的固定 PCLK，通道独立报告训练、EIOS、失锁及电气空闲。发送端按字提交，排空数据可停顿任意拍。封包、解帧和物理通道的实际交互另见[独立 PIPE 对端](peer.md#休眠确认与接收错误相遇)。
+
+模型按时钟周期独立累计空闲纳秒数，核对已发出的 EIOS 字数和首次出现错误的位置。高速链路在起发前可转为 EIEOS。已经开始的 EIOSQ 要先发完，随后等待至少 48 ns 才进入 Recovery.RcvrLock。此前已识别的接收错误、仍在解偏斜队列里的数据、以及收到 EIOS 后的通道失锁分别处理。Gen1 和 Gen2 另核对短暂请求撤销后及时到达的对端 EIOS。
+
+两种角色的 6 步基础检查和时序归纳均通过。58 步覆盖搜索找到了 EP 的 15 个场景和 RP 的 13 个场景，包括 Gen5 在等待期间仅出错一拍、RP 只在第二条通道收到 EIOS。证明检查每一步决策，允许对端或发送端无限期停顿。
+
+```powershell
+yosys -s formal/pm_entry.ys
+foreach ($role in 'ep','rp') {
+    $model = "build/pm_entry_${role}.smt2"
+    yosys-smtbmc -s bitwuzla --presat -t 6 $model
+    yosys-smtbmc -s bitwuzla -i -t 6 $model
+    yosys-smtbmc -s bitwuzla -c -t 58 $model
+}
+```
+
 ### 进入 P1 或 P2 时的唤醒
 
 一条通道已经确认电源切换，另一条还在等待时，本地请求或对端活动可能只出现一次。控制器从 L1.Idle 或 L2.Idle 的第一拍起保存已同步的本地请求，单独记住侦听窗口内的远端活动。等全部通道确认后再执行相应动作。离开当前状态或复位时清除记录。依据为 Base 5.0 §4.2.6.7.2、§4.2.6.8.1–2、表 8-7 和 PIPE 5.1 §8.3、§8.10、§8.12。

@@ -1035,6 +1035,8 @@ class PipeLink(Link):
         # On x1/x2 a DW may require several PCLKs. Idle symbols before a
         # packet do not contribute to its first DW.
         if size < 4 and (self.buf or self.partial_dw or any(data) or keys):
+            if not self.partial_dw:
+                self.dw_start = self.time-self.symbols+1
             self.partial_keys |= keys << len(self.partial_dw)
             self.partial_dw.extend(data)
             if len(self.partial_dw) < 4:
@@ -1058,7 +1060,9 @@ class PipeLink(Link):
                     assert i % self.lanes == 0 or end_offset == i, "start after idle outside lane 0"
                     if end_offset == i:
                         self.adjacent += 1
-                    self.frame_start = self.time-(size-1-i)//self.lanes
+                    # A Sync Header compensation beat can split a narrow DW.
+                    self.frame_start = (self.dw_start if self.symbols*self.lanes < 4 else
+                                        self.time-(size-1-i)//self.lanes)
                 packets, controls = len(self.tlps), len(self.dllps)
                 if self.pm_expected and self.pm_count and self.idle_limit and not self.buf and not value:
                     # Count complete idle symbol times. A packet ending
@@ -2748,8 +2752,9 @@ class PipeLink(Link):
               f"concurrent masked write ACK {latency}/{limit}, write bypassed stalled read, sizes {parts}")
 
     def ack_limit(self, mps):
-        # Tables 3-7 through 3-9, at the two MPS settings used by the peer.
-        base = (237, 128, 73, 67, 48) if mps == 128 else (559, 289, 154, 86, 86)
+        # Tables 3-7 through 3-9, indexed by negotiated width.
+        base = {128: (237, 128, 73, 67, 48), 512: (559, 289, 154, 86, 86),
+                4096: (4143, 2081, 1050, 534, 534)}[mps]
         return base[self.lanes.bit_length()-1] + (0, 51, 96, 96, 96)[self.speed-1]
 
     def pm_config(self, state, recycle=True):
@@ -3226,12 +3231,9 @@ class PipeLink(Link):
         assert self.receive().pack() == first.pack()
         return replay, low, high
 
-    def overlap(self):
+    def maximum_page(self):
         base = self.memory_window()
-        if self.root:
-            self.tick(1 << 41 | command(0, 0x68, 0x58b0))
-        else:
-            self.cfg(0x68, 0x58b0)
+        self.register(0x68, 0x58b0)
         image = bytearray((i*23+(i>>8)*17) % 256 for i in range(4096))
         write, read = Tlp(), Tlp()
         write.fmt_type, read.fmt_type = ((T.MEM_WRITE, T.MEM_READ) if self.root else
@@ -3242,6 +3244,86 @@ class PipeLink(Link):
         self.until(lambda: self.limits == self.expected)
         pd = 2304 if self.scale_code else 2303
         assert self.writes == 1 and self.limits[D.UPDATE_FC_P] == (9, pd)
+        return base, image, write, read
+
+    def maximum_ack(self):
+        base, image, write, read = self.maximum_page()
+
+        def check_completion(data):
+            c = self.receive()
+            assert c.fmt_type == T.CPL_DATA and c.status == CplStatus.SC
+            assert c.requester_id == read.requester_id and c.completer_id == (ROOT if self.root else EP)
+            assert (c.tag, c.tc, c.byte_count, c.lower_address) == (read.tag, read.tc, len(data), 0)
+            assert c.data == data
+
+        class TimedChannel(ElasticChannel):
+            # Follow the last byte through the elastic FIFO. Only valid
+            # PIPE transfers advance it. Header compensation still costs time.
+            left = 0
+
+            def transfer(channel, word, packed, *, adjust):
+                if channel.left:
+                    # Track the same encoded symbol through the inserted SKP.
+                    offset = channel.left-len(channel.queue[last_lane])-1
+                    if 0 <= offset < channel.width:
+                        channel.last = packed >> (36*last_lane+8*offset) & 255
+                word, packed = super().transfer(word, packed, adjust=adjust)
+                if channel.left:
+                    assert channel.count == 1
+                    channel.left -= channel.width
+                    if channel.left == channel.width:
+                        self.stall = 0  # release RAM one transfer before END
+                    if not channel.left:
+                        channel.end = self.time+self.symbols/self.divider
+                        lane = packed >> (36*last_lane)
+                        assert lane >> (8*(self.symbols-1)) & 255 == channel.last
+                        if self.legacy:
+                            assert channel.last == 0xfd and lane >> (31+self.symbols) & 1
+                return word, packed
+
+        # Insert one SKP (one group at Gen3+) and remove it next interval.
+        channel = self.elastic = TimedChannel(self, spacing=0)
+        channel.edits = ((3, 1), (3, -1))
+        self.until(lambda: channel.count == 1)
+        read.tag = 0x210
+        read.set_addr_be(base, 4096)
+        self.stall = 1 << (170+41*self.lanes)
+        self.request(read)
+        self.until(lambda: self.np_accesses)
+        assert self.np_accesses == [(1, False, False, base, 0, 1024)]
+
+        # One scaled PD quantum. The held read already sampled the page.
+        patch = bytes(i ^ 0xa5 for i in range(64))
+        write.set_addr_be_data(base, patch)
+        length = len(frame(write.pack(), self.seq, self.legacy))
+        rows, last_lane = divmod(length-1, self.lanes)
+        through_end = rows+1+len(channel.queue[last_lane])
+        self.offset = -through_end % 4
+        channel.left = self.offset+through_end
+        seq = self.seq
+        self.request(write)
+        assert self.ack_seq == seq and not channel.left
+        end, at = channel.end, self.ack_start
+        check_completion(image)
+        start, tail = self.tlp_start, self.tlp_end
+        limit = self.ack_limit(4096)
+        print(f"PIPE Gen{self.speed} x{self.lanes} 4 KiB CplD {start:g}..{tail:g}, "
+              f"write END {end:g}, ACK SDP {at:g}, {at-end:g}/{limit} symbols")
+        assert start <= end < tail <= at and at-end <= limit, (start, end, tail, at, limit)
+        self.until(lambda: channel.count >= 2 and not channel.skip_left and self.limits == self.expected)
+        assert not any(channel.queue) and self.writes == 2
+        self.elastic = None
+        read.tag += 1
+        read.set_addr_be(base, len(patch))
+        self.request(read)
+        check_completion(patch)
+        self.until(lambda: self.limits == self.expected)
+        assert self.np_accesses[1:] == [(2, False, False, base, 0, 16)]
+        assert self.writes == 2 and not self.bad and not any(d.type == D.NAK for d in self.dllps)
+
+    def overlap(self):
+        base, image, write, read = self.maximum_page()
+        pd = self.limits[D.UPDATE_FC_P][1]
         # Each two-byte write crosses a DW boundary and costs one PD.
         # The returned limit advances in whole quanta of one or four.
         for i in range(4):
@@ -4309,8 +4391,8 @@ if __name__ == "__main__":
     modes.add_argument("--elastic", nargs="?", const="normal", choices=("normal", "pair"),
                        help="Vary SKP lengths and lane delays, or accumulate two SKPs behind a long Gen1/2 write")
     modes.add_argument("--credit-window", action="store_true", help="Exhaust scaled header and data credits independently")
-    modes.add_argument("--ack-window", nargs="?", const="replay", choices=("replay", "recovery", "busy"),
-                       help="Exercise ACK replay or time ACKs across Recovery with optional reverse traffic")
+    modes.add_argument("--ack-window", nargs="?", const="replay", choices=("replay", "recovery", "busy", "maximum"),
+                       help="Check ACK replay, Recovery timing or a short write during a 4 KiB Completion")
     modes.add_argument("--rx-disparity", action="store_true", help="Inject Gen1/2 disparity at STP and after END")
     modes.add_argument("--sequence", action="store_true", help="Probe sequence gaps, duplicates and nullified TLPs")
     modes.add_argument("--wrap", action="store_true", help="Wrap both sequence and flow-credit spaces on PIPE")
@@ -4359,7 +4441,8 @@ if __name__ == "__main__":
     tags = 32 if args.reads else 8
     if args.elastic == "pair" and ((args.gen or 1) > 2 or args.lanes > 2):
         parser.error("--elastic pair needs Gen1/2 x1 or x2 to defer two SKPs behind one TLP")
-    payload = 4096 if args.timing == "overlap" or args.elastic == "pair" else 128 if args.wrap or args.credit_window or args.poison_length else args.digest or 512
+    maximum = args.timing == "overlap" or args.elastic == "pair" or args.ack_window == "maximum"
+    payload = 4096 if maximum else 128 if args.wrap or args.credit_window or args.poison_length else args.digest or 512
     if (args.invert or args.poll_variation or args.delay_idle or args.lanes > 1 or args.width != 32) and not args.pipe:
         parser.error("--invert, --poll-variation, --delay-idle, narrow words and multiple lanes require --pipe")
     if (any(args.pclk_khz) or args.all_rates) and not args.pipe:
@@ -4566,6 +4649,8 @@ if __name__ == "__main__":
                 link.elastic_data(args.elastic == "pair")
             elif args.credit_window:
                 link.credit_window()
+            elif args.ack_window == "maximum":
+                link.maximum_ack()
             elif args.ack_window in ("recovery", "busy"):
                 link.ack_recovery(args.ack_window == "busy")
             elif args.ack_window:
@@ -4632,6 +4717,7 @@ if __name__ == "__main__":
                "digest sizes, malformed TLPs and Completion data" if args.digest else
                "lane delays and elastic buffer adjustment" if args.elastic else
                "P and NP credit windows, rejected updates and replay" if args.credit_window else
+               "ACK timing for a short write during a 4 KiB Completion" if args.ack_window == "maximum" else
                "ACK timing under reverse writes after three Recoveries" if args.ack_window == "busy" else
                "ACK timing around same-speed Recovery" if args.ack_window == "recovery" else
                "ACK validity, Bad DLLP and suffix replay" if args.ack_window else

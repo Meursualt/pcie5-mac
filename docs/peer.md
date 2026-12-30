@@ -1005,6 +1005,36 @@ python sim/peer.py --pipe --ack-window busy --gen 1 --lanes 16 --width 32
 python sim/peer.py --pipe --ack-window busy --gen 2 --lanes 16 --width 32 --root-port --invert
 ```
 
+### 整页读回期间的反向确认
+
+`--ack-window maximum` 让控制器发送一笔 4096 B 的完成包，同时接收反向 64 B 的内存写。独立 PIPE 对端先写满一页，等应用端采样整页读请求后，暂缓存储器应答。在反向短写包尾前一个有效传输拍放行应答。控制器应先返回整页旧数据，随后读回新写的 64 B。对端逐字节核对两次读回，检查请求者和完成者 ID、Tag、TC、状态、Byte Count、Lower Address、LCRC 和流控额度。
+
+对端在前一次 SKP 上增加一个符号或一组符号，下一次再删除。它跟踪短写的最后一个编码字节经过弹性缓冲的过程，从该字节送到控制器的时刻计到 ACK 起点。Gen1 和 Gen2 同时检查 K.END。Gen3 至 Gen5 的插入空拍计入经过时间。×8 和 ×16 允许同一符号时间里，低编号通道送完 CplD，高编号通道紧跟 ACK。帧解析器仍按线上字节顺序检查两者的交界。
+
+以下结果用表 3-7 至 3-9 的符号时间计量。每个场景均要求短写结束时 CplD 已经起发，且完成包尾先于 ACK 或与之共用最后一行。
+
+| 受测端 | 速率和宽度 | 每通道位宽 | PCLK | ACK 等待 / 上限 |
+| --- | --- | ---: | ---: | ---: |
+| EP | Gen1 ×1 | 32 | 62.5 MHz | 4125 / 4143 |
+| RP | Gen1 ×1 | 16 | 500 MHz | 4130.5 / 4143 |
+| RP | Gen2 ×4 | 8 | 500 MHz | 1029 / 1101 |
+| RP | Gen3 ×2 | 16 | 500 MHz | 2089 / 2177 |
+| EP | Gen3 ×2 反向 | 8 | 2 GHz | 2090 / 2177 |
+| EP | Gen4 ×8 | 16 | 1 GHz | 521 / 630 |
+| EP | Gen5 ×16 反向 | 32 | 1 GHz | 258 / 630 |
+
+Gen1 ×1 的 500 MHz 配置每四个 PCLK 传一拍，每个 PCLK 为半个符号时间。Gen4 和 Gen5 两组实测均在同一行完成 CplD 到 ACK 的交接。Gen5 ×16 同时启用了双向预编码。缩放与未缩放流控、跳过特性交换的复核命令如下。
+
+```sh
+python sim/peer.py --pipe --ack-window maximum --gen 1 --lanes 1 --width 32
+python sim/peer.py --pipe --ack-window maximum --gen 1 --lanes 1 --width 16 --root-port --pclk-khz 500000 0 0 0 --dlf plain
+python sim/peer.py --pipe --ack-window maximum --gen 2 --lanes 4 --width 8 --root-port
+python sim/peer.py --pipe --ack-window maximum --gen 3 --lanes 2 --width 16 --root-port --dlf plain
+python sim/peer.py --pipe --ack-window maximum --gen 3 --lanes 2 --width 8 --reverse --pclk-khz 0 0 2000000 0 --dlf skip
+python sim/peer.py --pipe --ack-window maximum --gen 4 --lanes 8 --width 16
+python sim/peer.py --pipe --ack-window maximum --gen 5 --lanes 16 --width 32 --reverse
+```
+
 ### 在长完成包中途确认上一包
 
 `--timing overlap` 让受测端和对端协商流控缩放，将最大有效载荷设为 4 KiB。独立对端先写满一页，再分别发出 4 字节读和 4 KiB 读。它先扣住短完成包的确认，直到从 PIPE 收到长完成包的开头或约一半时才发回 ACK。用线上首尾符号确认 ACK 确实落在长包内。随后重复一次旧确认，继续通告流控额度，等受测端重发长完成包。

@@ -534,7 +534,7 @@ class PipeLink(Link):
         self.counts = {}
         self.skips = self.sent = self.detects = self.idles = 0
         self.eios = self.exits = 0
-        self.recovery = self.waking = self.power_check = False
+        self.recovery = self.waking = self.power_check = self.watch_p0 = False
         self.quiet = None
         self.elastic = None
         self.pm_expected = None
@@ -626,6 +626,17 @@ class PipeLink(Link):
         if self.result_limit == len(self.results):
             word |= 1 << (166+36*self.lanes)
         raw = self.exchange(word | packed << 164 | self.hold_req | self.stall)
+        if self.watch_p0:
+            assert not self.flags & (15 << 17), "left P0 before Recovery"
+            if self.flags & 0x80:
+                assert self.eios == 1 and self.flags & 0x40, "idle without valid EIOS"
+            elif self.eios:
+                # Wait for a valid TxElecIdle sample, then allow 8 ns
+                # to enter electrical idle and at least 20 ns in idle.
+                if self.idle_q:
+                    assert self.idle_q >= 4*28, "early restart after EIOS"
+                else:
+                    assert not self.flags & 0x40, "data after EIOS"
         if self.power_check and self.speed >= 3 and self.flags & (1 << 40):
             # Sample before decoding this PCLK's transmitted word.
             self.fault_time = self.time
@@ -2415,15 +2426,70 @@ class PipeLink(Link):
         assert self.writes == len(image)//size and not self.bad
         print("PIPE write boundary: interrupted write replayed, complete write retained, readback verified")
 
+    def pm_skp(self):
+        self.power_check = True
+        self.eios = 0
+        self.cfg(0x44, 3)  # D3hot, ACK the Completion without forcing replay
+        self.until(lambda: any(d.type == D.PM_ENTER_L1 for d in self.dllps))
+        self.until(lambda: self.sent == 319)
+        # The Ack ends on the last symbol before the scheduled SKP.
+        # Preserve COM and all three SKPs. Only Lane 0 reports disparity.
+        ack = Dllp()
+        ack.type = D.PM_REQ_ACK
+        self.offset = 4 - 8//self.lanes
+        self.idle_q = 0
+        self.watch_p0 = True
+        self.control(ack)
+        assert self.sent == 320 and self.peer_end == self.time and self.flags & (1 << 26)
+        self.expected_fault = 256
+        self.wire(3 << (171+36*self.lanes) | 15 << 34 | self.SKP)
+        self.tx.reset()
+        self.sent = 1
+
+        # At four PCLKs per word PM entry has already started. At
+        # lower ratios the Receiver Error still reaches the EP in L0.
+        left_l0 = not self.flags & (1 << 26)
+        assert left_l0 == (self.divider == 4) and not self.expected_fault and not self.eios
+        for _ in range(64):
+            if self.last == (self.TS1, self.number, 0, 0):
+                break
+            self.control(ack)
+        else:
+            raise TimeoutError("no Recovery TS1 after PM Ack and faulty SKP")
+        assert not self.flags & (1 << 26)
+        self.resume(sleeping=False, refresh=True)
+        self.watch_p0 = False
+        assert self.eios == int(left_l0) and self.limits == self.expected
+        print(f"PIPE PM Ack: {self.eios} EIOS, {self.idle_q/4:g} ns idle in P0 before Recovery")
+        self.idle_q = None
+        self.sleep(False)  # Wait for a fresh sequence of PM_Enter_L1 DLLPs.
+        self.resume(refresh=True)
+        self.pm_config(0)
+        assert self.cfg(0x44) & 3 == 0
+        assert self.cfg(0x128) == 1 << (self.first_pin + (self.lanes-1 if self.reverse else 0))
+        assert self.cfg(0x68) >> 16 & 15 == 1
+        self.until(lambda: self.limits == self.expected)
+        assert not self.bad and not any(d.type == D.NAK for d in self.dllps)
+
     def skp_at_write(self, write, after, bad_skp):
-        # Delay odd lanes by one data word. The first fault interrupts a
-        # write. With END present the same fault belongs to the next set.
+        # Unless training follows immediately, delay odd lanes by one
+        # word. The first fault interrupts a write. With END present
+        # the same fault belongs to the next set.
         packet = frame(write.pack(), self.seq, True)
         assert write.check() and len(packet) % self.size == 0
+        train = bad_skp == "train"
+        if train:
+            # One fewer SKP leaves an extra Idle in deskew. END now
+            # occupies the first symbol of the last, partial word.
+            self.until(lambda: self.sent == 320)
+            self.tx.reset()
+            idle = 0 if self.plain else self.tx.next_byte()
+            self.wire(7 << 34 | idle << 24 | self.SKP & 0xffffff)
+            self.sent = 1
         n = len(packet) if after else len(packet)-self.size
         self.until(lambda: self.sent == 320-n//self.size)
         begin, count = len(self.dllps), self.writes
-        self.elastic = ElasticChannel(self)
+        self.elastic = ElasticChannel(self, spacing=0 if train else 1)
         if after:
             self.charge(write)
             self.offset = 0
@@ -2445,14 +2511,18 @@ class PipeLink(Link):
             # Keep the original tail intact. A receiver that merely
             # removes the SKP would accept a valid LCRC and END.
             self.data_word(packet[n:], 1 << (self.size-1))
-        # Stop even lanes while the odd lanes deliver their final word.
-        hold = sum(1 << (168+36*self.lanes+5*i) for i in range(0, self.lanes, 2))
-        self.wire(hold, [0]*self.lanes)
-        self.elastic = None
         self.sent = 1
-        self.until(lambda: not self.flags & (1 << 26))
-        assert not self.expected_fault
+        if not train:
+            # Stop even lanes while the odd lanes deliver their final word.
+            hold = sum(1 << (168+36*self.lanes+5*i) for i in range(0, self.lanes, 2))
+            self.wire(hold, [0]*self.lanes)
+            self.elastic = None
+            self.until(lambda: not self.flags & (1 << 26))
+        # With no lane delay every lane sends the exit or training
+        # sequence immediately. No later data can fill the partial word.
         self.resume(sleeping=False)
+        self.elastic = None
+        assert not self.expected_fault
 
         def reply(start, expected):
             self.until(lambda: any(d.type in (D.ACK, D.NAK) for d in self.dllps[start:]))
@@ -2462,6 +2532,7 @@ class PipeLink(Link):
         if after:
             reply(begin, (D.ACK, self.seq))
             if bad_skp:
+                self.until(lambda: self.writes == count+1)
                 begin = len(self.dllps)
                 self.send(packet)
                 reply(begin, (D.ACK, self.seq))
@@ -5148,8 +5219,8 @@ if __name__ == "__main__":
     modes.add_argument("--credit-window", action="store_true", help="Exhaust scaled header and data credits independently")
     modes.add_argument("--ack-window", nargs="?", const="replay", choices=("init", "replay", "recovery", "busy", "maximum", "duplex"),
                        help="Check ACKs during initialization, replay, Recovery, a 4 KiB Completion or simultaneous replays")
-    modes.add_argument("--bad-skp", nargs="?", const="symbols", choices=("symbols", "disparity"),
-                       help="Damage SKP symbols or flag SKP disparity and send the original write tail")
+    modes.add_argument("--bad-skp", nargs="?", const="symbols", choices=("symbols", "disparity", "train", "pm"),
+                       help="Damage SKP or report disparity at a write boundary, before training or after PM_Request_Ack")
     modes.add_argument("--rx-disparity", action="store_true", help="Inject Gen1/2 disparity at STP and after END")
     modes.add_argument("--sequence", action="store_true", help="Probe sequence gaps, duplicates and nullified TLPs")
     modes.add_argument("--wrap", action="store_true", help="Wrap both sequence and flow-credit spaces on PIPE")
@@ -5184,6 +5255,8 @@ if __name__ == "__main__":
         parser.error("The selected traffic scenario requires --pipe")
     if args.bad_skp and (not args.pipe or (args.gen or 1)>2 or args.width!=32 or not 2<=args.lanes<=8):
         parser.error("--bad-skp needs Gen1/2 x2, x4 or x8 with 32-bit PIPE")
+    if args.bad_skp == "pm" and (args.root_port or args.lanes not in (2, 4)):
+        parser.error("--bad-skp pm needs a Gen1/2 x2 or x4 PIPE Endpoint at 32 bits")
     if args.rx_disparity and (not args.pipe or (args.gen or 1) > 2):
         parser.error("--rx-disparity needs Gen1/2 PIPE")
     if args.d3_reports and (not args.pipe or args.root_port):
@@ -5441,6 +5514,8 @@ if __name__ == "__main__":
                 link.ack_recovery(args.ack_window == "busy")
             elif args.ack_window:
                 link.ack_window()
+            elif args.bad_skp == "pm":
+                link.pm_skp()
             elif args.rx_disparity or args.bad_skp:
                 link.write_boundary(args.bad_skp)
             elif args.sequence:
@@ -5517,6 +5592,7 @@ if __name__ == "__main__":
                "ACK timing under reverse writes after three Recoveries" if args.ack_window == "busy" else
                "ACK timing around same-speed Recovery" if args.ack_window == "recovery" else
                "ACK validity, Bad DLLP and suffix replay" if args.ack_window else
+               "SKP disparity after PM_Request_Ack, P0 Recovery, L1 retry and D0" if args.bad_skp == "pm" else
                "Gen1/2 Receiver Error at write boundaries" if args.rx_disparity or args.bad_skp else
                "TLP sequence gaps, duplicates and cancellation" if args.sequence else
                "bidirectional sequence and FC counter wrap" if args.wrap else

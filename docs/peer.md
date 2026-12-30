@@ -942,6 +942,8 @@ python sim/peer.py --pipe --gen 2 --lanes 4 --width 32 --reverse --invert --rx-d
 
 `--bad-skp disparity` 保留 SKP 的全部字符，在逻辑通道 0 设置 `RxStatus=111`。第一笔写入的最后一拍跟在坏 SKP 后，携带原来的 LCRC 和 END。旧实现会把两段拼成一次成功写入并归还额度。现在对端先收到 NAK，完整重发后才看到写入。第二笔写入的 END 在 SKP 之前，重复发送时只需再次确认。Gen2 ×2 RP 和使用物理通道 4 至 7 的反接 Gen2 ×4 EP 均通过内存读回和状态核对。
 
+在 `--bad-skp train` 下，先把一组 SKP 缩短一个符号，同拍余下的位置放一个逻辑空闲字符。下一组 SKP 报错时所有通道同步，后面直接接 Gen1 的 TS1 或 Gen2 的退出序列和 TS1。此前收到的 END 只占最后一拍的第一列，后面已无数据可以补齐。对端在发送重复包之前先核对原包已交付一次，再确认重复包只产生 ACK。缺少尾部时则要求先 NAK，再重发。以下 ×2、×4、×8 场景覆盖两种角色。
+
 帧长均为 64 字节。EP 两笔合计 80 字节，RP 两笔合计 88 字节。从偏移 64 处发起读请求，逐笔检查两个 CplD 的 Tag、低地址、剩余字节数和数据。
 
 ```sh
@@ -951,6 +953,10 @@ python sim/peer.py --pipe --bad-skp --gen 2 --lanes 2 --width 32 --root-port --i
 python sim/peer.py --pipe --bad-skp --gen 1 --lanes 2 --width 32 --root-port --dlf skip
 python sim/peer.py --pipe --bad-skp disparity --gen 2 --lanes 2 --width 32 --root-port --invert --all-rates --pclk-khz 250000 250000 0 0
 python sim/peer.py --pipe --bad-skp disparity --gen 2 --lanes 4 --port-lanes 8 --first-pin 4 --width 32 --reverse --invert --dlf plain --pclk-khz 250000 250000 0 0
+python sim/peer.py --pipe --bad-skp train --gen 1 --lanes 4 --width 32 --reverse --invert --dlf plain --pclk-khz 250000 0 0 0
+python sim/peer.py --pipe --bad-skp train --gen 2 --lanes 2 --width 32 --invert --pclk-khz 250000 250000 0 0 --dlf scaled
+python sim/peer.py --pipe --bad-skp train --gen 1 --lanes 2 --width 32 --root-port --dlf skip
+python sim/peer.py --pipe --bad-skp train --gen 2 --lanes 8 --width 32 --root-port --invert --dlf plain
 ```
 
 ### 弹性缓冲与通道延迟
@@ -1901,6 +1907,30 @@ python sim/peer.py --pipe --queued-wake --gen 5 --lanes 16 --width 32 --direct f
 | Gen3 | ×4，32 位 | ×2，16 位 |
 | Gen4 | ×8，32 位 | ×8，32 位 |
 | Gen5 | ×16，32 位 | ×16，32 位 |
+
+### 低速休眠确认后紧跟坏 SKP
+
+`--bad-skp pm` 先让设备进入 D3hot。主机将 PM_Request_Ack 的 END 对齐到一拍的最后一列，下一有效拍送入完整的 COM 和三个 SKP，仅在逻辑通道 0 报告 `RxStatus=111`。按 Base 5.0 §3.6.3.1、§4.2.6.7、§5.2、表 8-7 和 PIPE 5.1 §8.19，检查错误与空闲的先后次序。
+
+下表使用每通道 32 位的 EP，记录首次故障到恢复训练之间的 PIPE 引脚。每拍核对 PHY 保持 P0、LinkUp 与 DL_Active 持续有效。P0 时发送端也可以暂时进入电气空闲。
+
+| 代际与连接 | PCLK | 每个有效字的时钟数 | 报错拍仍在 L0 | 后续有效 EIOS | TxElecIdle |
+| --- | ---: | ---: | --- | ---: | ---: |
+| Gen1 ×2 | 62.5 MHz | 1 | 是 | 0 | 0 ns |
+| Gen2 ×4 反接 | 125 MHz | 1 | 是 | 0 | 0 ns |
+| Gen2 ×2、×8 端口的 4 至 7 脚反接 | 250 MHz | 2 | 是 | 0 | 0 ns |
+| Gen1 ×4 反接、×8 端口的 6 至 7 脚反接 | 250 MHz | 4 | 否 | 1 | 40 ns |
+
+最后一行在故障拍已经离开 L0，首个有效 EIOS 仍在其后。对端检查下个有效拍进入空闲，并在重新发送前留出至少 8 ns 建立和 20 ns 空闲。各组都等到 EP 主动发送 TS1，再以原速率恢复。主机等待新的 PM_Enter_L1 序列，完成进入 P1、唤醒和恢复 D0，检查出错的物理通道、可纠正错误状态和流控额度。全程未收到 NAK。
+
+```sh
+python sim/peer.py --pipe --gen 1 --lanes 2 --width 32 --bad-skp pm --dlf skip --invert
+python sim/peer.py --pipe --gen 2 --lanes 4 --width 32 --reverse --bad-skp pm --dlf scaled --invert
+python sim/peer.py --pipe --bad-skp pm --gen 2 --lanes 2 --width 32 --invert --pclk-khz 250000 250000 0 0 --dlf plain
+python sim/peer.py --pipe --bad-skp pm --gen 2 --lanes 4 --port-lanes 8 --first-pin 4 --width 32 --reverse --invert --dlf plain --pclk-khz 250000 250000 0 0
+python sim/peer.py --pipe --bad-skp pm --gen 1 --lanes 4 --width 32 --reverse --invert --dlf scaled --pclk-khz 250000 0 0 0
+python sim/peer.py --pipe --bad-skp pm --gen 1 --lanes 2 --port-lanes 8 --first-pin 6 --width 32 --reverse --invert --dlf scaled --pclk-khz 250000 0 0 0
+```
 
 ### 休眠确认与接收错误相遇
 

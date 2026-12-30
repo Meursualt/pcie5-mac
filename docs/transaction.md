@@ -316,19 +316,31 @@ Base 5.0 表 2-16 中，带处理提示的内存读写把 Steering Tag 放在不
 
 ### 完成端如何拆分内存读
 
-[完成端证明](../formal/completer.sv)使用单功能 EP、4 KiB 的 BAR 和 4096 B 最大载荷。输入从该页内起始。模型逐项检查首尾字节使能和跨页条件，只有符合要求的内存读才进入分段处理。每个请求长度为 1 至 1024 DW，允许选择 3 DW 或 4 DW 地址格式、任意 TC、10 位 Tag、RO 和 No Snoop 属性。TH 置位时按全字节读处理。允许接收请求后改变 MPS、暂停存储器或完成包接口、中止返回、复位及断链。
+[完成端证明](../formal/completer.sv)分别检查单功能 EP 和 RP。模型只送入内存读。EP 的 BAR 已开启，RP 已选定上游路径，硬件载荷上限为 4096 B。请求从该页内起始，长度为 1 至 1024 DW，允许 3 DW 或 4 DW 地址、任意 TC、10 位 Tag、RO 和 No Snoop。TH 置位时按全字节读处理。参考模型独立计算首尾字节、跨页条件、已向应用提出的读取区间和下一完成包的终点。违规请求应报告格式错误。
 
-参考模型记录读区间的起止字节，独立计算当前剩余长度。每个分段都检查访问地址、字节使能、载荷上限、下一处分界和完成包字段。非末段在 128 B 边界结束，发生 CA 后结束当前请求。证明只检验控制与包头，数据值由 `tb_completer`、双端读回和独立对端核对。
+**控制和包头**用 5 步基础检查及时序归纳验证。允许应用暂停接收、延后应答、返回 CA，也允许下游暂停。模型从复位开始，在数据链路有效时检查握手和字段，复位或断链后重新从空闲态接收请求。EP 沿用接收请求时的 MPS。RP 的当前 MPS 和下一 MPS 可在合法范围内独立变化，检查已经提出的应用读能否保持，较小的完成包发出后是否只移走已发送部分。逐包核对地址、首尾字节使能、剩余字节数和完成包字段。非末段在自然 128 B 边界结束。零字节读还会检查返回的一个 DW 为零。
 
-基础检查和时序归纳均通过。覆盖搜索在第 1 步分别找到字节使能违规和跨页违规的路径，又在第 2、4、7 步找到空字节读、完整 4 KiB 的单个完成包，以及整页请求先返回部分数据再中止的路径。
+- 两种角色都覆盖跨页和非法字节使能、空字节读、整页单包以及分段后中途 CA。
+- RP 还覆盖单次接收 1024 DW，先以 128 B 的上限返回 32 DW，再升回 4096 B，用同一份数据发出剩余 992 DW。另有一次移出 511 DW 的路径，先移 15 次 32 DW，再移 31 次 1 DW，共 46 拍。重新组包另需一拍，等待外部握手的时间由对端决定。EP 的 5 项和 RP 的 7 项覆盖最晚都在第 7 步达到。
+
+**载荷**由[逐位比较脚本](../formal/completer_payload.ys)检查一个时钟沿前后的数据。以任意旧寄存器和应用数据为输入，前一拍处于有效应用读、等待应答、返回完成包或重排阶段，且复位已释放、数据链路有效时，比较以下结果。
+
+- 接受应用响应时，装入 4096 B 数据并将顶部 64 位清零。
+- RP 在重排阶段根据剩余量移出 32 DW 或 1 DW，空出的位置填零。
+- 其余受检查的拍保持数据，包括等待发送许可的拍。
+
+每种角色比较 32,832 位，其中 32,768 位为数据，64 位为扩展填充。此次按输出位连续分成八组，前七组各 4096 位，最后一组 4160 位。每组都使用完整的旧寄存器作为移位输入，跨组取数仍参与比较。EP 和 RP 共 65,664 个比较点全部通过。脚本按整段输出比较，并在开始前核对比较点数。控制归纳检查分段顺序，逐位比较检查每拍的数据搬移。线路上的完整字节流见[独立对端](peer.md#整页读回期间的反向确认)。
 
 ```powershell
 New-Item -ItemType Directory -Force build | Out-Null
 yosys -s formal/completer.ys
 $checker = Join-Path (Split-Path -Parent (Get-Command yosys-smtbmc).Source) 'yosys-smtbmc-script.py'
-python -B $checker -s bitwuzla --noprogress -t 6 build/completer.smt2
-python -B $checker -s bitwuzla --noprogress -i -t 6 build/completer.smt2
-python -B $checker -s bitwuzla --noprogress -c -t 10 build/completer.smt2
+foreach ($model in 'build/completer.smt2','build/rp_completer.smt2') {
+    python -B $checker -s bitwuzla --noprogress --presat -t 5 $model
+    python -B $checker -s bitwuzla --noprogress -i -t 3 $model
+    python -B $checker -s bitwuzla --noprogress -c -t 10 $model
+}
+yosys -s formal/completer_payload.ys
 ```
 
 ## 逐通道配置寄存器

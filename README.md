@@ -191,9 +191,13 @@ do
   yosys-smtbmc -s bitwuzla -c -t 36 build/restart_$payload.smt2
 done
 yosys -s formal/completer.ys
-yosys-smtbmc -s bitwuzla -t 6 build/completer.smt2
-yosys-smtbmc -s bitwuzla -i -t 6 build/completer.smt2
-yosys-smtbmc -s bitwuzla -c -t 10 build/completer.smt2
+for model in build/completer.smt2 build/rp_completer.smt2
+do
+  yosys-smtbmc -s bitwuzla --presat -t 5 "$model"
+  yosys-smtbmc -s bitwuzla -i -t 3 "$model"
+  yosys-smtbmc -s bitwuzla -c -t 10 "$model"
+done
+yosys -s formal/completer_payload.ys
 yosys -s formal/messages.ys
 yosys-smtbmc -s bitwuzla -t 4 build/messages.smt2
 yosys-smtbmc -s bitwuzla -i -t 4 build/messages.smt2

@@ -1,10 +1,20 @@
-read_slang --top proof_completer rtl/tl/pcie_tlp_pkg.sv rtl/tl/pcie_completer.sv formal/completer.sv
+read_slang --top proof_completer -G ROOT=0 rtl/tl/pcie_tlp_pkg.sv rtl/tl/pcie_completer.sv formal/completer.sv
+script formal/completer.ys model
+write_smt2 build/completer.smt2
+design -reset
+
+read_slang --top proof_completer -G ROOT=1 rtl/tl/pcie_tlp_pkg.sv rtl/tl/pcie_completer.sv formal/completer.sv
+model:
 hierarchy -top proof_completer
 proc
 flatten
-opt -full
-check -assert
+opt_expr
+opt_clean -purge
+opt_merge
+wreduce
+opt_clean -purge
 chformal -lower
 opt_clean
 dffunmap
-write_smt2 build/completer.smt2
+root_output:
+write_smt2 build/rp_completer.smt2

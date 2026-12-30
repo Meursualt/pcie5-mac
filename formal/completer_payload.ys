@@ -1,0 +1,22 @@
+read_slang --top proof_completer -G ROOT=0 -G DATA=1 rtl/tl/pcie_tlp_pkg.sv rtl/tl/pcie_completer.sv formal/completer.sv
+script formal/completer_payload.ys compare
+design -reset
+
+read_slang --top proof_completer -G ROOT=1 -G DATA=1 rtl/tl/pcie_tlp_pkg.sv rtl/tl/pcie_completer.sv formal/completer.sv
+compare:
+hierarchy -top proof_completer
+proc
+flatten
+opt_expr
+opt_clean -purge
+opt_merge
+wreduce
+opt_clean -purge
+dffunmap
+pmuxtree
+simplemap t:$mux t:$dff
+cd proof_completer
+equiv_add words_check.actual words_check.expected
+select -assert-count 32832 t:$equiv
+equiv_simple -seq 1
+equiv_status -assert

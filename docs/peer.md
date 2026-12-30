@@ -331,6 +331,29 @@ python sim/peer.py --pipe --root-port --gen 4 --lanes 2 --width 16 --port-lanes 
 
 `--model` 需配套的 [tb_peer](../sim/tb_peer.sv)。应用请求的观测字段现含真实 DW 数，RAM 返回可以单独暂停。更多读命令、缓存和寄存器同拍场景见[事务层用例](transaction.md#主机在读请求中途调整-mps)。
 
+### 整页应答途中恢复载荷上限
+
+`--read-resize page` 让 RP 先收一笔 4096 B 的写，再回答两笔读。独立对端在应用接受每笔读命令后暂停 RAM 返回，写入较小的 MPS 并读回。放行后第一个 PCLK 让控制器接收数据，第二个 PCLK 就把 MPS 恢复到 4096 B。即使该拍无有效 PIPE 数据，主机写入也按时执行。对端在发送 ACK 前确认首包起始符的采样时间晚于放行时刻。窄接口跨拍接收首个 DW 时从第一拍计时。
+
+| Tag、TC、属性 | 放行时 MPS | 载荷 B | Byte Count | Lower Address | 对比的字节偏移 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 3A5h、3、RO | 128 | 128 | 4096 | 0 | 0–127 |
+| | | 3968 | 3968 | 0 | 128–4095 |
+| 3A6h、7、No Snoop | 2048 | 2044 | 4090 | 5 | 5–2047 |
+| | | 2048 | 2047 | 0 | 2048–4094 |
+
+首笔覆盖 Byte Count 的全零编码。后一笔从偏移 4 的 DW 起取数，屏蔽最前和最后一个字节，首包送出 511 DW。两笔均只读一次 RAM，第二包直接用缓存余量。对端同时核对成功状态、BCM、两端 ID、Tag、TC、属性、有效数据及流控归还。
+
+以下五组分别使用 v0.353.0 的 RTL。Gen1、Gen2 和 Gen3 分别在 250 MHz、500 MHz 和 2 GHz 的 PCLK 下运行。Gen4 使用普通流控，Gen5 的发送和接收均启用预编码。
+
+```sh
+python sim/peer.py --pipe --root-port --read-resize page --gen 1 --lanes 2 --width 32 --pclk-khz 250000 0 0 0 --dlf skip
+python sim/peer.py --pipe --root-port --read-resize page --gen 2 --lanes 4 --width 16 --pclk-khz 0 500000 0 0 --all-rates
+python sim/peer.py --pipe --root-port --read-resize page --gen 3 --lanes 1 --width 8 --pclk-khz 0 0 2000000 0 --all-rates
+python sim/peer.py --pipe --root-port --read-resize page --gen 4 --lanes 8 --width 16 --dlf plain --dynamic
+python sim/peer.py --pipe --root-port --read-resize page --gen 5 --lanes 16 --width 32 --dynamic --invert --direct full
+```
+
 ## 与普通流控对端互通
 
 `--dlf` 选择参考端启动时发送的内容。依据为 Base 5.0 §3.3、§3.4.2 与 §7.7.4。两种普通流控模式都检查每个 InitFC 和 UpdateFC 的缩放字段为 00b。EP 用线上配置读、RP 用本地寄存器读检查偏移 108h，区分收到零特性与完全跳过交换的情况。

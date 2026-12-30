@@ -12,7 +12,7 @@ import zlib
 from host_probe import Host
 from pipe_blocks import BlockCodec
 from cocotbext.pcie.core.dllp import Dllp, DllpType as D, crc16
-from cocotbext.pcie.core.tlp import Tlp, TlpType as T, PcieId, CplStatus
+from cocotbext.pcie.core.tlp import Tlp, TlpType as T, PcieId, CplStatus, TlpAttr
 
 ROOT = PcieId(0, 1, 0)
 EP = PcieId(2, 0, 0)
@@ -506,6 +506,7 @@ class PipeLink(Link):
         self.adjacent = 0
         self.offering = self.irq_left = 0
         self.hold_req = self.stall = 0
+        self.resize_ctl = deque()
         self.ack_times = None
         self.idle_marks = None
 
@@ -580,6 +581,8 @@ class PipeLink(Link):
         if self.irq_left:
             word |= 1 << 32
         detecting = self.flags & 0x20
+        if self.resize_ctl:
+            word |= self.resize_ctl.popleft()
         raw = self.exchange(word | packed << 164 | self.hold_req | self.stall)
         if self.late_gen3 and self.recovery:
             assert self.flags & 0x11 == 0x11, "Link or DL dropped during speed change"
@@ -1036,7 +1039,7 @@ class PipeLink(Link):
         # packet do not contribute to its first DW.
         if size < 4 and (self.buf or self.partial_dw or any(data) or keys):
             if not self.partial_dw:
-                self.dw_start = self.time-self.symbols+1
+                self.dw_sample = self.time
             self.partial_keys |= keys << len(self.partial_dw)
             self.partial_dw.extend(data)
             if len(self.partial_dw) < 4:
@@ -1061,8 +1064,12 @@ class PipeLink(Link):
                     if end_offset == i:
                         self.adjacent += 1
                     # A Sync Header compensation beat can split a narrow DW.
-                    self.frame_start = (self.dw_start if self.symbols*self.lanes < 4 else
-                                        self.time-(size-1-i)//self.lanes)
+                    if self.symbols*self.lanes < 4:
+                        self.frame_sample = self.dw_sample
+                        self.frame_start = self.dw_sample-self.symbols+1
+                    else:
+                        self.frame_sample = self.time
+                        self.frame_start = self.time-(size-1-i)//self.lanes
                 packets, controls = len(self.tlps), len(self.dllps)
                 if self.pm_expected and self.pm_count and self.idle_limit and not self.buf and not value:
                     # Count complete idle symbol times. A packet ending
@@ -1086,6 +1093,7 @@ class PipeLink(Link):
                     self.intervals.append((self.frame_start, end))
                     if len(self.tlps) > packets:
                         self.tlp_start, self.tlp_end = self.frame_start, end
+                        self.tlp_sample = self.frame_sample
                     elif self.waking and self.dllps[-1].type in self.limits:
                         self.wake_updates.setdefault(self.dllps[-1].type, self.frame_start)
                     elif self.dllps[-1].type == D.ACK:
@@ -2524,44 +2532,63 @@ class PipeLink(Link):
                                      req.address, int.from_bytes(req.data, "little"), req.length)
                                     for req in requests[:4]], self.np_accesses
 
-    def read_resize(self):
-        base = self.memory_window()
-        self.register(0x68, 0x2850)
-        assert self.register(0x68) & 0xe0 == 0x40
-        write = Tlp()
-        write.fmt_type, write.requester_id = T.MEM_WRITE, EP
-        image = bytes((i*73 + (i >> 8)*19) & 255 for i in range(512))
-        write.set_addr_be_data(base, image)
-        self.request(write)
-        self.until(lambda: self.writes == 1 and self.limits == self.expected)
+    def read_resize(self, page):
+        if page:
+            base, image, _, read = self.maximum_page()
+            # Exercise the whole-page zero count and the longest realignment
+            # (511 DW). In each case the second packet uses the restored MPS.
+            cases = ((0, 4096, 0x5810, (128, 4096)), (5, 4095, 0x5890, (2048, 4096)))
+        else:
+            base = self.memory_window()
+            self.register(0x68, 0x2850)
+            assert self.register(0x68) & 0xe0 == 0x40
+            write, read = Tlp(), Tlp()
+            write.fmt_type, write.requester_id = T.MEM_WRITE, EP
+            read.fmt_type, read.requester_id = T.MEM_READ, EP
+            image = bytes((i*73 + (i >> 8)*19) & 255 for i in range(512))
+            write.set_addr_be_data(base, image)
+            self.request(write)
+            self.until(lambda: self.writes == 1 and self.limits == self.expected)
+            cases = ((5, 511, 0x2810, (128, 256, 384, 512)),)
 
-        # Delay only the RAM response. Observe the accepted 127-DW read
-        # before lowering MPS, independent of PIPE width and ACK timing.
-        read = Tlp()
-        read.fmt_type, read.requester_id, read.tag = T.MEM_READ, EP, 0x3a5
-        read.set_addr_be(base+5, 506)
-        self.stall = 1 << (170+41*self.lanes)
-        self.request(read)
-        self.until(lambda: self.np_accesses)
-        assert self.np_accesses == [(1, False, False, base+4, 0, 127)]
-        self.register(0x68, 0x2810)
-        assert self.register(0x68) & 0xe0 == 0 and not self.tlps
-        self.stall = 0
-
-        # Byte 4 and byte 511 are disabled. All intermediate cuts are
-        # natural 128-byte boundaries, including the first 124-byte CplD.
-        for at, end in ((4, 128), (128, 256), (256, 384), (384, 512)):
-            c = self.receive()
-            first, stop = max(at, 5), min(end, 511)
-            assert c.fmt_type == T.CPL_DATA and c.status == CplStatus.SC and not c.bcm
-            assert (c.requester_id, c.completer_id, c.tag) == (EP, ROOT, read.tag)
-            assert (4*c.length, c.byte_count, c.lower_address) == (end-at, 511-first, first & 127), c
-            assert c.data[first-at:stop-at] == image[first:stop]
-        self.until(lambda: self.limits == self.expected)
-        # Leave room for a spurious extra packet, even on a single lane.
+        accesses = []
+        for i, (start, stop, control, ends) in enumerate(cases):
+            read.tag = 0x3a5+i
+            if page:
+                read.tc, read.attr = ((3, TlpAttr.RO), (7, TlpAttr.NS))[i]
+            read.set_addr_be(base+start, stop-start)
+            self.stall = 1 << (170+41*self.lanes)
+            self.request(read)
+            self.until(lambda: len(self.np_accesses) > i)
+            at = start & ~3
+            accesses.append((1, False, False, base+at, 0, (ends[-1]-at)//4))
+            assert self.np_accesses == accesses
+            self.register(0x68, control)
+            assert self.register(0x68) & 0xe0 == control & 0xe0
+            if page:
+                # First PCLK accepts the delayed RAM response. Change MPS on
+                # the next PCLK, including when there is no valid PIPE word.
+                self.resize_ctl.extend((0, 1 << 41 | command(0, 0x68, 0x58b0)))
+            released = self.time
+            self.stall = 0
+            self.until(lambda: self.tlps)
+            # Compare PCLK samples before sending an Ack for this frame.
+            assert self.tlp_sample > released
+            for end in ends:
+                c = self.receive()
+                first, last = max(at, start), min(end, stop)
+                assert c.fmt_type == T.CPL_DATA and c.status == CplStatus.SC and not c.bcm
+                assert (c.requester_id, c.completer_id, c.tag) == (EP, ROOT, read.tag)
+                assert (c.tc, c.attr) == (read.tc, read.attr)
+                assert (4*c.length, c.byte_count, c.lower_address) == (end-at, stop-first, first & 127), c
+                assert c.data[first-at:last-at] == image[first:last]
+                at = end
+            if page:
+                assert self.register(0x68) & 0xe0 == 0xa0
+            self.until(lambda: self.limits == self.expected)
         for _ in range(64 + (self.payload+32)//self.size):
             self.tick()
-        assert len(self.np_accesses) == self.writes == 1 and not self.bad
+        assert self.np_accesses == accesses and self.writes == 1 and not self.bad and not self.tlps
 
     def reads(self, host_128):
         # Reserve two Completion slots per request, using the maximum
@@ -4381,7 +4408,8 @@ if __name__ == "__main__":
     modes.add_argument("--reads", action="store_true", help="32 outstanding reads with stalled response delivery")
     modes.add_argument("--posted-order", action="store_true", help="Hold an EP write across a DMA Completion")
     modes.add_argument("--np-windows", action="store_true", help="Change RP bridge windows while NP requests wait for a write")
-    modes.add_argument("--read-resize", action="store_true", help="Lower RP MPS after a single application read handshake")
+    modes.add_argument("--read-resize", nargs="?", const="short", choices=("short", "page"),
+                       help="Change RP MPS after the RAM accepts a read, optionally restore it during a full-page response")
     modes.add_argument("--page", action="store_true", help="Full-page read, in-flight NAK and masked write")
     modes.add_argument("--timing", choices=("normal", "extended", "overlap", "silence", "initial-silence"),
                         help="Measure replay or Recovery after missing DLLPs on PIPE")
@@ -4441,7 +4469,8 @@ if __name__ == "__main__":
     tags = 32 if args.reads else 8
     if args.elastic == "pair" and ((args.gen or 1) > 2 or args.lanes > 2):
         parser.error("--elastic pair needs Gen1/2 x1 or x2 to defer two SKPs behind one TLP")
-    maximum = args.timing == "overlap" or args.elastic == "pair" or args.ack_window == "maximum"
+    maximum = (args.timing == "overlap" or args.elastic == "pair" or
+               args.ack_window == "maximum" or args.read_resize == "page")
     payload = 4096 if maximum else 128 if args.wrap or args.credit_window or args.poison_length else args.digest or 512
     if (args.invert or args.poll_variation or args.delay_idle or args.lanes > 1 or args.width != 32) and not args.pipe:
         parser.error("--invert, --poll-variation, --delay-idle, narrow words and multiple lanes require --pipe")
@@ -4636,7 +4665,7 @@ if __name__ == "__main__":
             elif args.np_windows:
                 link.np_windows()
             elif args.read_resize:
-                link.read_resize()
+                link.read_resize(args.read_resize == "page")
             elif args.reads:
                 link.reads(args.rcb_128)
             elif args.page:
@@ -4707,6 +4736,7 @@ if __name__ == "__main__":
                "configuration and per-lane margining" if args.margin else
                "DMA response ordered after a stalled Posted write" if args.posted_order else
                "RP queued memory, prefetchable and I/O: three CplD, one successful Cpl and four UR" if args.np_windows else
+               "RP MPS restored during TC3 RO and TC7 NS reads, one RAM access each" if args.read_resize == "page" else
                "RP MPS 512 to 128, one RAM read, CplD sizes 124/128/128/128 B" if args.read_resize else
                "32 Tags, response backpressure, split Completions and Tag reuse" if args.reads else
                "page read replay, byte enables and split Completions" if args.page else

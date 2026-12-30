@@ -13,7 +13,9 @@ module proof_pm_entry #(parameter bit ROOT=0) (
     wire high=gen>=3;
     wire [4:0] rate=faster && !high ? 2 : faster && gen==3 ? 3 : 5'(gen)-1'b1;
     logic [4:0] period_code;
-    wire pm_rx_pending=high && pending;
+    // At low rates this input represents a known cut ahead of
+    // retirement. At high rates good data can still be in flight.
+    wire pm_rx_pending=pending;
     wire sending=state==PM_EIOS, waiting=state==PM_WAIT;
     wire closing=state==PM_EXIT || state==RC_EXIT;
     wire asleep=state==L1_ENTRY || state==L2_IDLE;
@@ -76,8 +78,10 @@ module proof_pm_entry #(parameter bit ROOT=0) (
     logic [1:0] seen_lanes=0;
     logic aborted=0;
     wire seen=|seen_lanes;
-    wire fault=rx_error || framing_error || training || dut.inferred_idle ||
+    wire fault=rx_error || framing_error || training || (!high && pending) || dut.inferred_idle ||
                (missing && !seen && !peer);
+    wire cut_only=!high && pending && !rx_error && !framing_error && !missing &&
+                  !training && !dut.inferred_idle;
     wire redirect=high && !committed && (aborted || framing_error || training);
     wire [2:0] length=high ? 4 : gen==2 ? 2 : 1;
     wire last=step && words+1'b1==length;
@@ -146,6 +150,8 @@ module proof_pm_entry #(parameter bit ROOT=0) (
         if (asleep) assert(seen && !aborted && words==length && !tx_enable);
         if (state==RC_LOCK) assert(aborted && force_exit==(gen>1));
 
+        cover(first && cut_only);
+        cover(state==PM_EXIT && drained && cut_only);
         cover(first && framing_error && !rx_error && !missing && !training && !dut.inferred_idle);
         cover(state==PM_EXIT && !drained && rx_error && !framing_error);
         cover(state==PM_EXIT && drained && rx_error && !framing_error);
@@ -159,6 +165,9 @@ module proof_pm_entry #(parameter bit ROOT=0) (
         cover(state==L1_ENTRY && gen==2);
         cover(state==L2_IDLE && high && blocked);
         if (!ROOT) begin
+            // A Gen1 x2/x4 EP at 250 MHz may already have left L0
+            // when the next PIPE word reports a fault after PM_Request_Ack.
+            cover(sending && gen==1 && rate==2 && !step && cut_only && !aborted && !seen && !peer);
             cover(sending && high && last && !seen && |(tail & active) && pm_rx_pending && !aborted && !fault);
             cover(waiting && gen==2 && rate==2 && aborted && !seen && peer && ns<48 && !fault);
             cover(waiting && !seen && peer && !pm_rx_pending && !aborted && !fault);

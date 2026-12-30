@@ -4315,6 +4315,33 @@ def check_ur(c, read, target, offset, count):
     assert (c.byte_count, c.lower_address) == (count, offset & 127), c
 
 
+def endpoint_config(link):
+    # Base 5.0 7.3.1, 7.3.3 and 2.2.9. A non-ARI EP ignores the
+    # Device Number on a Type 0 read. Link.cfg checks the Completer ID.
+    alias = PcieId(EP.bus, 31, 0)
+    assert link.cfg(0, target=alias) == 0x00051234
+    # F04h is absent. The successful write captures the BDF, but its
+    # data must not alias Command at 004h.
+    link.cfg(0xf04, 0xffffffff)
+    assert link.cfg(0xf04, target=alias) == 0
+    assert link.cfg(4, target=alias) == 0x00100000
+
+    # Function 7 and Type 1 both take precedence over a register lookup.
+    link.cfg(4, 6)
+    for target, read, write in ((PcieId(EP.bus, 31, 7), T.CFG_READ_0, T.CFG_WRITE_0),
+                                (PcieId(3, 0, 0), T.CFG_READ_1, T.CFG_WRITE_1)):
+        for kind, offset in ((read, 0xf04), (read, 4), (write, 4)):
+            req = Tlp()
+            req.fmt_type, req.requester_id, req.completer_id, req.tag = kind, ROOT, target, 0x300 | link.seq
+            req.set_addr_be(offset, 4)
+            if kind == write:
+                req.set_data(bytes(4))
+            link.request(req)
+            check_ur(link.receive(), req, EP, 0, 4)
+        assert link.cfg(4, target=alias) == 0x00100006
+    link.until(lambda: link.limits == link.expected)
+
+
 def endpoint(link):
     assert link.cfg(0, first=True) == 0x00051234
     if isinstance(link, PipeLink) and (link.retimers or link.disable == "mixed"):
@@ -4566,7 +4593,7 @@ if __name__ == "__main__":
     modes.add_argument("--retimers", action="store_true", help="Qualify Retimer presence at the Endpoint")
     modes.add_argument("--messages", action="store_true", help="Check Message routing, INTx and slot power limits")
     modes.add_argument("--errors", action="store_true", help="Check local and forwarded error Messages")
-    modes.add_argument("--cfg-aborts", action="store_true", help="Check RP Secondary Status after UR and CA configuration reads")
+    modes.add_argument("--cfg-aborts", action="store_true", help="Check EP configuration decoding or RP Secondary Status after UR and CA")
     modes.add_argument("--poison", action="store_true", help="Check poisoned writes and error reporting")
     modes.add_argument("--poison-length", action="store_true", help="Check PCI parity for poisoned TLPs beyond the RX slot")
     modes.add_argument("--enumerate", action="store_true", help="Enumerate the PIPE Endpoint and deliver its MSI")
@@ -4623,8 +4650,8 @@ if __name__ == "__main__":
         parser.error("--posted-order requires a PIPE Endpoint")
     if args.np_windows and not (args.pipe and args.root_port):
         parser.error("--np-windows requires a PIPE Root Port")
-    if args.cfg_aborts and not (args.pipe and args.root_port):
-        parser.error("--cfg-aborts requires a PIPE Root Port")
+    if args.cfg_aborts and not args.pipe:
+        parser.error("--cfg-aborts requires --pipe")
     if args.read_resize and not (args.pipe and args.root_port):
         parser.error("--read-resize requires a PIPE Root Port")
     if args.enumerate and (not args.pipe or args.root_port):
@@ -4806,8 +4833,10 @@ if __name__ == "__main__":
                 link.messages()
             elif args.errors:
                 link.error_reports()
-            elif args.cfg_aborts:
+            elif args.cfg_aborts and root:
                 root_port(link, cfg_aborts=True)
+            elif args.cfg_aborts:
+                endpoint_config(link)
             elif args.poison:
                 link.poisoned_writes()
             elif args.poison_length:
@@ -4917,7 +4946,8 @@ if __name__ == "__main__":
                "page read replay, byte enables and split Completions" if args.page else
                "Message routing, INTx and slot power" if args.messages else
                "local and forwarded error reporting" if args.errors else
-               "RP configuration UR and CA, independent status clears and same-Tag reuse" if args.cfg_aborts else
+               "RP configuration UR and CA, independent status clears and same-Tag reuse" if args.cfg_aborts and root else
+               "EP Device 31, unimplemented register, Function 7 and Type 1 routing" if args.cfg_aborts else
                "prefix rejection, ACK/NAK, retained memory and live Tag" if args.prefix else
                "digest sizes, malformed TLPs and Completion data" if args.digest else
                "lane delays and elastic buffer adjustment" if args.elastic else

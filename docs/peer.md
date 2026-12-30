@@ -265,9 +265,30 @@ Gen4 ×4 在 L1 计满 50,000,000 拍后保持 Gen4 和 D3hot，唤醒后两类 
 
 在 PIPE 的 RP 基本场景中，参考端暂停应用对读与 I/O 的接收，依次发送字节使能全零的 I/O 读、I/O 写和内存读，检查完成状态、长度、地址、Byte Count、Tag 和数据。仅由控制器完成握手，接收应用始终保持暂停。
 
+### EP 的设备号、功能号与未实现寄存器
+
+`--cfg-aborts` 在 EP 模式下使用独立主机直接驱动 PIPE。Base 5.0 §7.3.1 要求非 ARI 端点处理 Type 0 配置读时忽略设备号。一般的 RP 会在本地结束设备号 1 至 31 的直连请求，这里由参考端主动送到 EP。按 §2.2.9 检查每份完成包的 Completer ID，按 §7.3.3 区分未实现寄存器和错误的配置目标。
+
+| 独立主机发出的请求 | EP 的应答及后续状态 |
+| --- | --- |
+| 首次配置写前，用设备号 31 读 000h | 返回 00051234h，Completer ID 为 0000h |
+| 以 0200h 为目标，向未实现的 F04h 写入全 1 | 成功完成，捕获 0200h。再用设备号 31 读 F04h 得零，读 004h 得 00100000h |
+| 把 004h 的 Command 设为 0006h，向功能 7 读 F04h、读 004h、向 004h 写零 | 三笔均返回 UR，随后用设备号 31 读 004h 仍得 00100006h |
+| 改用总线 3 的 Type 1 请求，重复两读一写 | 三笔均返回 UR，004h 和 Completer ID 保持不变 |
+
+六笔失败请求各用不同的 10 位 Tag。对每份完成包检查请求者、完成者、Tag、字节计数和低地址，并等候 P、NP 额度全部归还。Gen1、Gen2 采用 ×4 反接和 16 位 PIPE，两个速率都使用 500 MHz。Gen3 至 Gen5 采用 ×1、32 位 PIPE。五组均通过。
+
+```powershell
+python sim/peer.py --pipe --cfg-aborts --gen 1 --lanes 4 --width 16 --reverse --pclk-khz 500000 500000 0 0 --dlf skip --idle-guard
+python sim/peer.py --pipe --cfg-aborts --gen 2 --lanes 4 --width 16 --reverse --pclk-khz 500000 500000 0 0 --invert --idle-guard
+python sim/peer.py --pipe --cfg-aborts --gen 3 --lanes 1 --width 32 --delay-idle --invert
+python sim/peer.py --pipe --cfg-aborts --gen 4 --lanes 1 --width 32 --poll-variation --dlf plain --invert
+python sim/peer.py --pipe --cfg-aborts --gen 5 --lanes 1 --width 32 --precode off --direct --dlf skip --invert
+```
+
 ### 配置读失败后的桥状态与 Tag 复用
 
-根据 Base 5.0 §2.3.1、§2.3.2、§6.2.3.2.5 和表 7-11，`--cfg-aborts` 用独立 EP 检查 RP 作为请求者时的处理。应用先读不存在的功能 1，参考端返回 UR。应用再读功能 0 的偏移 008h，参考端返回 CA。两次线上完成都没有数据。本控制器向应用返回相应的错误状态、零长度和全 1 读值。最后应用重新读取 008h，成功得到 `0xff000001`。三笔请求逐笔结束。根据当前最低空闲 Tag 优先的分配方式，三次都用同一个 Tag。
+根据 Base 5.0 §2.3.1、§2.3.2、§6.2.3.2.5 和表 7-11，`--root-port --cfg-aborts` 用独立 EP 检查 RP 作为请求者时的处理。应用先读不存在的功能 1，参考端返回 UR。应用再读功能 0 的偏移 008h，参考端返回 CA。两次线上完成都没有数据。本控制器向应用返回相应的错误状态、零长度和全 1 读值。最后应用重新读取 008h，成功得到 `0xff000001`。三笔请求逐笔结束。根据当前最低空闲 Tag 优先的分配方式，三次都用同一个 Tag。
 
 | 操作 | 01Ch 高半字 Secondary Status |
 | --- | --- |

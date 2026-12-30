@@ -1,4 +1,4 @@
-module tl_events #(parameter bit ROOT=0, VDM=0, CPL_PARITY=0, REQ_PARITY=0, D0_READY=0, HINTS=0, CFG_ZERO=0)(input logic clk,output logic done);
+module tl_events #(parameter bit ROOT=0, VDM=0, CPL_PARITY=0, REQ_PARITY=0, D0_READY=0, HINTS=0, CFG_ZERO=0, BDF_LIVE=0)(input logic clk,output logic done);
     import pcie_tlp_pkg::*;
     localparam int T=1184;
     bit rst_n, csr_write, req_valid, irq_valid, turn_off, outstanding;
@@ -19,6 +19,8 @@ module tl_events #(parameter bit ROOT=0, VDM=0, CPL_PARITY=0, REQ_PARITY=0, D0_R
     wire req_ready, req_error, irq_ready, root_irq, system_error, turn_off_ack;
     wire [3:0] intx;
     wire [15:0] bdf;
+    bit [15:0] req_cookie;
+    wire [15:0] rsp_cookie;
     wire [3:0] errors;
     bit mem_rsp_valid, mem_abort;
     wire rsp_valid, rsp_poisoned;
@@ -48,7 +50,7 @@ module tl_events #(parameter bit ROOT=0, VDM=0, CPL_PARITY=0, REQ_PARITY=0, D0_R
         .correctable,.rejected_poison(2'b0),.fatal_error,.tx_valid,.tx_ready,.tx_tlp,.rx_tlp_valid,.rx_ready,
         .rx_tlp,.rx_dwords,.csr_write,.csr_addr,.csr_be,.csr_wdata,.csr_rdata,
         .req_valid,.req_op(operation),.req_addr(address),.req_target(16'h0100),
-        .req_cookie(16'd0),.req_len(words),.req_first_be(first_be),.req_last_be(last_be),
+        .req_cookie,.rsp_cookie,.req_len(words),.req_first_be(first_be),.req_last_be(last_be),
         .req_data(1024'hfeedface),.req_ready,.req_error,.rsp_ready(1'b1),.mem_p_ready(1'b1),.mem_np_ready(1'b1),
         .rsp_valid,.rsp_data,.rsp_status,.rsp_poisoned,.errors,
         .root_msi_write,.root_msi_address,.root_msi_data,
@@ -79,8 +81,9 @@ module tl_events #(parameter bit ROOT=0, VDM=0, CPL_PARITY=0, REQ_PARITY=0, D0_R
         if (!rx_ready[0]) $fatal(1,"unexpected P stall");
         @(negedge clk); rx_tlp_valid=0;
     endtask
-    task automatic accept_rx(input logic [2:0] channels, input logic [3:0] expected);
+    task automatic accept_rx(input logic [2:0] channels, input logic [3:0] expected, input bit expect_uc=0);
         rx_tlp_valid=channels; #1;
+        if (BDF_LIVE && channels[2] && dut.unexpected_cpl!==expect_uc) $fatal(1,"Transaction ID check");
         if (REQ_PARITY && system_error!==(ROOT && expected[1]))
             $fatal(1,"%m Non-Fatal gate");
         if ((channels & rx_ready)!==channels || errors!==expected)
@@ -109,6 +112,36 @@ module tl_events #(parameter bit ROOT=0, VDM=0, CPL_PARITY=0, REQ_PARITY=0, D0_R
                 $fatal(1,"CfgWr0 case %0d BDF %h valid %b Cpl %h",i,bdf,tx_valid,tx_tlp[2*T+:96]);
             @(negedge clk);
             config_access(12'h068,0,i<2 ? 32'h00010000 : i==2 ? 32'h00030000 : 32'h00070000,15,16'h0200);
+        end
+    endtask
+    // Base 5.0 2.2.6.2 and 2.3.2. Keep the original Transaction ID across
+    // a zero-byte CfgWr0 that assigns the next read a different Requester ID.
+    task automatic live_bdf;
+        logic [95:0] reply[0:1];
+        config_access(4,1,6);
+        operation=MRD;
+        for (int i=0;i<2;i++) begin
+            if (i==1) config_access(12'h068,1,32'hffffffff,0,16'h0200);
+            req_cookie=i[15:0]; req_valid=1; #1;
+            if ({req_ready,req_error,tx_valid}!==5'b10010 ||
+                tx_tlp[T+32+:24]!=={i[7:0],i==0 ? 16'h0001 : 16'h0002})
+                $fatal(1,"MRd %0d Requester ID or Tag",i);
+            reply[i]=completion_header(tx_tlp[T+:64],0,SC,1,4,0);
+            @(negedge clk); req_valid=0;
+        end
+        // New Requester ID with old Tag matches neither outstanding read.
+        rx_dwords[32:22]=4;
+        rx_tlp[2*T+:128]={32'hdeadbeef,reply[0]};
+        rx_tlp[2*T+64+:16]=reply[1][79:64];
+        accept_rx(4,0,1);
+        if (rsp_valid!==1'b0) $fatal(1,"mixed Transaction ID reached application");
+        config_access(12'h068,0,32'h00202810,15,16'h0200);
+        for (int i=1;i>=0;i--) begin
+            rx_tlp[2*T+:128]={32'ha5000000+i,reply[i]};
+            accept_rx(4,0);
+            if ({rsp_valid,rsp_poisoned}!==2'b10 || rsp_status!==SC || rsp_cookie!==i[15:0] ||
+                rsp_data[31:0]!==32'ha5000000+i) $fatal(1,"MRd %0d response",i);
+            config_access(12'h068,0,i==1 ? 32'h00202810 : 32'h00002810,15,16'h0200);
         end
     endtask
     // A poisoned Completion with an unused Tag is discarded. PCI parity
@@ -743,7 +776,8 @@ module tl_events #(parameter bit ROOT=0, VDM=0, CPL_PARITY=0, REQ_PARITY=0, D0_R
     endtask
     initial begin
         done=0; repeat(2) @(negedge clk); rst_n=1;
-        if (CFG_ZERO) cfg_zero();
+        if (BDF_LIVE) live_bdf();
+        else if (CFG_ZERO) cfg_zero();
         else if (HINTS) hints();
         else if (D0_READY) immediate_d0();
         else if (REQ_PARITY) request_parity();
@@ -753,16 +787,17 @@ module tl_events #(parameter bit ROOT=0, VDM=0, CPL_PARITY=0, REQ_PARITY=0, D0_R
         done=1;
     end
 endmodule
-module tb_tl #(parameter bit VDM=0, CPL_PARITY=0, REQ_PARITY=0, D0_READY=0, HINTS=0, CFG_ZERO=0);
+module tb_tl #(parameter bit VDM=0, CPL_PARITY=0, REQ_PARITY=0, D0_READY=0, HINTS=0, CFG_ZERO=0, BDF_LIVE=0);
     bit clk;
     always #5 clk=!clk;
     wire [1:0] done;
-    tl_events #(0,VDM,CPL_PARITY,REQ_PARITY,D0_READY,HINTS,CFG_ZERO) ep(clk,done[0]);
-    if (CFG_ZERO) assign done[1]=1'b1;
+    tl_events #(0,VDM,CPL_PARITY,REQ_PARITY,D0_READY,HINTS,CFG_ZERO,BDF_LIVE) ep(clk,done[0]);
+    if (CFG_ZERO || BDF_LIVE) assign done[1]=1'b1;
     else tl_events #(1,VDM,CPL_PARITY,REQ_PARITY,D0_READY,HINTS) rp(clk,done[1]);
     initial begin
         wait(&done);
-        if (CFG_ZERO) $display("PASS EP zero-byte CfgWr0: BDF capture, RW and RW1C, absent Function, poison and Last BE");
+        if (BDF_LIVE) $display("PASS EP live BDF recapture, crossed ID discard and two reads completed in reverse order");
+        else if (CFG_ZERO) $display("PASS EP zero-byte CfgWr0: BDF capture, RW and RW1C, absent Function, poison and Last BE");
         else if (HINTS) $display("PASS EP and RP: steering tags, byte enables, split SC and CA attributes");
         else if (D0_READY) $display("PASS first beat after D0: EP BAR write and MSI, RP Command read");
         else if (REQ_PARITY) $display("PASS EP and RP: 18 write cases, PCI parity and independent error reporting");

@@ -189,6 +189,22 @@ yosys-smtbmc -s bitwuzla -c -t 6 build/tick.smt2
 ./sim/run.ps1 tl -Parameters @{CFG_ZERO=1}
 ```
 
+### 在途读取期间更新设备地址
+
+按 Base 5.0 §2.2.6.2、§2.3.2 和 §7.5.3.5，完成包按发出时的 Requester ID 和 Tag 匹配。配置写更新地址后，新请求采用新的 Requester ID，旧请求保留原有标识。
+
+[事务层场景](../sim/tb_tl.sv)在 EP 发出第一笔内存读后，用零字节配置写把 BDF 从 `0100h` 改为 `0200h`，再向相同地址发同样长度的读。台架通过实际发出的请求头构造完成包，并在每次收到完成包后读取 `068h`。
+
+| 收到的 Requester ID 和 Tag | 应用侧结果 | Transactions Pending |
+| --- | --- | --- |
+| 0200h 和 0 | 交叉组合，新地址配旧 Tag，报告 Unexpected Completion 并丢弃 | 1 |
+| 0200h 和 1 | 第二笔读先完成，Cookie 为 1，数据为 A5000001h | 1 |
+| 0100h 和 0 | 第一笔读后完成，Cookie 为 0，数据为 A5000000h | 0 |
+
+```powershell
+./sim/run.ps1 tl -Parameters @{BDF_LIVE=1}
+```
+
 ### 配置读完成边界
 
 先读主机端口的 Link Control。若位 3 为 1，可对端点的 Link Control 做一次读改写，置位相同的位。本设计中两个寄存器都在 070h，RP 固定上报 1。软件应保留其他控制位，写入高半字时注意状态位的写 1 清除语义。
